@@ -3,13 +3,20 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # LaunchBox's arcade list, which the app's arcade lookup is generated
+    # from (launchbox-data/ is ignored by git: not ours to publish). Ben's
+    # local copy; elsewhere, --override-input arcade path:/your/Arcade.xml.
+    arcade = {
+      url = "path:/home/ben/src/lunchpail/launchbox-data/Arcade.xml";
+      flake = false;
+    };
     # Current Eden AppImages use DwarFS. Keep its NixOS extraction tool on a
     # known-good nixpkgs revision while the primary rolling input advances.
     nixpkgs-dwarfs.url = "github:NixOS/nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-dwarfs, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-dwarfs, flake-utils, arcade }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
       let
         pkgs = import nixpkgs { inherit system; };
@@ -221,10 +228,10 @@
           ORT_DYLIB_PATH = "${onnxruntimeForHost}/lib/${if pkgs.stdenv.hostPlatform.isDarwin then "libonnxruntime.dylib" else "libonnxruntime.so"}";
           ORT_PREFER_DYNAMIC_LINK = "1";
           LIBCHDMAN_PREBUILT_LOCAL_ARCHIVE = "${chdmanArchive}";
+          LUNCHPAIL_ARCADE_XML = "${arcade}";
           LUNCHPAIL_SDL3_LIBRARY = "${pkgs.lib.getLib pkgs.sdl3}/lib/${if pkgs.stdenv.hostPlatform.isDarwin then "libSDL3.dylib" else "libSDL3.so.0"}";
           # Release builds embed the exact flake revision for the UI build
           # label; the build time is stamped in preBuild.
-          LUNCHPAIL_BUILD_HASH = self.shortRev or self.dirtyShortRev or "";
           preBuild = ''
             export PATH="${qtEnv}/bin:${qtEnv}/libexec:$PATH"
             export QMAKE="${qtEnv}/bin/qmake"
@@ -233,14 +240,13 @@
             # Stamp the real build time into the binary for the window's build
             # label. Nix caches by derivation, so an unchanged input keeps the
             # existing build; a source change produces the new timestamp.
-            export LUNCHPAIL_BUILT_UNIX="$(date +%s)"
           '';
           # The dev profile, optimized (persistentCargo), then the inference
           # workers (release, no LTO) in the same persistent folder.
           buildPhase = persistentCargo "lunchpail"
             "--profile dev --package lunchpail-app --package lunchpail-controller-probe --bin lunchpail --bin lunchpail-controller-probe ${pkgs.lib.optionalString (system == "x86_64-linux") "--features rocm-ocr"}"
             ''
-              CARGO_PROFILE_RELEASE_LTO=false \
+              CARGO_HOME="$NIX_BUILD_TOP/.cargo" CARGO_PROFILE_RELEASE_LTO=false \
                 python3 packaging/build-inference.py --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
                   --target-root "$workDir/target/inference" --output "$workDir/target/inference"
             '';
@@ -296,6 +302,10 @@
               "$out/share/metainfo/io.github.benwbooth.Lunchpail.metainfo.xml"
           '';
           preFixup = ''
+            # The revision and its time for the About box, at run time (they
+            # would otherwise recompile the app at every commit).
+            qtWrapperArgs+=(--set LUNCHPAIL_BUILD_HASH "${self.shortRev or self.dirtyShortRev or ""}")
+            qtWrapperArgs+=(--set LUNCHPAIL_BUILT_UNIX "${toString (self.lastModified or 0)}")
             qtWrapperArgs+=(--prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.xdelta ]}")
             qtWrapperArgs+=(--set LUNCHPAIL_DATABASE "$out/share/lunchpail/lunchpail.db")
             qtWrapperArgs+=(--set ORT_DYLIB_PATH "${onnxruntimeForHost}/lib/${if pkgs.stdenv.hostPlatform.isDarwin then "libonnxruntime.dylib" else "libonnxruntime.so"}")

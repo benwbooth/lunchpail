@@ -27,10 +27,14 @@ pub struct BuildInfoRust {
 
 impl Default for BuildInfoRust {
     fn default() -> Self {
+        // The installed package sets both at run time (its wrapper), so
+        // they never change the compiled code: a new commit doesn't
+        // recompile the app (devloop's build is reused as is).
+        let runtime = |name: &str, built: &str| std::env::var(name).unwrap_or_else(|_| built.to_string());
         Self {
-            build_hash: QString::from(env!("LUNCHPAIL_BUILD_HASH")),
+            build_hash: QString::from(&runtime("LUNCHPAIL_BUILD_HASH", env!("LUNCHPAIL_BUILD_HASH"))),
             // Seconds since the Unix epoch; the QML side formats it locally.
-            built_unix: QString::from(env!("LUNCHPAIL_BUILT_UNIX")),
+            built_unix: QString::from(&runtime("LUNCHPAIL_BUILT_UNIX", env!("LUNCHPAIL_BUILT_UNIX"))),
         }
     }
 }
