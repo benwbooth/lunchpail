@@ -214,7 +214,8 @@
             mold
             flock
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.shaderc ];
-          buildInputs = qtModules ++ [ onnxruntimeForHost ]
+          # NixOS 26.11's cargo hook sets AWS_LC_SYS_USE_SYSTEM=1: provide aws-lc.
+          buildInputs = qtModules ++ [ onnxruntimeForHost pkgs.aws-lc ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             dwarfs
             pkgs.systemd
