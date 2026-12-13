@@ -1,0 +1,68 @@
+## Auto-ported from routing.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## FCEUX Qt fresh-start port selection, matching GamePad_t::init.
+# use anyhow::{Result,ensure}
+# use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,}
+# rs:routing.rs:8
+struct Device
+  slot: i64
+  guid: String
+  path: Path
+  game_controller: bool
+
+def Device_default -> Device
+  Device
+    slot: 0
+    guid: ""
+    path: ""
+    game_controller: false
+
+## All four native gamepad GUID settings are required, including untouched
+## ports: an earlier unselected port can otherwise consume a selected device.
+# rs:routing.rs:18
+def project devices:Array[Device] port_guids:Array[String] -> Result[Array[Option[i64]]]
+  ensure_macro (devices.length <= 32) "FCEUX inventory exceeds native joystick slots"
+  mut ordered = Dict {}
+  mut paths = Set {}
+  for device in devices
+    ensure_macro ((((device.slot < 32) and (ordered.insert device.slot device).is_none) and device.path.is_absolute) and paths.insert device.path) "FCEUX inventory needs distinct native slots and physical paths"
+    ensure_macro ((device.guid.length == 32) and device.guid.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "FCEUX native device GUID is invalid"
+  mut used = Set {}
+  mut result = array_repeat None 4
+  for _for0 in port_guids.enumerate
+    mut port = _for0[0]
+    mut guid = _for0[1]
+    ensure_macro (not (guid.contains "\0")) "FCEUX configured GUID contains NUL"
+    mut exact = ordered.values.rs_compat.str_find (fn (device) = not (used.contains device.slot) and (device.guid == guid))
+    mut selected = exact.or_else fn ()
+      if guid == "keyboard"
+        None
+      else
+        ordered.values.rs_compat.str_find (fn (device) = not (used.contains device.slot) and device.game_controller)
+    _if1 = selected
+    if _if1.is_some
+      mut device = _if1.unwrap
+      used.insert device.slot
+      result[port] = Some device.slot
+  Ok result
+
+## Require explicit calibrated ports to receive their measured physical paths,
+## never accepting a GUID match or native fallback as proof of identity.
+# rs:routing.rs:65
+def validate_selected devices:Array[Device] port_guids:Array[String] selected_paths:Map[i64, Path] -> Result[i64]
+  ensure_macro (not selected_paths.is_empty and (selected_paths.length <= 4)) "FCEUX needs one to four selected players"
+  mut projected = project devices port_guids?
+  mut paths = Set {}
+  for _for2 in selected_paths
+    mut player = _for2[0]
+    mut path = _for2[1]
+    ensure_macro ((1..=4).contains player and paths.insert path) "FCEUX selected players/controllers must be distinct"
+    mut slot = projected[usize_from (player - 1)]
+    ensure_macro (devices.any (fn (device) = (Some device.slot == slot) and (device.path == path))) "FCEUX GUID/fallback allocation does not select the calibrated controller for player {player}"
+  Ok 
+

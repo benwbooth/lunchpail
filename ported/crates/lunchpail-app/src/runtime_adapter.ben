@@ -1,0 +1,375 @@
+## Auto-ported from runtime_adapter.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Unified per-runtime, per-host adapter descriptors for the three adapter
+## dimensions: controller configuration/input syntax and location,
+## BIOS/firmware/keys location, and save-state/save-game location and naming.
+## 
+## The descriptors are purely data-driven from the embedded platform records
+## and contain no host syscalls, so they resolve identically on Linux, macOS,
+## and Windows for any named host. Callers that touch the local filesystem
+## must select the compile host's own platform; everything else (dry-run UI,
+## save-sync planning, the cross-platform test suite) may reason about any
+## host from any build.
+## 
+## Native launch adapters remain authoritative where they exist and may
+## override these locations at launch time.
+# use anyhow::{Context,Result}
+# use crate::platform_locations::{LocationBases,Purpose,Record,SaveLocation,SaveSyncModel,adapter_locations_for_platform,load_records,platform_gap_status,slug_for_emulator_name,sync_model,}
+# macro include!(...)
+## Matrix host variants, matching `host_os` in the feature matrix and the
+## runtime-test-results ledger.
+# rs:runtime_adapter.rs:26
+enum AdapterHost
+  Linux
+  LinuxFlatpak
+  Macos
+  Windows
+
+# --- impl AdapterHost (rs:runtime_adapter.rs:33) ---
+# rs:runtime_adapter.rs:34
+def AdapterHost_as_str self:AdapterHost -> String
+  _m0 = self
+  match _m0
+    Self.Linux -> "linux"
+    Self.LinuxFlatpak -> "linux-flatpak"
+    Self.Macos -> "macos"
+    Self.Windows -> "windows"
+
+# rs:runtime_adapter.rs:43
+def AdapterHost_parse text:String -> Option[AdapterHost]
+  Some (match_expr text)
+
+# rs:runtime_adapter.rs:56
+def AdapterHost_current -> AdapterHost
+  if cfg_macro (target_os = "windows")
+    AdapterHost.Windows
+  elif cfg_macro (target_os = "macos")
+    AdapterHost.Macos
+  else
+    AdapterHost.Linux
+
+# rs:runtime_adapter.rs:66
+def AdapterHost_all -> Array[AdapterHost]
+  [AdapterHost.Linux, AdapterHost.LinuxFlatpak, AdapterHost.Macos, AdapterHost.Windows]
+
+## One runtime on one host: every adapter dimension with its documented
+## capture, machine-resolvable location (when the capture permits one),
+## naming convention, and evidence.
+# rs:runtime_adapter.rs:75
+struct RuntimeAdapter
+  slug: String
+  emulator: String
+  host: AdapterHost
+  record_status: String
+  gap_reason: Option[String]
+  controller: Array[SaveLocation]
+  firmware: Array[SaveLocation]
+  saves: Array[SaveLocation]
+  sync_model: SaveSyncModel
+
+def RuntimeAdapter_default -> RuntimeAdapter
+  RuntimeAdapter
+    slug: ""
+    emulator: ""
+    record_status: ""
+    gap_reason: None
+    controller: []
+    firmware: []
+    saves: []
+
+# --- impl RuntimeAdapter (rs:runtime_adapter.rs:95) ---
+# rs:runtime_adapter.rs:97
+def RuntimeAdapter_resolved self:RuntimeAdapter purpose:Purpose -> Iterator[SaveLocation]
+  ((self.controller.chain self.firmware).chain self.saves) |> filter (fn (location) = (location.purpose == purpose) and location.resolved.is_some)
+
+# rs:runtime_adapter.rs:108
+def RuntimeAdapter_fully_resolved self:RuntimeAdapter -> bool
+  (((self.controller.chain self.firmware).chain self.saves) |> filter (fn (location) = location.status == "captured")).all (fn (location) = location.resolved.is_some)
+
+## Build the adapter descriptor for one record slug on one host.
+# rs:runtime_adapter.rs:119
+def adapter_for_slug records:Array[Record] slug:String host:AdapterHost bases:LocationBases -> Result[RuntimeAdapter]
+  mut record = (records.rs_compat.str_find (fn (record) = record.slug == slug)).context "no captured platform record for this emulator"?
+  mut platform = host
+  mut gap = platform_gap_status records slug platform
+  mut controller = adapter_locations_for_platform records slug [Purpose.Config, Purpose.Input] platform bases
+  mut firmware = adapter_locations_for_platform records slug [Purpose.Bios, Purpose.Keys] platform bases
+  mut saves = adapter_locations_for_platform records slug [Purpose.Saves, Purpose.States] platform bases
+  controller.sort_by (fn (a, b) = a.purpose.cmp b.purpose)
+  firmware.sort_by (fn (a, b) = a.purpose.cmp b.purpose)
+  saves.sort_by (fn (a, b) = a.purpose.cmp b.purpose)
+  _tup1 = rs_compat.if_else (record.has_platform platform) (rs_compat.if_else (((controller.chain firmware).chain saves).any (fn (location) = location.status == "unresolved")) ["partial", None] ["captured", None]) (rs_compat.if_else gap.is_some [status, Some reason] ["missing_record", None])
+  mut record_status = _tup1[0]
+  mut gap_reason = _tup1[1]
+  Ok (RuntimeAdapter
+    slug: record.slug
+    emulator: record.emulator
+    host: host
+    record_status: record_status
+    gap_reason: gap_reason
+    controller: controller
+    firmware: firmware
+    saves: saves
+    sync_model: (sync_model slug)[0])
+
+## Build the adapter descriptor addressing the emulator by display name.
+# rs:runtime_adapter.rs:188
+def adapter_for_emulator records:Array[Record] emulator_name:String host:AdapterHost bases:LocationBases -> Result[RuntimeAdapter]
+  mut slug = slug_for_emulator_name records emulator_name?
+  adapter_for_slug records slug host bases
+
+## Every record slug crossed with every host that has a platform entry,
+## matching the standalone rows of the feature matrix (250 runtimes x the
+## hosts each one captures or gaps).
+# rs:runtime_adapter.rs:201
+def all_standalone_adapters bases:LocationBases -> Result[Array[RuntimeAdapter]]
+  mut records = load_records?
+  mut adapters = []
+  for record in records
+    for host in AdapterHost_all
+      adapters.push (adapter_for_slug records record.slug host bases?)
+  Ok adapters
+
+## Count descriptors with at least one machine-resolved location per
+## dimension, for progress reporting against the 1,380-row matrix.
+# rs:runtime_adapter.rs:216
+def adapter_coverage adapters:Array[RuntimeAdapter] -> Array[i64]
+  mut controller = (adapters |> filter (fn (adapter) = adapter.controller.any (fn (location) = location.resolved.is_some))).count
+  mut firmware = (adapters |> filter (fn (adapter) = adapter.firmware.any (fn (location) = location.resolved.is_some))).count
+  mut saves = (adapters |> filter (fn (adapter) = adapter.saves.any (fn (location) = location.resolved.is_some))).count
+  [controller, firmware, saves]
+
+## One firmware file a RetroArch core expects, with published checksums
+## when the core record carries them.
+# rs:runtime_adapter.rs:250
+struct CoreFirmwareFile
+  path: String
+  description: String
+  required: bool
+  checksum_status: String
+  checksums: Array[Array[String]]
+
+def CoreFirmwareFile_default -> CoreFirmwareFile
+  CoreFirmwareFile
+    path: ""
+    description: ""
+    required: false
+    checksum_status: ""
+    checksums: []
+
+## One RetroArch core on one host: the shared frontend descriptor plus the
+## core's own controller contract, firmware files, and save/state naming.
+# rs:runtime_adapter.rs:261
+struct CoreAdapter
+  core: String
+  display_name: String
+  host: AdapterHost
+  host_status: String
+  host_reason: String
+  controller_status: String
+  profile_ids: Array[String]
+  mapping_summary: String
+  firmware_status: String
+  firmware_files: Array[CoreFirmwareFile]
+  saves_status: String
+  save_extensions: Array[String]
+  save_naming: String
+  states_status: String
+  state_serialization: String
+  state_naming: String
+  frontend: RuntimeAdapter
+
+def CoreAdapter_default -> CoreAdapter
+  CoreAdapter
+    core: ""
+    display_name: ""
+    host_status: ""
+    host_reason: ""
+    controller_status: ""
+    profile_ids: []
+    mapping_summary: ""
+    firmware_status: ""
+    firmware_files: []
+    saves_status: ""
+    save_extensions: []
+    save_naming: ""
+    states_status: ""
+    state_serialization: ""
+    state_naming: ""
+
+# use serde::Deserialize
+# rs:runtime_adapter.rs:288
+struct CoreRecord
+  core: String
+  display_name: String
+  hosts: Map[String, CoreHost]
+  controller: CoreController
+  firmware: CoreFirmware
+  saves: CoreSaves
+  states: CoreStates
+
+def CoreRecord_default -> CoreRecord
+  CoreRecord
+    core: ""
+    display_name: ""
+
+# rs:runtime_adapter.rs:305
+struct CoreHost
+  status: String
+  reason: String
+
+def CoreHost_default -> CoreHost
+  CoreHost
+    status: ""
+    reason: ""
+
+# rs:runtime_adapter.rs:313
+struct CoreController
+  status: String
+  profile_ids: Array[String]
+  mapping_summary: String
+
+def CoreController_default -> CoreController
+  CoreController
+    status: ""
+    profile_ids: []
+    mapping_summary: ""
+
+# rs:runtime_adapter.rs:323
+struct CoreFirmware
+  status: String
+  files: Array[CoreFirmwareFileRecord]
+
+def CoreFirmware_default -> CoreFirmware
+  CoreFirmware
+    status: ""
+    files: []
+
+# rs:runtime_adapter.rs:331
+struct CoreFirmwareFileRecord
+  path: String
+  description: String
+  required: bool
+  checksum_status: String
+  checksums: Array[CoreChecksum]
+
+def CoreFirmwareFileRecord_default -> CoreFirmwareFileRecord
+  CoreFirmwareFileRecord
+    path: ""
+    description: ""
+    required: false
+    checksum_status: ""
+    checksums: []
+
+# rs:runtime_adapter.rs:345
+struct CoreChecksum
+  algorithm: String
+  value: String
+
+def CoreChecksum_default -> CoreChecksum
+  CoreChecksum
+    algorithm: ""
+    value: ""
+
+# rs:runtime_adapter.rs:353
+struct CoreSaves
+  status: String
+  extensions: Array[String]
+  naming: String
+
+def CoreSaves_default -> CoreSaves
+  CoreSaves
+    status: ""
+    extensions: []
+    naming: ""
+
+# rs:runtime_adapter.rs:363
+struct CoreStates
+  status: String
+  serialization: String
+  naming: String
+
+def CoreStates_default -> CoreStates
+  CoreStates
+    status: ""
+    serialization: ""
+    naming: ""
+
+## Parse every embedded RetroArch core record.
+# rs:runtime_adapter.rs:373
+def load_core_records -> Result[Array[CoreRecord]]
+  CORE_RECORDS |> map (fn (text) = (serde_json_from_str text).context "parsing core record")
+
+## Build the adapter descriptor for one canonical core on one host.
+# rs:runtime_adapter.rs:381
+def core_adapter_for core_records:Array[CoreRecord] records:Array[Record] core:String host:AdapterHost bases:LocationBases -> Result[CoreAdapter]
+  mut record = (core_records.rs_compat.str_find (fn (record) = record.core == core)).context "no core record for this RetroArch core"?
+  mut platform = host
+  mut host_entry = record.hosts.get platform
+  mut frontend = adapter_for_slug records "retroarch" host bases?
+  Ok (CoreAdapter
+    core: record.core
+    display_name: record.display_name
+    host: host
+    host_status: (host_entry |> map (fn (entry) = entry.status)).unwrap_or_default
+    host_reason: (host_entry |> map (fn (entry) = entry.reason)).unwrap_or_default
+    controller_status: record.controller.status
+    profile_ids: record.controller.profile_ids
+    mapping_summary: record.controller.mapping_summary
+    firmware_status: record.firmware.status
+    firmware_files: (record.firmware.files |> map fn (file)
+    CoreFirmwareFile
+      path: file.path
+      description: file.description
+      required: file.required
+      checksum_status: file.checksum_status
+      checksums: (file.checksums |> map (fn (checksum) = [checksum.algorithm, checksum.value])))
+    saves_status: record.saves.status
+    save_extensions: record.saves.extensions
+    save_naming: record.saves.naming
+    states_status: record.states.status
+    state_serialization: record.states.serialization
+    state_naming: record.states.naming
+    frontend: frontend)
+
+## Every canonical core crossed with every host, matching the RetroArch rows
+## of the feature matrix (94 cores x 4 hosts).
+# rs:runtime_adapter.rs:437
+def all_core_adapters bases:LocationBases -> Result[Array[CoreAdapter]]
+  mut records = load_records?
+  mut core_records = load_core_records?
+  mut adapters = []
+  for record in core_records
+    for host in AdapterHost_all
+      adapters.push (core_adapter_for core_records records record.core host bases?)
+  Ok adapters
+
+# --- mod tests (rs:runtime_adapter.rs:456) ---
+# use super::*
+# use std::path::PathBuf
+# rs:runtime_adapter.rs:460
+def bases -> LocationBases
+  LocationBases
+    home: (Path "/home/test")
+    config_dir: (Path "/home/test/.config")
+    data_dir: (Path "/home/test/.local/share")
+    data_local_dir: (Path "/home/test/.local/share")
+    flatpak_roots: []
+
+# rs:runtime_adapter.rs:471
+def host_round_trips_through_matrix_strings -> i64
+  for host in AdapterHost_all
+    assert_eq_macro (AdapterHost_parse host) (Some host)
+  assert_eq_macro (AdapterHost_parse "plan9") None
+
+# rs:runtime_adapter.rs:479
+def every_record_builds_four_descriptors -> i64
+  mut records = load_records.unwrap
+  mut adapters = (all_standalone_adapters bases).unwrap
+  assert_eq_macro adapters.length (records.length * 4)
+

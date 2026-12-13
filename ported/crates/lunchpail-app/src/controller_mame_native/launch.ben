@@ -1,0 +1,71 @@
+## Auto-ported from launch.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Prepared launch composition. Native inventory capture/child handoff remain
+## caller-owned; construction does not run an emulator or any probe.
+# use super::{config_copy::PreparedConfigs,configuration::PreparedProfile,settings::SavedSetup}
+# use crate::{controller_catalog::Calibration,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{file_hash,sdl2::Device}
+# use std::{collections::HashMap,path::{Path,PathBuf},}
+# rs:launch.rs:15
+struct PreparedLaunch
+  plan: LaunchPlan
+  profile: PreparedProfile
+  configs: PreparedConfigs
+  executable: Path
+  executable_hash: String
+
+def PreparedLaunch_default -> PreparedLaunch
+  PreparedLaunch
+    executable: ""
+    executable_hash: ""
+
+# --- impl PreparedLaunch (rs:launch.rs:23) ---
+# rs:launch.rs:24
+def PreparedLaunch_create setup:SavedSetup option:RomEmulatorOption original:LaunchPlan calibrations:Map[String, Calibration] physical_paths:Map[String, String] devices:Array[Device] -> Result[PreparedLaunch]
+  setup.validate?
+  ensure_macro (setup.emulator_id == option.emulator_id) "MAME selected emulator differs from saved setup"
+  _le0 = option.executable
+  match _le0
+    EmulatorExecutable.Native(selected) -> 0
+    _ ->
+      bail_macro "MAME raw SDL preparation requires a native executable"
+  mut selected = _le0
+  mut executable = setup.executable.canonicalize?
+  ensure_macro ((selected.canonicalize? == executable) and (original.program.canonicalize? == executable)) "MAME executable differs from saved setup"
+  ensure_macro (original.environment.is_empty and original.retroarch_content.is_none) "MAME preparation currently requires machine arguments with no custom environment"
+  mut machine = rs_compat.if_else (original.arguments.length == 1) (original.arguments[0].to_str.context "MAME machine argument must be UTF-8"?) (original.arguments[2].to_str.context "MAME machine argument must be UTF-8"?)
+  mut executable_hash = file_hash executable?
+  ensure_macro (executable_hash.eq_ignore_ascii_case setup.executable_sha256) "MAME executable differs from trusted hash"
+  mut source_cfg = setup.cfg_directory.as_ref.context "Declare the original MAME cfg_directory before preparing a mapped launch"?
+  mut xml = prepared.controller_xml setup calibrations physical_paths devices?
+  mut profile = PreparedProfile_create setup xml?
+  mut configs = PreparedConfigs_create setup source_cfg machine?
+  mut plan = original
+  plan.program = executable
+  plan.arguments.extend profile.arguments
+  plan.arguments.extend configs.arguments
+  mut launch = PreparedLaunch
+    plan: plan
+    profile: profile
+    configs: configs
+    executable: executable
+    executable_hash: executable_hash
+  launch.verify_before_launch?
+  Ok launch
+
+# rs:launch.rs:107
+def PreparedLaunch_verify_before_launch self:PreparedLaunch -> Result[i64]
+  ensure_macro ((self.plan.program == self.executable) and (file_hash self.executable? == self.executable_hash)) "MAME runtime changed during preparation"
+  self.profile.verify?
+  self.configs.verify_before_launch
+
+# rs:launch.rs:117
+def PreparedLaunch_controller_profile self:PreparedLaunch -> Path
+  self.profile.path
+

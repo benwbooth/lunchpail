@@ -1,0 +1,266 @@
+## Auto-ported from metadata.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Same-core dependency discovery, not an import of an unrelated MAME database.
+## Contract: libretro/mame 4fc9a9312baaf34963847f884961ad9793fbbc1d,
+## clifront.cpp::listxml/start_execution and infoxml.cpp::output_device_refs.
+## The owning field-inspection worker fingerprints the runtime/core before and
+## after this operation. Never call this as independent provenance validation.
+# use super::dependencies::MachineDependencies
+# use super::runtime::{Worker,check,config_path}
+# use anyhow::{Context,Result,bail,ensure}
+# use quick_xml::{Reader,events::Event}
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# use std::sync::atomic::AtomicBool
+# use std::time::{Duration,Instant}
+# rs:metadata.rs:16
+def MAX_XML_BYTES -> i64
+  (16 * 1024) * 1024
+# rs:metadata.rs:17
+def MAX_MACHINES -> i64
+  4096
+# rs:metadata.rs:18
+def MAX_QUERIES -> i64
+  32
+# rs:metadata.rs:20
+def short_name name:String -> bool
+  (not name.is_empty and (name.length <= 64)) and name.bytes.all (fn (byte) = (byte.is_ascii_lowercase or byte.is_ascii_digit) or (byte == "_"))
+
+# rs:metadata.rs:28
+struct Document
+  build: String
+  machines: Map[String, MachineDependencies]
+
+def Document_default -> Document
+  Document
+    build: ""
+
+## Parse only native -nodtd -listxml output. No external entities, file
+## references, display-title matching or metadata-supplied source paths.
+# rs:metadata.rs:35
+def parse bytes:Array[i64] expected:String -> Result[Document]
+  ensure_macro (bytes.length <= MAX_XML_BYTES) "MAME metadata exceeds 16 MiB"
+  mut text = (from_utf8 bytes).context "MAME metadata is not UTF-8"?
+  mut reader = Reader_from_str text
+  mut stack = []
+  mut machines = Dict {}
+  mut current: Option[MachineDependencies] = None
+  mut build = None
+  mut nodes = 0
+  while true
+    mut event = reader.read_event.context "Reading native MAME metadata XML"?
+    _m0 = event
+    match _m0
+      Event.Start(element) ->
+        mut empty = rs_compat.matches_pat event
+        nodes += 1
+        ensure_macro ((nodes <= 200000) and (stack.length < 32)) "MAME metadata exceeds structural limits"
+        mut name = from_utf8 element.name.as_ref?
+        mut attributes = Dict {}
+        for attribute in element.attributes
+          mut attribute = attribute?
+          mut key = from_utf8 attribute.key.as_ref?
+          mut value = attribute.unescape_value?.into_owned
+          ensure_macro (attributes.insert key value).is_none "Duplicate MAME metadata attribute"
+        _m1 = stack.length
+        match _m1
+          0 ->
+            ensure_macro (((name == "mame") and not empty) and build.is_none) "Expected one nonempty MAME metadata root"
+            ensure_macro ((attributes.get "mameconfig") |> map String_as_str == Some "10") "Unsupported MAME metadata configuration version"
+            mut value = (attributes.get "build").context "Missing MAME metadata build identity"?
+            ensure_macro ((not value.is_empty and (value.length <= 512)) and not (value.rs_compat.str_chars.any char_is_control)) "Invalid MAME metadata build identity"
+            build = Some value
+          1 ->
+            ensure_macro (((name == "machine") and not empty) and current.is_none) "Expected a complete MAME machine record"
+            mut machine = (attributes.get "name").context "Missing MAME machine short name"?
+            mut parent = attributes.get "romof"
+            ensure_macro (short_name machine and parent.as_deref.is_none_or short_name) "Invalid MAME dependency short name"
+            current = Some (MachineDependencies
+              name: machine
+              rom_parent: parent
+              devices: []
+              has_roms: false
+              disks: []
+              disk_sha1: (Dict {}))
+          2 ->
+            if rs_compat.matches_pat name
+              ensure_macro empty "MAME dependency XML entries must be empty elements"
+              mut machine = current.as_mut.context "MAME dependency outside a machine"?
+              if name == "device_ref"
+                mut device = (attributes.get "name").context "Missing MAME device short name"?
+                ensure_macro (short_name device) "Invalid MAME device short name"
+                ensure_macro (machine.devices.length < MAX_MACHINES) "Too many MAME device references"
+                machine.devices.push device
+              else
+                mut optional = ((attributes.get "optional") |> map String_as_str) ?? "no"
+                mut status = ((attributes.get "status") |> map String_as_str) ?? "good"
+                ensure_macro (rs_compat.matches_pat optional and rs_compat.matches_pat status) "Unknown MAME ROM availability metadata"
+                if (optional != "yes") and (status != "nodump")
+                  if name == "rom"
+                    machine.has_roms = true
+                  else
+                    mut disk = (attributes.get "name").context "Missing MAME disk name"?
+                    ensure_macro (dependencies.component disk) "Invalid MAME disk filename"
+                    ensure_macro (machine.disks.length < MAX_MACHINES) "Too many MAME disks"
+                    mut identity = ((attributes.get "sha1") |> filter (fn (_) = status == "good")) |> map (fn (hash) = hash.to_lower)
+                    if machine.disks.contains disk
+                      ensure_macro (machine.disk_sha1.get disk == identity.as_ref) "Conflicting repeated MAME disk identity for {disk}"
+                    machine.disks.push disk
+                    if status == "good"
+                      _if2 = attributes.get "sha1"
+                      if _if2.is_some
+                        mut hash = _if2.unwrap
+                        ensure_macro ((hash.length == 40) and hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Invalid MAME disk SHA-1"
+                        mut hash = hash.to_lower
+                        _if3 = machine.disk_sha1.insert disk hash
+                        if _if3.is_some
+                          mut previous = _if3.unwrap
+                          ensure_macro (previous == hash) "Conflicting MAME disk identity for {disk}"
+          _ ->
+            0
+        if not empty
+          stack.push name
+      Event.End(element) ->
+        mut name = from_utf8 element.name.as_ref?
+        ensure_macro (stack.pop.as_deref == Some name) "Mismatched MAME metadata element"
+        if (stack.length == 1) and (name == "machine")
+          mut machine = current.take.context "Missing MAME machine record"?
+          machine.devices.sort
+          machine.devices.dedup
+          machine.disks.sort
+          machine.disks.dedup
+          ensure_macro (machines.length < MAX_MACHINES) "Too many MAME metadata machines"
+          ensure_macro (machines.insert machine.name machine).is_none "Duplicate MAME metadata machine"
+      Event.Text(value) ->
+        mut value = value.unescape?
+        ensure_macro ((stack.length >= 3) or value.trim.is_empty) "Unexpected text outside a MAME metadata field"
+      Event.CData(_) -> ensure_macro (stack.length >= 3) "Unexpected MAME metadata CDATA"
+      Event.Decl(_) -> ensure_macro (build.is_none and stack.is_empty) "Misplaced MAME XML declaration"
+      Event.Comment(_) ->
+        0
+      Event.Eof -> break
+      _ -> bail_macro "Unsupported MAME XML directive; discovery requires native -nodtd output"
+  ensure_macro (stack.is_empty and current.is_none) "Incomplete MAME metadata document"
+  ensure_macro (machines.contains_key expected) "Native metadata omitted the exact requested machine {expected}"
+  Ok (Document { build: (build.context "Missing MAME metadata root"?), machines: machines })
+
+## Resolve the reachable graph, asking the selected core for missing parents or
+## devices only. A name in a different release's database is never substituted.
+# rs:metadata.rs:250
+def discover request:InspectionRequest roots:Array[Path] deadline:Instant cancel:AtomicBool -> Result[Array[InspectionInput]]
+  ensure_macro (short_name request.machine) "MAME discovery requires an exact machine short name"
+  dependencies.validate_roots roots?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-mame-metadata-").tempdir?
+  mut root = directory.path.canonicalize?
+  for child in ["home", "temporary", "system", "saves", "states", "snaps"]
+    create_dir (root.join child)?
+  mut config = "config_save_on_exit = \"false\"\nvideo_driver = \"null\"\naudio_driver = \"null\"\nmenu_driver = \"null\"\ninput_driver = \"null\"\ninput_joypad_driver = \"null\"\nauto_overrides_enable = \"false\"\nauto_remaps_enable = \"false\"\ngame_specific_options = \"false\"\nsavestate_auto_load = \"false\"\nsavestate_auto_save = \"false\"\n"
+  for _for4 in [["system_directory", "system"], ["savefile_directory", "saves"], ["savestate_directory", "states"], ["screenshot_directory", "snaps"], ["core_options_path", "core-options.cfg"]]
+    mut key = _for4[0]
+    mut child = _for4[1]
+    config += "$key = ${config_path (root.join child)?}\n"
+  write (root.join "retroarch.cfg") config?
+  write (root.join "core-options.cfg") request.core_options?
+  mut index = Dict {}
+  mut build = None
+  for query in 0..=MAX_QUERIES
+    check cancel deadline?
+    mut pending = [request.machine]
+    mut visited = Set {}
+    mut missing = None
+    while true
+      _wl5 = pending.pop
+      if _wl5.is_none
+        break
+      mut name = _wl5.unwrap
+      check cancel deadline?
+      if not (visited.insert name)
+        continue
+      ensure_macro (visited.length <= MAX_MACHINES) "MAME dependency closure exceeds limit"
+      _opt6 = index.get name
+      if _opt6.is_none
+        missing = Some name
+        break
+      mut entry = _opt6.unwrap
+      pending.extend entry.rom_parent
+      pending.extend entry.devices
+    _opt7 = missing
+    if _opt7.is_none
+      return dependencies.resolve request.machine index.into_values roots request.inputs cancel
+    mut name = _opt7.unwrap
+    ensure_macro (query < MAX_QUERIES) "MAME dependency discovery exceeds 32 native metadata queries; use an explicit manifest"
+    mut document = parse (query_native request root name deadline cancel?) name?
+    _if8 = build
+    if _if8.is_some
+      mut expected = _if8.unwrap
+      ensure_macro (expected == document.build) "MAME metadata build changed during discovery"
+    else
+      build = Some document.build
+    for _for9 in document.machines
+      mut name = _for9[0]
+      mut entry = _for9[1]
+      _if10 = index.get name
+      if _if10.is_some
+        mut previous = _if10.unwrap
+        ensure_macro (previous == entry) "MAME metadata changed for {name}"
+      else
+        ensure_macro (index.length < MAX_MACHINES) "Too many MAME metadata records"
+        index.insert name entry
+  unreachable_macro "bounded discovery either resolves or reports its query limit"
+
+# rs:metadata.rs:343
+def query_native _request:InspectionRequest _root:Path _machine:String _deadline:Instant _cancel:AtomicBool -> Result[Array[i64]]
+  bail_macro "MAME dependency discovery requires the native Unix runtime adapter"
+
+# rs:metadata.rs:354
+def query_native request:InspectionRequest root:Path machine:String deadline:Instant cancel:AtomicBool -> Result[Array[i64]]
+  ensure_macro (short_name machine) "Invalid native MAME metadata query"
+  write (root.join "metadata.cmd") "mame -noreadconfig -nowriteconfig -nodtd -listxml $machine\n"?
+  if true
+    _tup11 = UnixStream_pair?
+    mut output = _tup11[0]
+    mut child_output = _tup11[1]
+    output.set_nonblocking true?
+    mut child_output = child_output
+    mut worker = Worker (((((((((((((((((Command_new request.retroarch).arg "--config").arg (root.join "retroarch.cfg")).arg "--libretro").arg request.core).arg (root.join "metadata.cmd")).envs request.environment).env "HOME" (root.join "home")).env "XDG_CONFIG_HOME" (root.join "home")).env "TMPDIR" (root.join "temporary")).env "TMP" (root.join "temporary")).env "TEMP" (root.join "temporary")).current_dir root).stdin Stdio_null).stdout (Stdio_from child_output)).stderr Stdio_null).spawn.context "Starting selected core's MAME dependency metadata query"?)
+    mut bytes = []
+    mut buffer = array_repeat 0 65536
+    mut eof = false
+    mut exited = false
+    while true
+      check cancel deadline?
+      if not eof
+        _m12 = output.read buffer
+        match _m12
+          Ok -> eof = true
+          Ok ->
+            mut count = _m12.unwrap
+            ensure_macro ((bytes.length + count) <= MAX_XML_BYTES) "MAME metadata exceeds 16 MiB"
+            bytes.extend_from_slice buffer[0:count]
+          Err ->
+            mut error = _m12.unwrap
+            if rs_compat.matches_pat error.kind
+              0
+          Err ->
+            mut error = _m12.unwrap
+            return Err error
+      if not exited and let
+      Some status = worker[0].try_wait?
+      if true
+        ensure_macro (rs_compat.matches_pat status.code) "MAME metadata process failed: {status}"
+        exited = true
+      if exited and eof
+        break
+      if eof or bytes.is_empty
+        sleep (rs_compat.Duration_from_millis 20)
+      else
+        sleep (rs_compat.Duration_from_millis 1)
+    check cancel deadline?
+    Ok bytes
+

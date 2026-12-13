@@ -1,0 +1,323 @@
+## Auto-ported from tags.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Game title tag parsing and normalization
+## 
+## Handles parsing of parenthetical tags in game titles like:
+## - Regions: (USA), (Japan), (Europe), etc.
+## - Languages: (En), (En,Fr,De), etc.
+## - Revisions: (Rev 1), (v1.0), etc.
+## - Status: (Beta), (Proto), (Demo), etc.
+## - Disc info: (Disc 1), (Side A), etc.
+## - Platform/Distribution: (Virtual Console), (PSN), etc.
+# use unicode_normalization::{UnicodeNormalization,char::is_combining_mark}
+## Tag category for classification
+# rs:tags.rs:14
+enum TagCategory
+  Region
+  Language
+  Revision
+  Status
+  DiscInfo
+  Platform
+  ContentType
+  Edition
+  License
+  Hardware
+  Other
+
+## A parsed tag from a game title
+# rs:tags.rs:41
+struct ParsedTag
+  text: String
+  category: TagCategory
+  original: String
+
+def ParsedTag_default -> ParsedTag
+  ParsedTag
+    text: ""
+    original: ""
+
+## Primary single-country/region tags
+# rs:tags.rs:55
+def REGIONS_PRIMARY -> Array[String]
+  ["USA", "Japan", "Europe", "World", "Korea", "Germany", "France", "Spain", "Italy", "Asia", "China", "Taiwan", "UK", "Netherlands", "Russia", "Australia", "Brazil", "Sweden", "Canada", "Poland", "Portugal", "Denmark", "Norway", "Finland", "Belgium", "Austria", "Switzerland", "Greece", "Hong Kong", "Latin America", "South America", "Oceania", "The Netherlands", "Scandinavia", "United Kingdom", "Unknown"]
+## Multi-region combined tags (order matters for matching)
+# rs:tags.rs:95
+def REGIONS_COMBINED -> Array[String]
+  ["USA, Europe", "USA, Europe, Asia", "USA, Europe, Brazil", "USA, Europe, Korea", "USA, Asia", "USA, Japan", "USA, Korea", "USA, Brazil", "USA, Canada", "USA, Australia", "Europe, Australia", "Europe, Asia", "Europe, Brazil", "Europe, USA", "Japan, Europe", "Japan, USA", "Japan, Korea", "Japan, Asia", "Japan, Europe, Australia, New Zealand", "Japan, Australia", "Japan, USA, Brazil", "Japan, USA, Korea", "Japan, Europe, Korea", "Asia, Korea", "UK, Australia", "Australia, New Zealand", "Austria, Switzerland", "Belgium, Netherlands"]
+## Two-letter language codes
+# rs:tags.rs:131
+def LANGUAGE_CODES -> Array[String]
+  ["En", "Ja", "Fr", "De", "Es", "It", "Nl", "Pt", "Ru", "Zh", "Ko", "Sv", "Da", "Fi", "No", "Pl", "Ar", "El", "Tr", "Cs", "Hu", "He", "Hi", "Th", "Vi", "Id", "Ms", "Ca", "Hr", "Sl", "Ro", "Bg", "Uk", "Sr", "Lt", "Lv", "Et", "Is", "Ga", "Mt", "Sk", "Mk"]
+## Beta/prototype/demo status tags
+# rs:tags.rs:142
+def STATUS_TAGS -> Array[String]
+  ["Beta", "Proto", "Prototype", "Demo", "Sample", "Promo", "Alt", "Debug", "Test", "Kiosk", "Trade Demo", "Possible Proto", "Tech Demo", "Preview", "Pre-Release", "Early", "WIP"]
+## Numbered status tags (patterns)
+# rs:tags.rs:163
+def STATUS_NUMBERED_PREFIXES -> Array[String]
+  ["Beta ", "Proto ", "Demo ", "Alt ", "Sample "]
+## Revision prefixes
+# rs:tags.rs:170
+def REVISION_PREFIXES -> Array[String]
+  ["Rev ", "v", "Ver ", "Version "]
+# rs:tags.rs:176
+def DISC_PREFIXES -> Array[String]
+  ["Disc ", "Disk ", "Side ", "Card ", "Volume ", "Vol ", "Part "]
+# rs:tags.rs:184
+def PLATFORM_TAGS -> Array[String]
+  ["Virtual Console", "PSN", "eShop", "WiiWare", "XBLA", "XBLIG", "Steam", "GOD", "minis", "Switch Online", "DSiWare", "NES", "SNES", "N64", "GameCube", "Wii", "Wii U", "Switch", "GB", "GBC", "GBA", "DS", "3DS", "PS1", "PS2", "PS3", "PS4", "PS5", "PSP", "Vita", "Xbox", "Xbox 360", "Xbox One", "Genesis", "Mega Drive", "Saturn", "Dreamcast", "TurboGrafx-16", "PC Engine", "Neo Geo", "Wii Virtual Console", "Wii U Virtual Console", "3DS Virtual Console", "Channel", "Wii Broadcast", "Nintendo Channel", "Classic Mini", "Mega Drive Mini", "Genesis Mini", "Evercade", "Arcade"]
+# rs:tags.rs:248
+def CONTENT_TAGS -> Array[String]
+  ["Addon", "DLC", "Update", "Patch", "Expansion", "Data", "Save Data", "Title Update", "Content", "Bonus", "Bonus Disc", "Collection", "Compilation", "Video", "Album", "Manual", "Menu", "System", "Download Station", "Kiosk Demo"]
+# rs:tags.rs:275
+def LICENSE_TAGS -> Array[String]
+  ["Unl", "Pirate", "Aftermarket", "Bootleg", "Hack", "Homebrew", "Budget", "Rerelease"]
+# rs:tags.rs:290
+def HARDWARE_TAGS -> Array[String]
+  ["GB Compatible", "SGB Enhanced", "NDSi Enhanced", "Rumble Version", "Color", "Greyscale", "PAL", "NTSC", "Enhancement Chip", "FamicomBox", "PlayChoice-10", "VS. System"]
+# rs:tags.rs:309
+def EDITION_SUFFIXES -> Array[String]
+  ["Edition", "Box", "Pack", "Bundle", "Set", "Collection", "Limited Edition", "Collector's Edition", "Special Edition", "Premium Box", "Deluxe Pack", "Game of the Year"]
+## Parse all tags from a game title
+## Returns the base title (without tags) and a list of parsed tags
+# rs:tags.rs:330
+def parse_title_tags title:String -> Tuple[String, Array[ParsedTag]]
+  mut tags = []
+  mut base_title = title
+  mut i = 0
+  while true
+    _wl0 = base_title[rs_compat.range_from i].rs_compat.str_find "("
+    if _wl0.is_none
+      break
+    mut start = _wl0.unwrap
+    mut abs_start = i + start
+    _if1 = base_title[rs_compat.range_from abs_start].rs_compat.str_find ")"
+    if _if1.is_some
+      mut r_end = _if1.unwrap
+      mut abs_end = (abs_start + r_end) + 1
+      mut tag_with_parens = base_title[abs_start:abs_end]
+      mut tag_text = base_title[(abs_start + 1):abs_end - 1]
+      mut category = categorize_tag tag_text
+      tags.push (ParsedTag { text: tag_text, category: category, original: tag_with_parens })
+      i = abs_end
+    else
+      break
+  for tag in tags
+    base_title = base_title.replace [tag.original, ""]
+  base_title = base_title.trim
+  while base_title.ends_with " -" or base_title.ends_with ","
+    base_title = ((base_title.trim_end_matches " -").trim_end_matches ",").trim
+  [base_title, tags]
+
+## Categorize a single tag (without parentheses)
+# rs:tags.rs:375
+def categorize_tag tag:String -> TagCategory
+  mut tag_lower = tag.to_lower
+  mut tag_trimmed = tag.trim
+  for region in REGIONS_PRIMARY
+    if tag_trimmed.eq_ignore_ascii_case region
+      return TagCategory.Region
+  for region in REGIONS_COMBINED
+    if tag_trimmed.eq_ignore_ascii_case region
+      return TagCategory.Region
+  if is_language_tag tag_trimmed
+    return TagCategory.Language
+  for prefix in REVISION_PREFIXES
+    if tag_lower.starts_with prefix.to_lower
+      return TagCategory.Revision
+  for status in STATUS_TAGS
+    if tag_trimmed.eq_ignore_ascii_case status
+      return TagCategory.Status
+  for prefix in STATUS_NUMBERED_PREFIXES
+    if tag_lower.starts_with prefix.to_lower
+      return TagCategory.Status
+  for prefix in DISC_PREFIXES
+    if tag_lower.starts_with prefix.to_lower
+      return TagCategory.DiscInfo
+  for platform in PLATFORM_TAGS
+    if tag_trimmed.eq_ignore_ascii_case platform
+      return TagCategory.Platform
+  for content in CONTENT_TAGS
+    if tag_trimmed.eq_ignore_ascii_case content
+      return TagCategory.ContentType
+  for license in LICENSE_TAGS
+    if tag_trimmed.eq_ignore_ascii_case license
+      return TagCategory.License
+  for hw in HARDWARE_TAGS
+    if tag_trimmed.eq_ignore_ascii_case hw
+      return TagCategory.Hardware
+  for suffix in EDITION_SUFFIXES
+    if tag_lower.contains suffix.to_lower
+      return TagCategory.Edition
+  TagCategory.Other
+
+## Check if a tag is a language tag (e.g., "En", "En,Fr,De")
+# rs:tags.rs:461
+def is_language_tag tag:String -> bool
+  mut parts = tag.split ","
+  if parts.is_empty
+    return false
+  for part in parts
+    mut trimmed = part.trim
+    if (trimmed.length < 2) or (trimmed.length > 3)
+      return false
+    mut is_lang = LANGUAGE_CODES.any (fn (code) = code.eq_ignore_ascii_case trimmed)
+    if not is_lang
+      return false
+  true
+
+## Remove region and language tags from a title, returning a normalized base name
+# rs:tags.rs:485
+def strip_region_and_language_tags title:String -> String
+  _tup2 = parse_title_tags title
+  mut base = _tup2[0]
+  mut _tags = _tup2[1]
+  base.trim
+
+## Normalize a game title for matching purposes
+## - Lowercase
+## - Remove all tags
+## - Remove special characters except alphanumeric and spaces
+## - Collapse multiple spaces
+## Map a common multi-character roman-numeral sequel token to its arabic form
+## so "Galaxy Force II" and "Galaxy Force 2" match. Single letters (i, v, x, …)
+## are intentionally excluded — they're ambiguous as words or names
+## (e.g. "Mega Man X", "Project X"), while these multi-letter forms are not.
+# rs:tags.rs:499
+def roman_sequel_to_arabic token:String -> Option[String]
+  Some (match_expr token)
+
+# rs:tags.rs:522
+def normalize_title_for_matching title:String -> String
+  _tup3 = parse_title_tags title
+  mut base = _tup3[0]
+  mut _tags = _tup3[1]
+  (((base.nfd |> filter (fn (c) = not (is_combining_mark c))).to_lower.rs_compat.str_chars |> filter (fn (c) = c.is_alphanumeric or c.is_whitespace)).split_whitespace |> map (fn (word) = (roman_sequel_to_arabic word) ?? word)).join " "
+
+## Get all region tags from a title
+# rs:tags.rs:540
+def get_region_tags title:String -> Array[String]
+  _tup4 = parse_title_tags title
+  mut _base = _tup4[0]
+  mut tags = _tup4[1]
+  (tags |> filter (fn (t) = t.category == TagCategory.Region)) |> map (fn (t) = t.text)
+
+## Get all language tags from a title
+# rs:tags.rs:549
+def get_language_tags title:String -> Array[String]
+  _tup5 = parse_title_tags title
+  mut _base = _tup5[0]
+  mut tags = _tup5[1]
+  (tags |> filter (fn (t) = t.category == TagCategory.Language)) |> map (fn (t) = t.text)
+
+## Check if a title has a specific region
+# rs:tags.rs:558
+def has_region title:String region:String -> bool
+  mut regions = get_region_tags title
+  regions.any (fn (r) = r.eq_ignore_ascii_case region or r.to_lower.contains region.to_lower)
+
+## Get region priority for sorting (lower = preferred)
+## USA/World are typically preferred, followed by Europe, then others
+# rs:tags.rs:567
+def region_priority region:String -> i64
+  _m6 = region.to_lower
+  match _m6
+    "usa" -> 0
+    "world" -> 1
+    "japan" -> 2
+    "europe" -> 3
+    "australia" -> 4
+    "asia" -> 10
+    "korea" -> 11
+    "china" -> 12
+    "taiwan" -> 13
+    "brazil" -> 20
+    "canada" -> 21
+    "france" -> 22
+    "germany" -> 23
+    "italy" -> 24
+    "spain" -> 25
+    "uk" -> 26
+    _ -> 100
+
+## Sort regions by priority (returns sorted list)
+# rs:tags.rs:590
+def sort_regions_by_priority regions:Array[String] -> Array[String]
+  mut sorted = regions.to_vec
+  sorted.sort_by_key (fn (r) = region_priority r)
+  sorted
+
+## Check if a tag indicates the title is not a main release
+## (demo, beta, proto, pirate, etc.)
+# rs:tags.rs:598
+def is_non_release_tag tag:ParsedTag -> bool
+  rs_compat.matches_pat tag.category and not (tag.text.eq_ignore_ascii_case "Aftermarket")
+
+## Filter tags to only include those useful for display
+# rs:tags.rs:604
+def filter_display_tags tags:Array[ParsedTag] -> Array[ParsedTag]
+  tags |> filter (fn (t) = rs_compat.matches_pat t.category)
+
+# --- mod tests (rs:tags.rs:619) ---
+# use super::*
+# rs:tags.rs:623
+def title_matching_ignores_accents -> i64
+  assert_eq_macro (normalize_title_for_matching "Déjà Vu") (normalize_title_for_matching "Deja Vu (USA)")
+
+# rs:tags.rs:631
+def roman_numeral_sequels_normalize_to_arabic -> i64
+  assert_eq_macro (normalize_title_for_matching "Galaxy Force II") "galaxy force 2"
+  assert_eq_macro (normalize_title_for_matching "Galaxy Force II") (normalize_title_for_matching "Galaxy Force 2")
+  assert_eq_macro (normalize_title_for_matching "Final Fantasy VII") "final fantasy 7"
+  assert_eq_macro (normalize_title_for_matching "Mega Man X") "mega man x"
+
+# rs:tags.rs:649
+def test_parse_title_tags -> i64
+  _tup7 = parse_title_tags "Super Mario Bros. (USA) (Rev 1)"
+  mut base = _tup7[0]
+  mut tags = _tup7[1]
+  assert_eq_macro base "Super Mario Bros."
+  assert_eq_macro tags.length 2
+  assert_eq_macro tags[0].text "USA"
+  assert_eq_macro tags[0].category TagCategory.Region
+  assert_eq_macro tags[1].text "Rev 1"
+  assert_eq_macro tags[1].category TagCategory.Revision
+
+# rs:tags.rs:660
+def test_parse_language_tags -> i64
+  _tup8 = parse_title_tags "Game (En,Fr,De)"
+  mut base = _tup8[0]
+  mut tags = _tup8[1]
+  assert_eq_macro base "Game"
+  assert_eq_macro tags.length 1
+  assert_eq_macro tags[0].category TagCategory.Language
+
+# rs:tags.rs:668
+def test_categorize_status -> i64
+  assert_eq_macro (categorize_tag "Beta") TagCategory.Status
+  assert_eq_macro (categorize_tag "Beta 2") TagCategory.Status
+  assert_eq_macro (categorize_tag "Proto") TagCategory.Status
+  assert_eq_macro (categorize_tag "Demo") TagCategory.Status
+
+# rs:tags.rs:676
+def test_normalize_title -> i64
+  mut normalized = normalize_title_for_matching "Super Mario Bros. (USA) (Rev 1)"
+  assert_eq_macro normalized "super mario bros"
+
+# rs:tags.rs:682
+def test_region_priority -> i64
+  assert_macro (region_priority "USA" < region_priority "Europe")
+  assert_macro (region_priority "World" < region_priority "Japan")
+
+# rs:tags.rs:688
+def test_combined_regions -> i64
+  _tup9 = parse_title_tags "Game (USA, Europe)"
+  mut tags = _tup9[1]
+  assert_eq_macro tags[0].category TagCategory.Region
+

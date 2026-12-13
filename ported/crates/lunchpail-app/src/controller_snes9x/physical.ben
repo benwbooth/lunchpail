@@ -1,0 +1,55 @@
+## Auto-ported from physical.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Translate resolved raw SDL2 controls into Snes9x GTK's native input space.
+# use super::{Binding,JoystickInput}
+# use anyhow::{Result,ensure}
+# rs:physical.rs:5
+def calibrated_pad calibration:Calibration snapshot:Snapshot runtime_path:String player:i64 -> Result[Pad]
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Snes9x native calibration requires a desktop host"
+  mut device = snapshot.device_at_path runtime_path?
+  mut counts = device.controls.as_ref.context "Snes9x SDL counts are absent"?
+  mut state = device.sampled_state.as_ref.context "Snes9x released state is absent"?
+  state.validate counts?
+  mut native_counts = Counts { buttons: counts.buttons.try_into?, axes: counts.axes.try_into?, hats: counts.hats.try_into? }
+  mut physical = PhysicalMap_from_device device?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == "snes9x:standalone-gtk-snes")).context "Missing native Snes9x profile"?
+  mut bindings = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.context "Snes9x gameplay control is not calibrated"?
+    mut native = input.native.as_ref.context "Snes9x requires measured native controls"?
+    mut control = match_expr (physical.control native.code?)
+    ensure_macro (bindings.insert row.output (resolve device.device_index.try_into? native_counts control?)).is_none "Duplicate Snes9x gameplay target"
+  mut pad = configuration.Pad { player: player, bindings: bindings }
+  configuration.render "" (from_ref pad)?
+  Ok pad
+
+# rs:physical.rs:120
+enum Input
+  Button { index: i64 }
+  Axis { index: i64, released: i64, pressed: i64 }
+  Hat { index: i64, direction: i64 }
+
+# rs:physical.rs:136
+struct Counts
+  buttons: i64
+  axes: i64
+  hats: i64
+
+def Counts_default -> Counts
+  Counts
+    buttons: 0
+    axes: 0
+    hats: 0
+
+# rs:physical.rs:142
+def resolve joystick:i64 counts:Counts input:Input -> Result[Binding]
+  mut input = match_expr input
+  mut binding = Binding { joystick: joystick, input: input }
+  binding.packed?
+  Ok binding
+

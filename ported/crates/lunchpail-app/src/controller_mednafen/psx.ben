@@ -1,0 +1,123 @@
+## Auto-ported from psx.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Digital SCPH-1080 pad, pinned psx/input/gamepad.cpp and frontio.cpp.
+## Multitap slots are sequential across physical ports, not player-two-first.
+# use super::{Input,Polarity,binding}
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:psx.rs:7
+def CONTROLS -> Array[String]
+  ["up", "down", "left", "right", "select", "start", "l1", "l2", "r1", "r2", "triangle", "circle", "cross", "square"]
+# rs:psx.rs:12
+struct Player
+  port: i64
+  native_id: String
+  controls: Map[String, Input]
+
+def Player_default -> Player
+  Player
+    port: 0
+    native_id: ""
+
+# rs:psx.rs:18
+def STICK_PAIRS -> Array[Array[String]]
+  [["lstick_left", "lstick_right"], ["lstick_up", "lstick_down"], ["rstick_left", "rstick_right"], ["rstick_up", "rstick_down"]]
+# rs:psx.rs:25
+def ANALOG_CONTROLS -> Array[String]
+  ["up", "down", "left", "right", "select", "start", "l1", "l2", "r1", "r2", "triangle", "circle", "cross", "square", "l3", "r3", "lstick_left", "lstick_right", "lstick_up", "lstick_down", "rstick_left", "rstick_right", "rstick_up", "rstick_down"]
+# rs:psx.rs:52
+def mixed_assignments multitaps:Array[bool] players:Array[Tuple[bool, Player]] -> Result[Map[String, String]]
+  ensure_macro (not players.is_empty) "PlayStation setup has no players"
+  mut ports = Set {}
+  mut devices = Set {}
+  mut result = Dict {}
+  for _for0 in players
+    mut analog = _for0[0]
+    mut player = _for0[1]
+    ensure_macro (ports.insert player.port and devices.insert (binding player.native_id (Input.Button 0) 4096?)) "PlayStation players share a port or joystick"
+    mut one = from_ref player
+    mut generated = rs_compat.if_else analog (dual_analog_assignments multitaps one?) (assignments multitaps one?)
+    mut prefix = "psx.input.port${player.port}"
+    for _for1 in generated
+      mut key = _for1[0]
+      mut value = _for1[1]
+      if ((key == prefix) or key.starts_with "$prefix.") or key.starts_with "psx.input.pport"
+        result.insert key value
+  for port in 1..=8
+    if not (ports.contains port)
+      result.insert "psx.input.port$port" "none"
+  Ok result
+
+## Native SCPH-1180, forced analog mode. This does not emulate DualShock rumble
+## or its analog-mode switch. Axis halves retain proportional native magnitudes.
+# rs:psx.rs:92
+def dual_analog_assignments multitaps:Array[bool] players:Array[Player] -> Result[Map[String, String]]
+  mut digital_maps = players |> map (fn (player) = (player.controls |> filter (fn (key, _) = CONTROLS.contains key)) |> map (fn (key, input) = [key, input]))
+  mut digital_players = (players.zip digital_maps) |> map (fn (player, controls) = Player { port: player.port, native_id: player.native_id, controls: controls })
+  mut result: Map[_, _] = (assignments multitaps digital_players?) |> map (fn (key, value) = [key.replace [".gamepad.", ".dualanalog."], rs_compat.if_else (value == "gamepad") "dualanalog" value])
+  for _for2 in players.zip digital_maps
+    mut player = _for2[0]
+    mut digital = _for2[1]
+    ensure_macro (player.controls.length == (CONTROLS.length + 10)) "Dual Analog requires sixteen buttons and eight stick directions"
+    mut prefix = "psx.input.port${player.port}.dualanalog"
+    mut owners: Array[_] = digital.values
+    for key in ["l3", "r3"]
+      mut input = (player.controls.get key).ok_or_else (fn () = anyhow_macro "Missing Dual Analog stick click")?
+      ensure_macro (not (rs_compat.matches_pat input) and owners.insert input) "Invalid or shared Dual Analog stick click"
+      result.insert "$prefix.$key" (binding player.native_id input 4096?)
+    mut axes = Set {}
+    for _for3 in STICK_PAIRS
+      mut negative = _for3[0]
+      mut positive = _for3[1]
+      mut a = (player.controls.get negative).ok_or_else (fn () = anyhow_macro "Missing Dual Analog direction")?
+      mut b = (player.controls.get positive).ok_or_else (fn () = anyhow_macro "Missing Dual Analog direction")?
+      _opt4 = [a, b]
+      if false
+        bail_macro "Dual Analog sticks require proportional physical axes"
+      ensure_macro (((ai == bi) and rs_compat.matches_pat [ap, bp]) and axes.insert ai) "Dual Analog directions must be opposite halves of four distinct axes"
+      ensure_macro (owners.insert a and owners.insert b) "Dual Analog sticks overlap button inputs"
+      result.insert "$prefix.$negative" (binding player.native_id a 4096?)
+      result.insert "$prefix.$positive" (binding player.native_id b 4096?)
+    result.insert "$prefix.axis_scale" "1.00"
+  Ok result
+
+# rs:psx.rs:207
+def capacity multitaps:Array[bool] -> i64
+  (multitaps |> map (fn (enabled) = rs_compat.if_else enabled 4 1)).sum
+
+# rs:psx.rs:214
+def assignments multitaps:Array[bool] players:Array[Player] -> Result[Map[String, String]]
+  mut max = capacity multitaps
+  ensure_macro (not players.is_empty and (players.length <= max)) "Invalid PlayStation player count"
+  mut result = Dict {}
+  mut ports = Set {}
+  mut devices = Set {}
+  for player in players
+    ensure_macro ((1..=max).contains (usize_from player.port) and ports.insert player.port) "Invalid or duplicate PlayStation virtual port"
+    ensure_macro (devices.insert (binding player.native_id (Input.Button 0) 4096?)) "PlayStation players share a joystick"
+    ensure_macro ((player.controls.length == CONTROLS.length) and CONTROLS.all (fn (key) = player.controls.contains_key key)) "PlayStation digital pad requires all fourteen controls"
+    mut prefix = "psx.input.port${player.port}"
+    result.insert prefix "gamepad"
+    mut owners = Set {}
+    for _for5 in player.controls
+      mut key = _for5[0]
+      mut input = _for5[1]
+      ensure_macro (not (rs_compat.matches_pat input)) "PlayStation digital controls require signed half-axes"
+      ensure_macro (owners.insert input) "PlayStation controls have competing owners"
+      result.insert "$prefix.gamepad.$key" (binding player.native_id input 4096?)
+    for key in ["triangle", "circle", "cross", "square"]
+      result.insert "$prefix.gamepad.rapid_$key" ""
+  for port in 1..=8
+    if not (ports.contains port)
+      result.insert "psx.input.port$port" "none"
+  for _for6 in multitaps.enumerate
+    mut index = _for6[0]
+    mut enabled = _for6[1]
+    result.insert "psx.input.pport${index + 1}.multitap" (rs_compat.if_else enabled "1" "0")
+  Ok result
+

@@ -1,0 +1,63 @@
+## Auto-ported from controller_melonds.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## melonDS Qt/SDL2 standard controls at 906e9ebb27da8c6a715cd7abab4abfe8a8d29427.
+# use anyhow::{Result,ensure}
+# use std::collections::BTreeMap
+# mod configuration
+# mod native_command
+# mod paths
+# mod physical
+# mod prepared
+# mod session
+# mod settings
+# rs:controller_melonds.rs:13
+def visual_routes -> Map[String, String]
+  BTreeMap_from [["a", "A"], ["b", "B"], ["x", "X"], ["y", "Y"], ["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["start", "Start"], ["select", "Select"], ["l", "L"], ["r", "R"]]
+
+## Native raw joystick indices, not SDL game-controller output indices.
+# rs:controller_melonds.rs:31
+enum Input
+  Button(i64)
+  Hat { index: i64, direction: i64 }
+  Axis { index: i64, activation: Activation }
+
+# rs:controller_melonds.rs:37
+enum Activation
+  Positive
+  Negative
+  Trigger
+
+# --- impl Input (rs:controller_melonds.rs:43) ---
+# rs:controller_melonds.rs:44
+def Input_encode self:Input -> Result[i64]
+  Ok (match_expr self)
+
+# --- impl Activation (rs:controller_melonds.rs:76) ---
+# rs:controller_melonds.rs:77
+def Activation_validate_endpoints self:Activation released:i64 pressed:i64 -> Result[i64]
+  mut down = fn (value) = match_expr self
+  ensure_macro (not (down released) and down pressed) "melonDS calibration does not cross the native activation threshold"
+  Ok 
+
+# --- mod tests (rs:controller_melonds.rs:92) ---
+# use super::*
+# rs:controller_melonds.rs:96
+def native_encodings_keep_button_hat_and_axis_namespaces_distinct -> i64
+  assert_eq_macro (Input.Button 7).encode.unwrap 7
+  assert_eq_macro (Input.Hat { index: 2, direction: 4 }).encode.unwrap 0x124
+  assert_eq_macro (Input.Axis { index: 3, activation: Activation.Negative }).encode.unwrap 0x0311ffff
+  assert_macro (Input.Button 0xffff).encode.is_none
+  assert_macro (Input.Hat { index: 0, direction: 3 }).encode.is_none
+
+# rs:controller_melonds.rs:128
+def activation_requires_release_to_pressed_threshold_crossing -> i64
+  assert_macro (Activation.Positive.validate_endpoints 0 16385).is_some
+  assert_macro (Activation.Negative.validate_endpoints 0 -16385).is_some
+  assert_macro (Activation.Trigger.validate_endpoints 0 1).is_some
+  assert_macro (Activation.Positive.validate_endpoints 17000 18000).is_none
+

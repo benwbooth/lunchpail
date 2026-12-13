@@ -1,0 +1,77 @@
+## Auto-ported from controller_nuance_resurrection_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Nuance Resurrection controller mapping writer.
+## 
+## Pinned source: andkrau/NuanceResurrection@700d28553f3a06b16385ed9e48f194377e131b03.
+## nuance.cfg defines [Controller1Mappings] with source-owned action names
+## and KEY_/JOYBUT_/JOYAXIS_/JOYPOV_ binding values.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+# rs:controller_nuance_resurrection_native.rs:10
+def SOURCE_COMMIT -> String
+  "700d28553f3a06b16385ed9e48f194377e131b03"
+# rs:controller_nuance_resurrection_native.rs:11
+def ACTIONS -> Array[String]
+  ["CPAD_UP", "CPAD_RIGHT", "CPAD_DOWN", "CPAD_LEFT", "A", "B", "L", "R", "DPAD_UP", "DPAD_RIGHT", "DPAD_DOWN", "DPAD_LEFT", "NUON", "START"]
+## Patch a complete copied nuance.cfg, preserving unrelated sections and
+## comments. Values must use the source's KEY_/JOYBUT_/JOYAXIS_/JOYPOV_ form.
+# rs:controller_nuance_resurrection_native.rs:30
+def patch_config baseline:Array[i64] bindings:Map[String, String] -> Result[String]
+  mut text = (from_utf8 baseline).context "Nuance config is not UTF-8"?
+  ensure_macro (not (text.contains "\0")) "Nuance config contains a NUL byte"
+  ensure_macro (bindings.length == ACTIONS.length) "Nuance profile must contain every Controller1Mappings action"
+  for action in ACTIONS
+    mut value = (bindings.get action).context "Nuance profile is missing an action"?
+    ensure_macro (((value.starts_with "KEY_" or value.starts_with "JOYBUT_") or value.starts_with "JOYAXIS_") or value.starts_with "JOYPOV_") "Nuance binding has an unknown source prefix"
+  mut nl = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut out = String_with_capacity (text.length + 256)
+  mut active = false
+  mut seen = Dict {}
+  for raw in text.split_inclusive "\n"
+    mut line = (((raw.rs_compat.str_strip_suffix "\n") ?? raw).rs_compat.str_strip_suffix "\r") ?? raw
+    _if0 = (line.trim.rs_compat.str_strip_prefix "[").and_then (fn (x) = x.rs_compat.str_strip_suffix "]")
+    if _if0.is_some
+      mut sec = _if0.unwrap
+      active = sec.eq_ignore_ascii_case "Controller1Mappings"
+      out += raw
+      continue
+    if active
+      _if1 = line.split_once "="
+      if _if1.is_some
+        _tu2 = _if1.unwrap
+        mut key = _tu2[0]
+        mut key = key.trim
+        if ACTIONS.any (fn (a) = a.eq_ignore_ascii_case key)
+          mut action = (ACTIONS.rs_compat.str_find (fn (a) = a.eq_ignore_ascii_case key)).unwrap
+          ensure_macro (not (seen.insert action true).is_some) "Nuance config has duplicate action"
+          out += "$action = ${bindings[action]}$nl"
+          continue
+    out += raw
+  ensure_macro (seen.length == ACTIONS.length) "Nuance config is missing Controller1Mappings actions"
+  Ok out
+
+# --- mod tests (rs:controller_nuance_resurrection_native.rs:95) ---
+# use super::*
+# rs:controller_nuance_resurrection_native.rs:97
+def binds -> Map[String, String]
+  ACTIONS |> map (fn (a) = [a, "JOYBUT_0_0"])
+
+# rs:controller_nuance_resurrection_native.rs:104
+def patches -> i64
+  mut b = "[Controller1Mappings]\n"
+  for a in ACTIONS
+    b += a
+    b += " = KEY_1_0\n"
+  mut o = (patch_config b binds).unwrap
+  assert_macro (o.contains "CPAD_UP = JOYBUT_0_0\n")
+
+# rs:controller_nuance_resurrection_native.rs:114
+def rejects_missing -> i64
+  assert_macro (patch_config "[Controller1Mappings]\nA=KEY_1_0\n" binds).is_none
+

@@ -1,0 +1,1880 @@
+## Auto-ported from firmware.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::{HashMap,HashSet}
+# use std::fs::{self,File}
+# use std::io::{Read,Write}
+# use std::path::{Path,PathBuf}
+# use std::time::{Duration,Instant}
+# use anyhow::{Context,Result,bail}
+# use directories::{BaseDirs,ProjectDirs,UserDirs}
+# use lava_torrent::torrent::v1::Torrent
+# use rusqlite::{Connection,params}
+# use serde::Deserialize
+# use sha2::{Digest,Sha256}
+# use uuid::Uuid
+# use walkdir::WalkDir
+# use crate::emulator::{EmulatorExecutable,EmulatorRuntimeKind,RomEmulatorOption}
+# use crate::platform_process::host_command
+# use crate::settings::{FirmwareDownloadReceipt,FirmwareFileReceipt,FirmwareInstallReceipt,FirmwarePackageReceipt,SettingsStore,}
+# rs:firmware.rs:24
+enum FirmwareHost
+  Linux
+  Windows
+  MacOs
+
+# --- impl FirmwareHost (rs:firmware.rs:30) ---
+# rs:firmware.rs:31
+def FirmwareHost_current -> Result[FirmwareHost]
+  if cfg_macro (target_os = "linux")
+    Ok FirmwareHost.Linux
+  elif cfg_macro (target_os = "windows")
+    Ok FirmwareHost.Windows
+  elif cfg_macro (target_os = "macos")
+    Ok FirmwareHost.MacOs
+  else
+    bail_macro "firmware management does not support this host operating system"
+
+# rs:firmware.rs:44
+def MAX_FIRMWARE_ARCHIVE_BYTES -> i64
+  ((4 * 1024) * 1024) * 1024
+# rs:firmware.rs:45
+def MAX_FIRMWARE_EXTRACTED_BYTES -> i64
+  ((16 * 1024) * 1024) * 1024
+# rs:firmware.rs:46
+def MAX_FIRMWARE_FILES -> i64
+  250000
+# rs:firmware.rs:47
+def MAX_GITHUB_RELEASE_BYTES -> i64
+  (4 * 1024) * 1024
+# rs:firmware.rs:48
+def FIRMWARE_DOWNLOAD_TIMEOUT -> Duration
+  rs_compat.Duration_from_secs (60 * 60)
+# rs:firmware.rs:49
+def SWITCH_KEYS_MAX_BYTES -> i64
+  (8 * 1024) * 1024
+# rs:firmware.rs:50
+def SWITCH_KEY_VALUE_MAX_HEX_CHARS -> i64
+  4096
+# rs:firmware.rs:51
+def SWITCH_KEYS_PACKAGE -> String
+  "switch-keys.zip"
+# rs:firmware.rs:52
+def SWITCH_FIRMWARE_PACKAGE -> String
+  "switch-firmware.zip"
+# rs:firmware.rs:55
+struct GitHubRelease
+  zipball_url: String
+  assets: Array[GitHubAsset]
+
+def GitHubRelease_default -> GitHubRelease
+  GitHubRelease
+    zipball_url: ""
+    assets: []
+
+# rs:firmware.rs:61
+struct GitHubAsset
+  name: String
+  browser_download_url: String
+  size: i64
+
+def GitHubAsset_default -> GitHubAsset
+  GitHubAsset
+    name: ""
+    browser_download_url: ""
+    size: 0
+
+# rs:firmware.rs:69
+struct FirmwareStatus
+  platform_id: String
+  platform_name: String
+  content_path: String
+  flatpak_app_id: String
+  rule_key: String
+  source_id: String
+  source_transport: String
+  source_url: String
+  torrent_file: String
+  path_prefix: String
+  package_name: String
+  runtime_kind: String
+  install_mode: String
+  required: bool
+  supports_hle_fallback: bool
+  target_strategy: String
+  imported: bool
+  synced: bool
+  runtime_path: String
+  target_path: String
+  notes: String
+
+def FirmwareStatus_default -> FirmwareStatus
+  FirmwareStatus
+    platform_id: ""
+    platform_name: ""
+    content_path: ""
+    flatpak_app_id: ""
+    rule_key: ""
+    source_id: ""
+    source_transport: ""
+    source_url: ""
+    torrent_file: ""
+    path_prefix: ""
+    package_name: ""
+    runtime_kind: ""
+    install_mode: ""
+    required: false
+    supports_hle_fallback: false
+    target_strategy: ""
+    imported: false
+    synced: false
+    runtime_path: ""
+    target_path: ""
+    notes: ""
+
+# --- impl FirmwareStatus (rs:firmware.rs:93) ---
+# rs:firmware.rs:94
+def FirmwareStatus_needs_action self:FirmwareStatus -> bool
+  (self.required and not self.supports_hle_fallback) and (not self.imported or (not self.synced and not (rs_compat.matches_pat self.target_strategy)))
+
+# rs:firmware.rs:105
+def FirmwareStatus_source_label self:FirmwareStatus -> String
+  if self.target_strategy == "managed_import"
+    return "User-owned import"
+  _m0 = self.source_transport
+  match _m0
+    "minerva" -> "Minerva"
+    "github_release" -> "GitHub release"
+    "direct" -> "Official download"
+    "manual" -> "Manual import"
+    _ -> "Firmware source"
+
+# rs:firmware.rs:118
+def FirmwareStatus_can_sync self:FirmwareStatus -> bool
+  (((self.target_strategy != "manual_import") and self.imported) and not self.synced) and not self.target_path.is_empty
+
+# rs:firmware.rs:127
+struct FirmwareRuleRow
+  rule_key: String
+  runtime_kind: String
+  runtime_name: String
+  source_id: String
+  source_transport: String
+  source_url: String
+  torrent_file: String
+  path_prefix: String
+  package_name: String
+  target_subdir: String
+  install_mode: String
+  target_strategy: String
+  required: bool
+  supports_hle_fallback: bool
+  notes: String
+
+def FirmwareRuleRow_default -> FirmwareRuleRow
+  FirmwareRuleRow
+    rule_key: ""
+    runtime_kind: ""
+    runtime_name: ""
+    source_id: ""
+    source_transport: ""
+    source_url: ""
+    torrent_file: ""
+    path_prefix: ""
+    package_name: ""
+    target_subdir: ""
+    install_mode: ""
+    target_strategy: ""
+    required: false
+    supports_hle_fallback: false
+    notes: ""
+
+# rs:firmware.rs:145
+def statuses_for_options catalog_database:Path platform:String rom_path:Path options:Array[RomEmulatorOption] -> Result[Array[Array[FirmwareStatus]]]
+  mut connection = crate_catalog_open_read_only catalog_database "firmware catalog"?
+  mut platform_id = resolve_platform_id connection platform?
+  mut store = SettingsStore_open_default?
+  mut packages = (store.firmware_packages? |> filter package_receipt_files_exist) |> map (fn (package) = [[package.source_id, package.package_name], package])
+  mut installs = store.firmware_installs? |> map (fn (install) = [[install.rule_key, install.runtime_path], install])
+  options |> map fn (option)
+    mut rules = load_rules connection platform_id option.runtime_kind option.core_name option.emulator_id?
+    rules |> map (fn (rule) = status_for_rule rule option platform_id platform rom_path packages installs)
+
+# rs:firmware.rs:204
+def summarize statuses:Array[FirmwareStatus] -> String
+  if statuses.is_empty
+    return "No external firmware is required for this runtime and platform."
+  mut manual = (statuses |> filter (fn (status) = (status.target_strategy == "manual_import") and not status.imported)).count
+  mut hle = (statuses |> filter (fn (status) = status.supports_hle_fallback and not status.imported)).count
+  mut missing = (statuses |> filter (fn (status) = status.needs_action)).count
+  if manual > 0
+    "$manual firmware item" + (rs_compat.if_else (manual == 1) "" "s") + " require" + (rs_compat.if_else (manual == 1) "s" "") + " a manual dump and emulator configuration."
+  elif missing > 0
+    "$missing required firmware package" + (rs_compat.if_else (missing == 1) "" "s") + " need" + (rs_compat.if_else (missing == 1) "s" "") + " importing or application to the selected emulator."
+  elif hle > 0
+    "Firmware is optional for this runtime; $hle package" + (rs_compat.if_else (hle == 1) "" "s") + " can improve compatibility."
+  else
+    "All ${statuses.length} firmware requirement" + (rs_compat.if_else (statuses.length == 1) "" "s") + " are ready."
+
+# rs:firmware.rs:246
+def open_firmware_directory statuses:Array[FirmwareStatus] -> Result[Path]
+  mut first = statuses.first.context "the selected emulator has no firmware directory"?
+  mut directory = Path first.runtime_path
+  if directory.as_os_str.is_empty
+    bail_macro "this firmware is resolved only while constructing the launch command"
+  (fs_create_dir_all directory).with_context (fn () = "creating firmware directory ${directory.display}")?
+  if statuses.any (fn (status) = status.target_strategy == "manual_import")
+    write_manual_readme directory statuses?
+  open_path directory?
+  Ok directory
+
+# rs:firmware.rs:266
+def load_rules connection:Connection platform_id:String runtime_kind:EmulatorRuntimeKind core_name:String emulator_id:String -> Result[Array[FirmwareRuleRow]]
+  _tup1 = match_expr runtime_kind
+  mut condition = _tup1[0]
+  mut values = _tup1[1]
+  mut sql = "SELECT r.rule_key, r.runtime_kind, r.runtime_name, r.source_id,\n                s.transport, coalesce(s.locator_url, ''),\n                coalesce(s.torrent_file, ''), coalesce(s.path_prefix, ''),\n                r.source_package_name, r.target_subdir,\n                r.install_mode, r.target_strategy, r.required,\n                r.supports_hle_fallback, r.notes\n         FROM firmware_rules r\n         JOIN firmware_sources s ON s.id=r.source_id\n         WHERE r.platform_id=?1 AND $condition\n         ORDER BY r.required DESC, r.source_package_name COLLATE NOCASE, r.rule_key"
+  mut statement = connection.prepare sql?
+  mut rows = statement.query_map (params_macro values[0] values[1]) fn (row)
+    Ok (FirmwareRuleRow
+      rule_key: (row.get 0?)
+      runtime_kind: (row.get 1?)
+      runtime_name: (row.get 2?)
+      source_id: (row.get 3?)
+      source_transport: (row.get 4?)
+      source_url: (row.get 5?)
+      torrent_file: (row.get 6?)
+      path_prefix: (row.get 7?)
+      package_name: (row.get 8?)
+      target_subdir: (row.get 9?)
+      install_mode: (row.get 10?)
+      target_strategy: (row.get 11?)
+      required: (row.get 12?)
+      supports_hle_fallback: (row.get 13?)
+      notes: (row.get 14?))?
+  mut rules = rows?
+  if runtime_kind == EmulatorRuntimeKind.RetroArch
+    rules.retain (fn (rule) = crate_emulator_canonical_retroarch_core_name rule.runtime_name == crate_emulator_canonical_retroarch_core_name core_name)
+  Ok rules
+
+# rs:firmware.rs:325
+def status_for_rule rule:FirmwareRuleRow option:RomEmulatorOption platform_id:String platform:String rom_path:Path packages:Map[Array[String], FirmwarePackageReceipt] installs:Map[Array[String], FirmwareInstallReceipt] -> Result[FirmwareStatus]
+  mut nestopia_fds_manual = is_nestopia_ue_fds_rule rule and not (is_exact_nestopia_ue_fds_runtime option)
+  mut effective_target_strategy = rs_compat.if_else nestopia_fds_manual "manual_import" rule.target_strategy
+  mut runtime_root = rs_compat.if_else nestopia_fds_manual (Some (manual_directory rule.runtime_kind rule.runtime_name platform?)) (runtime_root rule option platform rom_path?)
+  mut runtime_path = (runtime_root.as_deref |> map Path_to_path_buf).unwrap_or_default
+  mut target_root = runtime_root.as_ref.and_then (fn (root) = target_root_for_rule root rule)
+  mut target_path = rs_compat.if_else (is_nestopia_ue_fds_rule rule and not nestopia_fds_manual) (runtime_root.as_ref |> map (fn (root) = root.join crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME)) (target_root.as_ref |> map fn (target)
+    if rule.install_mode == "copy_archive"
+      target.join rule.package_name
+    else
+      target)
+  mut package_key = [rule.source_id, rule.package_name]
+  if ((rule.runtime_kind == "ryubing") and (rule.source_id == "manual:nintendo-switch-firmware")) and let
+  Some target = target_path.as_deref
+  if true
+    migrate_legacy_ryubing_firmware_layout target
+  mut runtime_target_ready = rs_compat.if_else (is_nestopia_ue_fds_rule rule and not nestopia_fds_manual) (nestopia_ue_fds_runtime_ready rule option platform_id rom_path runtime_root.as_deref target_path.as_deref) (target_path.as_deref.is_some_and (fn (target) = managed_runtime_target_ready rule target))
+  mut imported = rs_compat.if_else nestopia_fds_manual false (rs_compat.if_else (effective_target_strategy == "manual_import") (directory_contains_files runtime_path) (packages.contains_key package_key or runtime_target_ready))
+  mut runtime_text = runtime_path.to_string_lossy.into_owned
+  mut synced = rs_compat.if_else (is_nestopia_ue_fds_rule rule and not nestopia_fds_manual) runtime_target_ready (rs_compat.if_else (effective_target_strategy == "managed_import") runtime_target_ready (target_path.as_ref.is_some_and (fn (target) = (installs.get [rule.rule_key, runtime_text]).is_some_and (fn (receipt) = (((receipt.source_id == rule.source_id) and (receipt.package_name == rule.package_name)) and (Path_new receipt.target_path == target)) and target.exists))))
+  Ok (FirmwareStatus
+    platform_id: platform_id
+    platform_name: (rs_compat.if_else (platform_id == crate_nestopia_ue_fds_firmware_FDS_PLATFORM_ID) crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME platform)
+    content_path: rom_path.to_string_lossy.into_owned
+    flatpak_app_id: (match_expr option.executable)
+    rule_key: rule.rule_key
+    source_id: rule.source_id
+    source_transport: rule.source_transport
+    source_url: rule.source_url
+    torrent_file: rule.torrent_file
+    path_prefix: rule.path_prefix
+    package_name: rule.package_name
+    runtime_kind: rule.runtime_kind
+    install_mode: rule.install_mode
+    required: (rule.required and not nestopia_fds_manual)
+    supports_hle_fallback: rule.supports_hle_fallback
+    target_strategy: effective_target_strategy
+    imported: imported
+    synced: synced
+    runtime_path: runtime_text
+    target_path: ((target_path.as_deref |> map Path_to_string_lossy) |> map (fn (path) = path.into_owned)).unwrap_or_default
+    notes: (rs_compat.if_else nestopia_fds_manual "${rule.notes} Managed validation and installation are available only for the exact Linux $crate_nestopia_ue_fds_firmware_NESTOPIA_UE_FLATPAK_ID Flatpak; this runtime remains a manual emulator configuration and is not reported ready by Lunchpail." rule.notes))
+
+# rs:firmware.rs:460
+def is_nestopia_ue_fds_rule rule:FirmwareRuleRow -> bool
+  ((((rule.runtime_kind == "nestopia") and (rule.source_id == crate_nestopia_ue_fds_firmware_FDS_MINERVA_SOURCE_ID)) and (rule.package_name == crate_nestopia_ue_fds_firmware_FDS_MINERVA_PACKAGE_NAME)) and (rule.install_mode == "merge_tree")) and (rule.target_strategy == "runtime_dir")
+
+# rs:firmware.rs:468
+def is_exact_nestopia_ue_fds_runtime option:RomEmulatorOption -> bool
+  (((cfg_macro (target_os = "linux") and (option.runtime_kind == EmulatorRuntimeKind.Standalone)) and (option.emulator_id == crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_ID)) and (option.emulator_name == crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_NAME)) and rs_compat.matches_pat option.executable
+
+# rs:firmware.rs:480
+def is_nestopia_ue_fds_status status:FirmwareStatus -> bool
+  (((((((status.runtime_kind == "nestopia") and (status.source_id == crate_nestopia_ue_fds_firmware_FDS_MINERVA_SOURCE_ID)) and (status.package_name == crate_nestopia_ue_fds_firmware_FDS_MINERVA_PACKAGE_NAME)) and (status.install_mode == "merge_tree")) and (status.target_strategy == "runtime_dir")) and (status.platform_id == crate_nestopia_ue_fds_firmware_FDS_PLATFORM_ID)) and (status.platform_name == crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME)) and (status.flatpak_app_id == crate_nestopia_ue_fds_firmware_NESTOPIA_UE_FLATPAK_ID)
+
+# rs:firmware.rs:491
+def nestopia_ue_fds_runtime_ready rule:FirmwareRuleRow option:RomEmulatorOption platform_id:String rom_path:Path runtime_root:Option[Path] target_path:Option[Path] -> bool
+  if not (is_nestopia_ue_fds_rule rule) or (platform_id != crate_nestopia_ue_fds_firmware_FDS_PLATFORM_ID)
+    return false
+  _le2 = option.executable
+  match _le2
+    EmulatorExecutable.Flatpak { app_id } -> 0
+    _ ->
+      return false
+  _opt3 = [runtime_root, target_path, runtime_root.and_then Path_parent]
+  if (_opt3[0].is_none) or (_opt3[1].is_none) or (_opt3[2].is_none)
+    return false
+  mut runtime_root = _opt3[0].unwrap
+  mut target_path = _opt3[1].unwrap
+  mut data_home = _opt3[2].unwrap
+  if target_path != runtime_root.join crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME
+    return false
+  (crate_nestopia_ue_fds_firmware_verify_fds_firmware_for_launch (crate_nestopia_ue_fds_firmware_FdsRuntimeScope
+    flatpak_app_id: app_id
+    platform_id: platform_id
+    platform_name: crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME
+    content_path: rom_path
+    flatpak_data_home: data_home)).is_some
+
+# rs:firmware.rs:529
+def managed_runtime_target_ready rule:FirmwareRuleRow target:Path -> bool
+  if rule.target_strategy != "managed_import"
+    return false
+  _m4 = [rule.source_id, rule.package_name]
+  match _m4
+    _ ->
+      mut SWITCH_KEYS_PACKAGE = _m4[1]
+      if (_m4[0] == "manual:nintendo-switch-keys")
+        (validate_switch_prod_keys (target.join "prod.keys")).is_some
+    _ ->
+      mut SWITCH_FIRMWARE_PACKAGE = _m4[1]
+      if (_m4[0] == "manual:nintendo-switch-firmware")
+        (validate_switch_firmware_directory target rule.runtime_kind).is_some
+    _ -> false
+
+# rs:firmware.rs:544
+def target_root_for_rule runtime_root:Path rule:FirmwareRuleRow -> Option[Path]
+  if rule.target_subdir == "@hash"
+    return (rule.runtime_kind == "mame").then (fn () = runtime_root.parent |> map (fn (parent) = parent.join "hash"))?
+  if rule.target_subdir.is_empty
+    Some runtime_root.to_path_buf
+  else
+    Some (runtime_root.join rule.target_subdir)
+
+# rs:firmware.rs:556
+def runtime_root rule:FirmwareRuleRow option:RomEmulatorOption platform:String rom_path:Path -> Result[Option[Path]]
+  if rule.target_strategy == "manual_import"
+    return Ok (Some (manual_directory rule.runtime_kind rule.runtime_name platform?))
+  if rule.target_strategy == "launch_scoped"
+    return rs_compat.if_else ((rule.runtime_kind == "retroarch") and (rule.runtime_name == "mame")) (Ok (rom_path.parent |> map Path_to_path_buf)) (Ok None)
+  mut base = BaseDirs_new.context "could not determine firmware runtime directories"?
+  mut home = base.home_dir
+  mut flatpak = option.executable == EmulatorExecutable.Flatpak
+  if ((rule.runtime_kind == "duckstation") and cfg_macro (target_os = "linux")) and let
+  EmulatorExecutable.Flatpak { app_id: app_id }
+  if true
+    return Ok (Some (duckstation_flatpak_bios_root home app_id))
+  if rs_compat.matches_pat rule.runtime_kind
+    mut host = FirmwareHost_current?
+    mut switch_data_dir = rs_compat.if_else (host == FirmwareHost.MacOs) ((((var_os "XDG_DATA_HOME") |> filter (fn (value) = not value.is_empty)) |> map Path).unwrap_or_else (fn () = home.join ".local/share")) base.data_local_dir.to_path_buf
+    return (switch_runtime_root host rule.runtime_kind option.executable rom_path home base.config_dir switch_data_dir) |> map Some
+  if is_nestopia_ue_fds_rule rule and is_exact_nestopia_ue_fds_runtime option
+    _le5 = option.executable
+    match _le5
+      EmulatorExecutable.Flatpak { app_id } -> 0
+      _ ->
+        unreachable_macro "exact Nestopia FDS runtime predicate requires a Flatpak"
+    return Ok (Some (((home.join ".var/app").join app_id).join "data/nestopia"))
+  mut root = match_expr rule.runtime_kind
+  Ok (Some root)
+
+## Record-driven firmware root for runtimes without a reviewed hardcoded
+## adapter. Resolves the record's `bios` capture for the current host
+## (Flatpak executables resolve the sandbox variant) and returns `None`
+## only through the caller's bail when nothing machine-resolves.
+# rs:firmware.rs:712
+def record_bios_root kind:String option:RomEmulatorOption -> Result[Path]
+  mut records = crate_platform_locations_load_records?
+  mut slug = (crate_platform_locations_slug_for_emulator_name records kind).with_context (fn () = "firmware runtime $kind has no reviewed target adapter")?
+  mut platform = match_expr [option.executable, FirmwareHost_current?]
+  mut bases = crate_platform_locations_LocationBases_detect
+  (((crate_platform_locations_adapter_locations_for_platform records slug [crate_platform_locations_Purpose_Bios] platform bases) |> filter (fn (location) = location.status == "captured")).find_map (fn (location) = location.resolved)).with_context (fn () = "firmware runtime $kind has no resolved BIOS path for $platform")
+
+# rs:firmware.rs:736
+def duckstation_flatpak_bios_root home:Path app_id:String -> Path
+  ((home.join ".var/app").join app_id).join "config/duckstation/bios"
+
+# rs:firmware.rs:744
+def switch_runtime_root host:FirmwareHost runtime_kind:String executable:EmulatorExecutable rom_path:Path home:Path config_dir:Path data_local_dir:Path -> Result[Path]
+  mut flatpak_app_id = match_expr executable
+  _if6 = flatpak_app_id
+  if _if6.is_some
+    mut app_id = _if6.unwrap
+    mut sandbox = (home.join ".var/app").join app_id
+    return match_expr runtime_kind
+  mut executable_parent = match_expr executable
+  mut portable = match_expr runtime_kind
+  _if7 = portable and portable.is_dir
+  if _if7.is_some
+    mut portable = _if7.unwrap
+    return Ok portable
+  _m8 = [runtime_kind, host]
+  match _m8
+    _ ->
+      if (_m8[0] == "ryubing")
+        Ok (home.join "Library/Application Support/Ryujinx")
+    _ ->
+      if (_m8[0] == "ryubing")
+        Ok (config_dir.join "Ryujinx")
+    _ ->
+      if (_m8[0] == "eden")
+        Ok (config_dir.join "eden")
+    _ ->
+      if (_m8[0] == "torzu")
+        Ok (config_dir.join "yuzu")
+    _ ->
+      if (_m8[0] == "eden")
+        Ok (data_local_dir.join "eden")
+    _ ->
+      if (_m8[0] == "torzu")
+        Ok (data_local_dir.join "yuzu")
+    _ -> bail_macro "unsupported Switch firmware runtime {runtime_kind}"
+
+# rs:firmware.rs:802
+def resolve_platform_id connection:Connection platform:String -> Result[String]
+  mut statement = connection.prepare "SELECT id FROM platforms WHERE canonical_name=?1 COLLATE NOCASE\n         UNION\n         SELECT platform_id FROM platform_aliases WHERE alias=?1 COLLATE NOCASE"?
+  mut rows = statement.query_map [platform.trim] (fn (row) = row.get 0)?
+  mut ids = rows?
+  _m9 = ids.length
+  match _m9
+    1 -> Ok (ids.next.expect "single exact platform identity")
+    0 -> bail_macro "no exact canonical platform identity exists for {platform}"
+    _ -> bail_macro "platform alias {platform} resolves to multiple canonical identities"
+
+## The Lunchpail-managed directory where the user drops firmware for one
+## runtime/platform pair (per the platform_records capture and the
+## manual-import firmware rules). Launch adapters point the emulator's
+## own firmware search path here.
+# rs:firmware.rs:824
+def manual_firmware_dir runtime_kind:String runtime_name:String platform:String -> Result[Path]
+  manual_directory runtime_kind runtime_name platform
+
+# rs:firmware.rs:832
+def manual_directory runtime_kind:String runtime_name:String platform:String -> Result[Path]
+  mut root = (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_local_dir.join "firmware/manual")).context "could not determine the Lunchpail firmware directory"?
+  Ok (((root.join (safe_component runtime_kind)).join (safe_component runtime_name)).join (safe_component platform))
+
+# rs:firmware.rs:842
+def safe_component value:String -> String
+  value.rs_compat.str_chars |> map fn (character)
+    if character.is_ascii_alphanumeric or rs_compat.matches_pat character
+      character
+    else
+      "_"
+
+# rs:firmware.rs:855
+def directory_contains_files path:Path -> bool
+  _opt10 = fs_read_dir path
+  if _opt10.is_none
+    return false
+  mut entries = _opt10.unwrap
+  entries.flatten.any (fn (entry) = entry.file_name.to_str.is_some_and (fn (name) = name != "README.txt"))
+
+# rs:firmware.rs:867
+def write_manual_readme directory:Path statuses:Array[FirmwareStatus] -> Result[i64]
+  mut packages = (statuses |> map (fn (status) = "- ${status.package_name}\n  ${status.notes}")).join "\n"
+  mut body = "Lunchpail manual firmware folder\n\nPlace legally acquired firmware for this exact runtime and platform here.\n\nExpected files or packages:\n$packages\n\nLunchpail does not download manual-only dumps. Configure the emulator to use these files when its runtime adapter requires it.\n"
+  mut path = directory.join "README.txt"
+  if (fs_read_to_string path).ok.as_deref != Some body
+    fs_write path body?
+  Ok 
+
+# rs:firmware.rs:883
+def import_and_sync statuses:Array[FirmwareStatus] selected_path:Path -> Result[String]
+  import_and_sync_with_progress statuses selected_path (fn (_, _) = 0)
+
+# rs:firmware.rs:887
+def import_and_sync_with_progress statuses:Array[FirmwareStatus] selected_path:Path progress_in:Any -> Result[String]
+  mut progress = progress_in
+  mut last_progress = None
+  mut report = fn (message, percent)
+    if last_progress != Some percent
+      last_progress = Some percent
+      progress message percent
+  report "Inspecting the selected firmware package…" 0
+  if not selected_path.is_file
+    bail_macro "the selected firmware package is not a readable local file"
+  mut selected_name = (selected_path.file_name.and_then (fn (name) = name.to_str)).context "the selected firmware package name is not valid Unicode"?
+  mut selected_is_switch_keys = selected_name.eq_ignore_ascii_case "prod.keys" or (selected_name.to_lower.ends_with ".zip" and (switch_key_zip_contains_prod_keys selected_path) ?? false)
+  mut candidates = (statuses |> filter (fn (status) = (status.target_strategy != "manual_import") and not status.imported)) |> filter (fn (status) = firmware_selection_matches status selected_name selected_is_switch_keys)
+  if candidates.is_empty
+    mut expected = (statuses |> filter (fn (status) = (status.target_strategy != "manual_import") and not status.imported)) |> map (fn (status) = status.package_name)
+    expected.sort_unstable
+    expected.dedup
+    if expected.is_empty
+      bail_macro "all selected-runtime firmware packages are already imported"
+    bail_macro "selected {selected_name}; this runtime expects an exact package named {}" (expected.join " or ")
+  mut identities = candidates |> map (fn (status) = [status.source_id, status.package_name])
+  if identities.length != 1
+    bail_macro "the selected filename maps to multiple firmware sources; choose a source-specific action"
+  mut selected = candidates[0]
+  if is_nestopia_ue_fds_status selected
+    report "Validating the selected Nestopia FDS BIOS…" 10
+    mut runtime_root = Path_new selected.runtime_path
+    mut data_home = runtime_root.parent.context "the Nestopia Flatpak firmware target has no data root"?
+    mut receipt = crate_nestopia_ue_fds_firmware_install_fds_firmware (crate_nestopia_ue_fds_firmware_InstallRequest
+      flatpak_app_id: selected.flatpak_app_id
+      platform_id: selected.platform_id
+      platform_name: selected.platform_name
+      content_path: (Path_new selected.content_path)
+      flatpak_data_home: data_home
+      firmware_source: selected_path)?
+    if receipt.target != Path_new selected.target_path
+      bail_macro "the installed Nestopia FDS BIOS did not resolve to the reviewed target"
+    report "Nestopia FDS firmware setup complete." 100
+    return Ok "Validated and ${match_expr receipt.disposition} ${selected.package_name} for the exact Nestopia UE Flatpak FDS runtime."
+  validate_managed_firmware_selection_with_progress selected selected_path fn (done, total)
+    mut percent = progress_between 2 20 done total
+    report "Validating firmware package · $done/$total entries" percent?
+  report "Preparing the verified firmware package…" 22
+  mut normalized_keys = ((selected.package_name == SWITCH_KEYS_PACKAGE).then (fn () = normalize_switch_key_package selected_path)).transpose?
+  mut package_path = (normalized_keys.as_ref |> map (fn (_, package) = package.as_path)) ?? selected_path
+  mut imported = import_package_with_progress selected.source_id selected.package_name package_path (fn (message, percent) = report message (progress_between 22 68 (usize_from percent) 100))
+  _if11 = normalized_keys.as_ref
+  if _if11.is_some
+    _tu12 = _if11.unwrap
+    mut staging = _tu12[0]
+    fs_remove_dir_all staging
+  mut receipt = imported?
+  report "Verifying and applying files to the emulator profile…" 70
+  mut synced = sync_matching_statuses_with_progress statuses (from_ref receipt) (fn (message, percent) = report message (progress_between 70 99 (usize_from percent) 100))?
+  report "Firmware setup complete." 100
+  Ok ("Imported ${receipt.package_name} (${receipt.file_count} file" + (rs_compat.if_else (receipt.file_count == 1) "" "s") + ")" + (rs_compat.if_else (synced == 0) " and recorded it for launch-time staging" (" and applied $synced runtime requirement" + (rs_compat.if_else (synced == 1) "" "s") + "")) + ".")
+
+## Revalidate exact Nestopia UE Flatpak FDS firmware against the selected
+## content and emulator immediately before the process is spawned.
+# rs:firmware.rs:1025
+def verify_for_launch statuses:Array[FirmwareStatus] platform:String content_path:Path option:RomEmulatorOption -> Result[i64]
+  if not (is_exact_nestopia_ue_fds_launch platform content_path option)
+    return Ok 
+  mut matching = statuses |> filter (fn (status) = is_nestopia_ue_fds_status status)
+  _le13 = matching.as_slice
+  match _le13
+    [status] -> 0
+    _ ->
+      bail_macro "the exact Nestopia UE Flatpak FDS launch requires one reviewed firmware status"
+  _le14 = option.executable
+  match _le14
+    EmulatorExecutable.Flatpak { app_id } -> 0
+    _ ->
+      unreachable_macro "exact launch predicate already required a Flatpak"
+  if ((status.content_path != content_path.to_string_lossy) or (status.platform_name != platform)) or (status.flatpak_app_id != app_id)
+    bail_macro "the Nestopia FDS firmware status does not match the selected launch"
+  mut runtime_root = Path_new status.runtime_path
+  mut data_home = runtime_root.parent.context "the Nestopia Flatpak firmware target has no data root"?
+  if Path_new status.target_path != runtime_root.join crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME
+    bail_macro "the Nestopia FDS firmware status has an unexpected runtime target"
+  crate_nestopia_ue_fds_firmware_verify_fds_firmware_for_launch (crate_nestopia_ue_fds_firmware_FdsRuntimeScope
+    flatpak_app_id: app_id
+    platform_id: status.platform_id
+    platform_name: status.platform_name
+    content_path: content_path
+    flatpak_data_home: data_home)?
+  Ok 
+
+# rs:firmware.rs:1072
+def is_exact_nestopia_ue_fds_launch platform:String content_path:Path option:RomEmulatorOption -> bool
+  ((platform == crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME) and rs_compat.matches_pat (content_path.extension.and_then (fn (value) = value.to_str))) and is_exact_nestopia_ue_fds_runtime option
+
+# rs:firmware.rs:1085
+def progress_between start:i64 r_end:i64 done:i64 total:i64 -> i64
+  if (total == 0) or (start >= r_end)
+    return start
+  mut span = usize_from (r_end - start)
+  mut offset = (done.rs_compat.min_i64 total).saturating_mul span / total
+  start.rs_compat.saturating_add ((u8_try_from offset) ?? r_end - start)
+
+# rs:firmware.rs:1094
+def firmware_selection_matches status:FirmwareStatus selected_name:String selected_is_switch_keys:bool -> bool
+  if is_nestopia_ue_fds_status status
+    return status.package_name.eq_ignore_ascii_case selected_name or crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME.eq_ignore_ascii_case selected_name
+  if (status.source_id == "manual:nintendo-switch-keys") and (status.package_name == SWITCH_KEYS_PACKAGE)
+    return selected_is_switch_keys
+  if (status.source_id == "manual:nintendo-switch-firmware") and (status.package_name == SWITCH_FIRMWARE_PACKAGE)
+    return not selected_is_switch_keys and selected_name.to_lower.ends_with ".zip"
+  status.package_name.eq_ignore_ascii_case selected_name
+
+# rs:firmware.rs:1117
+def validate_managed_firmware_selection_with_progress status:FirmwareStatus selected_path:Path progress_in:Any -> Result[i64]
+  mut progress = progress_in
+  if status.target_strategy != "managed_import"
+    return Ok 
+  _m15 = [status.source_id, status.package_name]
+  match _m15
+    _ ->
+      mut SWITCH_KEYS_PACKAGE = _m15[1]
+      if (_m15[0] == "manual:nintendo-switch-keys")
+        (read_switch_key_package selected_path) |> map (fn (_) = )
+    _ ->
+      mut SWITCH_FIRMWARE_PACKAGE = _m15[1]
+      if (_m15[0] == "manual:nintendo-switch-firmware")
+        validate_switch_firmware_zip_with_progress selected_path progress
+    _ ->
+      mut source = _m15[0]
+      mut package = _m15[1]
+      bail_macro "managed firmware source {source} package {package} has no validator"
+
+# rs:firmware.rs:1138
+struct SwitchKeyPackage
+  prod_keys: Array[i64]
+  title_keys: Option[Array[i64]]
+
+def SwitchKeyPackage_default -> SwitchKeyPackage
+  SwitchKeyPackage
+    prod_keys: []
+    title_keys: None
+
+# rs:firmware.rs:1143
+def switch_key_zip_contains_prod_keys path:Path -> Result[bool]
+  mut file = File_open path?
+  mut archive = (zip_ZipArchive_new file).context "opening Switch keys ZIP"?
+  if archive.length > 128
+    bail_macro "Switch keys ZIP contains too many entries"
+  for index in 0..archive.length
+    mut entry = archive.by_index index?
+    mut relative = entry.enclosed_name.context "Switch keys ZIP contains an unsafe path"?
+    if (relative.file_name.and_then (fn (name) = name.to_str)).is_some_and (fn (name) = name.eq_ignore_ascii_case "prod.keys")
+      return Ok true
+  Ok false
+
+# rs:firmware.rs:1165
+def read_switch_key_package path:Path -> Result[SwitchKeyPackage]
+  mut name = (path.file_name.and_then (fn (name) = name.to_str)).context "Switch key package name is not valid Unicode"?
+  mut package = rs_compat.if_else (name.eq_ignore_ascii_case "prod.keys") (SwitchKeyPackage { prod_keys: (fs_read path?), title_keys: None }) (rs_compat.if_else (name.to_lower.ends_with ".zip") (SwitchKeyPackage { (None): ((None).context "Switch keys ZIP does not contain prod.keys"?), (None): (None) }) (bail_macro "choose a prod.keys file or a ZIP containing prod.keys"))
+  validate_switch_prod_keys_bytes package.prod_keys?
+  _if16 = package.title_keys.as_deref
+  if _if16.is_some
+    mut title_keys = _if16.unwrap
+    validate_switch_title_keys_bytes title_keys?
+  Ok package
+
+# rs:firmware.rs:1236
+def normalize_switch_key_package selected_path:Path -> Result[Array[Path]]
+  mut package = read_switch_key_package selected_path?
+  mut store = firmware_package_store?
+  fs_create_dir_all store?
+  mut staging = store.join ".switch-keys-input-$Uuid_new_v4"
+  fs_create_dir staging?
+  mut archive_path = staging.join SWITCH_KEYS_PACKAGE
+  mut normalized = fn ()
+    mut file = File_create archive_path?
+    mut archive = zip_ZipWriter_new file
+    mut options = zip_write_SimpleFileOptions_default.compression_method zip_CompressionMethod_Deflated
+    archive.start_file "prod.keys" options?
+    archive.write_all package.prod_keys?
+    _if17 = package.title_keys.as_deref
+    if _if17.is_some
+      mut title_keys = _if17.unwrap
+      archive.start_file "title.keys" options?
+      archive.write_all title_keys?
+    archive.finish?
+    Ok 
+  match normalized
+    Err error ->
+      fs_remove_dir_all staging
+      return Err error
+    _ -> 0
+  Ok [staging, archive_path]
+
+# rs:firmware.rs:1264
+def validate_switch_prod_keys path:Path -> Result[i64]
+  mut metadata = fs_metadata path?
+  if (metadata.length == 0) or (metadata.length > SWITCH_KEYS_MAX_BYTES)
+    bail_macro "prod.keys must be a non-empty text file smaller than 8 MiB"
+  validate_switch_prod_keys_bytes (fs_read path?)
+
+# rs:firmware.rs:1272
+def validate_switch_prod_keys_bytes bytes:Array[i64] -> Result[i64]
+  mut contents = (from_utf8 bytes).context "prod.keys is not valid UTF-8 text"?
+  mut valid_entries = 0
+  mut has_header_key = false
+  mut has_master_key = false
+  for line in contents.lines
+    mut line = line.trim
+    if line.is_empty or line.starts_with "#"
+      continue
+    _opt18 = line.split_once "="
+    if _opt18.is_none
+      bail_macro "prod.keys contains a malformed non-comment line"
+    _tu19 = _opt18.unwrap
+    mut name = _tu19[0]
+    mut value = _tu19[1]
+    mut name = name.trim
+    mut value = value.trim
+    if (((name.is_empty or not (name.bytes.all (fn (byte) = (byte.is_ascii_lowercase or byte.is_ascii_digit) or (byte == "_")))) or not ((16..=SWITCH_KEY_VALUE_MAX_HEX_CHARS).contains value.length)) or ((value.length % 2) != 0)) or not (value.bytes.all (fn (byte) = byte.is_ascii_hexdigit))
+      bail_macro "prod.keys contains an invalid key name or hexadecimal value"
+    valid_entries += 1
+    has_header_key = has_header_key | (name == "header_key")
+    has_master_key = has_master_key | (name.starts_with "master_key_")
+  if ((valid_entries < 8) or not has_header_key) or not has_master_key
+    bail_macro "prod.keys does not contain the expected Switch production-key structure"
+  Ok 
+
+# rs:firmware.rs:1307
+def validate_switch_title_keys path:Path -> Result[i64]
+  mut metadata = fs_metadata path?
+  if (metadata.length == 0) or (metadata.length > SWITCH_KEYS_MAX_BYTES)
+    bail_macro "title.keys must be a non-empty text file smaller than 8 MiB"
+  validate_switch_title_keys_bytes (fs_read path?)
+
+# rs:firmware.rs:1315
+def validate_switch_title_keys_bytes bytes:Array[i64] -> Result[i64]
+  mut contents = (from_utf8 bytes).context "title.keys is not valid UTF-8 text"?
+  mut valid_entries = 0
+  for line in contents.lines
+    mut line = line.trim
+    if line.is_empty or line.starts_with "#"
+      continue
+    _opt20 = line.split_once "="
+    if _opt20.is_none
+      bail_macro "title.keys contains a malformed non-comment line"
+    _tu21 = _opt20.unwrap
+    mut rights_id = _tu21[0]
+    mut title_key = _tu21[1]
+    mut rights_id = rights_id.trim
+    mut title_key = title_key.trim
+    if (((rights_id.length != 32) or (title_key.length != 32)) or not (rights_id.bytes.all (fn (byte) = byte.is_ascii_hexdigit))) or not (title_key.bytes.all (fn (byte) = byte.is_ascii_hexdigit))
+      bail_macro "title.keys contains an invalid rights ID or title key"
+    valid_entries += 1
+  if valid_entries == 0
+    bail_macro "title.keys does not contain any title-key entries"
+  Ok 
+
+# rs:firmware.rs:1343
+def validate_switch_firmware_directory path:Path runtime_kind:String -> Result[i64]
+  if not path.is_dir
+    bail_macro "Switch firmware directory does not exist"
+  mut nca_count = 0
+  mut total_nca_bytes = 0
+  for entry in fs_read_dir path?
+    mut entry = entry?
+    mut file_type = entry.file_type?
+    mut entry_path = entry.path
+    _opt22 = entry_path.file_name.and_then (fn (name) = name.to_str)
+    if _opt22.is_none
+      continue
+    mut file_name = _opt22.unwrap
+    mut lowercase_file_name = file_name.to_lower
+    mut nca_path = rs_compat.if_else (runtime_kind == "ryubing") (entry_path.join "00") entry_path
+    if not nca_path.is_file
+      continue
+    mut size = nca_path.metadata?.length
+    if size == 0
+      continue
+    nca_count += 1
+    total_nca_bytes = total_nca_bytes.rs_compat.saturating_add size
+    if (nca_count >= 10) and (total_nca_bytes >= (1024 * 1024))
+      return Ok 
+    if nca_count >= MAX_FIRMWARE_FILES
+      break
+  bail_macro "Switch firmware directory does not contain a recognizable installed NCA set"
+
+# rs:firmware.rs:1387
+def migrate_legacy_ryubing_firmware_layout target:Path -> Result[bool]
+  if (validate_switch_firmware_directory target "ryubing").is_some or not target.is_dir
+    return Ok false
+  mut legacy_files = []
+  mut content_ids = Set {}
+  mut total_bytes = 0
+  for entry in fs_read_dir target?
+    mut entry = entry?
+    if not entry.file_type?.is_file
+      return Ok false
+    mut name = entry.file_name
+    _opt23 = name.to_str
+    if _opt23.is_none
+      return Ok false
+    mut name = _opt23.unwrap
+    mut lowercase_name = name.to_lower
+    _opt24 = switch_nca_content_id lowercase_name
+    if _opt24.is_none
+      return Ok false
+    mut content_id = _opt24.unwrap
+    if not (content_ids.insert content_id)
+      return Ok false
+    mut size = entry.metadata?.length
+    if size == 0
+      return Ok false
+    total_bytes = total_bytes.rs_compat.saturating_add size
+    legacy_files.push [entry.path, content_id]
+  if (legacy_files.length < 10) or (total_bytes < (1024 * 1024))
+    return Ok false
+  mut parent = target.parent.context "Ryubing firmware directory has no parent"?
+  mut directory_name = (target.file_name.and_then (fn (name) = name.to_str)).context "Ryubing firmware directory name is not valid Unicode"?
+  mut staging = parent.join ".$directory_name.lunchpail-layout-$Uuid_new_v4"
+  fs_create_dir staging?
+  mut staged = fn ()
+    for _for25 in legacy_files
+      mut source = _for25[0]
+      mut content_id = _for25[1]
+      mut destination = staging.join "$content_id.nca/00"
+      fs_create_dir_all (destination.parent.context "Ryubing firmware fragment has no parent"?)?
+      (fs_hard_link source destination).with_context (fn () = "preparing Ryubing firmware layout for ${source.display}")?
+    validate_switch_firmware_directory staging "ryubing"
+  match staged
+    Err error ->
+      fs_remove_dir_all staging
+      return Err error
+    _ -> 0
+  mut backup = parent.join ".$directory_name.lunchpail-flat-backup-$Uuid_new_v4"
+  (fs_rename target backup).context "preserving legacy Ryubing firmware layout"?
+  match fs_rename staging target
+    Err error ->
+      fs_remove_dir_all staging
+      fs_rename backup target
+      return (Err error).context "activating Ryubing firmware layout"
+    _ -> 0
+  (fs_remove_dir_all backup).context "removing migrated Ryubing firmware layout"?
+  Ok true
+
+# rs:firmware.rs:1466
+def switch_nca_content_id file_name:String -> Option[String]
+  mut content_id = (file_name.rs_compat.str_strip_suffix ".cnmt.nca").or_else (fn () = file_name.rs_compat.str_strip_suffix ".nca")?
+  ((content_id.length == 32) and content_id.bytes.all (fn (byte) = byte.is_ascii_hexdigit)).then_some content_id
+
+# rs:firmware.rs:1475
+def validate_switch_firmware_zip path:Path -> Result[i64]
+  validate_switch_firmware_zip_with_progress path (fn (_, _) = 0)
+
+# rs:firmware.rs:1479
+def validate_switch_firmware_zip_with_progress path:Path inout progress:Any -> Result[i64]
+  mut file = File_open path?
+  mut archive = (zip_ZipArchive_new file).with_context (fn () = "reading Switch firmware ZIP ${path.display}")?
+  if archive.length > MAX_FIRMWARE_FILES
+    bail_macro "Switch firmware ZIP exceeds the file-count safety limit"
+  mut nca_names = Set {}
+  mut nca_count = 0
+  mut total_nca_bytes = 0
+  mut archive_len = archive.length
+  progress 0 (archive_len.rs_compat.max_i64 1)
+  for index in 0..archive_len
+    mut entry = archive.by_index index?
+    progress (index + 1) archive_len
+    _opt26 = entry.enclosed_name
+    if _opt26.is_none
+      bail_macro "Switch firmware ZIP contains an unsafe path"
+    mut enclosed = _opt26.unwrap
+    if entry.is_dir or not ((enclosed.extension.and_then (fn (extension) = extension.to_str)).is_some_and (fn (extension) = extension.eq_ignore_ascii_case "nca"))
+      continue
+    mut file_name = ((enclosed.file_name.and_then (fn (name) = name.to_str)).context "Switch firmware ZIP contains a non-Unicode NCA filename"?).to_lower
+    if (switch_nca_content_id file_name).is_none or (entry.size == 0)
+      bail_macro "Switch firmware ZIP contains an invalid NCA entry"
+    if not (nca_names.insert file_name)
+      bail_macro "Switch firmware ZIP contains duplicate NCA filenames"
+    nca_count += 1
+    total_nca_bytes = (total_nca_bytes.checked_add entry.size).context "Switch firmware ZIP declares an invalid total size"?
+    if total_nca_bytes > MAX_FIRMWARE_EXTRACTED_BYTES
+      bail_macro "Switch firmware ZIP exceeds the extracted-size safety limit"
+  if (nca_count < 10) or (total_nca_bytes < (1024 * 1024))
+    bail_macro "selected ZIP is not a recognizable Nintendo Switch firmware dump"
+  Ok 
+
+# rs:firmware.rs:1533
+def sync_imported_with_progress statuses:Array[FirmwareStatus] progress_in:Any -> Result[String]
+  mut progress = progress_in
+  mut packages = SettingsStore_open_default?.firmware_packages?
+  mut last_progress = None
+  mut synced = sync_matching_statuses_with_progress statuses packages fn (message, percent)
+    if last_progress != Some percent
+      last_progress = Some percent
+      progress message percent?
+  if synced == 0
+    bail_macro "no imported firmware package is available to sync for this runtime"
+  Ok ("Synced $synced firmware requirement" + (rs_compat.if_else (synced == 1) "" "s") + " to the selected runtime.")
+
+# rs:firmware.rs:1554
+def acquire_and_sync statuses:Array[FirmwareStatus] progress_in:Any -> Result[String]
+  mut progress = progress_in
+  mut selected = ((statuses |> filter (fn (status) = (status.target_strategy != "manual_import") and not status.imported)).min_by_key (fn (status) = [rs_compat.if_else (status.required and not status.supports_hle_fallback) 0 1, status.package_name.to_lower, status.source_id])).context "this runtime has no downloadable firmware package to acquire"?
+  mut download = match_expr selected.source_transport
+  import_and_sync statuses download
+
+# rs:firmware.rs:1583
+def acquire_minerva_package status:FirmwareStatus inout progress:Any -> Result[Path]
+  if status.torrent_file.is_empty or status.path_prefix.is_empty
+    bail_macro "Minerva firmware source metadata is incomplete"
+  mut minerva_database = crate_catalog_requested_minerva_database_path.context "The Minerva database is unavailable. Add minerva.db before downloading firmware."?
+  mut connection = crate_catalog_open_read_only minerva_database "Minerva catalog"?
+  mut torrent_url = (connection.query_row "SELECT torrent_url FROM minerva_torrents WHERE torrent_file=?1" [status.torrent_file] (fn (row) = row.get 0)).with_context (fn () = "Minerva does not contain the reviewed firmware torrent ${status.torrent_file}")?
+  if not (torrent_url.starts_with "https://")
+    bail_macro "Minerva firmware torrent URL is not HTTPS"
+  progress "Fetching torrent metadata for ${status.package_name}…"
+  mut torrent_bytes = crate_game_details_torrent_bytes_for_url torrent_url?
+  mut torrent = (Torrent_read_from_bytes torrent_bytes).map_err (fn (error) = anyhow_macro "could not parse Minerva firmware torrent: {error}")?
+  mut info_hash = torrent.info_hash
+  mut expected = normalized_torrent_path "${status.path_prefix}${status.package_name}"
+  mut matching = (torrent_file_listing torrent?) |> filter fn (_, path)
+    mut normalized = normalized_torrent_path path
+    (normalized == expected) or normalized.ends_with "/$expected"
+  _le27 = matching.as_slice
+  match _le27
+    [(file_index, reviewed_path)] -> 0
+    _ ->
+      bail_macro "Minerva torrent must contain exactly one reviewed path ending in {}; found {}" expected matching.length
+  mut store = SettingsStore_open_default?
+  mut settings = store.load?
+  if settings.torrent_library_directory.as_os_str.is_empty
+    bail_macro "choose a native torrent library directory in Settings"
+  if settings.qbittorrent_container_torrent_library_directory.trim.is_empty
+    bail_macro "enter the qBittorrent torrent-library path in Settings"
+  mut password = crate_settings_load_password?.context "save the qBittorrent password in Settings before downloading firmware"?
+  mut native_root = settings.torrent_library_directory.join "lunchpail-firmware"
+  fs_create_dir_all native_root?
+  mut client_root = crate_qbittorrent_client_path_join settings.qbittorrent_container_torrent_library_directory "lunchpail-firmware"
+  mut requested = [[file_index, reviewed_path]]
+  mut game_jobs = store.jobs_for_info_hash info_hash?
+  mut selection = crate_qbittorrent_active_selection game_jobs false requested?
+  match selection
+    crate.qbittorrent.DownloadSelection.Exact(files) ->
+      files.extend (((store.firmware_downloads_for_info_hash info_hash?) |> filter (fn (receipt) = rs_compat.matches_pat receipt.state)) |> map (fn (receipt) = [receipt.file_index, receipt.file_path]))
+      files.sort_by (fn (left, right) = (left[0].cmp right[0]).then_with (fn () = left[1].cmp right[1]))
+      files.dedup
+    _ -> 0
+  progress "Starting ${status.package_name} in qBittorrent…"
+  mut client = crate_qbittorrent_QbittorrentClient_authenticated settings password?
+  mut added = client.add_with_placement torrent_bytes info_hash client_root selection requested false?
+  mut actual_path = ((added.files.rs_compat.str_find (fn (index, _) = index == file_index)) |> map (fn (_, path) = path)).context "qBittorrent did not return the reviewed firmware file"?
+  mut local_path = crate_qbittorrent_native_path_for_client_file settings.torrent_library_directory settings.qbittorrent_container_torrent_library_directory added.client_save_path actual_path?
+  mut receipt = FirmwareDownloadReceipt
+    source_id: status.source_id
+    package_name: status.package_name
+    torrent_url: torrent_url
+    info_hash: info_hash
+    file_index: file_index
+    file_path: actual_path
+    local_path: local_path.to_string_lossy.into_owned
+    state: "queued"
+    progress: 0.0
+    message: "Queued in qBittorrent"
+    updated_at: crate_settings_unix_timestamp
+  store.record_firmware_download receipt?
+  mut started = rs_compat.now
+  while true
+    if started.elapsed > FIRMWARE_DOWNLOAD_TIMEOUT
+      receipt.state = "failed"
+      receipt.message = "Firmware download timed out after one hour"
+      receipt.updated_at = crate_settings_unix_timestamp
+      store.record_firmware_download receipt?
+      bail_macro "firmware download timed out after one hour"
+    mut selected_file = [file_index, actual_path]
+    mut snapshot = client.snapshot info_hash (Some (from_ref selected_file))?
+    if not snapshot.client_save_path.is_empty
+      local_path = crate_qbittorrent_native_path_for_client_file settings.torrent_library_directory settings.qbittorrent_container_torrent_library_directory snapshot.client_save_path actual_path?
+      receipt.local_path = local_path.to_string_lossy.into_owned
+    receipt.progress = snapshot.progress
+    receipt.message = snapshot.message
+    receipt.state = match_expr snapshot.state
+    receipt.updated_at = crate_settings_unix_timestamp
+    store.record_firmware_download receipt?
+    progress "${status.package_name} · ${snapshot.progress * 100.0}% · ${snapshot.message}"
+    if snapshot.state == "error"
+      bail_macro "qBittorrent reported an error for {}" status.package_name
+    if snapshot.state == "complete"
+      if not local_path.is_file
+        receipt.state = "failed"
+        receipt.message = "The BIOS archive finished downloading, but ${local_path.display} is not accessible locally. Check the qBittorrent path mapping in Settings."
+        store.record_firmware_download receipt?
+        bail_macro "{}" receipt.message
+      receipt.message = "Downloaded; importing into the firmware store"
+      receipt.updated_at = crate_settings_unix_timestamp
+      store.record_firmware_download receipt?
+      return Ok local_path
+    sleep (rs_compat.Duration_from_secs 2)
+
+# rs:firmware.rs:1776
+def acquire_direct_package status:FirmwareStatus inout progress:Any -> Result[Path]
+  if not (status.source_url.starts_with "https://")
+    bail_macro "official firmware download URL is missing or is not HTTPS"
+  mut target = firmware_download_path status?
+  progress "Downloading ${status.package_name} from its official source…"
+  download_https status.source_url target progress?
+  Ok target
+
+# rs:firmware.rs:1792
+def acquire_github_package status:FirmwareStatus inout progress:Any -> Result[Path]
+  if not (status.source_url.starts_with "https://api.github.com/")
+    bail_macro "GitHub firmware release API URL is missing or invalid"
+  progress "Checking the latest release for ${status.package_name}…"
+  mut release = fetch_github_release status.source_url?
+  mut matching = release.assets |> filter fn (asset)
+    mut name = asset.name.to_lower
+    _m28 = status.source_id
+    match _m28
+      "github:86box-romset" -> name.ends_with ".zip"
+      "github:pcem-romset" -> name.ends_with ".zip" and name.contains "rom"
+      _ -> false
+  matching.sort_by (fn (left, right) = left.name.cmp right.name)
+  if matching.length > 1
+    bail_macro "GitHub release exposes multiple possible ROM-set ZIP assets; refusing an ambiguous selection"
+  _tup29 = rs_compat.if_else matching.first.is_some [(matching.first.unwrap).browser_download_url, (matching.first.unwrap).name, (matching.first.unwrap).size] [release.zipball_url, "reviewed release source archive", 0]
+  mut url = _tup29[0]
+  mut label = _tup29[1]
+  mut size = _tup29[2]
+  if not (url.starts_with "https://") or (size > MAX_FIRMWARE_ARCHIVE_BYTES)
+    bail_macro "GitHub firmware asset exceeds the download safety limit"
+  mut target = firmware_download_path status?
+  progress "Downloading ${status.package_name} ($label)…"
+  download_https url target progress?
+  Ok target
+
+# rs:firmware.rs:1844
+def fetch_github_release url:String -> Result[GitHubRelease]
+  mut agent = ((((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 10))).timeout_global (Some (rs_compat.Duration_from_secs 30))).http_status_as_error false).user_agent "Lunchpail/0.1 firmware manager").build
+  mut response = ((agent.get url).header "Accept" "application/vnd.github+json").call.with_context (fn () = "querying GitHub firmware release $url")?
+  if not response.status.is_success
+    bail_macro "GitHub firmware release request returned HTTP {}" response.status
+  mut bytes = []
+  (response.body_mut.as_reader.take (MAX_GITHUB_RELEASE_BYTES + 1)).read_to_end bytes?
+  if bytes.length > MAX_GITHUB_RELEASE_BYTES
+    bail_macro "GitHub firmware release metadata exceeds the safety limit"
+  (serde_json_from_slice bytes).context "decoding GitHub firmware release metadata"
+
+# rs:firmware.rs:1875
+def firmware_download_path status:FirmwareStatus -> Result[Path]
+  validate_package_filename status.package_name?
+  mut root = (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_local_dir.join "firmware/downloads")).context "could not determine the Lunchpail firmware download directory"?
+  mut directory = root.join (store_component status.source_id)
+  fs_create_dir_all directory?
+  Ok (directory.join status.package_name)
+
+# rs:firmware.rs:1885
+def download_https url:String target:Path inout progress:Any -> Result[i64]
+  if not (url.starts_with "https://")
+    bail_macro "firmware downloads require HTTPS"
+  mut agent = ((((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 15))).timeout_global (Some FIRMWARE_DOWNLOAD_TIMEOUT)).http_status_as_error false).user_agent "Lunchpail/0.1 firmware manager").build
+  mut response = (agent.get url).call.with_context (fn () = "downloading firmware from $url")?
+  if not response.status.is_success
+    bail_macro "firmware download returned HTTP {}" response.status
+  mut expected = ((response.headers.get ureq_http_header_CONTENT_LENGTH).and_then (fn (value) = value.to_str.ok)).and_then (fn (value) = value.parse.ok)
+  if expected.is_some_and (fn (size) = size > MAX_FIRMWARE_ARCHIVE_BYTES)
+    bail_macro "firmware download exceeds the size safety limit"
+  mut parent = target.parent.context "firmware download target has no parent"?
+  fs_create_dir_all parent?
+  mut temporary = parent.join ("." + ((target.file_name.and_then (fn (name) = name.to_str)) ?? "firmware") + ".download-$Uuid_new_v4")
+  mut result = fn ()
+    mut output = File_create temporary?
+    mut reader = response.body_mut.as_reader
+    mut buffer = array_repeat 0 (128 * 1024)
+    mut downloaded = 0
+    mut last_progress = rs_compat.now - rs_compat.Duration_from_secs 1
+    while true
+      mut read = reader.read buffer?
+      if read == 0
+        break
+      downloaded = (downloaded.checked_add ((u64_try_from read) ?? 9223372036854775807)).context "firmware download size overflow"?
+      if downloaded > MAX_FIRMWARE_ARCHIVE_BYTES
+        bail_macro "firmware download exceeds the size safety limit"
+      output.write_all buffer[0:read]?
+      if last_progress.elapsed >= rs_compat.Duration_from_millis 500
+        mut detail = ((expected |> filter (fn (size) = size > 0)) |> map (fn (size) = "${((downloaded as f64) / (size as f64)) * 100.0}%")).unwrap_or_else (fn () = crate_game_details_format_bytes downloaded)
+        progress "Downloading firmware · $detail"
+        last_progress = rs_compat.now
+    output.flush?
+    output.sync_all?
+    _if30 = expected and (downloaded != expected)
+    if _if30.is_some
+      mut expected = _if30.unwrap
+      bail_macro "firmware download ended at {downloaded} bytes; expected {expected}"
+    atomic_activate_file temporary target
+  if result.is_none
+    fs_remove_file temporary
+  result
+
+# rs:firmware.rs:1965
+def torrent_file_listing torrent:Torrent -> Result[Array[Tuple[i64, String]]]
+  _if31 = torrent.files.as_ref
+  if _if31.is_some
+    mut files = _if31.unwrap
+    files.enumerate |> map (fn (index, file) = Ok [(u32_try_from index).context "torrent file index is too large"?, (file.path.components |> map (fn (component) = component.as_os_str.to_string_lossy)).join "/"])
+  else
+    Ok [[0, torrent.name]]
+
+# rs:firmware.rs:1986
+def normalized_torrent_path value:String -> String
+  ((value.trim_start_matches "./").replace ["\\", "/"]).to_lower
+
+# rs:firmware.rs:1993
+def import_package_with_progress source_id:String package_name:String selected_path:Path progress_in:Any -> Result[FirmwarePackageReceipt]
+  mut progress = progress_in
+  validate_package_filename package_name?
+  mut store = SettingsStore_open_default?
+  mut metadata = (fs_metadata selected_path).with_context (fn () = "reading firmware package ${selected_path.display}")?
+  if metadata.length > MAX_FIRMWARE_ARCHIVE_BYTES
+    bail_macro "firmware package is larger than the {} GiB safety limit" (((MAX_FIRMWARE_ARCHIVE_BYTES / 1024) / 1024) / 1024)
+  mut store_root = firmware_package_store?
+  (fs_create_dir_all store_root).with_context (fn () = "creating firmware store ${store_root.display}")?
+  mut package_root = (store_root.join (store_component source_id)).join (store_component package_name)
+  mut package_parent = package_root.parent.context "firmware package store path has no parent"?
+  fs_create_dir_all package_parent?
+  mut staging = package_parent.join ".${store_component package_name}.staging-$Uuid_new_v4"
+  mut staged_archive = staging.join package_name
+  mut staged_extracted = staging.join "extracted"
+  mut staged = fn ()
+    progress "Copying firmware into the managed store…" 0
+    fs_create_dir_all staged_extracted?
+    (fs_copy selected_path staged_archive).with_context (fn () = "copying firmware package ${selected_path.display} to ${staged_archive.display}")?
+    if package_name.to_lower.ends_with ".zip"
+      extract_zip_archive_with_progress staged_archive staged_extracted (fn (done, total) = progress "Extracting firmware · $done/$total files" (progress_between 5 55 done total))?
+    else
+      fs_copy staged_archive (staged_extracted.join package_name)?
+    progress "Hashing the firmware archive…" 58
+    mut archive_sha256 = sha256_file staged_archive?
+    mut files = build_file_manifest_with_progress source_id package_name staged_extracted (package_root.join "extracted") (fn (done, total) = progress "Verifying extracted firmware · $done/$total files" (progress_between 60 96 done total))?
+    if files.is_empty
+      bail_macro "firmware package contains no files"
+    Ok [archive_sha256, files]
+  _tup32 = match_expr staged
+  mut archive_sha256 = _tup32[0]
+  mut files = _tup32[1]
+  mut receipt = FirmwarePackageReceipt
+    source_id: source_id
+    package_name: package_name
+    archive_path: (package_root.join package_name).to_string_lossy.into_owned
+    extracted_root: (package_root.join "extracted").to_string_lossy.into_owned
+    sha256: archive_sha256
+    file_count: ((i64_try_from files.length).expect "firmware safety limit fits in i64")
+    imported_at: crate_settings_unix_timestamp
+  mut backup = activate_package_directory store_root staging package_root?
+  match store.record_firmware_package receipt files
+    Err error ->
+      fs_remove_dir_all package_root
+      _if33 = backup.as_ref
+      if _if33.is_some
+        mut backup = _if33.unwrap
+        fs_rename backup package_root
+      return (Err error).context "recording firmware package provenance"
+    _ -> 0
+  _if34 = backup
+  if _if34.is_some
+    mut backup = _if34.unwrap
+    fs_remove_dir_all backup
+  progress "Firmware package stored and verified." 100
+  Ok receipt
+
+# rs:firmware.rs:2109
+def sync_matching_statuses_with_progress statuses:Array[FirmwareStatus] packages:Array[FirmwarePackageReceipt] progress_in:Any -> Result[i64]
+  mut progress = progress_in
+  mut package_map = packages |> map (fn (package) = [[package.source_id, package.package_name], package])
+  mut store = SettingsStore_open_default?
+  mut synced = 0
+  mut matching_statuses = (statuses |> filter (fn (status) = status.target_strategy != "manual_import")) |> filter (fn (status) = package_map.contains_key [status.source_id, status.package_name])
+  mut status_count = matching_statuses.length
+  for _for35 in matching_statuses.enumerate
+    mut index = _for35[0]
+    mut status = _for35[1]
+    _opt36 = package_map.get [status.source_id, status.package_name]
+    if _opt36.is_none
+      continue
+    mut package = _opt36.unwrap
+    mut phase_start = progress_between 0 100 index (status_count.rs_compat.max_i64 1)
+    mut phase_end = progress_between 0 100 (index + 1) (status_count.rs_compat.max_i64 1)
+    if sync_status_with_progress status package store (fn (message, percent) = progress message (progress_between phase_start phase_end (usize_from percent) 100))?
+      synced += 1
+  progress "Firmware has been applied to the emulator profile." 100
+  Ok synced
+
+# rs:firmware.rs:2157
+def sync_status_with_progress status:FirmwareStatus package:FirmwarePackageReceipt store:SettingsStore progress_in:Any -> Result[bool]
+  mut progress = progress_in
+  if status.runtime_path.is_empty or status.target_path.is_empty
+    return Ok false
+  progress "Verifying ${status.package_name}…" 0
+  verify_package_receipt_with_progress package store (fn (done, total) = progress "Verifying ${status.package_name} · $done/$total files" (progress_between 0 58 done total))?
+  mut target = Path status.target_path
+  progress "Applying ${status.package_name} to the emulator profile…" 60
+  _m37 = status.install_mode
+  match _m37
+    "merge_tree" ->
+      if status.source_id == "manual:nintendo-switch-keys"
+        copy_switch_key_package (Path_new package.extracted_root) target?
+    "copy_archive" -> atomic_copy (Path_new package.archive_path) target?
+    "merge_tree" ->
+      if status.source_id == "manual:nintendo-switch-firmware"
+        copy_switch_firmware_tree_with_progress (Path_new package.extracted_root) target status.runtime_kind (fn (done, total) = progress "Installing Switch firmware · $done/$total archives" (progress_between 60 98 done total))?
+    "merge_tree" ->
+      mut source = package_sync_root (Path_new package.extracted_root) status.source_id?
+      if status.runtime_kind == "openmsx"
+        copy_tree source target true?
+      else
+        copy_tree source target false?
+    _ ->
+      mut mode = _m37
+      bail_macro "unsupported firmware install mode {mode}"
+  store.record_firmware_install (FirmwareInstallReceipt
+    rule_key: status.rule_key
+    runtime_path: status.runtime_path
+    target_path: status.target_path
+    source_id: status.source_id
+    package_name: status.package_name
+    synced_at: crate_settings_unix_timestamp)?
+  progress "Applied ${status.package_name}." 100
+  Ok true
+
+# rs:firmware.rs:2218
+def copy_switch_key_package source:Path target:Path -> Result[i64]
+  mut prod_keys = source.join "prod.keys"
+  (validate_switch_prod_keys prod_keys).context "imported Switch keys package no longer contains valid prod.keys"?
+  fs_create_dir_all target?
+  atomic_copy prod_keys (target.join "prod.keys")?
+  mut title_keys = source.join "title.keys"
+  if title_keys.is_file
+    (validate_switch_title_keys title_keys).context "imported Switch keys package contains invalid title.keys"?
+    atomic_copy title_keys (target.join "title.keys")?
+  Ok 
+
+# rs:firmware.rs:2235
+def copy_switch_firmware_tree source:Path target:Path runtime_kind:String -> Result[i64]
+  copy_switch_firmware_tree_with_progress source target runtime_kind (fn (_, _) = 0)
+
+# rs:firmware.rs:2239
+def copy_switch_firmware_tree_with_progress source:Path target:Path runtime_kind:String inout progress:Any -> Result[i64]
+  mut parent = target.parent.context "Switch firmware target has no parent directory"?
+  mut directory_name = (target.file_name.and_then (fn (name) = name.to_str)).context "Switch firmware target is not valid Unicode"?
+  fs_create_dir_all parent?
+  if (fs_symlink_metadata target).is_ok_and (fn (metadata) = metadata.file_type.is_symlink)
+    bail_macro "refusing to replace a symbolic-link Switch firmware directory"
+  mut staging = parent.join ".$directory_name.lunchpail-staging-$Uuid_new_v4"
+  fs_create_dir staging?
+  mut nca_files = (((WalkDir_new source).follow_links false) |> filter_map (fn (entry) = match_expr entry))?
+  mut nca_count = nca_files.length
+  progress 0 (nca_count.rs_compat.max_i64 1)
+  mut copied_names = Set {}
+  mut staged = fn ()
+    for _for38 in nca_files.enumerate
+      mut index = _for38[0]
+      mut entry = _for38[1]
+      mut name = (entry.file_name.and_then (fn (name) = name.to_str)).context "Switch firmware contains a non-Unicode NCA filename"?
+      if not (copied_names.insert name.to_lower)
+        bail_macro "Switch firmware contains duplicate NCA filenames"
+      mut destination = rs_compat.if_else (runtime_kind == "ryubing") (staging.join "$content_id.nca/00") (staging.join name)
+      atomic_copy entry destination?
+      progress (index + 1) nca_count
+    if nca_count < 10
+      bail_macro "Switch firmware package no longer contains the reviewed NCA set"
+    Ok 
+  match staged
+    Err error ->
+      fs_remove_dir_all staging
+      return Err error
+    _ -> 0
+  mut backup = parent.join ".$directory_name.previous-$Uuid_new_v4"
+  mut had_previous = target.exists
+  if had_previous and let
+  Err error = fs_rename target backup
+  if true
+    fs_remove_dir_all staging
+    return (Err error).context "preserving the previous Switch firmware directory"
+  match fs_rename staging target
+    Err error ->
+      fs_remove_dir_all staging
+      if had_previous
+        fs_rename backup target
+      return (Err error).context "activating the imported Switch firmware directory"
+    _ -> 0
+  if had_previous
+    (fs_remove_dir_all backup).context "removing the replaced Switch firmware directory"?
+  Ok 
+
+# rs:firmware.rs:2331
+def firmware_package_store -> Result[Path]
+  (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_local_dir.join "firmware/packages")).context "could not determine the Lunchpail firmware package store"
+
+# rs:firmware.rs:2337
+def validate_package_filename package_name:String -> Result[i64]
+  mut components = (Path_new package_name).components
+  if (package_name.trim.is_empty or not (rs_compat.matches_pat components.next)) or components.next.is_some
+    bail_macro "firmware package identity is not a safe filename"
+  Ok 
+
+# rs:firmware.rs:2348
+def store_component value:String -> String
+  mut safe = safe_component value
+  mut digest = hex_encode (Sha256_digest value)
+  "" + (safe.trim_matches "_") + "-${digest[0:12]}"
+
+# rs:firmware.rs:2354
+def activate_package_directory store_root:Path staging:Path target:Path -> Result[Option[Path]]
+  if ((not (staging.starts_with store_root) or not (target.starts_with store_root)) or (staging == store_root)) or (target == store_root)
+    bail_macro "refusing to replace a firmware directory outside the package store"
+  mut backup = target.with_file_name ("." + ((target.file_name.and_then (fn (name) = name.to_str)) ?? "firmware") + ".previous-$Uuid_new_v4")
+  mut had_previous = target.exists
+  if had_previous
+    (fs_rename target backup).with_context (fn () = "preserving previous firmware package ${target.display}")?
+  match fs_rename staging target
+    Err error ->
+      if backup.exists
+        fs_rename backup target
+      return (Err error).with_context (fn () = "activating firmware package ${target.display}")
+    _ -> 0
+  Ok (had_previous.then_some backup)
+
+# rs:firmware.rs:2391
+def extract_zip_archive archive_path:Path destination:Path -> Result[i64]
+  extract_zip_archive_with_progress archive_path destination (fn (_, _) = 0)
+
+# rs:firmware.rs:2395
+def extract_zip_archive_with_progress archive_path:Path destination:Path inout progress:Any -> Result[i64]
+  mut file = File_open archive_path?
+  mut archive = (zip_ZipArchive_new file).with_context (fn () = "reading firmware ZIP ${archive_path.display}")?
+  if archive.length > MAX_FIRMWARE_FILES
+    bail_macro "firmware ZIP exceeds the {MAX_FIRMWARE_FILES}-file safety limit"
+  mut extracted_bytes = 0
+  mut paths = Set {}
+  mut archive_len = archive.length
+  progress 0 (archive_len.rs_compat.max_i64 1)
+  for index in 0..archive_len
+    mut entry = archive.by_index index?
+    progress (index + 1) archive_len
+    mut enclosed = (entry.enclosed_name.context "firmware ZIP contains an unsafe path"?).to_path_buf
+    if enclosed.as_os_str.is_empty or not (paths.insert enclosed)
+      bail_macro "firmware ZIP contains an empty or duplicate path"
+    if entry.unix_mode.is_some_and (fn (mode) = (mode & 0o170000) == 0o120000)
+      bail_macro "firmware ZIP contains a symbolic link"
+    mut output = destination.join enclosed
+    if entry.is_dir
+      fs_create_dir_all output?
+      continue
+    extracted_bytes = (extracted_bytes.checked_add entry.size).context "firmware ZIP extracted size overflow"?
+    if extracted_bytes > MAX_FIRMWARE_EXTRACTED_BYTES
+      bail_macro "firmware ZIP exceeds the extracted-size safety limit"
+    _if39 = output.parent
+    if _if39.is_some
+      mut parent = _if39.unwrap
+      fs_create_dir_all parent?
+    mut destination_file = File_create output?
+    mut remaining = MAX_FIRMWARE_EXTRACTED_BYTES - (extracted_bytes - entry.size)
+    mut copied = copy (entry.by_ref.take (remaining + 1)) destination_file?
+    if copied > remaining
+      bail_macro "firmware ZIP exceeded the extracted-size safety limit while reading"
+    destination_file.flush?
+  Ok 
+
+# rs:firmware.rs:2455
+def build_file_manifest source_id:String package_name:String staged_root:Path final_root:Path -> Result[Array[FirmwareFileReceipt]]
+  build_file_manifest_with_progress source_id package_name staged_root final_root (fn (_, _) = 0)
+
+# rs:firmware.rs:2470
+def build_file_manifest_with_progress source_id:String package_name:String staged_root:Path final_root:Path inout progress:Any -> Result[Array[FirmwareFileReceipt]]
+  mut files = []
+  mut bytes = 0
+  mut entries = (((WalkDir_new staged_root).follow_links false) |> filter_map (fn (entry) = match_expr entry))?
+  mut entry_count = entries.length
+  progress 0 (entry_count.rs_compat.max_i64 1)
+  for _for40 in entries.enumerate
+    mut index = _for40[0]
+    mut entry = _for40[1]
+    if files.length >= MAX_FIRMWARE_FILES
+      bail_macro "firmware package exceeds the {MAX_FIRMWARE_FILES}-file safety limit"
+    mut relative = entry.path.rs_compat.str_strip_prefix staged_root?
+    mut relative_text = (relative.components |> map (fn (component) = component.as_os_str.to_string_lossy)).join "/"
+    mut size = entry.metadata?.length
+    bytes = (bytes.checked_add size).context "firmware package size overflow"?
+    if bytes > MAX_FIRMWARE_EXTRACTED_BYTES
+      bail_macro "firmware package exceeds the extracted-size safety limit"
+    files.push (FirmwareFileReceipt
+      source_id: source_id
+      package_name: package_name
+      relative_path: relative_text
+      store_path: (final_root.join relative).to_string_lossy.into_owned
+      sha256: (sha256_file entry.path?)
+      file_size: ((i64_try_from size) ?? 9223372036854775807))
+    progress (index + 1) entry_count
+  files.sort_by (fn (left, right) = left.relative_path.cmp right.relative_path)
+  Ok files
+
+# rs:firmware.rs:2521
+def package_receipt_files_exist package:FirmwarePackageReceipt -> bool
+  (Path_new package.archive_path).is_file and (Path_new package.extracted_root).is_dir
+
+# rs:firmware.rs:2526
+def verify_package_receipt package:FirmwarePackageReceipt store:SettingsStore -> Result[i64]
+  verify_package_receipt_with_progress package store (fn (_, _) = 0)
+
+# rs:firmware.rs:2530
+def verify_package_receipt_with_progress package:FirmwarePackageReceipt store:SettingsStore inout progress:Any -> Result[i64]
+  mut archive = Path_new package.archive_path
+  mut extracted_root = Path_new package.extracted_root
+  if not archive.is_file or not extracted_root.is_dir
+    bail_macro "imported firmware package files are missing; import the package again"
+  if sha256_file archive? != package.sha256
+    bail_macro "imported firmware package failed its SHA-256 integrity check"
+  mut files = store.firmware_files package.source_id package.package_name?
+  if (usize_try_from package.file_count).ok != Some files.length
+    bail_macro "imported firmware package manifest is incomplete; import the package again"
+  mut file_count = files.length
+  progress 0 (file_count.rs_compat.max_i64 1)
+  for _for41 in files.enumerate
+    mut index = _for41[0]
+    mut file = _for41[1]
+    mut expected_path = extracted_root.join (Path_new file.relative_path)
+    mut actual_path = Path_new file.store_path
+    if (actual_path != expected_path) or not actual_path.is_file
+      bail_macro "imported firmware file {} is missing or outside its package store" file.relative_path
+    mut expected_size = (u64_try_from file.file_size).context "firmware manifest contains a negative file size"?
+    if (actual_path.metadata?.length != expected_size) or (sha256_file actual_path? != file.sha256)
+      bail_macro "imported firmware file {} failed its integrity check" file.relative_path
+    progress (index + 1) file_count
+  Ok 
+
+# rs:firmware.rs:2573
+def sha256_file path:Path -> Result[String]
+  mut file = (File_open path).with_context (fn () = "opening firmware file ${path.display}")?
+  mut digest = Sha256_new
+  mut buffer = array_repeat 0 (128 * 1024)
+  while true
+    mut read = file.read buffer?
+    if read == 0
+      break
+    digest.update buffer[0:read]
+  Ok (hex_encode digest.finalize)
+
+# rs:firmware.rs:2588
+def package_sync_root extracted_root:Path source_id:String -> Result[Path]
+  if not (rs_compat.matches_pat source_id)
+    return Ok extracted_root.to_path_buf
+  mut children = (fs_read_dir extracted_root?)?
+  if (children.length == 1) and children[0].path.is_dir
+    Ok children[0].path
+  else
+    Ok extracted_root.to_path_buf
+
+# rs:firmware.rs:2600
+def copy_tree source:Path target:Path openmsx_filter:bool -> Result[i64]
+  for entry in (WalkDir_new source).follow_links false
+    mut entry = entry?
+    if not entry.file_type.is_file
+      continue
+    if openmsx_filter and (entry.path.extension.and_then (fn (extension) = extension.to_str)).is_some_and (fn (extension) = rs_compat.matches_pat extension.to_lower)
+      continue
+    mut relative = entry.path.rs_compat.str_strip_prefix source?
+    atomic_copy entry.path (target.join relative)?
+  Ok 
+
+# rs:firmware.rs:2626
+def atomic_copy source:Path target:Path -> Result[i64]
+  mut parent = target.parent.context "firmware target file has no parent directory"?
+  fs_create_dir_all parent?
+  mut file_name = (target.file_name.and_then (fn (name) = name.to_str)).context "firmware target filename is not valid Unicode"?
+  mut temporary = parent.join ".$file_name.lunchpail-$Uuid_new_v4"
+  match fs_copy source temporary
+    Err error ->
+      fs_remove_file temporary
+      return (Err error).with_context (fn () = "copying firmware ${source.display} to ${target.display}")
+    _ -> 0
+  atomic_activate_file temporary target
+
+# rs:firmware.rs:2649
+def atomic_activate_file temporary:Path target:Path -> Result[i64]
+  mut parent = target.parent.context "firmware target file has no parent directory"?
+  mut file_name = (target.file_name.and_then (fn (name) = name.to_str)).context "firmware target filename is not valid Unicode"?
+  mut backup = parent.join ".$file_name.previous-$Uuid_new_v4"
+  mut had_previous = target.exists
+  if had_previous and let
+  Err error = fs_rename target backup
+  if true
+    fs_remove_file temporary
+    return (Err error).with_context (fn () = "preserving existing firmware file ${target.display}")
+  match fs_rename temporary target
+    Err error ->
+      fs_remove_file temporary
+      if had_previous
+        fs_rename backup target
+      return (Err error).with_context (fn () = "activating firmware ${target.display}")
+    _ -> 0
+  if had_previous
+    fs_remove_file backup
+  Ok 
+
+# rs:firmware.rs:2677
+def open_path path:Path -> Result[i64]
+  _tup42 = rs_compat.if_else (cfg_macro (target_os = "windows")) ["explorer", path.as_os_str] (rs_compat.if_else (cfg_macro (target_os = "macos")) ["open", path.as_os_str] ["xdg-open", path.as_os_str])
+  mut program = _tup42[0]
+  mut argument = _tup42[1]
+  ((host_command program).arg argument).spawn.with_context (fn () = "opening firmware directory ${path.display}")?
+  Ok 
+
+# --- mod tests (rs:firmware.rs:2693) ---
+# use super::*
+# rs:firmware.rs:2696
+def nestopia_fds_rule -> FirmwareRuleRow
+  FirmwareRuleRow
+    rule_key: "nestopia:nestopia:Nintendo - Famicom Disk System"
+    runtime_kind: "nestopia"
+    runtime_name: crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_NAME
+    source_id: crate_nestopia_ue_fds_firmware_FDS_MINERVA_SOURCE_ID
+    source_transport: "minerva"
+    source_url: ""
+    torrent_file: "minerva.torrent"
+    path_prefix: "Retroarch-System/"
+    package_name: crate_nestopia_ue_fds_firmware_FDS_MINERVA_PACKAGE_NAME
+    target_subdir: ""
+    install_mode: "merge_tree"
+    target_strategy: "runtime_dir"
+    required: true
+    supports_hle_fallback: false
+    notes: "FDS firmware"
+
+# rs:firmware.rs:2716
+def nestopia_option executable:EmulatorExecutable -> RomEmulatorOption
+  RomEmulatorOption_standalone crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_ID crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_NAME executable
+
+# rs:firmware.rs:2724
+def write_zip path:Path entries:Array[Tuple[String, Array[i64]]] -> i64
+  mut file = (File_create path).unwrap
+  mut archive = zip_ZipWriter_new file
+  for _for43 in entries
+    mut name = _for43[0]
+    mut contents = _for43[1]
+    (archive.start_file name zip_write_SimpleFileOptions_default).unwrap
+    (archive.write_all contents).unwrap
+  archive.finish.unwrap
+
+# rs:firmware.rs:2737
+def canonical_core_keeps_alias_firmware_rules_and_platform_scope -> i64
+  mut connection = Connection_open_in_memory.unwrap
+  (connection.execute_batch "CREATE TABLE firmware_sources(id TEXT, transport TEXT, locator_url TEXT, torrent_file TEXT, path_prefix TEXT);\n             CREATE TABLE firmware_rules(rule_key TEXT, platform_id TEXT, emulator_id TEXT, runtime_kind TEXT, runtime_name TEXT, source_id TEXT, source_package_name TEXT, target_subdir TEXT, install_mode TEXT, target_strategy TEXT, required INTEGER, supports_hle_fallback INTEGER, notes TEXT);\n             INSERT INTO firmware_sources VALUES('bios','local','','','');\n             INSERT INTO firmware_rules VALUES('psx-hw','psx','','retroarch','beetle_psx_hw','bios','bios.zip','','merge_tree','runtime_dir',1,0,'');\n             INSERT INTO firmware_rules VALUES('psx-sw','psx','','retroarch','beetle_psx','bios','bios.zip','','merge_tree','runtime_dir',1,0,'');\n             INSERT INTO firmware_rules VALUES('other-platform','other','','retroarch','beetle_psx_hw','bios','bios.zip','','merge_tree','runtime_dir',1,0,'');\n             INSERT INTO firmware_rules VALUES('standalone','psx','native','standalone','native','bios','bios.zip','','merge_tree','runtime_dir',1,0,'');").unwrap
+  for core in ["mednafen_psx_hw", "beetle_psx_hw"]
+    mut rules = (load_rules connection "psx" EmulatorRuntimeKind.RetroArch core "native").unwrap
+    assert_eq_macro rules.length 1
+    assert_eq_macro rules[0].rule_key "psx-hw"
+    assert_macro rules[0].required
+  assert_macro (load_rules connection "psx" EmulatorRuntimeKind.RetroArch "unknown" "native").unwrap.is_empty
+  mut rules = (load_rules connection "psx" EmulatorRuntimeKind.Standalone "" "native").unwrap
+  assert_eq_macro rules.length 1
+  assert_eq_macro rules[0].rule_key "standalone"
+
+## Linux-only: the exact FDS launch predicate requires the Linux Flatpak
+## runtime; other hosts refuse before reaching it.
+# rs:firmware.rs:2788
+def nestopia_fds_launch_predicate_is_exact_and_uses_the_emulator_uuid -> i64
+  mut option = nestopia_option (EmulatorExecutable.Flatpak { command: (Path "flatpak"), app_id: crate_nestopia_ue_fds_firmware_NESTOPIA_UE_FLATPAK_ID })
+  assert_macro (is_exact_nestopia_ue_fds_launch crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/disk.fds") option)
+  assert_macro (not (is_exact_nestopia_ue_fds_launch "Nintendo Entertainment System" (Path_new "/games/disk.fds") option))
+  assert_macro (not (is_exact_nestopia_ue_fds_launch crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/cart.nes") option))
+  mut wrong_id = RomEmulatorOption_standalone "nestopia" crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_NAME option.executable
+  assert_macro (not (is_exact_nestopia_ue_fds_launch crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/disk.fds") wrong_id))
+  mut wrong_name = RomEmulatorOption_standalone crate_nestopia_ue_fds_firmware_NESTOPIA_UE_EMULATOR_ID "Nestopia" option.executable
+  assert_macro (not (is_exact_nestopia_ue_fds_launch crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/disk.fds") wrong_name))
+  mut status = (status_for_rule nestopia_fds_rule option crate_nestopia_ue_fds_firmware_FDS_PLATFORM_ID crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/disk.fds") (Dict {}) (Dict {})).unwrap
+  assert_eq_macro status.source_id crate_nestopia_ue_fds_firmware_FDS_MINERVA_SOURCE_ID
+  assert_eq_macro status.source_transport "minerva"
+  assert_eq_macro status.package_name crate_nestopia_ue_fds_firmware_FDS_MINERVA_PACKAGE_NAME
+  assert_eq_macro (Path_new status.target_path).file_name.unwrap crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME
+  assert_macro status.required
+  assert_eq_macro status.source_label "Minerva"
+  assert_macro (firmware_selection_matches status crate_nestopia_ue_fds_firmware_FDS_BIOS_FILENAME false)
+
+# rs:firmware.rs:2863
+def nestopia_fds_non_flatpak_status_stays_explicit_manual_and_non_blocking -> i64
+  mut rule = nestopia_fds_rule
+  for option in [nestopia_option (EmulatorExecutable.Native (Path "/usr/bin/nestopia")), nestopia_option (EmulatorExecutable.Flatpak { command: (Path "flatpak"), app_id: "example.WrongNestopia" })]
+    mut status = (status_for_rule rule option crate_nestopia_ue_fds_firmware_FDS_PLATFORM_ID crate_nestopia_ue_fds_firmware_FDS_PLATFORM_NAME (Path_new "/games/disk.fds") (Dict {}) (Dict {})).unwrap
+    assert_eq_macro status.target_strategy "manual_import"
+    assert_macro (not status.required)
+    assert_macro (not status.imported)
+    assert_macro (not status.synced)
+    assert_macro (not status.needs_action)
+    assert_macro (status.notes.contains "is not reported ready")
+
+# rs:firmware.rs:2894
+def firmware_summary_distinguishes_missing_optional_and_ready -> i64
+  mut status = fn (required, hle, imported, synced)
+    FirmwareStatus
+      platform_id: "platform-id"
+      platform_name: "Platform"
+      content_path: "/tmp/game.rom"
+      flatpak_app_id: ""
+      rule_key: "rule"
+      source_id: "source"
+      source_transport: "minerva"
+      source_url: ""
+      torrent_file: "firmware.torrent"
+      path_prefix: "firmware/"
+      package_name: "bios.zip"
+      runtime_kind: "retroarch"
+      install_mode: "merge_tree"
+      required: required
+      supports_hle_fallback: hle
+      target_strategy: "runtime_dir"
+      imported: imported
+      synced: synced
+      runtime_path: "/tmp/firmware"
+      target_path: "/tmp/firmware"
+      notes: "notes"
+  assert_macro ((summarize [status true false false false]).contains "required")
+  assert_macro ((summarize [status false true false false]).contains "optional")
+  assert_macro ((summarize [status true false true true]).contains "ready")
+  assert_macro (status true false false false).needs_action
+  assert_macro (not (status false true false false).needs_action)
+  assert_macro (not (status true false true true).needs_action)
+  assert_macro (status true false true false).can_sync
+  assert_macro (not (status true false true true).can_sync)
+
+# rs:firmware.rs:2929
+def manual_paths_are_cross_platform_components -> i64
+  assert_eq_macro (safe_component "Sony PlayStation 2+") "Sony_PlayStation_2_"
+  assert_ne_macro (store_component "source:a") (store_component "source/a")
+  assert_macro (validate_package_filename "../bios.zip").is_none
+  assert_macro (validate_package_filename "bios.zip").is_some
+
+# rs:firmware.rs:2937
+def duckstation_flatpak_bios_uses_the_config_profile_not_native_data_layout -> i64
+  mut home = Path_new "/users/player"
+  assert_eq_macro (duckstation_flatpak_bios_root home "org.duckstation.DuckStation") (home.join ".var/app/org.duckstation.DuckStation/config/duckstation/bios")
+  assert_eq_macro (duckstation_flatpak_bios_root home "org.example.DuckStation") (home.join ".var/app/org.example.DuckStation/config/duckstation/bios")
+
+# rs:firmware.rs:2950
+def switch_default_profiles_match_each_runtime_on_all_desktop_hosts -> i64
+  mut native = EmulatorExecutable.Native (Path "/opt/emulators/runtime")
+  mut rom = Path_new "/games/Switch/game.xci"
+  mut home = Path_new "/users/player"
+  mut roaming = Path_new "/users/player/AppData/Roaming"
+  mut config = Path_new "/users/player/.config"
+  mut xdg_data = Path_new "/users/player/.local/share"
+  assert_eq_macro (switch_runtime_root FirmwareHost.Windows "ryubing" native rom home roaming xdg_data).unwrap (roaming.join "Ryujinx")
+  assert_eq_macro (switch_runtime_root FirmwareHost.MacOs "ryubing" native rom home config xdg_data).unwrap (home.join "Library/Application Support/Ryujinx")
+  assert_eq_macro (switch_runtime_root FirmwareHost.Linux "ryubing" native rom home config xdg_data).unwrap (config.join "Ryujinx")
+  for host in [FirmwareHost.Linux, FirmwareHost.MacOs]
+    assert_eq_macro (switch_runtime_root host "eden" native rom home config xdg_data).unwrap (xdg_data.join "eden")
+    assert_eq_macro (switch_runtime_root host "torzu" native rom home config xdg_data).unwrap (xdg_data.join "yuzu")
+  assert_eq_macro (switch_runtime_root FirmwareHost.Windows "eden" native rom home roaming xdg_data).unwrap (roaming.join "eden")
+  assert_eq_macro (switch_runtime_root FirmwareHost.Windows "torzu" native rom home roaming xdg_data).unwrap (roaming.join "yuzu")
+
+# rs:firmware.rs:3036
+def switch_profiles_honor_flatpak_and_runtime_portable_directories -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut home = temporary.path.join "home"
+  mut executable_directory = temporary.path.join "emulator"
+  mut executable = executable_directory.join "Ryujinx"
+  mut rom = temporary.path.join "games/game.xci"
+  (fs_create_dir_all (executable_directory.join "portable")).unwrap
+  (fs_create_dir_all (rom.parent.unwrap.join "user")).unwrap
+  assert_eq_macro (switch_runtime_root FirmwareHost.Linux "ryubing" (EmulatorExecutable.Native executable) rom home (home.join ".config") (home.join ".local/share")).unwrap (executable_directory.join "portable")
+  assert_eq_macro (switch_runtime_root FirmwareHost.MacOs "eden" (EmulatorExecutable.Native (executable_directory.join "Eden")) rom home (home.join ".config") (home.join ".local/share")).unwrap (rom.parent.unwrap.join "user")
+  assert_eq_macro (switch_runtime_root FirmwareHost.Linux "ryubing" (EmulatorExecutable.Flatpak { command: (Path "flatpak"), app_id: "io.github.ryubing.Ryujinx" }) rom home (home.join ".config") (home.join ".local/share")).unwrap (home.join ".var/app/io.github.ryubing.Ryujinx/config/Ryujinx")
+
+# rs:firmware.rs:3090
+def firmware_zip_extraction_is_bounded_and_manifested -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut archive = temporary.path.join "bios.zip"
+  mut extracted = temporary.path.join "extracted"
+  (fs_create_dir extracted).unwrap
+  write_zip archive [["system/bios.bin", "bios"], ["font.rom", "font"]]
+  (extract_zip_archive archive extracted).unwrap
+  mut manifest = (build_file_manifest "source" "bios.zip" extracted (Path_new "/final/extracted")).unwrap
+  assert_eq_macro manifest.length 2
+  assert_eq_macro manifest[1].relative_path "system/bios.bin"
+  assert_eq_macro manifest[1].sha256.length 64
+
+# rs:firmware.rs:3114
+def firmware_zip_rejects_path_traversal -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut archive = temporary.path.join "unsafe.zip"
+  mut extracted = temporary.path.join "extracted"
+  (fs_create_dir extracted).unwrap
+  write_zip archive ([["../escape.bin", "escape"]])
+  assert_macro (extract_zip_archive archive extracted).is_none
+  assert_macro (not (temporary.path.join "escape.bin").exists)
+
+# rs:firmware.rs:3126
+def switch_user_material_requires_structured_keys_and_recognizable_ncas -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut keys = temporary.path.join "prod.keys"
+  mut key_lines = ["header_key = " + ("a1".rs_compat.str_repeat 16) + ""]
+  for index in 0..7
+    key_lines.push ("master_key_$index = " + ("b2".rs_compat.str_repeat 16) + "")
+  key_lines.push ("eticket_rsa_keypair = " + ("c3".rs_compat.str_repeat 528) + "")
+  key_lines.push ("ssl_rsa_key = " + ("d4".rs_compat.str_repeat 256) + "")
+  (fs_write keys (key_lines.join "\n")).unwrap
+  (validate_switch_prod_keys keys).unwrap
+  (fs_write keys "not a production key file").unwrap
+  assert_macro (validate_switch_prod_keys keys).is_none
+  mut title_keys = temporary.path.join "title.keys"
+  (fs_write title_keys ("" + ("12".rs_compat.str_repeat 16) + " = " + ("ab".rs_compat.str_repeat 16) + "")).unwrap
+  (validate_switch_title_keys title_keys).unwrap
+  (fs_write title_keys "not a title key file").unwrap
+  assert_macro (validate_switch_title_keys title_keys).is_none
+  mut firmware = temporary.path.join "my-console-firmware.zip"
+  mut file = (File_create firmware).unwrap
+  mut archive = zip_ZipWriter_new file
+  for index in 0..10
+    mut suffix = rs_compat.if_else ((index % 2) == 0) ".nca" ".cnmt.nca"
+    (archive.start_file "dump/$index$suffix" zip_write_SimpleFileOptions_default).unwrap
+    (archive.write_all (array_repeat index (128 * 1024))).unwrap
+  archive.finish.unwrap
+  (validate_switch_firmware_zip firmware).unwrap
+  mut malformed = temporary.path.join "malformed-firmware.zip"
+  mut file = (File_create malformed).unwrap
+  mut archive = zip_ZipWriter_new file
+  for index in 0..10
+    (archive.start_file "dump/$index.nca" zip_write_SimpleFileOptions_default).unwrap
+    (archive.write_all (array_repeat index (128 * 1024))).unwrap
+  (archive.start_file "dump/not-a-content-id.cnmt.nca" zip_write_SimpleFileOptions_default).unwrap
+  (archive.write_all "invalid").unwrap
+  archive.finish.unwrap
+  assert_macro (validate_switch_firmware_zip malformed).is_none
+  mut unrelated = temporary.path.join "unrelated.zip"
+  write_zip unrelated [["readme.txt", "not firmware"]]
+  assert_macro (validate_switch_firmware_zip unrelated).is_none
+
+# rs:firmware.rs:3194
+def switch_key_zip_combines_prod_and_optional_title_keys -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut prod_lines = ["header_key = " + ("a1".rs_compat.str_repeat 16) + ""]
+  for index in 0..7
+    prod_lines.push ("master_key_$index = " + ("b2".rs_compat.str_repeat 16) + "")
+  mut prod = prod_lines.join "\n"
+  mut title = "" + ("12".rs_compat.str_repeat 16) + " = " + ("ab".rs_compat.str_repeat 16) + ""
+  mut keys_zip = temporary.path.join "console-keys.zip"
+  write_zip keys_zip [["dump/prod.keys", prod], ["title.keys", title]]
+  assert_macro (switch_key_zip_contains_prod_keys keys_zip).unwrap
+  mut package = (read_switch_key_package keys_zip).unwrap
+  assert_eq_macro package.prod_keys prod
+  assert_eq_macro package.title_keys.as_deref (Some title)
+  mut invalid = temporary.path.join "title-only.zip"
+  write_zip invalid [["title.keys", title]]
+  assert_macro (not (switch_key_zip_contains_prod_keys invalid).unwrap)
+  assert_macro (read_switch_key_package invalid).is_none
+
+# rs:firmware.rs:3223
+def switch_runtime_readiness_detects_valid_files_without_lunchpail_receipts -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut prod_keys = temporary.path.join "prod.keys"
+  mut key_lines = ["header_key = " + ("a1".rs_compat.str_repeat 16) + ""]
+  for index in 0..7
+    key_lines.push ("master_key_$index = " + ("b2".rs_compat.str_repeat 16) + "")
+  (fs_write prod_keys (key_lines.join "\n")).unwrap
+  mut firmware_directory = temporary.path.join "registered"
+  (fs_create_dir firmware_directory).unwrap
+  for index in 0..10
+    mut nca_directory = firmware_directory.join "$index.nca"
+    (fs_create_dir nca_directory).unwrap
+    (fs_write (nca_directory.join "00") (array_repeat index (128 * 1024))).unwrap
+  mut rule = fn (source, package, install_mode)
+    FirmwareRuleRow
+      rule_key: package
+      runtime_kind: "ryubing"
+      runtime_name: "Ryubing (Ryujinx fork)"
+      source_id: source
+      source_transport: "manual"
+      source_url: ""
+      torrent_file: ""
+      path_prefix: ""
+      package_name: package
+      target_subdir: ""
+      install_mode: install_mode
+      target_strategy: "managed_import"
+      required: true
+      supports_hle_fallback: false
+      notes: ""
+  assert_macro (managed_runtime_target_ready (rule "manual:nintendo-switch-keys" SWITCH_KEYS_PACKAGE "merge_tree") temporary.path)
+  assert_macro (managed_runtime_target_ready (rule "manual:nintendo-switch-firmware" SWITCH_FIRMWARE_PACKAGE "merge_tree") firmware_directory)
+
+# rs:firmware.rs:3276
+def legacy_flat_ryubing_firmware_is_migrated_idempotently -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut registered = temporary.path.join "bis/system/Contents/registered"
+  (fs_create_dir_all registered).unwrap
+  for index in 0..10
+    (fs_write (registered.join "$index.nca") (array_repeat index (128 * 1024))).unwrap
+  assert_macro (migrate_legacy_ryubing_firmware_layout registered).unwrap
+  assert_macro (validate_switch_firmware_directory registered "ryubing").is_some
+  assert_macro (registered.join "00000000000000000000000000000000.nca/00").is_file
+  assert_macro (not (migrate_legacy_ryubing_firmware_layout registered).unwrap)
+
+# rs:firmware.rs:3299
+def switch_firmware_sync_atomically_replaces_the_registered_nca_set -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut source = temporary.path.join "source/nested"
+  mut target = temporary.path.join "nand/system/Contents/registered"
+  (fs_create_dir_all source).unwrap
+  (fs_create_dir_all target).unwrap
+  (fs_write (target.join "obsolete.nca") "old firmware").unwrap
+  (fs_write (target.join "unrelated.txt") "must not survive replacement").unwrap
+  for index in 0..10
+    (fs_write (source.join "$index.nca") (array_repeat index 16)).unwrap
+  (copy_switch_firmware_tree (temporary.path.join "source").as_path target "ryubing").unwrap
+  mut installed = (fs_read_dir target).unwrap |> map (fn (entry) = entry.unwrap.file_name.to_string_lossy.into_owned)
+  installed.sort
+  assert_eq_macro installed.length 10
+  assert_eq_macro installed[0] "00000000000000000000000000000000.nca"
+  assert_eq_macro installed[9] "00000000000000000000000000000009.nca"
+  assert_macro ((target.join installed[0]).join "00").is_file
+  assert_macro ((target.join installed[9]).join "00").is_file
+  assert_macro (not (target.join "obsolete.nca").exists)
+  assert_macro (not (target.join "unrelated.txt").exists)
+
+# rs:firmware.rs:3341
+def firmware_repair_rejects_a_tampered_extracted_manifest -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut archive = temporary.path.join "bios.zip"
+  mut extracted = temporary.path.join "extracted"
+  (fs_create_dir extracted).unwrap
+  write_zip archive [["bios.bin", "reviewed firmware"]]
+  (extract_zip_archive archive extracted).unwrap
+  mut files = (build_file_manifest "source" "bios.zip" extracted extracted).unwrap
+  mut receipt = FirmwarePackageReceipt
+    source_id: "source"
+    package_name: "bios.zip"
+    archive_path: archive.to_string_lossy.into_owned
+    extracted_root: extracted.to_string_lossy.into_owned
+    sha256: (sha256_file archive).unwrap
+    file_count: 1
+    imported_at: 1
+  mut store = (SettingsStore_at (temporary.path.join "state.db")).unwrap
+  (store.record_firmware_package receipt files).unwrap
+  (verify_package_receipt receipt store).unwrap
+  (fs_write (extracted.join "bios.bin") "tampered firmware").unwrap
+  assert_macro (verify_package_receipt receipt store).is_none
+
+# rs:firmware.rs:3367
+def firmware_copy_replaces_only_the_exact_target -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut source = temporary.path.join "source.bin"
+  mut target = temporary.path.join "runtime/bios.bin"
+  (fs_write source "new").unwrap
+  (fs_create_dir_all target.parent.unwrap).unwrap
+  (fs_write target "old").unwrap
+  (atomic_copy source target).unwrap
+  assert_eq_macro (fs_read target).unwrap "new"
+  assert_eq_macro (fs_read source).unwrap "new"
+
+# rs:firmware.rs:3382
+def live_minerva_firmware_packages_have_one_exact_torrent_member -> i64
+  mut repository = (Path_new (env_macro "CARGO_MANIFEST_DIR")).join "../.."
+  mut catalog = (crate_catalog_open_read_only (repository.join "build/lunchpail.db") "firmware catalog").unwrap
+  mut minerva = (crate_catalog_open_read_only (repository.join "db/minerva.db") "Minerva catalog").unwrap
+  mut statement = (catalog.prepare "SELECT DISTINCT s.torrent_file, s.path_prefix, r.source_package_name\n                 FROM firmware_sources s\n                 JOIN firmware_rules r ON r.source_id=s.id\n                 WHERE s.transport='minerva'\n                 ORDER BY s.torrent_file, r.source_package_name").unwrap
+  mut expected = (statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?])).unwrap.unwrap
+  mut listings = Dict {}
+  for _for44 in expected
+    mut torrent_file = _for44[0]
+    mut prefix = _for44[1]
+    mut package = _for44[2]
+    if not (listings.contains_key torrent_file)
+      mut url = (minerva.query_row "SELECT torrent_url FROM minerva_torrents WHERE torrent_file=?1" [torrent_file] (fn (row) = row.get 0)).unwrap
+      mut bytes = (crate_game_details_torrent_bytes_for_url url).unwrap
+      mut torrent = (Torrent_read_from_bytes bytes).unwrap
+      listings.insert torrent_file (torrent_file_listing torrent).unwrap
+    mut listing = (listings.get torrent_file).unwrap
+    mut exact = normalized_torrent_path "$prefix$package"
+    mut matches = (listing |> filter fn (_, path)
+      mut path = normalized_torrent_path path
+      (path == exact) or path.ends_with "/$exact").count
+    assert_eq_macro matches 1 "{torrent_file}: {exact}"
+

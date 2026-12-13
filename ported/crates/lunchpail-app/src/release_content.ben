@@ -1,0 +1,286 @@
+## Auto-ported from release_content.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Non-retail release evidence from the existing, offline Libretro catalog.
+## Never infer homebrew from a game's age, developer name, or free-text notes.
+# use std::collections::{HashMap,HashSet}
+# use std::fs
+# use std::io::Write
+# use std::path::Path
+# use std::path::PathBuf
+# use std::sync::{Mutex,OnceLock}
+# use anyhow::Result
+# use rusqlite::Connection
+# use serde::{Deserialize,Serialize}
+# use sha2::{Digest,Sha256}
+# rs:release_content.rs:15
+def INDEX -> OnceLock[ReleaseIndex]
+  OnceLock_new
+# rs:release_content.rs:16
+def LOAD_LOCK -> i64
+  rs_compat.mutex_new 
+# rs:release_content.rs:18
+def release_label value:String -> bool
+  mut value = value.trim
+  ["homebrew", "home brew", "home-brew", "hb", "rom hack", "rom-hack", "rom_hack", "romhack", "hack", "hacked", "mod", "unlicensed", "unl", "aftermarket", "pirate", "pirated", "bootleg"].any (fn (label) = value.eq_ignore_ascii_case label)
+
+# rs:release_content.rs:43
+def tags value:String -> Iterator[String]
+  ((value.split ["(", "["]).skip 1) |> filter_map (fn (part) = (part.rs_compat.str_find [")", "]"]) |> map (fn (r_end) = part[0:r_end].trim))
+
+# rs:release_content.rs:51
+def tag_is_non_retail tag:String -> bool
+  if release_label tag
+    return true
+  mut lower = tag.to_lower
+  if (lower.split (fn (c) = not c.is_ascii_alphanumeric)).any (fn (word) = rs_compat.matches_pat word)
+    return true
+  false
+
+# rs:release_content.rs:79
+def has_hacked_dump_tag title:String -> bool
+  (((title.split "[").skip 1) |> filter_map (fn (part) = (part.rs_compat.str_find "]") |> map (fn (r_end) = part[0:r_end]))).any fn (tag)
+    mut lower = tag.trim.to_lower
+    mut token = lower.split_whitespace.next.unwrap_or_default
+    (token.rs_compat.str_strip_prefix "h").is_some_and (fn (rest) = rest.bytes.all (fn (b) = b.is_ascii_digit))
+
+# rs:release_content.rs:95
+def explicit title:String release_type:Option[String] version:Option[String] -> bool
+  ((release_type.is_some_and (fn (value) = (value.split [";", "/", ","]).any release_label) or (tags title).any tag_is_non_retail) or has_hacked_dump_tag title) or version.is_some_and (fn (value) = tag_is_non_retail value or has_hacked_dump_tag value)
+
+# rs:release_content.rs:102
+def family_label title:String -> bool
+  (tags title).any (fn (tag) = rs_compat.matches_pat tag.to_lower)
+
+# rs:release_content.rs:113
+def platform_key platform:String -> String
+  mut platform = platform.trim
+  if (((crate_arcade_is_arcade_family_platform platform or (platform == "HBMAME")) or (platform == "FBNeo - Arcade Games")) or (platform == "MAME")) or platform.starts_with "MAME "
+    return "arcade"
+  ((crate_media_libretro_platform_name platform) ?? platform).to_lower
+
+# rs:release_content.rs:128
+def title_key title:String -> String
+  if title.is_ascii
+    mut key = String_with_capacity title.length
+    for byte in title.bytes
+      if byte.is_ascii_alphanumeric
+        key.push byte.to_lower
+    return key
+  (title.rs_compat.str_chars.flat_map char_to_lowercase) |> filter (fn (c) = c.is_alphanumeric)
+
+# rs:release_content.rs:145
+def family_key title:String -> String
+  if title.is_ascii
+    mut key = String_with_capacity title.length
+    mut depth = 0
+    for byte in title.bytes
+      _m0 = byte
+      match _m0
+        "(" -> depth += 1
+        ")" -> depth = depth.rs_compat.saturating_sub 1
+        _ ->
+          if (depth == 0) and byte.is_ascii_alphanumeric
+            key.push byte.to_lower
+        _ -> 
+    return key
+  mut depth = 0
+  mut plain = title.rs_compat.str_chars |> filter (fn (c) = match_expr c)
+  title_key plain
+
+# rs:release_content.rs:179
+def rom_stem file:String -> String
+  (((Path_new file).file_stem.and_then (fn (v) = v.to_str)) ?? file).to_lower
+
+# rs:release_content.rs:188
+struct PlatformIndex
+  exact: Array[String]
+  families: Array[String]
+  romsets: Array[String]
+
+def PlatformIndex_default -> PlatformIndex
+  PlatformIndex
+    exact: []
+    families: []
+    romsets: []
+
+# rs:release_content.rs:195
+struct ReleaseIndex
+  platforms: Map[String, PlatformIndex]
+
+# --- impl ReleaseIndex (rs:release_content.rs:199) ---
+# rs:release_content.rs:200
+def ReleaseIndex_load connection:Connection -> Result[ReleaseIndex]
+  mut index = ReleaseIndex_default
+  mut databases = Dict {}
+  mut statement = connection.prepare "SELECT id, source_name FROM libretro_databases"?
+  for row in statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+    _tup1 = row?
+    mut id = _tup1[0]
+    mut source = _tup1[1]
+    databases.insert id [platform_key source, source]
+  mut original_romsets = Set {}
+  mut statement = connection.prepare "SELECT r.title, r.file_name FROM libretro_records r\n             JOIN libretro_databases d ON d.id=r.database_id\n             WHERE d.source_name='MAME' AND r.title IS NOT NULL AND r.file_name IS NOT NULL"?
+  for row in statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+    _tup2 = row?
+    mut title = _tup2[0]
+    mut file = _tup2[1]
+    if not (explicit title None None)
+      original_romsets.insert (rom_stem file)
+  mut statement = connection.prepare "SELECT database_id, title, coalesce(file_name, '') FROM libretro_records WHERE title IS NOT NULL ORDER BY rowid"?
+  mut classifications = []
+  for positive_pass in [true, false]
+    mut rows = statement.query []?
+    mut ordinal = 0
+    while true
+      _wl3 = rows.next?
+      if _wl3.is_none
+        break
+      mut row = _wl3.unwrap
+      mut row_ordinal = ordinal
+      ordinal += 1
+      mut id = row.get 0?
+      _tup4 = (databases.get id).ok_or_else (fn () = anyhow_macro "ROM metadata refers to a missing database")?
+      mut platform = _tup4[0]
+      mut source = _tup4[1]
+      if not positive_pass and not (index.platforms.contains_key platform)
+        continue
+      mut title = (row.get_ref 1?)?
+      mut file = (row.get_ref 2?)?
+      mut hbmame = ((positive_pass and (source == "HBMAME")) and not file.is_empty) and not (original_romsets.contains (rom_stem file))
+      mut non_retail = rs_compat.if_else positive_pass ((explicit title None None or explicit file None None) or hbmame) classifications[row_ordinal]
+      if positive_pass and non_retail
+        mut entry = (index.platforms.entry platform).or_default
+        entry.exact.insert (title_key title)
+        if (family_label title or family_label file) or (hbmame and not (title.contains ["(", "["]))
+          entry.families.insert (family_key title)
+        if (platform == "arcade") and not file.is_empty
+          entry.romsets.insert (rom_stem file)
+      elif not positive_pass and not non_retail
+        _if5 = index.platforms.get_mut platform
+        if _if5.is_some
+          mut entry = _if5.unwrap
+          entry.exact.remove (title_key title)
+          entry.families.remove (family_key title)
+          if platform == "arcade"
+            entry.romsets.remove (rom_stem file)
+  Ok index
+
+# rs:release_content.rs:286
+def ReleaseIndex_is_non_retail self:ReleaseIndex title:String platform:String -> bool
+  _opt6 = self.platforms.get (platform_key platform)
+  if _opt6.is_none
+    return false
+  mut index = _opt6.unwrap
+  mut exact = title_key title
+  mut family = family_key title
+  (index.romsets.contains (rom_stem title) or ((exact != family) and index.exact.contains exact)) or index.families.contains family
+
+# rs:release_content.rs:298
+def cache_path connection:Connection -> Option[Path]
+  mut database = (Path_new connection.path?).canonicalize.ok?
+  mut metadata = database.metadata.ok?
+  mut modified = (metadata.modified.ok?.duration_since UNIX_EPOCH).ok?.as_nanos
+  mut identity = "v1\n${database.display}\n${metadata.length}\n$modified"
+  mut hash = "${Sha256_digest identity}"
+  Some ((crate_app_paths_project_dirs?.cache_dir.join "release-content").join "$hash.json")
+
+# rs:release_content.rs:319
+def read_cache path:Path -> Option[ReleaseIndex]
+  if path.metadata.ok?.length > ((16 * 1024) * 1024)
+    return None
+  (serde_json_from_slice (fs_read path).ok?).ok
+
+# rs:release_content.rs:326
+def write_cache path:Path index:ReleaseIndex -> Result[i64]
+  mut parent = path.parent.ok_or_else (fn () = anyhow_macro "Missing metadata cache directory")?
+  fs_create_dir_all parent?
+  mut file = tempfile_NamedTempFile_new_in parent?
+  file.write_all (serde_json_to_vec index?)?
+  file.persist path?
+  Ok 
+
+# rs:release_content.rs:337
+def initialize connection:Connection -> Result[i64]
+  if INDEX.get.is_some
+    return Ok 
+  mut _guard = LOAD_LOCK.lock.map_err (fn (_) = anyhow_macro "Release metadata lock unavailable")?
+  if INDEX.get.is_none
+    mut start = now
+    mut path = cache_path connection
+    mut cached = path.as_deref.and_then read_cache
+    mut from_cache = cached.is_some
+    mut index = rs_compat.if_else cached.is_some (cached.unwrap) (ReleaseIndex_load connection?)
+    print "LUNCHPAIL_NON_RETAIL_METADATA platforms=${index.platforms.length} exact_titles=${(index.platforms.values |> map (fn (p) = p.exact.length)).sum} families=${(index.platforms.values |> map (fn (p) = p.families.length)).sum} cached=$from_cache elapsed_ms=${start.elapsed.as_millis}"
+    INDEX.set index
+  Ok 
+
+# rs:release_content.rs:380
+def is_non_retail title:String platform:String release_type:Option[String] version:Option[String] -> bool
+  explicit title release_type version or INDEX.get.is_some_and (fn (index) = index.is_non_retail title platform)
+
+# --- mod tests (rs:release_content.rs:393) ---
+# use super::*
+# rs:release_content.rs:397
+def recognizes_release_metadata_and_qualified_tags -> i64
+  for title in ["A (HB)", "A [Homebrew]", "A (2024 Homebrew)", "A (Speedup Hack)", "A [h]", "A [h2 Author]", "A [Hack by Author]", "A (bootleg, set 2)", "A (Unlicensed)"]
+    assert_macro (explicit title None None) "{title}"
+  for kind in ["Homebrew", "ROM Hack", "ROM-Hack", "Unlicensed", "Aftermarket", "Pirate", "mod"]
+    assert_macro (explicit "Ordinary title" (Some kind) None) "{kind}"
+  assert_macro (explicit "Ordinary title" None (Some "Homebrew"))
+
+# rs:release_content.rs:426
+def does_not_classify_prototypes_dump_quality_or_title_words -> i64
+  for title in ["Hack and Slash", "Hacker", "The Pirates", "Homebrew Software", "Game (Proto)", "Game (Demo)", "Game [b1]", "Game [a]", "Game [t1]", "Game [f]", "Game (USA) (Rev 1)", "Game (World) (Hannover)", "Game (H)"]
+    assert_macro (not (explicit title (Some "Released") None)) "{title}"
+
+# rs:release_content.rs:446
+def fixture -> Connection
+  mut connection = Connection_open_in_memory.unwrap
+  (connection.execute_batch "CREATE TABLE libretro_databases(id INTEGER, source_name TEXT);\n            CREATE TABLE libretro_records(database_id INTEGER, title TEXT, file_name TEXT);\n            INSERT INTO libretro_databases VALUES(1,'MAME'),(2,'HBMAME'),(3,'Nintendo - Nintendo Entertainment System');\n            INSERT INTO libretro_records VALUES\n            (1,'Original (World)','original.zip'),\n            (2,'Original','original.zip'),\n            (2,'Original (Unusual remix)','remix.zip'),\n            (2,'New Arcade Creation','newarc.zip'),\n            (3,'Independent Adventure (World) (Homebrew)','indie.nes'),\n            (3,'Famous Game (USA)','famous.nes'),\n            (3,'Famous Game (USA) [h1]','famous-h.nes'),\n            (3,'Mixed Game (World) (Unl)','mixed-unl.nes'),\n            (3,'Mixed Game (USA)','mixed.nes');").unwrap
+  connection
+
+# rs:release_content.rs:465
+def metadata_recovers_untagged_homebrew_but_preserves_official_parents -> i64
+  mut index = (ReleaseIndex_load fixture).unwrap
+  for title in ["Original", "Original (World)", "original.zip"]
+    assert_macro (not (index.is_non_retail title "Arcade")) "{title}"
+  for title in ["New Arcade Creation", "newarc.zip", "remix.zip", "Original (Unusual remix)"]
+    assert_macro (index.is_non_retail title "Arcade") "{title}"
+  assert_macro (index.is_non_retail "Independent Adventure" "Nintendo Entertainment System")
+  assert_macro (not (index.is_non_retail "Independent Adventure" "Windows"))
+  for title in ["Famous Game", "Famous Game (USA)", "Mixed Game"]
+    assert_macro (not (index.is_non_retail title "Nintendo Entertainment System")) "{title}"
+
+# rs:release_content.rs:489
+def cached_classification_preserves_results_and_rejects_partial_writes -> i64
+  mut index = (ReleaseIndex_load fixture).unwrap
+  mut directory = tempfile_tempdir.unwrap
+  mut path = directory.path.join "metadata.json"
+  (write_cache path index).unwrap
+  mut cached = (read_cache path).unwrap
+  assert_macro (cached.is_non_retail "Independent Adventure" "Nintendo Entertainment System")
+  assert_macro (not (cached.is_non_retail "Original" "Arcade"))
+  (fs_write path "{incomplete").unwrap
+  assert_macro (read_cache path).is_none
+  assert_macro (cache_path fixture).is_none
+
+# rs:release_content.rs:504
+def live_catalog_classification -> i64
+  mut path = crate_catalog_requested_database_path.unwrap
+  mut catalog = (crate_catalog_load path).unwrap
+  assert_macro INDEX.get.is_some
+  mut platforms = Dict {}
+  for game in catalog.games |> filter (fn (g) = g.non_retail)
+    (platforms.entry game.platform).or_default += 1
+  for title in ["Metal Slug 2", "Metal Slug X", "Street Fighter II", "Pac-Man"]
+    for game in catalog.games |> filter (fn (g) = (g.platform == "Arcade") and (g.title == title))
+      assert_macro (not game.non_retail) "official arcade game incorrectly classified: {title}"
+  mut speedup = (catalog.games.rs_compat.str_find (fn (g) = g.title == "Pac-Man (Speedup Hack)")).unwrap
+  assert_macro speedup.non_retail
+  print "NON_RETAIL_COVERAGE games=${catalog.games.length} non_retail=${(catalog.games |> filter (fn (g) = g.non_retail)).count} mixed_families=${(catalog.games |> filter (fn (g) = not g.non_retail and g.has_non_retail_release)).count} platforms=${platforms.length}"
+

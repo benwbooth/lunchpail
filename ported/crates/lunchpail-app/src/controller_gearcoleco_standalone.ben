@@ -1,0 +1,177 @@
+## Auto-ported from controller_gearcoleco_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Gearcoleco standalone SDL3 controller-profile writer.
+## 
+## Pinned source: drhelius/Gearcoleco commit
+## 8ad5f92c45e7ca616535a057495557c2352a9115. The desktop frontend declares
+## the complete `[InputA]` / `[InputB]` grammar in
+## `platforms/shared/desktop/config_definitions.inc.h`; `events.cpp` consumes
+## those values as SDL logical buttons/axes. `gamepad.cpp` assigns the first
+## two SDL gamepads to player slots at runtime and never reads a persisted
+## physical-device index.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+# rs:controller_gearcoleco_standalone.rs:14
+def SOURCE_COMMIT -> String
+  "8ad5f92c45e7ca616535a057495557c2352a9115"
+# rs:controller_gearcoleco_standalone.rs:16
+def STANDARD_ROUTES -> Array[Array[String]]
+  [["up", "GamepadDirectional (up)"], ["down", "GamepadDirectional (down)"], ["left", "GamepadDirectional (left)"], ["right", "GamepadDirectional (right)"], ["fire1", "GamepadLeft"], ["fire2", "GamepadRight"], ["key_1", "Gamepad1"], ["key_2", "Gamepad2"], ["key_3", "Gamepad3"], ["key_4", "Gamepad4"], ["key_5", "Gamepad5"], ["key_6", "Gamepad6"], ["key_7", "Gamepad7"], ["key_8", "Gamepad8"], ["key_9", "Gamepad9"], ["key_0", "Gamepad0"], ["key_star", "GamepadAsterisk"], ["key_hash", "GamepadHash"]]
+# rs:controller_gearcoleco_standalone.rs:38
+enum GamepadInput
+  Disabled
+  Button(i64)
+  Axis(i64)
+
+# --- impl GamepadInput (rs:controller_gearcoleco_standalone.rs:46) ---
+# rs:controller_gearcoleco_standalone.rs:47
+def GamepadInput_value self:GamepadInput -> Result[i64]
+  _m0 = self
+  match _m0
+    Self.Disabled -> Ok -1
+    Self.Button(button) ->
+      ensure_macro (button <= 26) "Gearcoleco SDL3 button is out of range"
+      Ok button
+    Self.Axis(axis) ->
+      ensure_macro (axis <= 5) "Gearcoleco SDL3 axis button is out of range"
+      Ok (1000 + axis)
+
+# rs:controller_gearcoleco_standalone.rs:63
+enum Directional
+  Dpad
+  Analog { x_axis: i64, y_axis: i64, invert_x: bool, invert_y: bool }
+
+## Button order mirrors `events.cpp`: left fire, right fire, blue, purple,
+## keypad 1..9, keypad 0, asterisk, hash.
+# rs:controller_gearcoleco_standalone.rs:75
+def BUTTON_FIELDS -> Array[String]
+  ["GamepadLeft", "GamepadRight", "GamepadBlue", "GamepadPurple", "Gamepad1", "Gamepad2", "Gamepad3", "Gamepad4", "Gamepad5", "Gamepad6", "Gamepad7", "Gamepad8", "Gamepad9", "Gamepad0", "GamepadAsterisk", "GamepadHash"]
+# rs:controller_gearcoleco_standalone.rs:95
+struct PlayerProfile
+  player: i64
+  directional: Directional
+  buttons: Array[Option[GamepadInput]]
+
+def PlayerProfile_default -> PlayerProfile
+  PlayerProfile
+    player: 0
+    buttons: []
+
+# rs:controller_gearcoleco_standalone.rs:103
+def fields profile:PlayerProfile -> Result[Map[String, String]]
+  ensure_macro ((1..=2).contains profile.player) "Gearcoleco player must be 1 or 2"
+  mut fields = BTreeMap_from [["AllowUpDown", "false"], ["Gamepad", "true"]]
+  for _for1 in BUTTON_FIELDS.zip profile.buttons
+    mut name = _for1[0]
+    mut binding = _for1[1]
+    _if2 = binding
+    if _if2.is_some
+      mut binding = _if2.unwrap
+      fields.insert name binding.value?
+  _m3 = profile.directional
+  match _m3
+    Directional.Dpad ->
+      fields.insert "GamepadDirectional" "0"
+      fields.insert "GamepadInvertX" "false"
+      fields.insert "GamepadInvertY" "false"
+      fields.insert "GamepadX" "0"
+      fields.insert "GamepadY" "1"
+    Directional.Analog { x_axis, y_axis, invert_x, invert_y } ->
+      ensure_macro ((x_axis <= 5) and (y_axis <= 5)) "Gearcoleco SDL3 axis is out of range"
+      ensure_macro (x_axis != y_axis) "Gearcoleco directional axes must be distinct"
+      fields.insert "GamepadDirectional" "1"
+      fields.insert "GamepadInvertX" invert_x
+      fields.insert "GamepadInvertY" invert_y
+      fields.insert "GamepadX" x_axis
+      fields.insert "GamepadY" y_axis
+  Ok fields
+
+## Patch the complete source-defined gamepad surface in copied `config.ini`
+## input sections while preserving keyboard, BIOS, media, save, state and
+## display settings. The launch layer must still probe SDL3 and verify that
+## the selected physical devices are the first two gamepads before launch.
+# rs:controller_gearcoleco_standalone.rs:153
+def patch_config baseline:Array[i64] profiles:Array[PlayerProfile] -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "Gearcoleco config is too large"
+  ensure_macro (not profiles.is_empty and (profiles.length <= 2)) "Gearcoleco profile count is invalid"
+  mut seen = array_repeat false 2
+  mut original = (from_utf8 baseline).context "Gearcoleco config is not UTF-8"?
+  mut result = original
+  for profile in profiles
+    ensure_macro ((1..=2).contains profile.player) "Gearcoleco player must be 1 or 2"
+    ensure_macro (not seen[profile.player - 1]) "Gearcoleco player is duplicated"
+    seen[profile.player - 1] = true
+    result = patch_section result (rs_compat.if_else (profile.player == 1) "InputA" "InputB") (fields profile?)?
+  Ok result
+
+# rs:controller_gearcoleco_standalone.rs:188
+def patch_section original:String section:String fields:Map[String, String] -> Result[String]
+  ensure_macro (not (original.contains "\0")) "Gearcoleco config contains a NUL byte"
+  _tup4 = (original.rs_compat.str_strip_prefix "\u{feff}").map_or ["", original] (fn (text) = ["\u{feff}", text])
+  mut bom = _tup4[0]
+  mut text = _tup4[1]
+  mut newline = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut result = bom
+  mut active = false
+  mut inserted = false
+  for line in text.split_inclusive "\n"
+    _if5 = (line.trim_start.rs_compat.str_strip_prefix "[").and_then (fn (line) = (line.split_once "]") |> map (fn (name, _) = name.trim))
+    if _if5.is_some
+      mut header = _if5.unwrap
+      active = header == section
+      result += line
+      if active and not inserted
+        if not (result.ends_with "\n")
+          result += newline
+        for _for6 in fields
+          mut key = _for6[0]
+          mut value = _for6[1]
+          result += "$key=$value$newline"
+        inserted = true
+    else
+      mut owned = active and (line.split_once "=").is_some_and (fn (key, _) = fields.keys.any (fn (known) = key.trim == known))
+      if not owned
+        result += line
+  if not inserted
+    if not result.is_empty and not (result.ends_with "\n")
+      result += newline
+    result += "[$section]$newline"
+    for _for7 in fields
+      mut key = _for7[0]
+      mut value = _for7[1]
+      result += "$key=$value$newline"
+  Ok result
+
+# --- mod tests (rs:controller_gearcoleco_standalone.rs:244) ---
+# use super::*
+# rs:controller_gearcoleco_standalone.rs:248
+def writes_all_keypad_and_fire_bindings -> i64
+  mut buttons = array_repeat (Some GamepadInput.Disabled) 16
+  for _for8 in buttons.iter_mut.enumerate
+    mut index = _for8[0]
+    mut binding = _for8[1]
+    binding = Some (GamepadInput.Button (index % 15))
+  buttons[2] = Some (GamepadInput.Axis 4)
+  mut output = (patch_config "[Emulator]\nSaveSlot=2\n[InputA]\nGamepad=false\nKeyLeft=80\n" [PlayerProfile { player: 1, directional: Directional.Dpad, buttons: buttons }]).unwrap
+  assert_macro (output.contains "[InputA]\nAllowUpDown=false\nGamepad=true\n")
+  assert_macro (output.contains "GamepadBlue=1004\n")
+  assert_macro (output.contains "GamepadAsterisk=14\nGamepadBlue=1004\n")
+  assert_macro (output.contains "GamepadHash=0\n")
+  assert_macro (output.contains "KeyLeft=80\n")
+  assert_macro (output.contains "[Emulator]\nSaveSlot=2\n")
+
+# rs:controller_gearcoleco_standalone.rs:272
+def rejects_invalid_player_and_logical_control -> i64
+  mut profile = PlayerProfile { player: 3, directional: (Directional.Analog
+    x_axis: 0
+    y_axis: 0
+    invert_x: false
+    invert_y: false), buttons: (array_repeat (Some (GamepadInput.Button 27)) 16) }
+  assert_macro (patch_config "" [profile]).is_none
+

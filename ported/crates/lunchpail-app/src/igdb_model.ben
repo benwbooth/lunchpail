@@ -1,0 +1,675 @@
+## Auto-ported from igdb_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:igdb_model.rs:2) ---
+# macro include!(...)
+# macro include!(...)
+# type QString = String
+# type QUrl = QUrl
+# @attr [qobject ]
+# type IgdbModel = IgdbModelRust
+# @attr [qinvokable ]
+# rs:igdb_model.rs:28
+def initialize self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:31
+def save_and_test_credentials self:Any client_id:String client_secret:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:38
+def test_connection self:Any client_id:String client_secret:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:41
+def clear_credentials self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:44
+def begin_selection self:Any database_id:i64 title:String platform:String artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:53
+def search_games self:Any query:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:56
+def choose_game self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:59
+def choose_artwork_kind self:Any artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:62
+def publish_artwork self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:65
+def cancel self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:68
+def game_name_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:71
+def game_detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:74
+def artwork_thumbnail_at self:Any index:i64 -> QUrl
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:77
+def artwork_detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:igdb_model.rs:80
+def selected_metadata_value self:Any field:String -> String
+  0
+
+# --- impl IgdbModel (rs:igdb_model.rs:83) ---
+# use std::pin::Pin
+# use cxx_qt::{CxxQtType,Threading}
+# use cxx_qt_lib::{QString,QUrl}
+# use crate::igdb::{ArtworkCandidate,Client,GameCandidate}
+# use crate::media::ArtworkKind
+# use crate::settings::{MediaProviderGameLink,SettingsStore}
+# rs:igdb_model.rs:95
+def PROVIDER -> String
+  "igdb"
+# rs:igdb_model.rs:97
+struct IgdbModelRust
+  initialized: bool
+  busy: bool
+  credentials_saved: bool
+  message: String
+  query: String
+  artwork_type: String
+  selected_game_name: String
+  database_id: i64
+  game_count: i64
+  artwork_count: i64
+  revision: i64
+  published_revision: i64
+  games: Array[GameCandidate]
+  artwork: Array[ArtworkCandidate]
+  selected_game: Option[GameCandidate]
+  generation: i64
+
+def IgdbModelRust_default -> IgdbModelRust
+  IgdbModelRust
+    initialized: false
+    busy: false
+    credentials_saved: false
+    message: ""
+    query: ""
+    artwork_type: ""
+    selected_game_name: ""
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    games: []
+    artwork: []
+    selected_game: None
+    generation: 0
+
+# --- impl IgdbModelRust (rs:igdb_model.rs:116) ---
+# rs:igdb_model.rs:117
+def IgdbModelRust_default -> IgdbModelRust
+  IgdbModelRust
+    initialized: false
+    busy: false
+    credentials_saved: false
+    message: (qstring "Add IGDB Twitch application credentials in Settings to browse artwork.")
+    query: QString_default
+    artwork_type: (qstring "fanart")
+    selected_game_name: QString_default
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    games: []
+    artwork: []
+    selected_game: None
+    generation: 0
+
+# rs:igdb_model.rs:141
+enum BeginResult
+  Linked { link: MediaProviderGameLink, game: GameCandidate, artwork: Array[ArtworkCandidate] }
+  Search(Array[GameCandidate])
+
+# rs:igdb_model.rs:150
+def qstring value:String -> String
+  QString_from value.as_ref
+
+# rs:igdb_model.rs:154
+def saturating_i32 value:i64 -> i64
+  (i32_try_from value) ?? 2147483647
+
+# rs:igdb_model.rs:158
+def effective_credentials entered_client_id:String entered_client_secret:String -> Result[Array[String]]
+  mut entered_client_id = entered_client_id.trim
+  mut entered_client_secret = entered_client_secret.trim
+  if not entered_client_id.is_empty or not entered_client_secret.is_empty
+    if entered_client_id.is_empty or entered_client_secret.is_empty
+      bail_macro "enter both the Twitch client ID and client secret"
+    return Ok [entered_client_id, entered_client_secret]
+  mut environment_client_id = (var "LUNCHPAIL_IGDB_CLIENT_ID").ok |> filter (fn (value) = not value.trim.is_empty)
+  mut environment_client_secret = (var "LUNCHPAIL_IGDB_CLIENT_SECRET").ok |> filter (fn (value) = not value.trim.is_empty)
+  if environment_client_id.is_some or environment_client_secret.is_some
+    return match_expr [environment_client_id, environment_client_secret]
+  crate_settings_load_igdb_credentials?.ok_or_else (fn () = anyhow_macro "no IGDB Twitch credentials are saved; add them in Settings")
+
+# rs:igdb_model.rs:189
+def requested_kind value:String -> ArtworkKind
+  _m0 = ArtworkKind_parse value
+  match _m0
+    Some -> ArtworkKind.BoxFront
+    Some -> ArtworkKind.Screenshot
+    _ -> ArtworkKind.Fanart
+
+# --- impl IgdbModel (rs:igdb_model.rs:197) ---
+# rs:igdb_model.rs:198
+def IgdbModel_initialize inout self:IgdbModel -> i64
+  if self.as_ref.initialized or self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-credentials").spawn fn ()
+    mut result = (crate_settings_load_igdb_credentials |> map (fn (credentials) = credentials.is_some)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_initialize result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not inspect the credential store: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:222
+def IgdbModel_finish_initialize inout self:IgdbModel result:Result[bool, String] -> i64
+  self.as_mut.set_busy false
+  self.as_mut.set_initialized true
+  _m1 = result
+  match _m1
+    Ok ->
+      mut saved = _m1.unwrap
+      self.as_mut.set_credentials_saved saved
+      self.as_mut.set_message (qstring (rs_compat.if_else saved "IGDB Twitch credentials are stored in the operating system credential store." "No IGDB Twitch credentials are saved. Register a confidential Twitch application to connect."))
+    Err ->
+      mut error = _m1.unwrap
+      self.as_mut.set_message (qstring "Could not inspect the operating system credential store: $error")
+
+# rs:igdb_model.rs:240
+def IgdbModel_save_and_test_credentials inout self:IgdbModel client_id:String client_secret:String -> i64
+  if self.as_ref.busy
+    return 0
+  mut client_id = client_id.trim
+  mut client_secret = client_secret.trim
+  if client_id.is_empty or client_secret.is_empty
+    self.as_mut.set_message (qstring "Enter both the Twitch client ID and client secret.")
+    return 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Testing IGDB before saving the credentials…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-save-credentials").spawn fn ()
+    mut result = (((Client_new client_id client_secret).and_then (fn (client) = client.test_connection)).and_then (fn () = crate_settings_save_igdb_credentials client_id client_secret)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_credential_action result true
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start the IGDB credential test: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:281
+def IgdbModel_test_connection inout self:IgdbModel client_id:String client_secret:String -> i64
+  if self.as_ref.busy
+    return 0
+  mut client_id = client_id
+  mut client_secret = client_secret
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Testing the IGDB connection…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-test").spawn fn ()
+    mut result = (((effective_credentials client_id client_secret).and_then (fn (client_id, client_secret) = Client_new client_id client_secret)).and_then (fn (client) = client.test_connection)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_credential_action result false
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start connection test: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:309
+def IgdbModel_finish_credential_action inout self:IgdbModel result:Result[i64, String] saved:bool -> i64
+  self.as_mut.set_busy false
+  _m2 = result
+  match _m2
+    Ok ->
+      _mb3 = _m2.unwrap
+      if saved
+        self.as_mut.set_credentials_saved true
+      self.as_mut.set_message (qstring (rs_compat.if_else saved "IGDB connection succeeded. The credentials are saved securely." "IGDB connection succeeded."))
+    Err ->
+      mut error = _m2.unwrap
+      self.as_mut.set_message (qstring "IGDB connection failed: $error")
+
+# rs:igdb_model.rs:328
+def IgdbModel_clear_credentials inout self:IgdbModel -> i64
+  if self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-clear-credentials").spawn fn ()
+    mut result = (crate_settings_save_igdb_credentials "" "").map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.set_busy false
+      _m4 = result
+      match _m4
+        Ok ->
+          _mb5 = _m4.unwrap
+          model.as_mut.set_credentials_saved false
+          model.as_mut.set_message (qstring "IGDB Twitch credentials removed from the credential store.")
+        Err ->
+          mut error = _m4.unwrap
+          model.as_mut.set_message (qstring "Could not remove IGDB Twitch credentials: $error")
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start credential removal: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:362
+def IgdbModel_begin_selection inout self:IgdbModel database_id:i64 title:String _platform:String artwork_type:String -> i64
+  if database_id <= 0
+    self.as_mut.set_message (qstring "This game has no stable catalog database ID.")
+    return 0
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  mut title = title.trim
+  mut kind = requested_kind artwork_type
+  self.as_mut.rust_mut.games.clear
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.rust_mut.selected_game = None
+  self.as_mut.set_database_id database_id
+  self.as_mut.set_query (qstring title)
+  self.as_mut.set_artwork_type (qstring kind.key)
+  self.as_mut.set_selected_game_name QString_default
+  self.as_mut.set_game_count 0
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Checking reviewed IGDB artwork for $title…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-begin").spawn fn ()
+    mut result = (fn ()
+      _tup6 = effective_credentials "" ""?
+      mut client_id = _tup6[0]
+      mut client_secret = _tup6[1]
+      mut client = Client_new client_id client_secret?
+      mut store = SettingsStore_open_default?
+      _if7 = store.media_provider_game_link PROVIDER (i64_from database_id)?
+      if _if7.is_some
+        mut link = _if7.unwrap
+        mut game_id = link.provider_game_id.parse.map_err (fn (_) = anyhow_macro "saved IGDB game ID is invalid")?
+        mut game = client.game game_id?
+        mut artwork = client.artwork_for_candidate game kind?
+        Ok (BeginResult.Linked { link: link, game: game, artwork: artwork })
+      else
+        Ok (BeginResult.Search (client.search_games title?))).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_begin generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork search: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:431
+def IgdbModel_finish_begin inout self:IgdbModel generation:i64 result:Result[BeginResult, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m8 = result
+  match _m8
+    Ok ->
+      _mb9 = _m8.unwrap
+      mut link = _mb9.link
+      mut game = _mb9.game
+      mut artwork = _mb9.artwork
+      mut count = artwork.length
+      self.as_mut.rust_mut.selected_game = Some game
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.set_selected_game_name (qstring link.provider_game_name)
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      mut artwork_type = self.as_ref.artwork_type
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "The reviewed IGDB link is ${link.provider_game_name}, but it has no $artwork_type artwork." "Showing $count artwork choices for the reviewed link ${link.provider_game_name}."))
+    Ok ->
+      mut games = _m8.unwrap
+      mut count = games.length
+      self.as_mut.rust_mut.games = games
+      self.as_mut.set_game_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No IGDB games matched. Change the search text and try again." "Found $count possible games. Choose the exact record before browsing artwork."))
+    Err ->
+      mut error = _m8.unwrap
+      print "LUNCHPAIL_IGDB_ERROR phase=begin error=$error"
+      self.as_mut.set_message (qstring "IGDB search failed: $error")
+  self.as_mut.bump_revision
+
+# rs:igdb_model.rs:486
+def IgdbModel_search_games inout self:IgdbModel query:String -> i64
+  if self.as_ref.busy or (self.as_ref.database_id <= 0)
+    return 0
+  mut query = query.trim
+  if query.rs_compat.str_chars.count < 2
+    self.as_mut.set_message (qstring "Enter at least two characters to search.")
+    return 0
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.rust_mut.games.clear
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.rust_mut.selected_game = None
+  self.as_mut.set_query (qstring query)
+  self.as_mut.set_selected_game_name QString_default
+  self.as_mut.set_game_count 0
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Searching IGDB for “$query”…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-search").spawn fn ()
+    mut result = (((effective_credentials "" "").and_then (fn (client_id, client_secret) = Client_new client_id client_secret)).and_then (fn (client) = client.search_games query)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_game_search generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start game search: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:528
+def IgdbModel_finish_game_search inout self:IgdbModel generation:i64 result:Result[Array[GameCandidate], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m10 = result
+  match _m10
+    Ok ->
+      mut games = _m10.unwrap
+      mut count = games.length
+      self.as_mut.rust_mut.games = games
+      self.as_mut.set_game_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No IGDB games matched. Try another exact title." "Found $count possible games. Nothing is linked until you choose one."))
+    Err ->
+      mut error = _m10.unwrap
+      self.as_mut.set_message (qstring "IGDB search failed: $error")
+  self.as_mut.bump_revision
+
+# rs:igdb_model.rs:555
+def IgdbModel_choose_game inout self:IgdbModel index:i64 -> i64
+  if self.as_ref.busy
+    return 0
+  _opt11 = self.game_at index
+  if _opt11.is_none
+    return 0
+  mut game = _opt11.unwrap
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Saving the reviewed link to ${game.name} and loading artwork…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-link").spawn fn ()
+    mut result = (fn ()
+      _tup12 = effective_credentials "" ""?
+      mut client_id = _tup12[0]
+      mut client_secret = _tup12[1]
+      mut client = Client_new client_id client_secret?
+      mut artwork = client.artwork_for_candidate game kind?
+      SettingsStore_open_default?.save_media_provider_game_link (MediaProviderGameLink
+        provider: PROVIDER
+        launchbox_db_id: database_id
+        provider_game_id: game.id
+        provider_game_name: game.name
+        reviewed_at: unix_timestamp)?
+      Ok [game, artwork]).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_choose_game generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start provider link: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:603
+def IgdbModel_finish_choose_game inout self:IgdbModel generation:i64 result:Result[Tuple[GameCandidate, Array[ArtworkCandidate]], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m13 = result
+  match _m13
+    Ok ->
+      _mb14 = _m13.unwrap
+      mut game = _mb14[0]
+      mut artwork = _mb14[1]
+      mut count = artwork.length
+      self.as_mut.rust_mut.selected_game = Some game
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.rust_mut.games.clear
+      self.as_mut.set_selected_game_name (qstring game.name)
+      self.as_mut.set_game_count 0
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "Linked to ${game.name}, but this category has no artwork." "Linked to ${game.name} by explicit review. Choose one of $count artwork files."))
+    Err ->
+      mut error = _m13.unwrap
+      self.as_mut.set_message (qstring "Could not save reviewed link: $error")
+  self.as_mut.bump_revision
+
+# rs:igdb_model.rs:637
+def IgdbModel_choose_artwork_kind inout self:IgdbModel artwork_type:String -> i64
+  if self.as_ref.busy
+    return 0
+  mut kind = requested_kind artwork_type
+  self.as_mut.set_artwork_type (qstring kind.key)
+  _opt15 = self.as_ref.rust.selected_game.as_ref |> map (fn (game) = game.id)
+  if _opt15.is_none
+    self.as_mut.bump_revision
+    return 0
+  mut game_id = _opt15.unwrap
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Loading IGDB artwork in the selected category…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-artwork").spawn fn ()
+    mut result = (((effective_credentials "" "").and_then (fn (client_id, client_secret) = Client_new client_id client_secret)).and_then (fn (client) = client.artwork_for_game game_id kind)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_artwork_load generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork loading: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:680
+def IgdbModel_finish_artwork_load inout self:IgdbModel generation:i64 result:Result[Array[ArtworkCandidate], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m16 = result
+  match _m16
+    Ok ->
+      mut artwork = _m16.unwrap
+      mut count = artwork.length
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No IGDB artwork exists in this category." "Choose one of $count reviewed artwork files."))
+    Err ->
+      mut error = _m16.unwrap
+      self.as_mut.set_message (qstring "Could not load IGDB artwork: $error")
+  self.as_mut.bump_revision
+
+# rs:igdb_model.rs:707
+def IgdbModel_publish_artwork inout self:IgdbModel index:i64 -> i64
+  if self.as_ref.busy
+    return 0
+  _opt17 = self.artwork_at index
+  if _opt17.is_none
+    return 0
+  mut candidate = _opt17.unwrap
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Downloading and validating the selected IGDB artwork…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-igdb-publish").spawn fn ()
+    mut result = (((effective_credentials "" "").and_then (fn (client_id, client_secret) = Client_new client_id client_secret)).and_then (fn (client) = (client.download_and_publish candidate crate_media_requested_media_directory database_id kind).and_then (fn (path) = crate_media_prefer_reviewed_artwork crate_media_requested_media_directory database_id kind path))).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_publish generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start the IGDB artwork download: $error")
+    _ -> 0
+
+# rs:igdb_model.rs:758
+def IgdbModel_finish_publish inout self:IgdbModel generation:i64 result:Result[Path, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m18 = result
+  match _m18
+    Ok ->
+      mut path = _m18.unwrap
+      print "LUNCHPAIL_IGDB_PUBLISHED database_id=${self.as_ref.database_id} game=${self.as_ref.selected_game_name} path=${path.display}"
+      self.as_mut.set_message (qstring "Saved reviewed IGDB artwork to ${path.display}.")
+      mut revision = self.as_ref.published_revision.wrapping_add 1
+      self.as_mut.set_published_revision revision
+    Err ->
+      mut error = _m18.unwrap
+      self.as_mut.set_message (qstring "Could not save IGDB artwork: $error")
+  self.as_mut.bump_revision
+
+# rs:igdb_model.rs:789
+def IgdbModel_cancel inout self:IgdbModel -> i64
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  self.as_mut.set_busy false
+
+# rs:igdb_model.rs:794
+def IgdbModel_game_name_at self:IgdbModel index:i64 -> String
+  ((self.game_at index) |> map (fn (game) = qstring game.name)).unwrap_or_default
+
+# rs:igdb_model.rs:800
+def IgdbModel_game_detail_at self:IgdbModel index:i64 -> String
+  ((self.game_at index) |> map fn (game)
+    mut parts = ["IGDB ID ${game.id}"]
+    _if19 = game.first_release_date
+    if _if19.is_some
+      mut timestamp = _if19.unwrap
+      parts.push (release_year timestamp)
+    mut platforms = (game.platforms |> filter_map fn (platform)
+      if not platform.abbreviation.trim.is_empty
+        Some platform.abbreviation
+      elif not platform.name.trim.is_empty
+        Some platform.name
+      else
+        None).take 5
+    if not platforms.is_empty
+      parts.push (platforms.join ", ")
+    qstring (parts.join " · ")).unwrap_or_default
+
+# rs:igdb_model.rs:829
+def IgdbModel_artwork_thumbnail_at self:IgdbModel index:i64 -> QUrl
+  ((self.artwork_at index) |> map (fn (artwork) = QUrl_from artwork.thumb)).unwrap_or_default
+
+# rs:igdb_model.rs:835
+def IgdbModel_artwork_detail_at self:IgdbModel index:i64 -> String
+  ((self.artwork_at index) |> map fn (artwork)
+    mut dimensions = rs_compat.if_else ((artwork.width > 0) and (artwork.height > 0)) " · ${artwork.width}×${artwork.height}" ""
+    qstring "${artwork.id} · ${artwork.source}$dimensions").unwrap_or_default
+
+# rs:igdb_model.rs:848
+def IgdbModel_selected_metadata_value self:IgdbModel field:String -> String
+  (self.rust.selected_game.as_ref |> map (fn (game) = qstring (game.metadata_value field))).unwrap_or_default
+
+# rs:igdb_model.rs:856
+def IgdbModel_game_at self:IgdbModel index:i64 -> Option[GameCandidate]
+  (usize_try_from index).ok.and_then (fn (index) = self.rust.games.get index)
+
+# rs:igdb_model.rs:862
+def IgdbModel_artwork_at self:IgdbModel index:i64 -> Option[ArtworkCandidate]
+  (usize_try_from index).ok.and_then (fn (index) = self.rust.artwork.get index)
+
+# rs:igdb_model.rs:868
+def IgdbModel_bump_revision inout self:IgdbModel -> i64
+  mut revision = self.as_ref.revision.wrapping_add 1
+  self.as_mut.set_revision revision
+
+# rs:igdb_model.rs:874
+def release_year timestamp:i64 -> i64
+  mut days = timestamp.div_euclid 86400 + 719468
+  mut era = (rs_compat.if_else (days >= 0) days (days - 146096)).div_euclid 146097
+  mut day_of_era = days - (era * 146097)
+  mut year_of_era = (((day_of_era - (day_of_era / 1460)) + (day_of_era / 36524)) - (day_of_era / 146096)) / 365
+  mut year = year_of_era + (era * 400)
+  mut day_of_year = day_of_era - (((365 * year_of_era) + (year_of_era / 4)) - (year_of_era / 100))
+  mut month_prime = ((5 * day_of_year) + 2) / 153
+  year + i64_from (month_prime >= 10)
+
+# rs:igdb_model.rs:886
+def unix_timestamp -> i64
+  ((now.duration_since UNIX_EPOCH) |> map (fn (duration) = (i64_try_from duration.as_secs) ?? 9223372036854775807)).unwrap_or_default
+
+# --- mod tests (rs:igdb_model.rs:894) ---
+# use super::*
+# rs:igdb_model.rs:898
+def release_year_handles_dates_before_and_after_unix_epoch -> i64
+  assert_eq_macro (release_year 0) 1970
+  assert_eq_macro (release_year 499132800) 1985
+  assert_eq_macro (release_year -315619200) 1960
+
+# rs:igdb_model.rs:905
+def igdb_artwork_categories_never_masquerade_as_unsupported_media -> i64
+  assert_eq_macro (requested_kind "box-front") ArtworkKind.BoxFront
+  assert_eq_macro (requested_kind "screenshot") ArtworkKind.Screenshot
+  assert_eq_macro (requested_kind "clear-logo") ArtworkKind.Fanart
+

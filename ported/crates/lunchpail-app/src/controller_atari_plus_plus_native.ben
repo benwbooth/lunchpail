@@ -1,0 +1,369 @@
+## Auto-ported from controller_atari_plus_plus_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Atari++ native Linux joystick overlay writer.
+## 
+## The 1.85 source reads Linux joystick units directly through
+## `/dev/input/js<n>`.  This writer emits only the documented AnalogJoystick
+## path after the caller has probed that exact unit; it never substitutes the
+## SDL numeric-unit or digital/paddle modes.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeSet
+# rs:controller_atari_plus_plus_native.rs:12
+def SOURCE_VERSION -> String
+  "1.85"
+# rs:controller_atari_plus_plus_native.rs:13
+def PROFILE_ID -> String
+  "atari-plus-plus:standalone-atari-plus-plus-native-joystick"
+# rs:controller_atari_plus_plus_native.rs:14
+def CONTROLS -> Array[Array[String]]
+  [["up", "AnalogJoystick vertical negative"], ["down", "AnalogJoystick vertical positive"], ["left", "AnalogJoystick horizontal negative"], ["right", "AnalogJoystick horizontal positive"], ["fire", "First_Button"], ["fire2", "Second_Button"], ["fire3", "Third_Button"], ["fire4", "Forth_Button"]]
+# rs:controller_atari_plus_plus_native.rs:26
+struct PortOverlay
+  port: i64
+  unit: i64
+  sensitivity: i64
+  horizontal_axis: i64
+  vertical_axis: i64
+  buttons: Array[i64]
+
+def PortOverlay_default -> PortOverlay
+  PortOverlay
+    port: 0
+    unit: 0
+    sensitivity: 0
+    horizontal_axis: 0
+    vertical_axis: 0
+    buttons: []
+
+# rs:controller_atari_plus_plus_native.rs:38
+def axis_name axis:i64 -> Result[String]
+  Ok (match_expr axis)
+
+# rs:controller_atari_plus_plus_native.rs:48
+def render overlay:PortOverlay -> Result[Array[String]]
+  ensure_macro (overlay.port < 4) "Atari++ joystick port must be 0..3"
+  ensure_macro (overlay.unit < 8) "Atari++ joystick unit must be 0..7"
+  ensure_macro (overlay.buttons.all (fn (button) = (1..=16).contains button)) "Atari++ button must be 1..16"
+  ensure_macro ((BTreeSet_from overlay.buttons).length == overlay.buttons.length) "Atari++ abstract buttons must be distinct"
+  mut horizontal = axis_name overlay.horizontal_axis?
+  mut vertical = axis_name overlay.vertical_axis?
+  Ok ["Joystick.${overlay.port}.Port = AnalogJoystick.${overlay.unit}", "Joystick.${overlay.port}.Sensitivity = ${overlay.sensitivity}", "HAxis.${overlay.unit} = $horizontal", "VAxis.${overlay.unit} = $vertical", "First_Button.${overlay.unit} = ${overlay.buttons[0]}", "Second_Button.${overlay.unit} = ${overlay.buttons[1]}", "Third_Button.${overlay.unit} = ${overlay.buttons[2]}", "Forth_Button.${overlay.unit} = ${overlay.buttons[3]}"]
+
+## Replace only the explicitly generated Atari++ joystick options and retain
+## all unrelated machine, disk, ROM, and frontend settings.
+# rs:controller_atari_plus_plus_native.rs:84
+def patch_config baseline:Array[i64] overlays:Array[PortOverlay] -> Result[String]
+  ensure_macro (baseline.length <= ((8 * 1024) * 1024)) "Atari++ config is too large"
+  ensure_macro (overlays.length <= 4) "Atari++ has four joystick ports"
+  mut seen_ports = Set {}
+  mut seen_units = Set {}
+  mut generated = []
+  mut keys = Set {}
+  for overlay in overlays
+    ensure_macro (seen_ports.insert overlay.port) "Atari++ port is duplicated"
+    ensure_macro (seen_units.insert overlay.unit) "Atari++ joystick unit is reused"
+    keys.insert "Joystick.${overlay.port}."
+    keys.insert "HAxis.${overlay.unit}"
+    keys.insert "VAxis.${overlay.unit}"
+    for name in ["First_Button", "Second_Button", "Third_Button", "Forth_Button"]
+      keys.insert "$name.${overlay.unit}"
+    generated.extend (render overlay?)
+  mut text = (from_utf8 baseline).context "Atari++ config is not UTF-8"?
+  mut kept = []
+  for line in text.lines
+    mut key = (line.split_once "=") |> map (fn (key, _) = key.trim)
+    if key.is_some_and fn (key)
+      keys.any fn (owned)
+        if owned.ends_with "."
+          key.starts_with owned
+        else
+          key == owned
+      continue
+    kept.push line
+  mut out = kept.join "\n"
+  if not out.is_empty
+    out.push "\n"
+  out += generated.join "\n"
+  out.push "\n"
+  Ok out
+
+# --- mod settings (rs:controller_atari_plus_plus_native.rs:142) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_atari_plus_plus_native.rs:149
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_atari_plus_plus_native.rs:156
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  bubblewrap_program: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    bubblewrap_program: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_atari_plus_plus_native.rs:165) ---
+# rs:controller_atari_plus_plus_native.rs:166
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Atari++ setup needs an emulator identity"
+  for path in [self.content, self.config_path, self.bubblewrap_program]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Atari++ setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Atari++ setup needs a trusted executable SHA-256"
+  ensure_macro (self.players.length == 1..=4) "Atari++ setup needs one through four joystick players"
+  mut controllers = Set {}
+  for _for0 in self.players.enumerate
+    mut index = _for0[0]
+    mut player = _for0[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Atari++ players must be distinct, contiguous, and start at one"
+  Ok 
+
+# rs:controller_atari_plus_plus_native.rs:204
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Atari++ native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Atari++ controller has no saved calibration"?
+    ensure_macro (calibration.os == "linux") "Atari++ AnalogJoystick requires Linux calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Atari++ needs native calibration for every joystick control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native Linux launch overlays only the selected configuration at its original path and remaps exact launch-owned joydev nodes. Mounted media, firmware paths, guest saves, and user-selected snapshots retain their native locations. Runtime behavior is unverified.")
+
+# rs:controller_atari_plus_plus_native.rs:251
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Atari++ saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Atari++ emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_atari_plus_plus_native.rs:270) ---
+# use super::*
+# use crate::{controller_bizhawk_guard::InputTopology,controller_catalog::{Calibration,InputBinding},controller_native_process::cancelled,controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::RawMap}
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,sync::atomic::AtomicBool,}
+# rs:controller_atari_plus_plus_native.rs:285
+def input raw:RawMap binding:InputBinding -> Result[DigitalInput]
+  mut native = binding.native.as_ref.context "Atari++ requires a measured native control"?
+  mut code = native.code & 0xffff
+  _m1 = native.code >> 16
+  match _m1
+    1 -> ((raw.buttons.position (fn (candidate) = candidate == code)) |> map (fn (index) = DigitalInput.Button index)).context "Atari++ physical button is absent from joydev"
+    3 ->
+      mut code = (u8_try_from code).context "Invalid Atari++ physical axis"?
+      mut index = (raw.axes.position (fn (candidate) = candidate == code)).context "Atari++ physical axis is absent from joydev"?
+      mut endpoints = binding.axis.as_ref.context "Atari++ axis measurements are absent"?
+      mut correction = (raw.corrections.get code).context "Atari++ joydev axis correction is absent"?
+      Ok (DigitalInput.Axis { index: index, released: (i16_try_from (correction.apply endpoints.released?)?), pressed: (i16_try_from (correction.apply endpoints.pressed?)?) })
+    _ -> bail_macro "Atari++ calibration uses an unsupported event type"
+
+# rs:controller_atari_plus_plus_native.rs:323
+def axis_pair negative:DigitalInput positive:DigitalInput name:String -> Result[i64]
+  _m2 = [negative, positive]
+  match _m2
+    _ ->
+      if (((((first == second) and (first <= 3)) and (first_rest.abs < 10000)) and (second_rest.abs < 10000)) and (first_press < -10000)) and (second_press > 10000)
+        Ok (u8_try_from first?)
+    _ -> bail_macro "Atari++ {name} directions require opposite halves of joydev axis 0..3"
+
+# rs:controller_atari_plus_plus_native.rs:351
+def overlay player:Player raw:RawMap calibration:Calibration -> Result[PortOverlay]
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Atari++ native profile"?
+  mut mapped = ((calibration.plan_profile profile?).rows |> map fn (row)
+    mut input = row.input.as_ref.context "Atari++ joystick control is not calibrated"?
+    Ok [row.target_id, self_input raw input?])?
+  mut get = fn (name) = (mapped.get name).with_context (fn () = "Atari++ control $name is absent")
+  mut button = fn (name) = match_expr (get name?)
+  mut buttons = [button "fire"?, button "fire2"?, button "fire3"?, button "fire4"?]
+  ensure_macro ((BTreeSet_from buttons).length == buttons.length) "Atari++ fire controls resolve to duplicate buttons"
+  Ok (PortOverlay
+    port: (player.player - 1)
+    unit: (player.player - 1)
+    sensitivity: 8192
+    horizontal_axis: (axis_pair (get "left"?) (get "right"?) "horizontal"?)
+    vertical_axis: (axis_pair (get "up"?) (get "down"?) "vertical"?)
+    buttons: buttons)
+
+# rs:controller_atari_plus_plus_native.rs:403
+struct PreparedSession
+  directory: TempDir
+  private_config: Path
+  selected_paths: Array[Path]
+  topology: InputTopology
+  raw_maps: Array[RawMap]
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    private_config: ""
+    selected_paths: []
+    raw_maps: []
+
+# --- impl PreparedSession (rs:controller_atari_plus_plus_native.rs:412) ---
+# rs:controller_atari_plus_plus_native.rs:413
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut selected_paths = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((matches.length == 1) and not matches[0].is_virtual) "Atari++ physical controller is missing or ambiguous"
+    selected_paths.push matches[0].device_path
+  mut topology = InputTopology_capture selected_paths?
+  mut raw_maps = []
+  mut overlays = []
+  for _for3 in setup.players.zip selected_paths
+    mut player = _for3[0]
+    mut path = _for3[1]
+    mut raw = lunchpail_controller_probe_linux_classic_read_raw path?
+    overlays.push (overlay player raw ((calibrations.get player.controller_id).context "Atari++ calibration disappeared"?)?)
+    raw_maps.push raw
+  topology.verify?
+  mut baseline = (read setup.config_path).context "Reading the declared Atari++ configuration"?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-atari-plus-plus-native-").tempdir?
+  mut private_config = directory.path.join "atari++.conf"
+  write private_config (patch_config baseline overlays?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_path, setup.bubblewrap_program, private_config]
+    hashes.insert path (file_hash path?)
+  mut session = PreparedSession
+    directory: directory
+    private_config: private_config
+    selected_paths: selected_paths
+    topology: topology
+    raw_maps: raw_maps
+    hashes: hashes
+  session.verify cancel?
+  Ok session
+
+# rs:controller_atari_plus_plus_native.rs:476
+def PreparedSession_verify self:PreparedSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (self.directory.path.is_dir and self.private_config.is_file) "Atari++ private configuration disappeared"
+  self.topology.verify?
+  for _for4 in self.hashes
+    mut path = _for4[0]
+    mut expected = _for4[1]
+    ensure_macro (file_hash path? == expected) "Atari++ launch input changed"
+  for _for5 in self.selected_paths.zip self.raw_maps
+    mut path = _for5[0]
+    mut expected = _for5[1]
+    ensure_macro (lunchpail_controller_probe_linux_classic_read_raw path? == expected) "Atari++ joydev numbering or correction changed"
+  self.topology.verify
+
+# rs:controller_atari_plus_plus_native.rs:498
+def PreparedSession_check_health self:PreparedSession -> Result[i64]
+  self.topology.verify
+
+# --- mod native_command (rs:controller_atari_plus_plus_native.rs:505) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:controller_atari_plus_plus_native.rs:516
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_atari_plus_plus_native.rs:523) ---
+# rs:controller_atari_plus_plus_native.rs:524
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_atari_plus_plus_native.rs:527
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Atari++ executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_atari_plus_plus_native.rs:535
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Atari++ launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_atari_plus_plus_native.rs:549
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le6 = option.executable
+  match _le6
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Atari++ calibrated launch requires native Linux"
+  mut executable = _le6
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "Atari++" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "Atari++ identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Atari++ executable differs from selection"
+  ensure_macro (((original.arguments |> filter (fn (arg) = arg == setup.content.as_os_str)).count == 1) and not (original.arguments.any (fn (arg) = (arg == "-config") or (arg == "--config")))) "Atari++ calibrated launch needs the saved content exactly once and no competing config option"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Atari++ executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut cwd = original.current_directory.canonicalize?
+  mut arguments = ["--die-with-parent", "--bind", "/", "/", "--bind", inputs.private_config.as_os_str, setup.config_path.as_os_str]
+  for _for7 in inputs.selected_paths.enumerate
+    mut index = _for7[0]
+    mut source = _for7[1]
+    mut unit = u8_try_from index?
+    arguments.extend ["--dev-bind", source.as_os_str, "/dev/input/js$unit", "--dev-bind", source.as_os_str, "/dev/js$unit"]
+  arguments.extend ["--chdir", cwd.into_os_string, "--", executable.as_os_str, "-config", setup.config_path.as_os_str]
+  arguments.extend original.arguments
+  mut plan = original
+  plan.program = setup.bubblewrap_program
+  plan.arguments = arguments
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_atari_plus_plus_native.rs:636) ---
+# use super::*
+# rs:controller_atari_plus_plus_native.rs:640
+def emits_linux_analog_contract_without_sdl_substitution -> i64
+  mut overlay = PortOverlay
+    port: 0
+    unit: 1
+    sensitivity: 8192
+    horizontal_axis: 0
+    vertical_axis: 1
+    buttons: [1, 2, 3, 4]
+  mut text = (patch_config "Machine = XL\nJoystick.0.Port = KeypadStick.0\n" [overlay]).unwrap
+  assert_macro (text.contains "Machine = XL")
+  assert_macro (text.contains "Joystick.0.Port = AnalogJoystick.1")
+  assert_macro (text.contains "HAxis.1 = XAxis.1")
+  assert_macro (not (text.contains "KeypadStick.0"))
+

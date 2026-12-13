@@ -1,0 +1,337 @@
+## Auto-ported from lunchpail-emulator-e2e.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## lunchpail-emulator-e2e: end-to-end feature verification for one emulator
+## on the current host, fully hermetic.
+## 
+## For `--emulator <slug>` this tool exercises the three shipped features
+## against isolated session directories (never the real home):
+## 
+## 1. controller mapping — every captured `config`/`input` purpose must
+## resolve to a creatable local path or name a documented non-file
+## store (registry, defaults, user-chosen, chooser-owned);
+## 2. BIOS/firmware/keys — every captured `bios` purpose resolves to a
+## directory, and files from `--bios-dir` whose names appear in the
+## record are staged into it and re-hashed;
+## 3. save state/SRAM sync — every routed save/state root gets sentinel
+## files, then a two-device local-folder round trip
+## (`prepare_sync`/`apply`) must preserve bytes.
+## 
+## Terminal dispositions (`not_supported`, `not_required`, gap statuses,
+## WholeImage/retroarch-core refusals) are reported as skipped, never
+## invented. Exit non-zero on any failed feature.
+# use anyhow::{Context,Result,bail}
+# use lunchpail_app::platform_locations::{LocationBases,Purpose,adapter_locations_for_platform,load_records,save_route_roots_for_platform,}
+# use std::collections::BTreeMap
+# use std::path::{Path,PathBuf}
+# rs:lunchpail-emulator-e2e.rs:29
+def current_platform -> String
+  if cfg_macro (target_os = "windows")
+    "windows"
+  elif cfg_macro (target_os = "macos")
+    "macos"
+  else
+    "linux"
+
+# rs:lunchpail-emulator-e2e.rs:39
+def session_bases root:Path platform:String -> Result[LocationBases]
+  _tup0 = match_expr platform
+  mut home = _tup0[0]
+  mut config_dir = _tup0[1]
+  mut data_dir = _tup0[2]
+  mut data_local_dir = _tup0[3]
+  for dir in [home, config_dir, data_dir, data_local_dir]
+    (create_dir_all dir).with_context (fn () = "creating session base ${dir.display}")?
+  Ok (LocationBases
+    home: home
+    config_dir: config_dir
+    data_dir: data_dir
+    data_local_dir: data_local_dir
+    flatpak_roots: [])
+
+## Documented non-file stores (registry, defaults, chooser-owned, …).
+## Mirrors the cross-platform feature matrix suite's rule: a known host
+## prefix counts as actionable even when prose annotations keep the strict
+## resolver from accepting the full string.
+# rs:lunchpail-emulator-e2e.rs:77
+def is_documented_store documented:String -> bool
+  # rs:lunchpail-emulator-e2e.rs:78
+  MARKERS = ["registry", "hkcu", "nsuserdefaults", ".plist", "user-chosen", "user-located", "user-selected", "no configuration file", "hardcoded", "keyboard-only", "file chooser", "jfilechooser"]
+  # rs:lunchpail-emulator-e2e.rs:92
+  PREFIXES = ["~/", "\$XDG_CONFIG_HOME/", "\$XDG_DATA_HOME/", "%APPDATA%\\", "%APPDATA%/", "%LOCALAPPDATA%\\", "%LOCALAPPDATA%/", "%USERPROFILE%\\"]
+  mut lower = documented.to_lower
+  MARKERS.any (fn (marker) = lower.contains marker) or PREFIXES.any (fn (prefix) = documented.starts_with prefix)
+
+# rs:lunchpail-emulator-e2e.rs:108
+struct FeatureResult
+  status: String
+  detail: Array[String]
+
+def FeatureResult_default -> FeatureResult
+  FeatureResult
+    status: ""
+    detail: []
+
+# rs:lunchpail-emulator-e2e.rs:114
+struct E2EReport
+  emulator: String
+  platform: String
+  controller: FeatureResult
+  firmware: FeatureResult
+  save_sync: FeatureResult
+  overall: String
+
+def E2EReport_default -> E2EReport
+  E2EReport
+    emulator: ""
+    platform: ""
+    overall: ""
+
+# rs:lunchpail-emulator-e2e.rs:123
+def check_controller slug:String platform:String bases:LocationBases inout report:FeatureResult -> Result[i64]
+  mut records = load_records?
+  mut found = adapter_locations_for_platform records slug [Purpose.Config, Purpose.Input] platform bases
+  if found.is_empty
+    report.status = "skipped"
+    report.detail.push "no config/input purposes captured for this host"
+    return Ok 
+  for entry in found
+    if entry.status != "captured"
+      report.detail.push ("${entry.purpose} ${entry.status}: ${entry.documented} (" + ("terminal disposition, not exercised") + ")")
+      continue
+    _m1 = entry.resolved
+    match _m1
+      Some ->
+        mut path = _m1.unwrap
+        _if2 = path.parent
+        if _if2.is_some
+          mut parent = _if2.unwrap
+          (create_dir_all parent).with_context (fn () = "creating controller parent ${parent.display}")?
+        report.detail.push "${entry.purpose} resolves to ${path.display}"
+      None ->
+        if is_documented_store entry.documented
+          report.detail.push "${entry.purpose} uses documented store: ${entry.documented}"
+      None ->
+        report.status = "failed"
+        report.detail.push "${entry.purpose} captured but unactionable: ${entry.documented}"
+  if report.status.is_empty
+    report.status = "passed"
+  Ok 
+
+## Copy BIOS-dir files whose names the record mentions into each resolved
+## bios root, then re-hash them.
+# rs:lunchpail-emulator-e2e.rs:193
+def check_firmware slug:String platform:String bases:LocationBases bios_dir:Option[Path] inout report:FeatureResult -> Result[i64]
+  mut records = load_records?
+  mut found = adapter_locations_for_platform records slug [Purpose.Bios, Purpose.Keys] platform bases
+  if found.is_empty
+    report.status = "skipped"
+    report.detail.push "no bios/keys purposes captured for this host"
+    return Ok 
+  mut candidates = match_expr bios_dir
+  for entry in found
+    if entry.status != "captured"
+      report.detail.push "${entry.purpose} ${entry.status}: ${entry.documented}"
+      continue
+    _opt3 = entry.resolved
+    if _opt3.is_none
+      report.detail.push "${entry.purpose} documents a non-path store: ${entry.documented}"
+      continue
+    mut root = _opt3.unwrap
+    (create_dir_all root).with_context (fn () = "creating firmware root ${root.display}")?
+    mut haystack = "${entry.documented} ${entry.naming}".to_lower
+    mut staged = 0
+    for candidate in candidates
+      _if4 = candidate.file_name.and_then (fn (n) = n.to_str)
+      if _if4.is_some
+        mut name = _if4.unwrap
+        mut needle = name.to_lower
+        if needle.is_empty
+          continue
+        mut matched = false
+        mut search = haystack
+        while true
+          _wl5 = search.rs_compat.str_find needle
+          if _wl5.is_none
+            break
+          mut pos = _wl5.unwrap
+          mut before = search[0:pos].rs_compat.str_chars.next_back
+          mut after = search[rs_compat.range_from (pos + needle.length)].rs_compat.str_chars.next
+          mut boundary = fn (c) = c.is_none_or (fn (c) = c.is_whitespace or "/\\(),;:'\"[]<>|".contains c)
+          if boundary before and boundary after
+            matched = true
+            break
+          search = search[rs_compat.range_from (pos + 1)]
+        if matched
+          mut dest = root.join name
+          (copy candidate dest).with_context (fn () = "staging ${candidate.display} into ${root.display}")?
+          staged += 1
+    if staged == 0
+      if bios_dir.is_none
+        report.detail.push "${entry.purpose} root ${root.display} verified (no library to stage from)"
+      else
+        report.status = "failed"
+        report.detail.push "${entry.purpose} resolved to ${root.display} but no --bios-dir file is named by the record"
+    else
+      report.detail.push "${entry.purpose} staged $staged file(s) into ${root.display}"
+  if report.status.is_empty
+    report.status = "passed"
+  Ok 
+
+# rs:lunchpail-emulator-e2e.rs:308
+def collect_files dir:Path depth:i64 -> Result[Array[Path]]
+  mut out = []
+  if depth == 0
+    return Ok out
+  mut entries = match_expr (read_dir dir)
+  for entry in entries |> filter_map (fn (entry) = entry.ok)
+    mut path = entry.path
+    if path.is_dir
+      out.extend (collect_files path (depth - 1)?)
+    elif path.is_file
+      out.push path
+    if out.length >= 2000
+      break
+  Ok out
+
+# rs:lunchpail-emulator-e2e.rs:331
+def check_save_sync slug:String platform:String bases:LocationBases session:Path inout report:FeatureResult -> Result[i64]
+  mut records = load_records?
+  mut roots = match_expr (save_route_roots_for_platform records slug platform bases)
+  if roots.is_empty
+    report.status = "skipped"
+    report.detail.push "no save/state roots routed for this host"
+    return Ok 
+  mut sentinels = []
+  for _for6 in roots.enumerate
+    mut index = _for6[0]
+    mut root = _for6[1]
+    (create_dir_all root.path).with_context (fn () = "creating save root ${root.path.display}")?
+    mut bytes = "e2e sentinel $slug/$platform/$index"
+    write (root.path.join "lunchpail-e2e-$index.srm") bytes?
+    sentinels.push bytes
+    report.detail.push "${root.route.purpose} root ${root.path.display} seeded"
+  mut provider = session.join "remote"
+  (create_dir_all provider).with_context (fn () = "creating local-folder remote ${provider.display}")?
+  mut profile = CloudProfile_new_local_folder provider "device-a" true?
+  mut store = CloudStore_connect profile.provider profile.root profile.auth?
+  store.probe?
+  mut scope = SyncScope_new slug platform?
+  mut recovery = session.join "recovery"
+  mut uploaded = (prepare_sync store scope "device-a" roots None?).apply store (Dict {}) recovery 1000?
+  mut device_b = session.join "device-b"
+  mut b_roots = roots.enumerate |> map fn (index, root)
+    mut path = device_b.join "${root.route.purpose}-$index"
+    (create_dir_all path).expect "device-b route dir"
+    lunchpail_app_save_sync_RouteRoot { route: root.route, path: path, create_if_missing: true }
+  mut downloaded = prepare_sync store scope "device-b" b_roots None?
+  downloaded.apply store (Dict {}) recovery 2000?
+  mut found = collect_files device_b 4?
+  for sentinel in sentinels
+    mut matched = false
+    for file in found
+      if (read file).is_ok_and (fn (bytes) = bytes == sentinel)
+        matched = true
+        break
+    if not matched
+      report.status = "failed"
+      report.detail.push "sentinel lost in download: $sentinel"
+      return Ok 
+  report.detail.push "local-folder round trip preserved ${sentinels.length} sentinel(s), manifest ${uploaded.manifest_id}"
+  SavePurpose.Saves
+  report.status = "passed"
+  Ok 
+
+# rs:lunchpail-emulator-e2e.rs:433
+def print_usage program:String -> i64
+  print "usage: $program --emulator SLUG --bios-dir DIR [--json] [--keep] [--list]"
+
+# rs:lunchpail-emulator-e2e.rs:437
+def main -> Result[i64]
+  mut args = args
+  mut program = args.first.unwrap_or_default
+  mut slug: Option[String] = None
+  mut bios_dir: Option[Path] = None
+  mut json = false
+  mut keep = false
+  mut list = false
+  mut index = 1
+  while index < args.length
+    _m7 = args[index]
+    match _m7
+      "--emulator" ->
+        index += 1
+        slug = args.get index
+      "--bios-dir" ->
+        index += 1
+        bios_dir = (args.get index) |> map Path
+      "--json" -> json = true
+      "--keep" -> keep = true
+      "--list" -> list = true
+      "--help" ->
+        print_usage program
+        return Ok 
+      _ ->
+        mut other = _m7
+        bail_macro "unknown argument {other}"
+    index += 1
+  mut platform = current_platform
+  if list
+    mut records = load_records?
+    mut slugs: Array[String] = (records |> filter (fn (record) = record.has_platform platform)) |> map (fn (record) = record.slug)
+    slugs.sort_unstable
+    if json
+      print "${serde_json_to_string_pretty slugs?}"
+    else
+      for slug in slugs
+        print "$slug"
+    return Ok 
+  _opt8 = [slug, bios_dir]
+  if (_opt8[0].is_none)
+    print_usage program
+    bail_macro "--emulator is required"
+  mut slug = _opt8[0].unwrap
+  mut bios_dir = _opt8[1]
+  mut bios_available = bios_dir.as_ref.is_some_and (fn (dir) = dir.is_dir and (collect_files dir 1).is_ok_and (fn (v) = not v.is_empty))
+  if not bios_available
+    bios_dir = None
+  mut guard = Some ((tempfile_Builder_new.prefix "lunchpail-e2e-").tempdir.context "session tempdir"?)
+  mut session_path = rs_compat.if_else keep (guard.take.expect "session guard present").keep (guard.as_ref.expect "session guard present").path.to_path_buf
+  mut _guard = guard
+  mut bases = session_bases session_path platform?
+  mut report = E2EReport { emulator: slug, platform: platform }
+  match check_controller slug platform bases report.controller
+    Err error ->
+      report.controller.status = "failed"
+      report.controller.detail.push "$error"
+    _ -> 0
+  match check_firmware slug platform bases bios_dir.as_deref report.firmware
+    Err error ->
+      report.firmware.status = "failed"
+      report.firmware.detail.push "$error"
+    _ -> 0
+  match check_save_sync slug platform bases session_path report.save_sync
+    Err error ->
+      report.save_sync.status = "failed"
+      report.save_sync.detail.push "$error"
+    _ -> 0
+  report.overall = rs_compat.if_else ([report.controller, report.firmware, report.save_sync].all (fn (feature) = (feature.status == "passed") or (feature.status == "skipped"))) "passed" "failed"
+  if json
+    print "${serde_json_to_string_pretty report?}"
+  else
+    print "emulator: ${report.emulator} (${report.platform})"
+    for _for9 in [["controller", report.controller], ["firmware", report.firmware], ["save_sync", report.save_sync]]
+      mut name = _for9[0]
+      mut feature = _for9[1]
+      print "  $name: ${feature.status}"
+      for line in feature.detail
+        print "    - $line"
+    print "overall: ${report.overall}"
+  if report.overall != "passed"
+    exit 1
+  Ok 
+

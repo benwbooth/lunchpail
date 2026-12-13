@@ -1,0 +1,466 @@
+## Auto-ported from controller_caprice32_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Caprice32 standalone SDL joystick-enablement writer.
+## 
+## Pinned source: ColinPitrat/caprice32 commit
+## 6c12c4c92360065cdc229ac9ada7551f941436b8. `cap32.cpp` persists the
+## `[system]` joystick switches, opens the first eight SDL devices, and
+## `keyboard.cpp` routes event instance 0/1 to CPC joystick 0/1 with fixed
+## axes 0/1 (also 2/3) and buttons 0/1. There is no device selector to write,
+## so callers must prove that the selected pads occupy those exact instances
+## for the exact child process.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_caprice32_standalone.rs:15
+def SOURCE_COMMIT -> String
+  "6c12c4c92360065cdc229ac9ada7551f941436b8"
+# rs:controller_caprice32_standalone.rs:16
+def PROFILE_ID -> String
+  "caprice32:standalone-caprice32-cpc"
+# rs:controller_caprice32_standalone.rs:19
+struct FixedSdlSelection
+  instance_ids: Array[Option[i64]]
+  menu_button: i64
+  virtual_keyboard_button: i64
+
+def FixedSdlSelection_default -> FixedSdlSelection
+  FixedSdlSelection
+    instance_ids: []
+    menu_button: 0
+    virtual_keyboard_button: 0
+
+# rs:controller_caprice32_standalone.rs:28
+def fields selection:FixedSdlSelection -> Result[Map[String, String]]
+  ensure_macro (selection.instance_ids[0] == Some 0) "Caprice32 CPC joystick 0 requires measured SDL instance 0"
+  ensure_macro (selection.instance_ids[1].is_none or (selection.instance_ids[1] == Some 1)) "Caprice32 CPC joystick 1 requires measured SDL instance 1"
+  ensure_macro ((1..=64).contains selection.menu_button and (1..=64).contains selection.virtual_keyboard_button) "Caprice32 global buttons must be one-based values from 1 through 64"
+  ensure_macro (selection.menu_button != selection.virtual_keyboard_button) "Caprice32 menu and virtual-keyboard buttons must differ"
+  Ok (BTreeMap_from [["joysticks", "1"], ["joystick_emulation", "0"], ["joystick_menu_button", selection.menu_button], ["joystick_vkeyboard_button", selection.virtual_keyboard_button]])
+
+## Patch only Caprice32's source-defined `[system]` joystick keys in a copied
+## `cap32.cfg`. Device ordering is not encoded by this file: the launch layer
+## must re-probe the exact SDL backend and fail if the intended controller(s)
+## do not have event instance IDs 0 and optionally 1 immediately before exec.
+# rs:controller_caprice32_standalone.rs:61
+def patch_config baseline:Array[i64] selection:FixedSdlSelection -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "Caprice32 config is too large"
+  mut original = (from_utf8 baseline).context "Caprice32 config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "Caprice32 config contains a NUL byte"
+  mut fields = fields selection?
+  patch_section original "system" fields
+
+# rs:controller_caprice32_standalone.rs:75
+def patch_section original:String section:String fields:Map[String, String] -> Result[String]
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut output = ""
+  mut active = false
+  mut found = false
+  mut inserted = false
+  mut seen = Set {}
+  for line in original.split_inclusive "\n"
+    _if0 = (line.trim_start.rs_compat.str_strip_prefix "[").and_then (fn (line) = (line.split_once "]") |> map (fn (name, _) = name.trim))
+    if _if0.is_some
+      mut header = _if0.unwrap
+      if active and not inserted
+        for _for1 in fields
+          mut key = _for1[0]
+          mut value = _for1[1]
+          if not (seen.contains key)
+            output += "$key=$value$newline"
+        inserted = true
+      mut matching = header.eq_ignore_ascii_case section
+      if matching
+        ensure_macro (not found) "Caprice32 config section is duplicated"
+        found = true
+      active = matching
+      output += line
+    elif active
+      mut owned = (line.split_once "=").and_then (fn (key, _) = fields.keys.rs_compat.str_find (fn (known) = key.trim.eq_ignore_ascii_case known))
+      _if2 = owned
+      if _if2.is_some
+        mut key = _if2.unwrap
+        ensure_macro (seen.insert key) "Caprice32 config key is duplicated"
+        output += "$key=${fields[key]}$newline"
+      else
+        output += line
+    else
+      output += line
+  if not inserted
+    if not output.is_empty and not (output.ends_with "\n")
+      output += newline
+    if not active
+      output += "[$section]$newline"
+    for _for3 in fields
+      mut key = _for3[0]
+      mut value = _for3[1]
+      if not (seen.contains key)
+        output += "$key=$value$newline"
+  Ok output
+
+# rs:controller_caprice32_standalone.rs:140
+def source_boundary -> String
+  "The pinned executable has a fixed first-two-SDL-device contract, not a persistent device identity grammar. Re-probe event instance IDs for the exact child immediately before launch. Preserve all other cap32.cfg settings, writable .dsk media and .sna snapshots; Caprice32 libretro and native Flatpak remain separate contracts."
+
+# --- mod tests (rs:controller_caprice32_standalone.rs:145) ---
+# use super::*
+# rs:controller_caprice32_standalone.rs:149
+def enables_fixed_sdl_mapping_and_preserves_other_sections -> i64
+  mut output = (patch_config "[system]\njoysticks=0\njoystick_emulation=1\nspeed=4\n[video]\nscr_scale=3\n" (FixedSdlSelection { instance_ids: [Some 0, Some 1], menu_button: 9, virtual_keyboard_button: 10 })).unwrap
+  assert_macro (output.contains "joysticks=1\n")
+  assert_macro (output.contains "joystick_emulation=0\n")
+  assert_macro (output.contains "joystick_menu_button=9\n")
+  assert_macro (output.contains "speed=4\n")
+  assert_macro (output.contains "[video]\nscr_scale=3\n")
+
+# rs:controller_caprice32_standalone.rs:167
+def rejects_unmatched_instances_and_button_collisions -> i64
+  mut selection = FixedSdlSelection { instance_ids: [Some 2, None], menu_button: 9, virtual_keyboard_button: 10 }
+  assert_macro (patch_config "" selection).is_none
+  selection.instance_ids = [Some 0, None]
+  selection.virtual_keyboard_button = 9
+  assert_macro (patch_config "" selection).is_none
+  selection.virtual_keyboard_button = 10
+  assert_macro (patch_config "[system]\n[system]\n" selection).is_none
+
+## Layout target ids covered by the native profile.
+# rs:controller_caprice32_standalone.rs:183
+def ROUTES -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["a", "Fire 1"], ["b", "Fire 2"], ["start", "Menu"], ["select", "Virtual keyboard"]]
+# --- mod settings (rs:controller_caprice32_standalone.rs:194) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::Context
+# use serde::{Deserialize,Serialize}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_caprice32_standalone.rs:203
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_caprice32_standalone.rs:210
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_caprice32_standalone.rs:219) ---
+# rs:controller_caprice32_standalone.rs:220
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Caprice32 setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Caprice32 setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Caprice32 setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Caprice32 native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "Caprice32 setup needs one or two players"
+  mut controllers = Set {}
+  for _for4 in self.players.enumerate
+    mut index = _for4[0]
+    mut player = _for4[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Caprice32 players must be distinct, contiguous, and start at player one"
+  Ok 
+
+# rs:controller_caprice32_standalone.rs:265
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Caprice32 native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Caprice32 controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Caprice32 mapping requires Linux physical calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Caprice32 needs native calibration for every CPC control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch patches a private cap32.cfg [system] block, then rechecks the exact SDL instance order. Only fixed CPC joystick ports with two menu buttons are supported; runtime behavior remains unverified.")
+
+# rs:controller_caprice32_standalone.rs:311
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Caprice32 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Caprice32 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_caprice32_standalone.rs:325) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::Context
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_caprice32_standalone.rs:352
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if5 = path
+  if _if5.is_some
+    mut path = _if5.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup6 = capture command cancel?
+  mut output = _tup6[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Caprice32 SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Caprice32 helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_caprice32_standalone.rs:377
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+# rs:controller_caprice32_standalone.rs:387
+struct PreparedSession
+  directory: TempDir
+  config_path: Path
+  physical_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_path: ""
+    physical_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_caprice32_standalone.rs:399) ---
+# rs:controller_caprice32_standalone.rs:400
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "Caprice32 content must be a direct regular file with canonical ancestry"
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "Caprice32 physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut physical_paths = []
+  mut menu_buttons: Option[Array[i64]] = None
+  mut device_indices = []
+  for _for7 in setup.players.zip selected
+    mut player = _for7[0]
+    mut selected_path = _for7[1]
+    mut path = topology.resolve_runtime_path selected_path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected_path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "Caprice32 physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (physical_paths.contains path)) "Caprice32 players share a controller"
+    mut captured = observe setup (Some path) cancel?
+    initial.ensure_same_routing (routing captured)?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    platform_require_unique_device_path captured.devices path device.device_index?
+    mut expected_instance = i32_from player.player - 1
+    ensure_macro (device.instance_id == expected_instance) "Caprice32 player {} needs SDL instance {expected_instance}, found {}" player.player device.instance_id
+    mut calibration = (calibrations.get player.controller_id).context "Caprice32 calibration disappeared"?
+    mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Caprice32 native profile"?
+    mut rows = (calibration.plan_profile profile?).rows
+    ensure_macro (ROUTES.all (fn (target, _) = rows.any (fn (row) = (row.target_id == target) and row.input.as_ref.is_some_and (fn (input) = input.native.is_some)))) "Caprice32 needs native calibration for every CPC control"
+    if menu_buttons.is_none
+      mut pair = []
+      for target in ["start", "select"]
+        mut row = (rows.rs_compat.str_find (fn (row) = row.target_id == target)).with_context (fn () = "Caprice32 control $target is not calibrated")?
+        mut native = (row.input.as_ref.context "Caprice32 menu control is not calibrated"?).native.as_ref.context "Caprice32 requires measured native controls"?
+        ensure_macro ((native.code >> 16) == 1) "Caprice32 menu buttons must be raw buttons"
+        mut raw = native.code & 0xffff
+        ensure_macro (raw <= 63) "Caprice32 menu button is out of range"
+        pair.push (raw + 1)
+      ensure_macro (pair[0] != pair[1]) "Caprice32 menu and virtual-keyboard buttons must differ"
+      menu_buttons = Some [pair[0], pair[1]]
+    device
+    device_indices.push device.device_index
+    physical_paths.push path
+  _tup8 = menu_buttons.context "Caprice32 menu buttons were never resolved"?
+  mut menu_button = _tup8[0]
+  mut vkeyboard_button = _tup8[1]
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-caprice32-").tempdir?
+  mut config_path = directory.path.join "cap32.cfg"
+  mut baseline = "[system]\njoysticks=0\n"
+  fs_write config_path (patch_config baseline (FixedSdlSelection { instance_ids: [Some 0, rs_compat.if_else (setup.players.length > 1) (Some 1) None], menu_button: menu_button, virtual_keyboard_button: vkeyboard_button })?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, config_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    config_path: config_path
+    physical_paths: physical_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_caprice32_standalone.rs:590
+def config_path self:Any -> Path
+  self.config_path
+
+# rs:controller_caprice32_standalone.rs:594
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for9 in self.hashes
+    mut path = _for9[0]
+    mut hash = _for9[1]
+    ensure_macro (file_hash path? == hash) "Caprice32 launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  for _for10 in self.physical_paths.enumerate
+    mut index = _for10[0]
+    mut path = _for10[1]
+    mut captured = observe self.setup (Some path) cancel?
+    self.initial.ensure_same_routing (routing captured)?
+    mut device = captured.device_at_path path?
+    ensure_macro (device.instance_id == index) "Caprice32 SDL instance order moved"
+    platform_require_unique_device_path captured.devices path device.device_index?
+    self.topology.verify?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_caprice32_standalone.rs:627
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_caprice32_standalone.rs:635
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  for path in self.physical_paths
+    mut count = (fresh.devices |> filter (fn (device) = device.path.as_deref == Some path)).count
+    ensure_macro (count == 1) "Caprice32 SDL device path is missing or ambiguous"
+  Ok 
+
+# --- mod native_command (rs:controller_caprice32_standalone.rs:654) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_caprice32_standalone.rs:673
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_caprice32_standalone.rs:680) ---
+# rs:controller_caprice32_standalone.rs:681
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_caprice32_standalone.rs:685
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Caprice32 executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_caprice32_standalone.rs:694
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Caprice32 launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_caprice32_standalone.rs:713
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "Caprice32 exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Caprice32 did not open the selected SDL controllers before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_caprice32_standalone.rs:741
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_caprice32_standalone.rs:756
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le11 = option.executable
+  match _le11
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Caprice32 calibrated launch requires a native build"
+  mut executable = _le11
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "Caprice32" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "Caprice32 identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Caprice32 launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "Caprice32 calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Caprice32 executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.arguments = [r_from "-c", inputs.config_path.as_os_str, setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

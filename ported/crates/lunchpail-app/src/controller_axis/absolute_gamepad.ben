@@ -1,0 +1,127 @@
+## Auto-ported from absolute_gamepad.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Session-owned calibrated absolute aim plus optional gamepad input. The
+## publisher is a joystick, never a desktop mouse or keyboard.
+# use super::absolute::AbsoluteReader
+# use super::absolute_settings::AbsoluteDeviceSettings
+# use super::{GamepadAxis,GamepadBridge,GamepadControl,GamepadFrame,GamepadReader,VirtualGamepad,}
+# use anyhow::{Result,ensure}
+# use std::path::Path
+# use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc,}
+# use std::time::{Duration,Instant}
+## The same deterministic reservation is used by saved setup validation and
+## live construction. This reads frame metadata only, never physical devices.
+# rs:absolute_gamepad.rs:19
+def output_axes frame:Option[GamepadFrame] -> Result[Array[i64]]
+  mut available = ((0..=10) |> filter (fn (code) = frame.is_none_or (fn (frame) = not (frame.axes.contains_key code)))).take 2
+  ensure_macro (available.length == 2) "No two independent virtual axes remain for absolute aim"
+  Ok [available[0], available[1]]
+
+# rs:absolute_gamepad.rs:31
+def start settings:AbsoluteDeviceSettings pad:Option[Tuple[Path, GamepadFrame, Path]] cancel:AtomicBool -> Result[Tuple[GamepadBridge, Array[i64]]]
+  ensure_macro (not (cancel.load 0)) "Absolute aim startup cancelled"
+  settings.validate?
+  _tup0 = match_expr pad
+  mut buttons = _tup0[0]
+  mut axes = _tup0[1]
+  mut output_axes = output_axes (pad.as_ref |> map (fn (_, frame, _) = frame))?
+  for code in output_axes
+    axes.insert code (GamepadAxis.Passthrough { minimum: -32767, maximum: 32767, neutral: 0 })
+  mut frame = GamepadFrame_new buttons axes?
+  mut reader = (pad |> map (fn (path, frame, identity) = GamepadReader_open path frame identity)).transpose?
+  mut absolute = AbsoluteReader_open settings?
+  mut publisher = VirtualGamepad_create frame?
+  mut system_name = publisher.system_name
+  mut settings = settings
+  _tup1 = mpsc_channel
+  mut stop = _tup1[0]
+  mut stopping = _tup1[1]
+  _tup2 = mpsc_sync_channel 1
+  mut ready = _tup2[0]
+  mut readiness = _tup2[1]
+  mut failure = Arc_new (rs_compat.mutex_new None)
+  mut worker_failure = failure
+  mut worker = (rs_compat.default_new.name "controller-absolute-aim").spawn fn ()
+    mut ready = Some ready
+    mut state = publisher.neutral_frame
+    mut have_aim = false
+    mut result = fn ()
+      while true
+        _m3 = stopping.try_recv
+        match _m3
+          Ok ->
+            _mb4 = _m3.unwrap
+            return Ok 
+          Err ->
+            0
+        mut changed = false
+        _if5 = reader
+        if _if5.is_some
+          mut reader = _if5.unwrap
+          for report in reader.poll?
+            state.extend report
+            changed = true
+            if have_aim and reader.frame.synchronized
+              publisher.publish state?
+        for packet in absolute.poll_timed?
+          ensure_macro (rs_compat.now.saturating_duration_since packet.captured_at <= rs_compat.Duration_from_millis 500) "Absolute aim event is stale"
+          mut aim = settings.project_libretro_raw packet.position.raw_x packet.position.raw_y?
+          ensure_macro (not aim.outside_calibrated_area) "Absolute aim left its calibrated rectangle; offscreen protocol is not configured"
+          state.insert (GamepadControl.Axis output_axes[0]) (i32_from aim.x)
+          state.insert (GamepadControl.Axis output_axes[1]) (i32_from aim.y)
+          have_aim = true
+          changed = true
+          if reader.as_ref.is_none_or (fn (reader) = reader.frame.synchronized)
+            publisher.publish state?
+        mut synchronized = have_aim and reader.as_ref.is_none_or (fn (reader) = reader.frame.synchronized)
+        if synchronized and changed
+          publisher.publish state?
+          _if6 = ready.take
+          if _if6.is_some
+            mut ready = _if6.unwrap
+            (ready.send (Ok )).map_err (fn (_) = anyhow_macro "Absolute aim startup cancelled")?
+        _m7 = stopping.recv_timeout (rs_compat.Duration_from_millis 2)
+        match _m7
+          Ok ->
+            _mb8 = _m7.unwrap
+            return Ok 
+          Err ->
+            0
+    publisher.shutdown
+    mut error = result.err |> map (fn (error) = "$error")
+    _if9 = ready
+    if _if9.is_some
+      mut ready = _if9.unwrap
+      ready.send (Err (error.unwrap_or_else (fn () = "Absolute aim stopped before synchronization")))
+    _if10 = worker_failure.lock
+    if _if10.is_some
+      mut failure = _if10.unwrap
+      failure = error?
+  mut bridge = GamepadBridge
+    stop: stop
+    worker: (Some worker)
+    failure: failure
+    system_name: system_name
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 10
+  while true
+    ensure_macro (not (cancel.load 0)) "Absolute aim startup cancelled"
+    ensure_macro (rs_compat.now < deadline) "Absolute aim did not synchronize: move both calibrated axes before launching"
+    _m11 = readiness.recv_timeout (rs_compat.Duration_from_millis 20)
+    match _m11
+      Ok -> break
+      Ok ->
+        mut error = _m11.unwrap
+        bail_macro "Absolute aim startup failed: {error}"
+      Err ->
+        0
+      Err ->
+        mut error = _m11.unwrap
+        return Err error
+  bridge.check_health?
+  Ok [bridge, output_axes]
+

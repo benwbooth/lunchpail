@@ -1,0 +1,628 @@
+## Auto-ported from library_audit.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::{HashMap,HashSet}
+# use std::fs
+# use std::path::{Path,PathBuf}
+# use std::sync::Arc
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use anyhow::{Context,Result,bail}
+# use crc32fast::HasherasCrc32
+# use md5::Md5
+# use rusqlite::{Connection,params}
+# use sha1::{Digest,Sha1}
+# use uuid::Uuid
+# use crate::catalog
+# use crate::local_import::{MatchState,PreparedScanner,ScanProgress,ScanResult,decode_path,encode_path,}
+# use crate::settings::{self,SettingsStore}
+# rs:library_audit.rs:20
+def MAX_AUDIT_RECORDS -> i64
+  500000
+# rs:library_audit.rs:21
+def MAX_AUDIT_HISTORY -> i64
+  100
+# rs:library_audit.rs:22
+def FIXTURE_MARKER -> String
+  ".lunchpail-library-audit-fixture"
+# rs:library_audit.rs:25
+enum LibraryAuditStatus
+  Healthy
+  Missing
+  Changed
+  Duplicate
+  Untracked
+  Unavailable
+  Unreadable
+
+# --- impl LibraryAuditStatus (rs:library_audit.rs:35) ---
+# rs:library_audit.rs:36
+def LibraryAuditStatus_key self:LibraryAuditStatus -> String
+  _m0 = self
+  match _m0
+    Self.Healthy -> "healthy"
+    Self.Missing -> "missing"
+    Self.Changed -> "changed"
+    Self.Duplicate -> "duplicate"
+    Self.Untracked -> "untracked"
+    Self.Unavailable -> "unavailable"
+    Self.Unreadable -> "unreadable"
+
+# rs:library_audit.rs:48
+def LibraryAuditStatus_label self:LibraryAuditStatus -> String
+  _m1 = self
+  match _m1
+    Self.Healthy -> "HEALTHY"
+    Self.Missing -> "MISSING"
+    Self.Changed -> "CHANGED"
+    Self.Duplicate -> "DUPLICATE"
+    Self.Untracked -> "NEW"
+    Self.Unavailable -> "ROOT OFFLINE"
+    Self.Unreadable -> "UNREADABLE"
+
+# rs:library_audit.rs:60
+def LibraryAuditStatus_severity self:LibraryAuditStatus -> i64
+  _m2 = self
+  match _m2
+    Self.Unavailable -> 0
+    Self.Missing -> 1
+    Self.Unreadable -> 2
+    Self.Changed -> 3
+    Self.Duplicate -> 4
+    Self.Untracked -> 5
+    Self.Healthy -> 6
+
+# rs:library_audit.rs:74
+struct LibraryAuditEntry
+  file_id: String
+  root_path: Path
+  path: Path
+  file_name: String
+  archive_member: String
+  title: String
+  platform: String
+  status: LibraryAuditStatus
+  detail: String
+
+def LibraryAuditEntry_default -> LibraryAuditEntry
+  LibraryAuditEntry
+    file_id: ""
+    root_path: ""
+    path: ""
+    file_name: ""
+    archive_member: ""
+    title: ""
+    platform: ""
+    detail: ""
+
+# --- impl LibraryAuditEntry (rs:library_audit.rs:86) ---
+# rs:library_audit.rs:87
+def LibraryAuditEntry_removable self:LibraryAuditEntry -> bool
+  (self.status == LibraryAuditStatus.Missing) and not self.file_id.is_empty
+
+# rs:library_audit.rs:93
+struct LibraryAuditProgress
+  total_roots: i64
+  completed_roots: i64
+  current_root: String
+  root_total_files: i64
+  root_scanned_files: i64
+  current_file: String
+
+def LibraryAuditProgress_default -> LibraryAuditProgress
+  LibraryAuditProgress
+    total_roots: 0
+    completed_roots: 0
+    current_root: ""
+    root_total_files: 0
+    root_scanned_files: 0
+    current_file: ""
+
+# rs:library_audit.rs:103
+struct LibraryAuditOutput
+  entries: Array[LibraryAuditEntry]
+  root_count: i64
+  scanned_root_count: i64
+  healthy_count: i64
+  missing_count: i64
+  changed_count: i64
+  duplicate_count: i64
+  untracked_count: i64
+  unavailable_count: i64
+  unreadable_count: i64
+  availability_changes: i64
+  warnings: Array[String]
+  cancelled: bool
+  history: Array[LibraryAuditRun]
+
+def LibraryAuditOutput_default -> LibraryAuditOutput
+  LibraryAuditOutput
+    entries: []
+    root_count: 0
+    scanned_root_count: 0
+    healthy_count: 0
+    missing_count: 0
+    changed_count: 0
+    duplicate_count: 0
+    untracked_count: 0
+    unavailable_count: 0
+    unreadable_count: 0
+    availability_changes: 0
+    warnings: []
+    cancelled: false
+    history: []
+
+# --- impl LibraryAuditOutput (rs:library_audit.rs:120) ---
+# rs:library_audit.rs:121
+def LibraryAuditOutput_issue_count self:LibraryAuditOutput -> i64
+  self.entries.length.rs_compat.saturating_sub self.healthy_count
+
+# rs:library_audit.rs:127
+struct LibraryAuditRun
+  id: String
+  finished_at: i64
+  root_count: i64
+  scanned_root_count: i64
+  total_entry_count: i64
+  healthy_count: i64
+  missing_count: i64
+  changed_count: i64
+  duplicate_count: i64
+  untracked_count: i64
+  unavailable_count: i64
+  unreadable_count: i64
+  availability_changes: i64
+  warning_count: i64
+
+def LibraryAuditRun_default -> LibraryAuditRun
+  LibraryAuditRun
+    id: ""
+    finished_at: 0
+    root_count: 0
+    scanned_root_count: 0
+    total_entry_count: 0
+    healthy_count: 0
+    missing_count: 0
+    changed_count: 0
+    duplicate_count: 0
+    untracked_count: 0
+    unavailable_count: 0
+    unreadable_count: 0
+    availability_changes: 0
+    warning_count: 0
+
+# --- impl LibraryAuditRun (rs:library_audit.rs:144) ---
+# rs:library_audit.rs:145
+def LibraryAuditRun_issue_count self:LibraryAuditRun -> i64
+  self.total_entry_count.rs_compat.saturating_sub self.healthy_count
+
+# rs:library_audit.rs:151
+struct AuditRoot
+  id: String
+  path: Path
+  display: String
+  platform_hint: String
+
+def AuditRoot_default -> AuditRoot
+  AuditRoot
+    id: ""
+    path: ""
+    display: ""
+    platform_hint: ""
+
+# rs:library_audit.rs:159
+struct PersistedAuditFile
+  id: String
+  root_id: String
+  path: Path
+  file_name: String
+  archive_member: String
+  title: String
+  platform: String
+  file_size: i64
+  modified_unix_ns: Option[i64]
+  md5: String
+  sha1: String
+  included: bool
+  availability: String
+
+def PersistedAuditFile_default -> PersistedAuditFile
+  PersistedAuditFile
+    id: ""
+    root_id: ""
+    path: ""
+    file_name: ""
+    archive_member: ""
+    title: ""
+    platform: ""
+    file_size: 0
+    modified_unix_ns: None
+    md5: ""
+    sha1: ""
+    included: false
+    availability: ""
+
+# rs:library_audit.rs:175
+def audit_local_collection discovery_path:Path state_path:Path cancelled:AtomicBool progress:Any -> i64
+
+# macro bail!(...)
+# macro if!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# rs:library_audit.rs:382
+def record_audit_run state_path:Path output:LibraryAuditOutput -> Result[Array[LibraryAuditRun]]
+  if output.cancelled or (output.root_count == 0)
+    bail_macro "only completed audits with at least one root can be recorded"
+  mut run = LibraryAuditRun
+    id: Uuid_new_v4
+    finished_at: settings_unix_timestamp
+    root_count: output.root_count
+    scanned_root_count: output.scanned_root_count
+    total_entry_count: output.entries.length
+    healthy_count: output.healthy_count
+    missing_count: output.missing_count
+    changed_count: output.changed_count
+    duplicate_count: output.duplicate_count
+    untracked_count: output.untracked_count
+    unavailable_count: output.unavailable_count
+    unreadable_count: output.unreadable_count
+    availability_changes: output.availability_changes
+    warning_count: output.warnings.length
+  validate_audit_run run?
+  mut store = SettingsStore_at state_path?
+  mut connection = store.connection?
+  mut transaction = connection.transaction?
+  transaction.execute "INSERT INTO library_audit_runs (\n             id, finished_at, root_count, scanned_root_count, total_entry_count,\n             healthy_count, missing_count, changed_count, duplicate_count,\n             untracked_count, unavailable_count, unreadable_count,\n             availability_changes, warning_count\n         ) VALUES (\n             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14\n         )" (params_macro run.id run.finished_at (usize_to_i64 run.root_count) (usize_to_i64 run.scanned_root_count) (usize_to_i64 run.total_entry_count) (usize_to_i64 run.healthy_count) (usize_to_i64 run.missing_count) (usize_to_i64 run.changed_count) (usize_to_i64 run.duplicate_count) (usize_to_i64 run.untracked_count) (usize_to_i64 run.unavailable_count) (usize_to_i64 run.unreadable_count) (usize_to_i64 run.availability_changes) (usize_to_i64 run.warning_count))?
+  transaction.execute "DELETE FROM library_audit_runs\n         WHERE id IN (\n             SELECT id FROM library_audit_runs\n             ORDER BY finished_at DESC, sequence DESC\n             LIMIT -1 OFFSET ?1\n         )" [usize_to_i64 MAX_AUDIT_HISTORY]?
+  mut history = load_audit_runs_on transaction?
+  transaction.commit?
+  Ok history
+
+# rs:library_audit.rs:450
+def load_audit_runs state_path:Path -> Result[Array[LibraryAuditRun]]
+  mut store = SettingsStore_at state_path?
+  mut connection = store.connection?
+  load_audit_runs_on connection
+
+# rs:library_audit.rs:456
+def load_audit_runs_on connection:Connection -> Result[Array[LibraryAuditRun]]
+  mut statement = connection.prepare "SELECT id, finished_at, root_count, scanned_root_count, total_entry_count,\n                healthy_count, missing_count, changed_count, duplicate_count,\n                untracked_count, unavailable_count, unreadable_count,\n                availability_changes, warning_count\n         FROM library_audit_runs\n         ORDER BY finished_at DESC, sequence DESC\n         LIMIT ?1"?
+  mut rows = statement.query_map [usize_to_i64 MAX_AUDIT_HISTORY] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?, row.get 5?, row.get 6?, row.get 7?, row.get 8?, row.get 9?, row.get 10?, row.get 11?, row.get 12?, row.get 13?])?
+  mut history = []
+  for row in rows
+    _tup3 = row?
+    mut id = _tup3[0]
+    mut finished_at = _tup3[1]
+    mut root_count = _tup3[2]
+    mut scanned_root_count = _tup3[3]
+    mut total_entry_count = _tup3[4]
+    mut healthy_count = _tup3[5]
+    mut missing_count = _tup3[6]
+    mut changed_count = _tup3[7]
+    mut duplicate_count = _tup3[8]
+    mut untracked_count = _tup3[9]
+    mut unavailable_count = _tup3[10]
+    mut unreadable_count = _tup3[11]
+    mut availability_changes = _tup3[12]
+    mut warning_count = _tup3[13]
+    mut run = LibraryAuditRun
+      id: id
+      finished_at: finished_at
+      root_count: (nonnegative_usize root_count?)
+      scanned_root_count: (nonnegative_usize scanned_root_count?)
+      total_entry_count: (nonnegative_usize total_entry_count?)
+      healthy_count: (nonnegative_usize healthy_count?)
+      missing_count: (nonnegative_usize missing_count?)
+      changed_count: (nonnegative_usize changed_count?)
+      duplicate_count: (nonnegative_usize duplicate_count?)
+      untracked_count: (nonnegative_usize untracked_count?)
+      unavailable_count: (nonnegative_usize unavailable_count?)
+      unreadable_count: (nonnegative_usize unreadable_count?)
+      availability_changes: (nonnegative_usize availability_changes?)
+      warning_count: (nonnegative_usize warning_count?)
+    validate_audit_run run?
+    history.push run
+  Ok history
+
+# rs:library_audit.rs:524
+def validate_audit_run run:LibraryAuditRun -> Result[i64]
+  mut status_total = (((((run.healthy_count.rs_compat.saturating_add run.missing_count).rs_compat.saturating_add run.changed_count).rs_compat.saturating_add run.duplicate_count).rs_compat.saturating_add run.untracked_count).rs_compat.saturating_add run.unavailable_count).rs_compat.saturating_add run.unreadable_count
+  if (((Uuid_parse_str run.id).is_none or (run.finished_at < 0)) or (run.scanned_root_count > run.root_count)) or (status_total != run.total_entry_count)
+    bail_macro "library audit history row {} is internally inconsistent" run.id
+  Ok 
+
+# rs:library_audit.rs:546
+def usize_to_i64 value:i64 -> i64
+  (i64_try_from value) ?? 9223372036854775807
+
+# rs:library_audit.rs:550
+def nonnegative_usize value:i64 -> Result[i64]
+  (usize_try_from value).context "library audit history contains an invalid negative count"
+
+# rs:library_audit.rs:554
+def remove_missing_records state_path:Path file_ids:Array[String] -> Result[i64]
+  if file_ids.is_empty
+    return Ok 0
+  if file_ids.length > MAX_AUDIT_RECORDS
+    bail_macro "too many missing records were selected"
+  mut unique = HashSet_with_capacity file_ids.length
+  for file_id in file_ids
+    if (Uuid_parse_str file_id).is_none or not (unique.insert file_id)
+      bail_macro "missing-record cleanup requires unique stable file IDs"
+  mut store = SettingsStore_at state_path?
+  mut connection = store.connection?
+  mut transaction = connection.transaction?
+  mut removed = 0
+  for file_id in unique
+    removed = removed.rs_compat.saturating_add (transaction.execute "DELETE FROM local_rom_files\n             WHERE id=?1 AND included=1 AND availability='missing'" [file_id]?)
+  transaction.commit?
+  Ok removed
+
+# rs:library_audit.rs:582
+def load_audit_state state_path:Path -> Result[Tuple[Array[AuditRoot], Array[PersistedAuditFile]]]
+  mut store = SettingsStore_at state_path?
+  mut connection = store.connection?
+  mut root_statement = connection.prepare "SELECT id, path_display, path_bytes, path_encoding, platform_hint\n         FROM local_collection_roots ORDER BY path_display COLLATE NOCASE, id"?
+  mut root_rows = root_statement.query_map [] fn (row)
+    mut display = row.get 1?
+    Ok (AuditRoot
+      id: (row.get 0?)
+      path: (decode_path (row.get 2?) (row.get 3?) display)
+      display: display
+      platform_hint: (row.get 4?))?
+  mut roots = root_rows?
+  mut file_statement = connection.prepare "SELECT id, root_id,\n                CASE WHEN source_archive_path_display<>''\n                     THEN source_archive_path_display ELSE path_display END,\n                CASE WHEN length(source_archive_path_bytes)>0\n                     THEN source_archive_path_bytes ELSE path_bytes END,\n                CASE WHEN source_archive_path_encoding<>''\n                     THEN source_archive_path_encoding ELSE path_encoding END,\n                file_name, archive_member,\n                coalesce(nullif(matched_title, ''), display_title), platform,\n                file_size, modified_unix_ns, upper(md5), upper(sha1),\n                included, availability\n         FROM local_rom_files ORDER BY root_id, id"?
+  mut file_rows = file_statement.query_map [] fn (row)
+    mut display = row.get 2?
+    Ok (PersistedAuditFile
+      id: (row.get 0?)
+      root_id: (row.get 1?)
+      path: (decode_path (row.get 3?) (row.get 4?) display)
+      file_name: (row.get 5?)
+      archive_member: (row.get 6?)
+      title: (row.get 7?)
+      platform: (row.get 8?)
+      file_size: (u64_try_from (row.get 9?)).unwrap_or_default
+      modified_unix_ns: (row.get 10?)
+      md5: (row.get 11?)
+      sha1: (row.get 12?)
+      included: (row.get 13?)
+      availability: (row.get 14?))?
+  mut files = file_rows?
+  Ok [roots, files]
+
+# rs:library_audit.rs:636
+def compare_file persisted:PersistedAuditFile current:ScanResult -> Tuple[LibraryAuditStatus, String]
+  match current.match_state
+    MatchState.Error(error) ->
+      return [LibraryAuditStatus.Unreadable, "The file exists but could not be verified: $error"]
+    _ -> 0
+  if persisted.archive_member != current.archive_member
+    return [LibraryAuditStatus.Changed, "The archive member identity changed since import."]
+  if not persisted.sha1.is_empty and not (persisted.sha1.eq_ignore_ascii_case current.sha1)
+    return [LibraryAuditStatus.Changed, "SHA-1 content no longer matches the imported ROM."]
+  if (persisted.sha1.is_empty and not persisted.md5.is_empty) and not (persisted.md5.eq_ignore_ascii_case current.md5)
+    return [LibraryAuditStatus.Changed, "MD5 content no longer matches the imported ROM."]
+  if (persisted.sha1.is_empty and persisted.md5.is_empty) and ((persisted.file_size != current.file_size) or (persisted.modified_unix_ns != current.modified_unix_ns))
+    return [LibraryAuditStatus.Changed, "Size or modification time changed; re-import to establish exact hashes."]
+  [LibraryAuditStatus.Healthy, "Exact content and stored identity are intact."]
+
+# rs:library_audit.rs:683
+def entry_from_persisted root:AuditRoot file:PersistedAuditFile status:LibraryAuditStatus detail:String -> LibraryAuditEntry
+  LibraryAuditEntry
+    file_id: file.id
+    root_path: root.path
+    path: file.path
+    file_name: file.file_name
+    archive_member: file.archive_member
+    title: file.title
+    platform: file.platform
+    status: status
+    detail: detail
+
+# rs:library_audit.rs:702
+def entry_from_scan root:AuditRoot file_id:String result:ScanResult status:LibraryAuditStatus detail:String -> LibraryAuditEntry
+  LibraryAuditEntry
+    file_id: file_id
+    root_path: root.path
+    path: result.path
+    file_name: result.file_name
+    archive_member: result.archive_member
+    title: result.display_title
+    platform: result.platform
+    status: status
+    detail: detail
+
+# rs:library_audit.rs:722
+def scan_result_id root_id:String result:ScanResult -> String
+  mut relative = encode_path result.relative_path
+  mut identity = root_id.to_vec
+  identity.push 0
+  identity.extend_from_slice relative.bytes
+  if result.archive_member_count > 1
+    identity.push 0
+    identity.extend_from_slice result.archive_member
+  Uuid_new_v5 Uuid.NAMESPACE_URL identity
+
+# rs:library_audit.rs:734
+def synchronize_availability state_path:Path persisted:Array[PersistedAuditFile] successful_roots:Array[Tuple[String, Array[String]]] -> Result[i64]
+  mut current_by_root = successful_roots |> map (fn (root_id, current) = [root_id, current])
+  if current_by_root.is_empty
+    return Ok 0
+  mut connection = Connection_open state_path?
+  mut transaction = connection.transaction?
+  mut changed = 0
+  for file in persisted
+    _opt4 = current_by_root.get file.root_id
+    if _opt4.is_none
+      continue
+    mut current = _opt4.unwrap
+    mut desired = rs_compat.if_else (current.contains file.id) "present" "missing"
+    if file.availability != desired
+      changed = changed.rs_compat.saturating_add (transaction.execute "UPDATE local_rom_files SET availability=?2 WHERE id=?1" (params_macro file.id desired)?)
+  transaction.commit?
+  Ok changed
+
+# rs:library_audit.rs:769
+def library_audit_fixture_probe -> Result[String]
+  mut discovery_path = catalog_requested_discovery_database_path.context "--database is required for the library audit fixture probe"?
+  mut state_path = settings_state_database_path?
+  mut root = (catalog_requested_path "--audit-fixture-root" "LUNCHPAIL_AUDIT_FIXTURE_ROOT").context "--audit-fixture-root is required for the library audit fixture probe"?
+  seed_fixture state_path root?
+  mut cancel = rs_compat.atomic_new false
+  mut output = audit_local_collection discovery_path state_path cancel (Arc_new (fn (_) = 0))?
+  if (((((((output.healthy_count != 1) or (output.missing_count != 1)) or (output.changed_count != 1)) or (output.duplicate_count != 2)) or (output.untracked_count != 1)) or (output.unavailable_count != 0)) or (output.unreadable_count != 0)) or (output.history.length != 1)
+    bail_macro "audit fixture produced unexpected counts: healthy={} missing={} changed={} duplicate={} new={} unavailable={} unreadable={} history={}" output.healthy_count output.missing_count output.changed_count output.duplicate_count output.untracked_count output.unavailable_count output.unreadable_count output.history.length
+  Ok "roots=${output.root_count} entries=${output.entries.length} healthy=${output.healthy_count} missing=${output.missing_count} changed=${output.changed_count} duplicates=${output.duplicate_count} new=${output.untracked_count} availability_changes=${output.availability_changes} history=${output.history.length} state=$state_path"
+
+# rs:library_audit.rs:814
+def seed_fixture state_path:Path root:Path -> Result[i64]
+  if root.exists and not (root.join FIXTURE_MARKER).is_file
+    bail_macro "audit fixture root already exists without the Lunchpail fixture marker"
+  fs_create_dir_all root?
+  fs_write (root.join FIXTURE_MARKER) "owned by the Lunchpail audit probe\n"?
+  mut root = root.canonicalize?
+  mut root_encoded = encode_path root
+  mut root_id = Uuid_new_v5 Uuid.NAMESPACE_URL root_encoded.bytes
+  mut store = SettingsStore_at state_path?
+  mut connection = store.connection?
+  mut foreign_root_count = connection.query_row "SELECT count(*) FROM local_collection_roots WHERE id<>?1" [root_id] (fn (row) = row.get 0)?
+  if foreign_root_count != 0
+    bail_macro "audit fixture state already contains a non-fixture collection root"
+  mut fixtures = [["Healthy.nes", "healthy-content", true], ["Duplicate One.nes", "duplicate-content", true], ["Duplicate Two.nes", "duplicate-content", true], ["Changed.nes", "old-content", true], ["Missing.nes", "missing-content", false]]
+  for _for5 in fixtures
+    mut name = _for5[0]
+    mut content = _for5[1]
+    fs_write (root.join name) content?
+  fs_write (root.join "Untracked.nes") "new-content"?
+  mut transaction = connection.transaction?
+  transaction.execute "INSERT INTO local_collection_roots (\n             id, path_display, path_bytes, path_encoding, platform_hint,\n             checksums_enabled, last_scanned_at\n         ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)\n         ON CONFLICT(id) DO UPDATE SET\n             path_display=excluded.path_display, path_bytes=excluded.path_bytes,\n             path_encoding=excluded.path_encoding, platform_hint=excluded.platform_hint,\n             checksums_enabled=1, last_scanned_at=excluded.last_scanned_at" (params_macro root_id root_encoded.display root_encoded.bytes root_encoded.encoding "Nintendo Entertainment System" settings_unix_timestamp)?
+  transaction.execute "DELETE FROM local_rom_files WHERE root_id=?1" [root_id]?
+  for _for6 in fixtures
+    mut name = _for6[0]
+    mut content = _for6[1]
+    mut remains_present = _for6[2]
+    mut relative = Path name
+    mut path = root.join relative
+    mut encoded_path = encode_path path
+    mut encoded_relative = encode_path relative
+    mut file_id = fixture_file_id root_id encoded_relative.bytes
+    _tup7 = digests content
+    mut crc32 = _tup7[0]
+    mut md5 = _tup7[1]
+    mut sha1 = _tup7[2]
+    mut modified_unix_ns = (path.metadata?.modified.ok.and_then (fn (value) = (value.duration_since UNIX_EPOCH).ok)).and_then (fn (value) = (i64_try_from value.as_nanos).ok)
+    transaction.execute "INSERT INTO local_rom_files (\n                 id, root_id, path_display, path_bytes, path_encoding,\n                 relative_path_display, relative_path_bytes, relative_path_encoding,\n                 file_name, archive_member, source_archive_path_display,\n                 source_archive_path_bytes, source_archive_path_encoding,\n                 display_title, platform, file_size, modified_unix_ns,\n                 crc32, md5, sha1, game_uid, launchbox_db_id, matched_title,\n                 match_state, match_method, included, availability, imported_at\n             ) VALUES (\n                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', '', X'', '',\n                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL, 0, NULL,\n                 'inventory_only', 'audit fixture', 1, 'present', ?17\n             )" (params_macro file_id root_id encoded_path.display encoded_path.bytes encoded_path.encoding encoded_relative.display encoded_relative.bytes encoded_relative.encoding name (name.trim_end_matches ".nes") "Nintendo Entertainment System" ((i64_try_from content.length) ?? 9223372036854775807) modified_unix_ns crc32 md5 sha1 settings_unix_timestamp)?
+    if not remains_present
+      fs_remove_file path?
+  transaction.commit?
+  fs_write (root.join "Changed.nes") "new-content"?
+  Ok 
+
+# rs:library_audit.rs:926
+def fixture_file_id root_id:String relative_bytes:Array[i64] -> String
+  mut identity = root_id.to_vec
+  identity.push 0
+  identity.extend_from_slice relative_bytes
+  Uuid_new_v5 Uuid.NAMESPACE_URL identity
+
+# rs:library_audit.rs:933
+def digests content:Array[i64] -> Array[String]
+  mut crc32 = Crc32_new
+  crc32.update content
+  ["${crc32.finalize}", "${Md5_digest content}", "${Sha1_digest content}"]
+
+# --- mod tests (rs:library_audit.rs:944) ---
+# use super::*
+# rs:library_audit.rs:947
+def discovery_fixture path:Path -> i64
+  mut connection = (Connection_open path).unwrap
+  (connection.execute_batch "CREATE TABLE platforms (\n                     id INTEGER PRIMARY KEY, name TEXT, file_extensions TEXT\n                 );\n                 CREATE TABLE games (\n                     id TEXT PRIMARY KEY, title TEXT, platform_id INTEGER,\n                     launchbox_db_id INTEGER, libretro_crc32 TEXT,\n                     libretro_md5 TEXT, libretro_sha1 TEXT\n                 );\n                 INSERT INTO platforms VALUES (\n                     1, 'Nintendo Entertainment System', 'nes'\n                 );").unwrap
+
+# rs:library_audit.rs:967
+def exact_audit_distinguishes_every_maintenance_state_and_cleans_only_missing -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut discovery = directory.path.join "games.db"
+  mut state = directory.path.join "state.db"
+  mut root = directory.path.join "roms"
+  discovery_fixture discovery
+  (seed_fixture state root).unwrap
+  mut output = (audit_local_collection discovery state (rs_compat.atomic_new false) (Arc_new (fn (_) = 0))).unwrap
+  assert_eq_macro output.healthy_count 1
+  assert_eq_macro output.missing_count 1
+  assert_eq_macro output.changed_count 1
+  assert_eq_macro output.duplicate_count 2
+  assert_eq_macro output.untracked_count 1
+  assert_eq_macro output.unavailable_count 0
+  assert_eq_macro output.availability_changes 1
+  assert_eq_macro output.history.length 1
+  assert_eq_macro output.history[0].issue_count 5
+  assert_eq_macro output.history[0].missing_count 1
+  mut preserved_files = ["Healthy.nes", "Duplicate One.nes", "Duplicate Two.nes", "Changed.nes", "Untracked.nes"] |> map (fn (name) = [name, (fs_read (root.join name)).unwrap])
+  mut missing = (output.entries.rs_compat.str_find (fn (entry) = entry.status == LibraryAuditStatus.Missing)).unwrap
+  assert_macro missing.removable
+  assert_eq_macro (remove_missing_records state (from_ref missing.file_id)).unwrap 1
+  mut repeated = (remove_missing_records state (from_ref missing.file_id)).unwrap
+  assert_eq_macro repeated 0
+  for _for8 in preserved_files
+    mut name = _for8[0]
+    mut content = _for8[1]
+    assert_eq_macro (fs_read (root.join name)).unwrap content
+  assert_macro (not (root.join "Missing.nes").exists)
+  mut refreshed = (audit_local_collection discovery state (rs_compat.atomic_new false) (Arc_new (fn (_) = 0))).unwrap
+  assert_eq_macro refreshed.missing_count 0
+  assert_eq_macro refreshed.entries.length 5
+  assert_eq_macro refreshed.history.length 2
+  assert_eq_macro refreshed.history[0].missing_count 0
+  assert_eq_macro refreshed.history[0].issue_count 4
+  assert_eq_macro refreshed.history[1].missing_count 1
+  assert_eq_macro refreshed.history[1].issue_count 5
+
+# rs:library_audit.rs:1036
+def unavailable_root_is_not_synchronized_to_missing -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut discovery = directory.path.join "games.db"
+  mut state = directory.path.join "state.db"
+  mut root = directory.path.join "roms"
+  discovery_fixture discovery
+  (seed_fixture state root).unwrap
+  (fs_remove_dir_all root).unwrap
+  mut output = (audit_local_collection discovery state (rs_compat.atomic_new false) (Arc_new (fn (_) = 0))).unwrap
+  assert_eq_macro output.unavailable_count 5
+  assert_eq_macro output.missing_count 0
+  assert_eq_macro output.availability_changes 0
+  assert_macro (output.entries.all (fn (entry) = not entry.removable))
+
+# rs:library_audit.rs:1059
+def audit_history_is_bounded_and_cancelled_runs_never_replace_the_baseline -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut state = directory.path.join "state.db"
+  (SettingsStore_at state).unwrap
+  mut output = LibraryAuditOutput
+    root_count: 1
+    scanned_root_count: 1
+    entries: [LibraryAuditEntry
+    file_id: Uuid_new_v4
+    root_path: directory.path
+    path: (directory.path.join "Game.rom")
+    file_name: "Game.rom"
+    archive_member: ""
+    title: "Game"
+    platform: "Platform"
+    status: LibraryAuditStatus.Healthy
+    detail: "Verified"]
+    healthy_count: 1
+  for _ in 0..MAX_AUDIT_HISTORY.rs_compat.saturating_add 7
+    output.history = (record_audit_run state output).unwrap
+  assert_eq_macro output.history.length MAX_AUDIT_HISTORY
+  assert_eq_macro (load_audit_runs state).unwrap.length MAX_AUDIT_HISTORY
+  output.cancelled = true
+  assert_macro (record_audit_run state output).is_none
+  assert_eq_macro (load_audit_runs state).unwrap.length MAX_AUDIT_HISTORY
+

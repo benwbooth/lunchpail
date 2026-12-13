@@ -1,0 +1,29 @@
+## Auto-ported from lunchpail-save-migrate.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## One-time, explicitly requested migration of a local-folder save archive.
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_app::save_cloud::{CloudProfile,CloudStore}
+# use lunchpail_app::save_sync::SyncScope
+# use std::path::PathBuf
+# rs:lunchpail-save-migrate.rs:8
+def main -> Result[i64]
+  mut args = args_os.skip 1
+  mut root = Path (args.next.context "usage: lunchpail-save-migrate ROOT EMULATOR_SLUG RUNTIME_PLATFORM DEVICE_ID (--prepare|--remove-legacy-blobs)"?)
+  mut emulator_slug = (args.next.context "missing emulator slug"?).into_string.map_err (fn (_) = anyhow_macro "emulator slug is not UTF-8")?
+  mut runtime_platform = (args.next.context "missing runtime platform"?).into_string.map_err (fn (_) = anyhow_macro "runtime platform is not UTF-8")?
+  mut device_id = (args.next.context "missing device ID"?).into_string.map_err (fn (_) = anyhow_macro "device ID is not UTF-8")?
+  mut phase = args.next.context "missing --prepare or --remove-legacy-blobs"?
+  mut remove_blobs = match_expr phase.to_str
+  ensure_macro args.next.is_none "unexpected extra migration arguments"
+  mut scope = SyncScope_new emulator_slug runtime_platform?
+  mut profile = CloudProfile_new_local_folder root device_id false?
+  mut store = CloudStore_connect profile.provider profile.root profile.auth?
+  mut report = store.migrate_legacy_scope scope device_id remove_blobs?
+  print "Migrated ${report.named_versions} named versions and ${report.current_files} current files; removed ${report.removed_blobs} verified legacy blobs from ${scope.remote_prefix}"
+  Ok 
+

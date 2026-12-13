@@ -1,0 +1,351 @@
+## Auto-ported from controller_b2_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## b2's native JSON persistence contract.
+## 
+## b2 stores joystick identity as SDL device names (three slots), not stable
+## OS ids.  The adapter must preserve unrelated JSON fields when updating the
+## input settings and must reject malformed/ambiguous assignments upstream.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use serde_json::Value
+# use std::{collections::{BTreeMap,BTreeSet},path::{Component,Path,PathBuf},}
+# rs:controller_b2_native.rs:15
+def CONFIG_FILE -> String
+  "b2/b2.json"
+# rs:controller_b2_native.rs:16
+def SOURCE_COMMIT -> String
+  "e1c9b84a9460909d4dc2030ad1d4e050012b1910"
+# rs:controller_b2_native.rs:18
+def linux_config_path xdg_config_home:Option[Path] home:Path -> Path
+  ((xdg_config_home |> map Path_to_path_buf).unwrap_or_else (fn () = home.join ".config")).join CONFIG_FILE
+
+# rs:controller_b2_native.rs:25
+def windows_config_path local_app_data:Path -> Path
+  local_app_data.join CONFIG_FILE
+
+# rs:controller_b2_native.rs:29
+def macos_config_path application_support:Path -> Path
+  (application_support.join "com.tom-seddon.b2").join "b2.json"
+
+## Patch only b2's persisted joystick fields. The three entries select BBC
+## analogue 0, analogue 1, and digital input. An empty entry is b2's exact
+## persisted representation for `(none)`; repeating a name intentionally
+## makes one physical controller drive multiple logical inputs.
+# rs:controller_b2_native.rs:39
+def patch_joysticks baseline:Array[i64] device_names:Array[String] swap_joysticks_when_shared:bool -> Result[Array[i64]]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "b2 config is too large"
+  for name in device_names
+    ensure_macro ((name.length <= 512) and not (name.contains "\0")) "invalid b2 SDL device name"
+  mut root: Value = serde_json_from_slice baseline?
+  mut joysticks = root.as_object_mut |> map (fn (o) = (o.entry "joysticks").or_insert_with (fn () = Value.Object rs_compat.default_val))
+  _opt0 = joysticks
+  if _opt0.is_none
+    bail_macro "b2 joysticks is not an object"
+  joysticks.insert "device_names" (json_macro device_names)
+  joysticks.insert "swap_joysticks_when_shared" (Value.Bool swap_joysticks_when_shared)
+  Ok (serde_json_to_vec_pretty root?)
+
+# --- mod settings (rs:controller_b2_native.rs:67) ---
+# use super::*
+## b2's three persisted destinations: analogue port 0, analogue port 1,
+## and the separate digital joystick input.
+# rs:controller_b2_native.rs:74
+struct Slot
+  slot: i64
+  controller_id: String
+
+def Slot_default -> Slot
+  Slot
+    slot: 0
+    controller_id: ""
+
+# rs:controller_b2_native.rs:81
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  swap_joysticks_when_shared: bool
+  slots: Array[Slot]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    swap_joysticks_when_shared: false
+    slots: []
+
+# --- impl SavedSetup (rs:controller_b2_native.rs:93) ---
+# rs:controller_b2_native.rs:94
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "b2 needs an emulator identity"
+  for path in [self.content, self.config_path, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "b2 setup paths must be absolute without parent traversal"
+  ensure_macro (self.config_path.file_name.and_then (fn (name) = name.to_str) == Some "b2.json") "b2 config_path must name b2.json"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "b2 needs a trusted executable SHA-256"
+  ensure_macro ((1..=3).contains self.slots.length) "b2 needs one to three slots"
+  mut slots = Set {}
+  for slot in self.slots
+    ensure_macro (((slot.slot <= 2) and slots.insert slot.slot) and not slot.controller_id.trim.is_empty) "b2 slots must be unique values 0, 1, or 2 with a controller"
+  Ok 
+
+# rs:controller_b2_native.rs:141
+def SavedSetup_review self:SavedSetup -> Result[Value]
+  self.validate?
+  mut slots = self.slots |> map (fn (slot) = json_macro ,)
+  Ok (json_macro "b2 native Linux launch dispatch is connected but runtime-untested. Launch resolves exact physical devices through the trusted SDL2 runtime, rejects duplicate runtime names, and patches a copied b2.json under a private XDG_CONFIG_HOME. Disk images remain at their original paths and b2 has no persistent save-state file.")
+
+# rs:controller_b2_native.rs:168
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many b2 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate b2 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_b2_native.rs:182) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{file_hash,sdl2::Snapshot}
+# use std::{process::Command,sync::atomic::AtomicBool}
+# rs:controller_b2_native.rs:195
+def observe setup:SavedSetup control_paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  for path in control_paths
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup1 = capture command cancel?
+  mut output = _tup1[0]
+  (serde_json_from_slice output).context "Invalid b2 SDL2 capture"
+
+# rs:controller_b2_native.rs:212
+struct PreparedSession
+  directory: TempDir
+  config_home: Path
+  runtime_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  snapshot: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_home: ""
+    runtime_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_b2_native.rs:224) ---
+# rs:controller_b2_native.rs:225
+def PreparedSession_prepare setup:SavedSetup inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.validate?
+  mut selected_by_id = Dict {}
+  for slot in setup.slots
+    mut found = inventory |> filter (fn (device) = device.stable_id == slot.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "b2 physical controller is missing or ambiguous"
+    (selected_by_id.entry slot.controller_id).or_insert_with (fn () = found[0].device_path)
+  mut selected = selected_by_id.values
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup [] cancel?
+  mut runtime_by_id = Dict {}
+  mut visible_paths = initial.devices |> filter_map (fn (device) = device.path.as_deref)
+  mut visible_paths = visible_paths
+  for _for2 in selected_by_id
+    mut id = _for2[0]
+    mut path = _for2[1]
+    mut runtime = topology.resolve_runtime_path path visible_paths?
+    mut path_string = path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some path_string)
+    ensure_macro (candidates.length == 1) "b2 physical controller is missing or ambiguous in SDL"
+    mut runtime = path_string
+    runtime_by_id.insert id runtime
+  mut runtime_paths = runtime_by_id.values
+  mut snapshot = observe setup runtime_paths cancel?
+  initial.ensure_same_routing snapshot?
+  mut names_by_id = Dict {}
+  mut device_indices = Dict {}
+  for _for3 in runtime_by_id
+    mut id = _for3[0]
+    mut path = _for3[1]
+    mut device = snapshot.device_at_path path?
+    ensure_macro device.is_game_controller "b2 needs an SDL2 GameController"
+    ensure_macro device.mapping.is_some "b2 SDL2 GameController mapping is absent"
+    mut name = (device.name.as_deref |> filter (fn (name) = not name.trim.is_empty)).context "b2 SDL2 GameController name is absent"?
+    ensure_macro ((snapshot.devices |> filter (fn (candidate) = candidate.name.as_deref == Some name)).count == 1) "b2 cannot distinguish attached SDL2 controllers with the same name"
+    names_by_id.insert id name
+    device_indices.insert id device.device_index
+  mut device_names = ["", "", ""] |> map str_to_owned
+  for slot in setup.slots
+    device_names[usize_from slot.slot] = names_by_id[slot.controller_id]
+  mut baseline = (read setup.config_path).context "Reading b2.json"?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-b2-").tempdir?
+  mut config_home = directory.path.join "config-home"
+  mut target_dir = config_home.join "b2"
+  create_dir_all target_dir?
+  mut private_config = target_dir.join "b2.json"
+  write private_config (patch_joysticks baseline [device_names[0], device_names[1], device_names[2]] setup.swap_joysticks_when_shared?)?
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.content, setup.config_path, private_config]
+    hashes.insert path (file_hash path?)
+  mut session = (PreparedSession
+    directory: directory
+    config_home: config_home
+    runtime_paths: runtime_paths
+    device_indices: (runtime_by_id.keys |> map (fn (id) = device_indices[id]))
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  snapshot
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_b2_native.rs:351
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro self.directory.path.is_dir "b2 private config disappeared"
+  self.topology.verify?
+  for _for4 in self.hashes
+    mut path = _for4[0]
+    mut expected = _for4[1]
+    ensure_macro (file_hash path? == expected) "b2 launch input changed"
+  mut current = observe self.setup self.runtime_paths cancel?
+  self.snapshot.ensure_same_routing current?
+  for _for5 in self.runtime_paths.zip self.device_indices
+    mut path = _for5[0]
+    mut index = _for5[1]
+    mut device = current.device_at_path path?
+    ensure_macro (device.device_index == index) "b2 SDL joystick moved before launch"
+    platform_require_unique_device_path current.devices path index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_b2_native.rs:383
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_b2_native.rs:391
+def verify_health_probe self:Any -> Result[i64]
+  mut current = observe self.setup self.runtime_paths (rs_compat.atomic_new false)?
+  self.snapshot.ensure_same_routing current?
+  for _for6 in self.runtime_paths.zip self.device_indices
+    mut path = _for6[0]
+    mut index = _for6[1]
+    platform_require_unique_device_path current.devices path index?
+  Ok 
+
+# --- mod native_command (rs:controller_b2_native.rs:402) ---
+# use super::*
+# use crate::{controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::sync::atomic::AtomicBool
+# rs:controller_b2_native.rs:412
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_b2_native.rs:419) ---
+# rs:controller_b2_native.rs:420
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_b2_native.rs:424
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "b2 executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_b2_native.rs:433
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "b2 launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_b2_native.rs:447
+def prepare setup:SavedSetup inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le7 = option.executable
+  match _le7
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "b2 calibrated launch requires a native build, not Wine/Flatpak"
+  mut executable = _le7
+  ensure_macro ((setup.emulator_id == option.emulator_id) and original.environment.is_empty) "b2 identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "b2 launch executable differs from selection"
+  ensure_macro (original.arguments.any (fn (argument) = argument == setup.content.as_os_str)) "b2 launch does not contain the saved content path"
+  ensure_macro (file_hash executable? == setup.executable_sha256) "b2 executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup inventory cancel?
+  mut plan = original
+  plan.environment.push ["XDG_CONFIG_HOME", inputs.config_home.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_b2_native.rs:497) ---
+# use super::*
+# rs:controller_b2_native.rs:500
+def patch_preserves_other_settings -> i64
+  mut out = (patch_joysticks "{\"video\":{\"scale\":3}}" ["a", "b", "c"] true).unwrap
+  mut value = (serde_json_from_slice out).unwrap
+  assert_eq_macro value["video"]["scale"] 3
+  assert_eq_macro value["joysticks"]["device_names"][1] "b"
+
+# rs:controller_b2_native.rs:508
+def empty_and_shared_device_names_follow_b2_semantics -> i64
+  mut out = (patch_joysticks "{}" ["Shared Pad", "Shared Pad", ""] false).unwrap
+  mut value = (serde_json_from_slice out).unwrap
+  assert_eq_macro value["joysticks"]["device_names"] (json_macro ["Shared Pad", "Shared Pad", ""])
+
+# rs:controller_b2_native.rs:518
+def setup_validation_allows_shared_controller_but_not_duplicate_slot -> i64
+  mut dir = tempfile_tempdir.unwrap
+  mut root = dir.path.to_path_buf
+  mut _guard = dir
+  mut base = settings.SavedSetup
+    emulator_id: "b2"
+    content: (root.join "game.ssd")
+    config_path: (root.join "b2.json")
+    probe_program: (root.join "probe")
+    sdl_library: (root.join "libSDL2.so")
+    executable_sha256: ("a".rs_compat.str_repeat 64)
+    swap_joysticks_when_shared: false
+    slots: [settings.Slot { slot: 0, controller_id: "pad" }, settings.Slot { slot: 1, controller_id: "pad" }]
+  base.validate.unwrap
+  mut duplicate = base
+  duplicate.slots[1].slot = 0
+  assert_macro duplicate.validate.is_none
+

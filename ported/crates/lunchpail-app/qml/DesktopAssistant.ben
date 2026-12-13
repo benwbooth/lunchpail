@@ -1,0 +1,174 @@
+## Auto-ported from DesktopAssistant.qml via ben-port (QML -> BenUI).
+import ui
+
+# pragma ComponentBehavior : Bound
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:DesktopAssistant.qml:8 (Item)
+ui.Box
+  id = desktop
+  mut assistant: Any = None
+  mut speech: Any = None
+  # qml:DesktopAssistant.qml:12 (MicrophoneActivity)
+  ui.MicrophoneActivity
+    id = microphoneActivity
+    speech = desktop.speech
+  mut speechOutput: Any = None
+  mut ai: Any = None
+  mut active: bool = true
+  mut windowActive: bool = true
+  mut gameRunning: bool = false
+  mut inputBlocked: bool = false
+  mut opened: bool = false
+  mut switchedOff: bool = false
+  switchedOn: bool = opened or(!switchedOff and ai.hands_free)
+  mut coolingDown: bool = false
+  config: Any = JSON.parse(assistant.config_json or "{}")
+  searchPanel: Any = conversation
+  microphoneButton: Any = conversation.microphoneButton
+  microphoneEnabled: bool = ai.hands_free
+  handsFreeInstallDialog: Any = handsFreeSetup.installDialog
+  handsFreeSetupController: Any = handsFreeSetup
+  handsFreePauseReason: String = !assistant.ready ? "Assistant setup needed" : !speech.ready ?
+  Speech model setup needed = speech.faulted ? speech.status : !active ?
+  Couch mode is active = !windowActive ? "Lunchpail is not focused" : gameRunning ?
+  A game is running = assistant.busy ? "Processing your request" : speechOutput.speaking ?
+  Speaking a reply = coolingDown ? "Waiting for reply audio to finish" : conversation.microphoneBusy ?
+  Push-to-talk is active = speech.busy and !speech.listening ? "Processing speech" : ""
+  handsFreeLabel: String = !ai.hands_free ? "Mic off" : !handsFreeSetup.ready ?
+  Set up mic = speech.faulted ? "Mic error" : "Mic on"
+  handsFreeHint: String = (handsFreeSetup.pending ? "Cancel microphone setup" : !handsFreeSetup.ready ? "Set up assistant microphone" : ai.hands_free ? "Turn microphone off" : "Turn microphone on") + " · F4" +(ai.hands_free and handsFreePauseReason ? " · " + handsFreePauseReason : "")
+  handsFreeAllowed: bool = active and windowActive and !gameRunning and !switchedOff and ai.hands_free and assistant.ready and !assistant.busy and !speechOutput.speaking and !coolingDown and !conversation.microphoneBusy and !handsFreeSetup.pending
+  audioSuppressedForVoice: bool = active and(handsFree.capturingCommand or conversation.microphoneBusy or speechOutput.speaking)
+  # signal settingsRequested()
+  # signal gameChosen(var game)
+  # qml:DesktopAssistant.qml:57
+  def open text:Any -> Any
+    { switchedOff = false opened = true conversation.open(text or "") }
+  # qml:DesktopAssistant.qml:62
+  def close -> Any
+    { opened = false; conversation.cancelVoice() }
+  # qml:DesktopAssistant.qml:63
+  def switchOff -> Any
+    { close() switchedOff = true handsFreeSetup.cancel() speech.cancel() speechOutput.stop() }
+  # qml:DesktopAssistant.qml:70
+  def toggle -> Any
+    { if(switchedOn) switchOff(); else open("") }
+  # qml:DesktopAssistant.qml:71
+  def toggleHandsFree -> Any
+    { switchedOff = false; handsFreeSetup.toggle() }
+  # qml:DesktopAssistant.qml:72
+  def acceptVoiceRequest text:Any -> Any
+    { speech.cancel() if(!assistant.ready) { conversation.preserveRequest(text) opened = true handsFreeSetup.request() } else assistant.ask(text) }
+  onActiveChanged = { if(!active) { conversation.cancelVoice(); handsFreeSetup.cancel() } }
+  onWindowActiveChanged = { if(!windowActive) conversation.cancelVoice() }
+  onGameRunningChanged = { if(gameRunning) conversation.cancelVoice() }
+  visible = active
+  # qml:DesktopAssistant.qml:84 (HandsFreeSetup)
+  ui.HandsFreeSetup
+    id = handsFreeSetup
+    ai = desktop.ai
+    assistant = desktop.assistant
+    onStoppedListening = desktop.speech.cancel()
+    onSettingsRequested = desktop.settingsRequested()
+    onEnabledListening = { desktop.speech.refresh() desktop.speech.faulted = false handsFree.reconcile() }
+  # qml:DesktopAssistant.qml:96 (CouchHandsFreeController)
+  ui.CouchHandsFreeController
+    id = handsFree
+    speech = desktop.speech
+    allowed = desktop.handsFreeAllowed
+    onSearchRequested = text => desktop.acceptVoiceRequest(text)
+  # qml:DesktopAssistant.qml:102 (Timer)
+  ui.Timer
+    id = cooldown
+    interval = 900
+    onTriggered = desktop.coolingDown = false
+  # qml:DesktopAssistant.qml:103 (Connections)
+  ui.Connections
+    target = desktop.assistant
+    # qml:DesktopAssistant.qml:105
+    def onBusyChanged -> Any
+      { if(!desktop.assistant.busy) { desktop.coolingDown = true; cooldown.restart() } }
+  # qml:DesktopAssistant.qml:109 (Connections)
+  ui.Connections
+    target = desktop.speechOutput
+    # qml:DesktopAssistant.qml:111
+    def onSpeakingChanged -> Any
+      { desktop.coolingDown = true if(desktop.speechOutput.speaking) cooldown.stop() else cooldown.restart() }
+  # qml:DesktopAssistant.qml:117 (Item)
+  ui.Box
+    id = panel
+    objectName = "desktopConversationPanel"
+    anchors:
+      left = parent.left
+      bottom = parent.bottom
+      margins = 18
+    width = Math.min(500, parent.width - 36)
+    height = Math.min(620, parent.height - 36)
+    visible = desktop.opened
+    # qml:DesktopAssistant.qml:124 (Rectangle)
+    ui.Rect
+      anchors.fill = parent
+      color = "#172230"
+      radius = 16
+      border.color = "#eec270"
+    # qml:DesktopAssistant.qml:125 (RowLayout)
+    ui.Row
+      id = toolbar
+      anchors:
+        top = parent.top
+        left = parent.left
+        right = parent.right
+        margins = 12
+      spacing = 6
+      # qml:DesktopAssistant.qml:129 (Text)
+      ui.Label
+        Layout.fillWidth = true
+        text = "ASSISTANT"
+        color = microphoneActivity.hearingSpeech ? "#72e1a0" : "#acb6c6"
+        font.pixelSize = 12
+        font.bold = true
+      # qml:DesktopAssistant.qml:135 (LbButton)
+      ui.LbButton
+        text = "AI & voice"
+        onClicked = desktop.settingsRequested()
+      # qml:DesktopAssistant.qml:136 (LbButton)
+      ui.LbButton
+        text = "Close"
+        Accessible.name = "Close assistant"
+        onClicked = desktop.close()
+    # qml:DesktopAssistant.qml:138 (CouchSearchOverlay)
+    ui.CouchSearchOverlay
+      id = conversation
+      anchors:
+        top = toolbar.bottom
+        bottom = parent.bottom
+        left = parent.left
+        right = parent.right
+        topMargin = 6
+      visible = desktop.active and desktop.opened
+      compact = true
+      conversationOnly = true
+      askMode = true
+      microphoneController = desktop
+      speech = desktop.speech
+      assistant = desktop.assistant
+      speechOutput = desktop.speechOutput
+      onCloseRequested = desktop.close()
+      onInstallationRequested = desktop.settingsRequested()
+      onSettingsRequested = desktop.settingsRequested()
+      onGameChosen = game => desktop.gameChosen(game)
+  # qml:DesktopAssistant.qml:151 (ConversationCaptions)
+  ui.ConversationCaptions
+    anchors:
+      horizontalCenter = parent.horizontalCenter
+      bottom = parent.bottom
+      bottomMargin = 20
+    width = Math.min(720, parent.width - 40)
+    assistant = desktop.assistant
+    speech = desktop.speech
+    speechOutput = desktop.speechOutput
+    enabledCaptions = desktop.active and !desktop.gameRunning and !desktop.switchedOff and desktop.config.captions != = false
+    expanded = desktop.opened
+    onConversationRequested = desktop.open("")

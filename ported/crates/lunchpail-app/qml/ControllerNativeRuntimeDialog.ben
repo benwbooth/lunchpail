@@ -1,0 +1,662 @@
+## Auto-ported from ControllerNativeRuntimeDialog.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:ControllerNativeRuntimeDialog.qml:5 (LbDialog)
+ui.LbDialog
+  id = runtime
+  mut settingsModel: Any = None
+  mut gamepad: Any = null
+  mut players: Any = []
+  mut errorText: String = ""
+  mut emulatorChoices: Any = []
+  mut savedSetups: Any = []
+  mut loadedSetup: String = "null"
+  mut catalogError: String = ""
+  mut snes9xPorts: Any = null
+  mut neshawkPorts: Any = null
+  mut smshawkSystem: Any = null
+  mut pcehawkPorts: Any = null
+  mut turbonymaTopology: Any = null
+  mut gpgxTopology: Any = null
+  isGpgx: bool = gpgxTopology != = null
+  onGpgxTopologyChanged = nativeLayouts.close()
+  gpgxTopologyValid: bool = !isGpgx or((gpgxTopology.team_players or[false, false]).every((tap, port) => !tap or gpgxTopology.ports[port]) and(!gpgxTopology.wayplay or(gpgxTopology.ports.every(Boolean) and !(gpgxTopology.team_players or[]).some(Boolean))) and(gpgxTopology.activators or[false, false]).every((active, port) => !active or(gpgxTopology.ports[port] and !(gpgxTopology.team_players or[false, false])[port] and !gpgxTopology.wayplay)))
+  gpgxPlayersComplete: bool = !isGpgx or(gpgxTopologyValid and players.length == = portCapacity and unassignedPorts.length == = 0)
+  gpgxConnectors: Any = { if(!isGpgx) return[] if(gpgxTopology.wayplay) return[0, 1, 2, 3].map(slot => "4-Way Play socket " +(slot + 1) + " (both connectors)") let slots =[] const taps = gpgxTopology.team_players or[false, false] for(let port = 0; port < 2; + + port) { if(!gpgxTopology.ports[port]) continue for(let socket = 0; socket <(taps[port] ? 4 : 1); + + socket) slots.push((port == = 0 ? "left" : "right") +(taps[port] ? " Team Player socket " +(socket + 1) :(gpgxTopology.activators or[false, false])[port] ? " Activator" : " normal pad")) } return slots }
+  # qml:ControllerNativeRuntimeDialog.qml:39
+  def editGpgxTopology change:Any -> Any
+    { gpgxTopology = Object.assign({ team_players :[false, false], wayplay : false, activators :[false, false] }, gpgxTopology, change) }
+  isTurboNyma: bool = turbonymaTopology != = null
+  fixedPcePorts: Any = isPceHawk ? pcehawkPorts : isTurboNyma ? turbonymaTopology.ports : null
+  turboTopologyValid: bool = !isTurboNyma or turbonymaTopology.multitap or !turbonymaTopology.ports.slice(1).some(Boolean)
+  onTurbonymaTopologyChanged = nativeLayouts.close()
+  isPceHawk: bool = pcehawkPorts != = null
+  onPcehawkPortsChanged = nativeLayouts.close()
+  pcePlayersComplete: bool = fixedPcePorts == = null or(players.length == = fixedPcePorts.filter(Boolean).length and fixedPcePorts.every((connected, port) => players.filter(player => player.virtual_port == = port).length == =(connected ? 1 : 0)))
+  isSnes9x: bool = snes9xPorts != = null
+  isNesHawk: bool = neshawkPorts != = null
+  isNintendo: bool = isSnes9x or isNesHawk
+  isSmsHawk: bool = smshawkSystem != = null
+  isDigitalCore: bool = isNintendo or isSmsHawk or isPceHawk or isTurboNyma or isGpgx
+  onSmshawkSystemChanged = nativeLayouts.close()
+  previewCore: String = isSnes9x ? "snes9x" : isNesHawk ? "neshawk" : isSmsHawk ?(smshawkSystem == = "game_gear" ? "smshawk-gg" : smshawkSystem == = "sg1000" ? "smshawk-sg" : "smshawk-sms") : isPceHawk ? "pcehawk" : isTurboNyma ? "turbonyma" : isGpgx ?(gpgxTopology.pad == = "six_button" ? "gpgx-six" : "gpgx-three") : "nymashock"
+  # qml:ControllerNativeRuntimeDialog.qml:57
+  def snesPortCapacity port:Any -> Any
+    { return port == = "multitap" ? 4 : port == = "joypad" ? 1 : 0 }
+  portCapacity: i64 = isSnes9x ? snesPortCapacity(snes9xPorts[0]) + snesPortCapacity(snes9xPorts[1]) : isNesHawk ? neshawkPorts.reduce((count, port) => count + nesPortCapacity(port), 0) : isSmsHawk ?(smshawkSystem == = "game_gear" ? 1 : 2) : fixedPcePorts != = null ?
+  5 = isGpgx ? gpgxConnectors.length : 2 +(firstTap.checked ? 3 : 0) +(secondTap.checked ? 3 : 0)
+  # qml:ControllerNativeRuntimeDialog.qml:65
+  def editSnesPort index:Any value:Any -> Any
+    { let copy = snes9xPorts.slice() copy[index] = value snes9xPorts = copy }
+  onSnes9xPortsChanged = nativeLayouts.close()
+  onNeshawkPortsChanged = nativeLayouts.close()
+  # qml:ControllerNativeRuntimeDialog.qml:72
+  def editNesPort index:Any value:Any -> Any
+    { let copy = neshawkPorts.slice() copy[index] = value neshawkPorts = copy }
+  # qml:ControllerNativeRuntimeDialog.qml:77
+  def nesPortCapacity port:Any -> Any
+    { return port == = "four_score" ? 2 :(port == = "joypad" or port == = "snes_joypad" or port == = "power_pad") ? 1 : 0 }
+  # qml:ControllerNativeRuntimeDialog.qml:78
+  def playerPreviewMode player:Any -> Any
+    { if(isGpgx) { if(!gpgxTopologyValid or player.virtual_port >= portCapacity) return "invalid-gpgx-topology" if(gpgxTopology.wayplay) return previewCore let remaining = player.virtual_port for(let port = 0; port < 2; + + port) { if(!gpgxTopology.ports[port]) continue const count =(gpgxTopology.team_players or[false, false])[port] ? 4 : 1 if(remaining < count) return(gpgxTopology.activators or[false, false])[port] ? "gpgx-activator" : previewCore remaining -= count } return "invalid-gpgx-topology" } if(!isNintendo) return previewCore const slot = nintendoSlots.find(value => value.player == = player.virtual_port) if(!slot) throw new Error("This player is outside the configured Nintendo deck.") if(isSnes9x) return previewCore return slot.device == = "snes_joypad" ? "neshawk-snespad" : slot.device == = "power_pad" ? "neshawk-powerpad" : "neshawk" }
+  nintendoSlots: Any = { if(!isNintendo) return[] const ports = isSnes9x ? snes9xPorts : neshawkPorts const names = { joypad : "Joypad", multitap : "Multitap", four_score : "Four Score half", snes_joypad : "SNES adapter", power_pad : "Power Pad" } let slots =[] for(let port = 0; port < ports.length; + + port) { const device = ports[port] const count = isSnes9x ? snesPortCapacity(device) : nesPortCapacity(device) for(let index = 0; index < count; + + index) { slots.push({ player : slots.length, device : device, label :(port == = 0 ? "Left port" : "Right port") + " · " + names[device] +(count > 1 ? " · core slot " +(index + 1) : "") }) } } return slots }
+  missingNintendoSlots: Any = nintendoSlots.filter(slot => !players.some(player => player.virtual_port == = slot.player))
+  unassignedPorts: Any = { let ports =[] for(let port = 0; port < portCapacity; + + port) { if(fixedPcePorts != = null and(!fixedPcePorts[port] or(isTurboNyma and port > 0 and !turbonymaTopology.multitap))) continue if(!players.some(player => player.virtual_port == = port)) ports.push(port) } return ports }
+  controllers: Any = { settingsModel.controller_revision let values =[] for(let index = 0; index < settingsModel.controller_count(); + + index) values.push({ id : settingsModel.controller_key_at(index), name : settingsModel.controller_name_at(index) }) for(const saved of JSON.parse(settingsModel.saved_controller_choices_json())) if(saved.valid and !values.some(value => value.id == = saved.id)) values.push({ id : saved.id, name : saved.name + " — " + saved.layout + " (saved; not in current inventory)" }) for(const player of players) if(!values.some(value => value.id == = player.controller_id)) values.push({ id : player.controller_id, name : player.controller_id + " (saved player; calibration/device unavailable)" }) return values }
+  # qml:ControllerNativeRuntimeDialog.qml:135
+  def editPlayer index:Any key:Any value:Any -> Any
+    { let copy = players.slice() copy[index] = Object.assign({ }, copy[index]) copy[index][key] = value if((key == = "dualshock" or key == = "dualanalog") and value) copy[index].analog_joystick = false if(key == = "analog_joystick" and value) { copy[index].dualshock = false copy[index].dualanalog = false copy[index].analog_toggle_id = null copy[index].rumble = false } if(key == = "dualshock" and value) copy[index].dualanalog = false if(key == = "dualanalog" and value) { copy[index].dualshock = false copy[index].analog_toggle_id = null copy[index].rumble = false } if(key == = "dualshock" and !value) { copy[index].analog_toggle_id = null copy[index].rumble = false } if(key == = "controller_id") copy[index].analog_toggle_id = null if(key == = "normalized_input" and value) copy[index].rumble = false players = copy }
+  # qml:ControllerNativeRuntimeDialog.qml:160
+  def editMode index:Any mode:Any -> Any
+    { let copy = players.slice() copy[index] = Object.assign({ }, copy[index]) copy[index].dualshock = mode == = 1 copy[index].dualanalog = mode == = 2 copy[index].analog_joystick = mode == = 3 copy[index].negcon = mode == = 6 copy[index].pointer = mode == = 7 ? "mouse" : mode == = 8 ? "gun_con" : mode == = 9 ? "justifier" : null if(mode != = 8 and mode != = 9) copy[index].desktop_cursor = false copy[index].rhythm = mode == = 4 ? "dance_pad" : mode == = 5 ? "popn_music" : null if(mode != = 1) { copy[index].analog_toggle_id = null copy[index].rumble = false } players = copy }
+  # qml:ControllerNativeRuntimeDialog.qml:176
+  def loadAndOpen -> Any
+    { savedSetups = JSON.parse(settingsModel.native_controller_runtimes_json()) const saved = JSON.parse(settingsModel.native_controller_runtime_json()) loadSetup(saved) }
+  # qml:ControllerNativeRuntimeDialog.qml:181
+  def loadSetup saved:Any -> Any
+    { loadedSetup = JSON.stringify(saved) const available = JSON.parse(settingsModel.native_controller_emulators_json()) emulatorChoices = available.choices catalogError = available.error if(saved and !emulatorChoices.some(choice => choice.id == = saved.emulator_id)) emulatorChoices = emulatorChoices.concat([{ id : saved.emulator_id, name : "Saved emulator (not in current catalog)" }]) emulatorId.text = saved ? saved.emulator_id : "" emulatorChoice.currentIndex = emulatorChoices.findIndex(choice => choice.id == = emulatorId.text) exeDirectory.text = saved ? saved.exe_directory : "" probeProgram.text = saved ? saved.probe_program : "" sdlLibrary.text = saved ? saved.sdl_library : "" directMono.checked = !!(saved and saved.mono_program) monoProgram.text = saved and saved.mono_program ? saved.mono_program : "" libraryDirectories.text = saved and saved.library_paths ? saved.library_paths.join("\n") : "" unmanagedDirectory.text = saved and saved.unmanaged_directory ? saved.unmanaged_directory : "" managedDirectories.text = saved and saved.managed_paths ? saved.managed_paths.join("\n") : "" dataDirectory.text = saved and saved.data_directory ? saved.data_directory : "" baseConfig.text = saved and saved.base_config ? saved.base_config : "" firstTap.checked = saved ? saved.multitaps[0] : false secondTap.checked = saved ? saved.multitaps[1] : false snes9xPorts = saved ? saved.snes9x_ports or null : null neshawkPorts = saved ? saved.neshawk_ports or null : null smshawkSystem = saved ? saved.smshawk_system or null : null pcehawkPorts = saved ? saved.pcehawk_ports or null : null turbonymaTopology = saved ? saved.turbonyma_topology or null : null gpgxTopology = saved ? saved.gpgx_topology or null : null players = saved ? saved.players :[] errorText = "" open() }
+  parent = Overlay.overlay
+  anchors.centerIn = parent
+  width = Math.min(760, parent ? parent.width - 40 : 760)
+  height = Math.min(720, parent ? parent.height - 40 : 720)
+  modal = true
+  title = "Native BizHawk controller runtime"
+  standardButtons = Dialog.Close
+  onClosed = { nativeLayouts.close(); removeSavedSetup.close() }
+  onPlayersChanged = nativeLayouts.close()
+  mappingRevision: i64 = settingsModel.controller_revision
+  onMappingRevisionChanged = { nativeLayouts.close() savedSetups = JSON.parse(settingsModel.native_controller_runtimes_json()) savedSetupChoice.currentIndex = - 1 }
+  # qml:ControllerNativeRuntimeDialog.qml:227 (LbDialog)
+  ui.LbDialog
+    id = removeSavedSetup
+    mut expected: String = ""
+    mut setupName: String = ""
+    title = "Remove selected native setup?"
+    modal = true
+    anchors.centerIn = parent
+    width = Math.min(500, runtime.width - 30)
+    standardButtons = Dialog.Ok | Dialog.Cancel
+    # qml:ControllerNativeRuntimeDialog.qml:236 (Label)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      textFormat = Text.PlainText
+      text = "Remove " + removeSavedSetup.setupName + " from staged settings? Other setups and all calibration records stay unchanged. The current draft is retained, but start a new draft if you later want to recreate a removed setup."
+    onAccepted = runtime.errorText = runtime.settingsModel.remove_native_controller_runtime(expected)
+  # qml:ControllerNativeRuntimeDialog.qml:244
+  def previewPlayerLayouts player:Any -> Any
+    { try { const result = JSON.parse(settingsModel.native_controller_player_layout_json(JSON.stringify(player), runtime.playerPreviewMode(player), emulatorId.text)) if(result.error) throw new Error(result.error) const catalog = JSON.parse(settingsModel.controller_catalog_json()) const source = catalog.layouts.find(layout => layout.id == = result.source_layout) const target = catalog.layouts.find(layout => layout.id == = result.target_layout) if(!source or !target) throw new Error("A controller layout is missing from the catalog.") nativeLayouts.panels =[{ role : "Source controller", layout : source }, { role : "Emulated controller", layout : target }] nativeLayouts.rows = result.rows or[] nativeLayouts.sourceDeviceId = player.controller_id or "" nativeLayouts.logicalRows = result.logical_rows or[] nativeLayouts.logicalError = result.logical_error or "" nativeLayouts.exclusions = result.exclusions or[] savedSdlPreview.checked = false nativeLayouts.open() } catch(error) { errorText = "Cannot preview controller layouts: " + error } }
+  # qml:ControllerNativeRuntimeDialog.qml:262 (LbDialog)
+  ui.LbDialog
+    id = nativeLayouts
+    mut panels: Any = []
+    mut sourceDeviceId: String = ""
+    mut rows: Any = []
+    mut logicalRows: Any = []
+    mut logicalError: String = ""
+    mut exclusions: Any = []
+    title = runtime.isSnes9x ? "Native SNES controller layouts" : runtime.isNesHawk ? "Native NES controller layouts" : runtime.isSmsHawk ? "Native Sega controller layouts" : "Native PlayStation controller layouts"
+    width = runtime.width - 40
+    height = runtime.height - 40
+    modal = true
+    standardButtons = Dialog.Close
+    contentItem:
+      # qml:ControllerNativeRuntimeDialog.qml:275 (MomentumScrollView)
+      ui.MomentumScrollView
+        id = nativePreviewScroll
+        clip = true
+        contentWidth = availableWidth
+        # qml:ControllerNativeRuntimeDialog.qml:279 (ColumnLayout)
+        ui.Column
+          width = nativePreviewScroll.availableWidth
+          # qml:ControllerNativeRuntimeDialog.qml:281 (LbCheckBox)
+          ui.LbCheckBox
+            id = savedSdlPreview
+            text = "Restrict to saved logical SDL calibration"
+            enabled = nativeLayouts.logicalError.length == = 0
+          # qml:ControllerNativeRuntimeDialog.qml:286 (Label)
+          ui.Label
+            Layout.fillWidth = true
+            wrapMode = Text.WordWrap
+            textFormat = Text.PlainText
+            visible = nativeLayouts.logicalError.length > 0
+            text = "Saved SDL view unavailable: " + nativeLayouts.logicalError
+          # qml:ControllerNativeRuntimeDialog.qml:293 (ControllerMappingView)
+          ui.ControllerMappingView
+            Layout.fillWidth = true
+            settingsModel = runtime.settingsModel
+            gamepad = runtime.gamepad
+            sourceDeviceId = nativeLayouts.sourceDeviceId
+            sourceLayout = nativeLayouts.panels.length ? nativeLayouts.panels[0].layout : null
+            destinationLayout = nativeLayouts.panels.length > 1 ? nativeLayouts.panels[1].layout : null
+            rows = savedSdlPreview.checked ? nativeLayouts.logicalRows : nativeLayouts.rows
+          # qml:ControllerNativeRuntimeDialog.qml:302 (Repeater)
+          ui.List
+            model = nativeLayouts.exclusions
+            # qml:ControllerNativeRuntimeDialog.qml:304 (Label)
+            ui.Label
+              mut modelData: String = None
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              textFormat = Text.PlainText
+              text = modelData
+          # qml:ControllerNativeRuntimeDialog.qml:312 (Label)
+          ui.Label
+            Layout.fillWidth = true
+            wrapMode = Text.WordWrap
+            text = "Preliminary " +(savedSdlPreview.checked ? "physical + saved SDL" : "physical-calibration") + " mapping, not final native bindings. The mode toggle is reserved; desktop-cursor axes are excluded. Saved SDL mode uses the intersection of both calibrations, but does not verify that the live SDL mapping still matches. Normalized sessions use a newly created virtual device rather than these saved source SDL bindings. Native gesture/axis translation and runtime eligibility remain unchecked."
+  contentItem:
+    # qml:ControllerNativeRuntimeDialog.qml:320 (MomentumScrollView)
+    ui.MomentumScrollView
+      clip = true
+      contentWidth = availableWidth
+      # qml:ControllerNativeRuntimeDialog.qml:323 (ColumnLayout)
+      ui.Column
+        width = parent.width
+        spacing = 10
+        # qml:ControllerNativeRuntimeDialog.qml:326 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Linux native BizHawk controller setup. Choose a trusted probe executable and the SDL2 library used by this installation. Capturing a gesture loads that library in a separate process. Staging these settings does not execute either file. Wine and Flatpak runtimes need separate adapters. Native controller implementations remain untested."
+          color = "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:332 (Label)
+        ui.Label
+          text = "BizHawk catalog entry"
+        # qml:ControllerNativeRuntimeDialog.qml:333 (LbComboBox)
+        ui.LbComboBox
+          id = savedSetupChoice
+          Layout.fillWidth = true
+          model = runtime.savedSetups
+          textRole = "name"
+          currentIndex = - 1
+          displayText = currentIndex >= 0 ? currentText : "Choose a saved emulator / system setup"
+          Accessible.name = "Saved native controller setup"
+        # qml:ControllerNativeRuntimeDialog.qml:342 (RowLayout)
+        ui.Row
+          # qml:ControllerNativeRuntimeDialog.qml:343 (LbButton)
+          ui.LbButton
+            text = "Load selected setup — replace draft"
+            enabled = savedSetupChoice.currentIndex >= 0 and savedSetupChoice.currentIndex < runtime.savedSetups.length
+            onClicked = { const selected = runtime.savedSetups[savedSetupChoice.currentIndex] const fresh = JSON.parse(runtime.settingsModel.native_controller_runtimes_json()) const saved = fresh.find(value => JSON.stringify(value.key) == = JSON.stringify(selected.key)) if(!saved) { runtime.errorText = "This setup is no longer saved. Reopen the editor to refresh choices."; return } runtime.loadSetup(saved.configuration) }
+          # qml:ControllerNativeRuntimeDialog.qml:354 (LbButton)
+          ui.LbButton
+            text = "New setup — replace draft"
+            onClicked = runtime.loadSetup(null)
+        # qml:ControllerNativeRuntimeDialog.qml:359 (LbButton)
+        ui.LbButton
+          text = "Remove selected saved setup…"
+          enabled = savedSetupChoice.currentIndex >= 0 and savedSetupChoice.currentIndex < runtime.savedSetups.length
+          onClicked = { const selected = runtime.savedSetups[savedSetupChoice.currentIndex] removeSavedSetup.expected = JSON.stringify(selected.configuration) removeSavedSetup.setupName = selected.name removeSavedSetup.open() }
+        # qml:ControllerNativeRuntimeDialog.qml:369 (LbComboBox)
+        ui.LbComboBox
+          id = emulatorChoice
+          Layout.fillWidth = true
+          model = runtime.emulatorChoices
+          textRole = "name"
+          onActivated = emulatorId.text = runtime.emulatorChoices[currentIndex].id
+          Accessible.name = "BizHawk catalog entry"
+        # qml:ControllerNativeRuntimeDialog.qml:377 (LbTextField)
+        ui.LbTextField
+          id = emulatorId
+          Layout.fillWidth = true
+          readOnly = true
+          Accessible.name = "Selected BizHawk emulator ID"
+        # qml:ControllerNativeRuntimeDialog.qml:378 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = runtime.catalogError or "Catalog presence is not proof of installation. Supply this native installation's actual paths below."
+          color = "#95a2b6"
+        # qml:ControllerNativeRuntimeDialog.qml:384 (Label)
+        ui.Label
+          text = "Actual EmuHawk executable directory"
+        # qml:ControllerNativeRuntimeDialog.qml:385 (LbTextField)
+        ui.LbTextField
+          id = exeDirectory
+          Layout.fillWidth = true
+          placeholderText = "Absolute directory containing EmuHawk.exe"
+          Accessible.name = "EmuHawk directory"
+        # qml:ControllerNativeRuntimeDialog.qml:386 (Label)
+        ui.Label
+          text = "Trusted controller-probe executable"
+        # qml:ControllerNativeRuntimeDialog.qml:387 (LbTextField)
+        ui.LbTextField
+          id = probeProgram
+          Layout.fillWidth = true
+          placeholderText = "Absolute path to lunchpail-controller-probe"
+          Accessible.name = "Controller probe executable"
+        # qml:ControllerNativeRuntimeDialog.qml:388 (Label)
+        ui.Label
+          text = "This runtime's SDL2 shared library"
+        # qml:ControllerNativeRuntimeDialog.qml:389 (LbTextField)
+        ui.LbTextField
+          id = sdlLibrary
+          Layout.fillWidth = true
+          placeholderText = "Absolute SDL2 library path"
+          Accessible.name = "SDL2 library"
+        # qml:ControllerNativeRuntimeDialog.qml:390 (LbCheckBox)
+        ui.LbCheckBox
+          id = directMono
+          text = "Invoke Mono directly with a shared probe/emulator environment"
+        # qml:ControllerNativeRuntimeDialog.qml:391 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = directMono.checked
+          wrapMode = Text.WordWrap
+          text = "This explicitly bypasses the selected EmuHawk shell wrapper. Supply the real Mono ELF executable and dependency library directories. Split installations can specify their existing native-library directory, writable data directory and source configuration below. Assets must already be installed; wrapper asset copying and theme setup are not reproduced automatically."
+          color = "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:398 (LbTextField)
+        ui.LbTextField
+          id = monoProgram
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Absolute path to the real Mono executable (not a wrapper)"
+          Accessible.name = "Direct Mono executable"
+        # qml:ControllerNativeRuntimeDialog.qml:405 (LbTextArea)
+        ui.LbTextArea
+          id = libraryDirectories
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Additional native dependency directories, one absolute path per line"
+          Accessible.name = "Native dependency library directories"
+        # qml:ControllerNativeRuntimeDialog.qml:412 (LbTextField)
+        ui.LbTextField
+          id = unmanagedDirectory
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Optional native BizHawk library directory (default: installation/dll)"
+          Accessible.name = "Native BizHawk library directory"
+        # qml:ControllerNativeRuntimeDialog.qml:419 (LbTextArea)
+        ui.LbTextArea
+          id = managedDirectories
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Additional managed assembly directories, one absolute path per line (optional)"
+          Accessible.name = "Managed assembly search directories"
+        # qml:ControllerNativeRuntimeDialog.qml:426 (LbTextField)
+        ui.LbTextField
+          id = dataDirectory
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Optional existing data/working directory (default: installation)"
+          Accessible.name = "BizHawk data directory"
+        # qml:ControllerNativeRuntimeDialog.qml:433 (LbTextField)
+        ui.LbTextField
+          id = baseConfig
+          Layout.fillWidth = true
+          visible = directMono.checked
+          placeholderText = "Optional existing source configuration (copied privately for launch)"
+          Accessible.name = "Source BizHawk configuration"
+        # qml:ControllerNativeRuntimeDialog.qml:440 (LbComboBox)
+        ui.LbComboBox
+          Layout.fillWidth = true
+          model = ["PlayStation — Nymashock", "Super Nintendo — Snes9x", "Nintendo — NesHawk", "Master System — SMSHawk", "Game Gear — SMSHawk", "SG-1000 — SMSHawk", "PC Engine / TurboGrafx — PCEHawk (two-button)", "PC Engine / TurboGrafx — TurboNyma (six-button controls)", "Genesis / Sega CD — GPGX"]
+          currentIndex = runtime.isSnes9x ? 1 : runtime.isNesHawk ? 2 : runtime.isSmsHawk ?(runtime.smshawkSystem == = "game_gear" ? 4 : runtime.smshawkSystem == = "sg1000" ? 5 : 3) : runtime.isPceHawk ? 6 : runtime.isTurboNyma ? 7 : runtime.isGpgx ? 8 : 0
+          enabled = runtime.players.length == = 0
+          onActivated = { const selected = currentIndex runtime.snes9xPorts = selected == = 1 ?["joypad", "joypad"] : null runtime.neshawkPorts = selected == = 2 ?["joypad", "none"] : null runtime.smshawkSystem = selected == = 3 ? "master_system" : selected == = 4 ? "game_gear" : selected == = 5 ? "sg1000" : null runtime.pcehawkPorts = selected == = 6 ?[true, false, false, false, false] : null runtime.turbonymaTopology = selected == = 7 ? { ports :[true, false, false, false, false], multitap : false } : null runtime.gpgxTopology = selected == = 8 ? { ports :[true, false], pad : "three_button" } : null firstTap.checked = false secondTap.checked = false }
+          Accessible.name = "Native BizHawk core"
+        # qml:ControllerNativeRuntimeDialog.qml:458 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Remove existing players before changing cores. Port changes retain assignments; reassign or remove any players outside the new deck."
+        # qml:ControllerNativeRuntimeDialog.qml:463 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isSmsHawk
+          wrapMode = Text.WordWrap
+          text = runtime.smshawkSystem == = "game_gear" ?
+          Game Gear exposes player one only: D-pad, buttons 1/2 and Start. Reset keeps its existing console binding. = "Master System / SG-1000 exposes two standard pad ports: D-pad and buttons 1/2. Assign either or both ports. Unassigned ports have no host bindings; Pause and Reset keep existing core console bindings."
+        # qml:ControllerNativeRuntimeDialog.qml:471 (RowLayout)
+        ui.Row
+          visible = !runtime.isDigitalCore
+          # qml:ControllerNativeRuntimeDialog.qml:473 (LbCheckBox)
+          ui.LbCheckBox
+            id = firstTap
+            text = "Physical port 1 multitap"
+          # qml:ControllerNativeRuntimeDialog.qml:474 (LbCheckBox)
+          ui.LbCheckBox
+            id = secondTap
+            text = "Physical port 2 multitap"
+        # qml:ControllerNativeRuntimeDialog.qml:476 (RowLayout)
+        ui.Row
+          visible = runtime.fixedPcePorts != = null
+          # qml:ControllerNativeRuntimeDialog.qml:478 (Repeater)
+          ui.List
+            model = runtime.fixedPcePorts != = null ? 5 : 0
+            delegate:
+              # qml:ControllerNativeRuntimeDialog.qml:480 (LbCheckBox)
+              ui.LbCheckBox
+                mut index: i64 = None
+                text = "P" +(index + 1) + " connected"
+                checked = runtime.fixedPcePorts ? runtime.fixedPcePorts[index] : false
+                onToggled = { let ports = runtime.fixedPcePorts.slice() ports[index] = checked if(runtime.isPceHawk) runtime.pcehawkPorts = ports else runtime.turbonymaTopology = { ports : ports, multitap : runtime.turbonymaTopology.multitap } }
+        # qml:ControllerNativeRuntimeDialog.qml:493 (RowLayout)
+        ui.Row
+          visible = runtime.isGpgx
+          # qml:ControllerNativeRuntimeDialog.qml:495 (Repeater)
+          ui.List
+            model = runtime.isGpgx ? 2 : 0
+            delegate:
+              # qml:ControllerNativeRuntimeDialog.qml:497 (LbCheckBox)
+              ui.LbCheckBox
+                mut index: i64 = None
+                text = index == = 0 ? "Left pad connected" : "Right pad connected"
+                checked = runtime.isGpgx and runtime.gpgxTopology.ports[index]
+                onToggled = { let ports = runtime.gpgxTopology.ports.slice() ports[index] = checked runtime.editGpgxTopology({ ports : ports }) }
+          # qml:ControllerNativeRuntimeDialog.qml:508 (LbComboBox)
+          ui.LbComboBox
+            model = ["Three-button pads", "Six-button pads"]
+            currentIndex = runtime.isGpgx and runtime.gpgxTopology.pad == = "six_button" ? 1 : 0
+            onActivated = runtime.editGpgxTopology({ pad : currentIndex == = 1 ? "six_button" : "three_button" }
+            Accessible.name = "GPGX pad mode for both connectors"
+        # qml:ControllerNativeRuntimeDialog.qml:515 (RowLayout)
+        ui.Row
+          visible = runtime.isGpgx
+          # qml:ControllerNativeRuntimeDialog.qml:517 (Repeater)
+          ui.List
+            model = runtime.isGpgx ? 2 : 0
+            delegate:
+              # qml:ControllerNativeRuntimeDialog.qml:519 (LbCheckBox)
+              ui.LbCheckBox
+                mut index: i64 = None
+                text = index == = 0 ? "Left Team Player" : "Right Team Player"
+                checked = runtime.isGpgx and !!(runtime.gpgxTopology.team_players or[false, false])[index]
+                onToggled = { let taps =(runtime.gpgxTopology.team_players or[false, false]).slice() taps[index] = checked runtime.editGpgxTopology({ team_players : taps }) }
+          # qml:ControllerNativeRuntimeDialog.qml:530 (LbCheckBox)
+          ui.LbCheckBox
+            text = "4-Way Play (both connectors)"
+            checked = runtime.isGpgx and !!runtime.gpgxTopology.wayplay
+            onToggled = runtime.editGpgxTopology({ wayplay : checked }
+        # qml:ControllerNativeRuntimeDialog.qml:536 (RowLayout)
+        ui.Row
+          visible = runtime.isGpgx
+          # qml:ControllerNativeRuntimeDialog.qml:538 (Repeater)
+          ui.List
+            model = runtime.isGpgx ? 2 : 0
+            delegate:
+              # qml:ControllerNativeRuntimeDialog.qml:540 (LbCheckBox)
+              ui.LbCheckBox
+                mut index: i64 = None
+                text = index == = 0 ? "Left Activator" : "Right Activator"
+                checked = runtime.isGpgx and !!(runtime.gpgxTopology.activators or[false, false])[index]
+                onToggled = { let active =(runtime.gpgxTopology.activators or[false, false]).slice() active[index] = checked runtime.editGpgxTopology({ activators : active }) }
+        # qml:ControllerNativeRuntimeDialog.qml:552 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isGpgx and(runtime.gpgxTopology.activators or[]).some(Boolean)
+          wrapMode = Text.WordWrap
+          text = "Each Activator requires sixteen independent calibrated sensor inputs and an enabled connector without a multitap. The preview is a channel grid, not physical ring orientation or verified Activator hardware support."
+        # qml:ControllerNativeRuntimeDialog.qml:558 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isGpgx
+          wrapMode = Text.WordWrap
+          text = "GPGX uses one pad mode for all normal controllers. Players compact past disconnected ports: a right-only pad is P1. Requested routing: " + runtime.gpgxConnectors.map((label, player) => "P" +(player + 1) + " → " + label).join(", ") + ". Team Player needs its connector enabled; 4-Way Play needs both connectors and no Team Players. Some games override controllers; loaded-game behavior is unverified. J-Cart and special peripherals remain unfinished." +(runtime.gpgxTopologyValid ? "" : " Adapter/connector choices conflict; recording is blocked.") +(runtime.gpgxPlayersComplete ? "" : " Fill every connected pad slot before recording.")
+        # qml:ControllerNativeRuntimeDialog.qml:568 (LbCheckBox)
+        ui.LbCheckBox
+          visible = runtime.isTurboNyma
+          text = "TurboNyma multitap (required for P2–P5)"
+          checked = runtime.isTurboNyma and runtime.turbonymaTopology.multitap
+          onToggled = runtime.turbonymaTopology = { ports : runtime.turbonymaTopology.ports.slice(), multitap : checked }
+        # qml:ControllerNativeRuntimeDialog.qml:574 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isTurboNyma
+          wrapMode = Text.WordWrap
+          text = "TurboNyma: I–VI, D-pad, Select/Run and separate Set 2-button / Set 6-button inputs. Six-button mode requires compatible games; no initial mode is forced. P1–P5 retain fixed numbers. Use a distinct emulator ID or remove a conflicting PCEHawk setup." +(runtime.turboTopologyValid ? "" : " P2–P5 are connected but the multitap is off; recording is blocked.") +(runtime.pcePlayersComplete ? "" : " Assign exactly one player to each connected port before recording.")
+        # qml:ControllerNativeRuntimeDialog.qml:582 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isPceHawk
+          wrapMode = Text.WordWrap
+          text = "Two-button pads only: D-pad, I, II, Select and Run. P1–P5 keep their numbers when earlier ports are disconnected. Assign exactly one player to each connected port. Six-button pads are not supported by this core contract." +(runtime.pcePlayersComplete ? "" : " Connected ports and player assignments do not yet match; recording is blocked.")
+        # qml:ControllerNativeRuntimeDialog.qml:589 (RowLayout)
+        ui.Row
+          visible = runtime.isSnes9x
+          # qml:ControllerNativeRuntimeDialog.qml:591 (Repeater)
+          ui.List
+            model = 2
+            # qml:ControllerNativeRuntimeDialog.qml:593 (ColumnLayout)
+            ui.Column
+              mut index: i64 = None
+              # qml:ControllerNativeRuntimeDialog.qml:595 (Label)
+              ui.Label
+                text = index == = 0 ? "SNES left port" : "SNES right port"
+              # qml:ControllerNativeRuntimeDialog.qml:596 (LbComboBox)
+              ui.LbComboBox
+                model = ["none", "joypad", "multitap"]
+                currentIndex = runtime.isSnes9x ? model.indexOf(runtime.snes9xPorts[parent.index]) : 0
+                onActivated = runtime.editSnesPort(parent.index, currentText)
+                Accessible.name = parent.index == = 0 ? "SNES left port device" : "SNES right port device"
+        # qml:ControllerNativeRuntimeDialog.qml:605 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isSnes9x
+          wrapMode = Text.WordWrap
+          text = "SNES joypad = 1 player; multitap = 4. Fill every connected slot, left port first and then right. Empty physical ports do not reserve a player number. Mouse and light-gun modes are not implemented here."
+        # qml:ControllerNativeRuntimeDialog.qml:611 (RowLayout)
+        ui.Row
+          visible = runtime.isNesHawk
+          # qml:ControllerNativeRuntimeDialog.qml:613 (Repeater)
+          ui.List
+            model = 2
+            # qml:ControllerNativeRuntimeDialog.qml:615 (ColumnLayout)
+            ui.Column
+              id = nesPortRow
+              mut index: i64 = None
+              # qml:ControllerNativeRuntimeDialog.qml:618 (Label)
+              ui.Label
+                text = nesPortRow.index == = 0 ? "NES left port" : "NES right port"
+              # qml:ControllerNativeRuntimeDialog.qml:619 (LbComboBox)
+              ui.LbComboBox
+                model = ["none", "joypad", "four_score", "snes_joypad", "power_pad"]
+                currentIndex = runtime.isNesHawk ? model.indexOf(runtime.neshawkPorts[nesPortRow.index]) : 0
+                onActivated = runtime.editNesPort(nesPortRow.index, currentText)
+                Accessible.name = nesPortRow.index == = 0 ? "NES left port device" : "NES right port device"
+        # qml:ControllerNativeRuntimeDialog.qml:628 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isNesHawk
+          wrapMode = Text.WordWrap
+          text = "NES/SNES-adapter joypad or Power Pad = 1 player; each Four Score half = 2. Fill every connected slot in the core's left-then-right order. Power Pad needs twelve independently pressable inputs. Famicom expansion and light-gun modes are not implemented here."
+        # qml:ControllerNativeRuntimeDialog.qml:634 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.players.some(player => player.virtual_port >= runtime.portCapacity or(runtime.fixedPcePorts != = null and !runtime.fixedPcePorts[player.virtual_port]))
+          wrapMode = Text.WordWrap
+          text = "A saved player is outside the current deck or assigned to a disconnected port. Restore its port topology or explicitly reassign/remove the player before recording setup."
+          color = "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:642 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.isNintendo and runtime.missingNintendoSlots.length > 0
+          wrapMode = Text.WordWrap
+          text = "Unassigned core slots: " + runtime.missingNintendoSlots.map(slot => "P" +(slot.player + 1) + " (" + slot.label + ")").join(", ") color : "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:649 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          visible = runtime.fixedPcePorts != = null and runtime.unassignedPorts.length > 0
+          wrapMode = Text.WordWrap
+          text = "Connected ports needing players: " + runtime.unassignedPorts.map(port => "P" +(port + 1)).join(", ")
+          color = "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:656 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Save physical calibration for each controller first. Virtual ports follow the core's ordered deck: each enabled multitap adds three slots. A controller may occupy only one slot. DualShock needs a separately calibrated analog-mode toggle. Normalized input creates a gamepad only for the launch session and requires existing read access to the controller plus write access to /dev/uinput; no permissions are changed. It does not forward rumble."
+        # qml:ControllerNativeRuntimeDialog.qml:661 (Repeater)
+        ui.List
+          model = runtime.players
+          # qml:ControllerNativeRuntimeDialog.qml:663 (LbFrame)
+          ui.LbFrame
+            id = playerRow
+            mut index: i64 = None
+            mut modelData: Any = None
+            controls: Any = { runtime.settingsModel.controller_revision const saved = JSON.parse(runtime.settingsModel.controller_calibration_json(modelData.controller_id)) return Object.keys(saved.bindings or { }) }
+            Layout.fillWidth = true
+            # qml:ControllerNativeRuntimeDialog.qml:673 (ColumnLayout)
+            ui.Column
+              anchors.fill = parent
+              # qml:ControllerNativeRuntimeDialog.qml:675 (RowLayout)
+              ui.Row
+                # qml:ControllerNativeRuntimeDialog.qml:676 (Label)
+                ui.Label
+                  text = runtime.isGpgx ? "GPGX socket" : runtime.isNintendo ? "Logical player" : "Virtual port"
+                # qml:ControllerNativeRuntimeDialog.qml:677 (LbSpinBox)
+                ui.LbSpinBox
+                  visible = !runtime.isGpgx
+                  from = 1
+                  to = Math.max(1, runtime.portCapacity)
+                  enabled = runtime.portCapacity > 0
+                  value = playerRow.modelData.virtual_port + 1
+                  onValueModified = runtime.editPlayer(playerRow.index, "virtual_port", value - 1)
+                # qml:ControllerNativeRuntimeDialog.qml:684 (LbComboBox)
+                ui.LbComboBox
+                  Layout.fillWidth = true
+                  visible = runtime.isGpgx
+                  model = runtime.gpgxConnectors.map((label, player) => "P" +(player + 1) + " — " + label +(runtime.players.some((entry, index) => index != = playerRow.index and entry.virtual_port == = player) ? " (assigned to another controller)" : ""))
+                  currentIndex = playerRow.modelData.virtual_port < runtime.gpgxConnectors.length ? playerRow.modelData.virtual_port : - 1
+                  displayText = currentIndex < 0 ? "Saved P" +(playerRow.modelData.virtual_port + 1) + " is outside this topology — choose a socket" : currentText
+                  onActivated = runtime.editPlayer(playerRow.index, "virtual_port", currentIndex)
+                  Accessible.name = "GPGX connector and socket for this controller"
+                # qml:ControllerNativeRuntimeDialog.qml:694 (LbButton)
+                ui.LbButton
+                  text = "Remove player"
+                  onClicked = { let copy = runtime.players.slice(); copy.splice(playerRow.index, 1); runtime.players = copy }
+              # qml:ControllerNativeRuntimeDialog.qml:699 (LbComboBox)
+              ui.LbComboBox
+                Layout.fillWidth = true
+                model = runtime.controllers
+                textRole = "name"
+                currentIndex = runtime.controllers.findIndex(value => value.id == = playerRow.modelData.controller_id)
+                onActivated = runtime.editPlayer(playerRow.index, "controller_id", runtime.controllers[currentIndex].id)
+                Accessible.name = "Physical controller for virtual port " +(playerRow.modelData.virtual_port + 1)
+              # qml:ControllerNativeRuntimeDialog.qml:707 (Label)
+              ui.Label
+                Layout.fillWidth = true
+                visible = runtime.isNintendo
+                wrapMode = Text.WordWrap
+                text = { const slot = runtime.nintendoSlots.find(value => value.player == = playerRow.modelData.virtual_port) return slot ? "P" +(slot.player + 1) + " → " + slot.label : "Outside the configured core deck" }
+              # qml:ControllerNativeRuntimeDialog.qml:716 (RowLayout)
+              ui.Row
+                visible = !runtime.isDigitalCore
+                # qml:ControllerNativeRuntimeDialog.qml:718 (LbComboBox)
+                ui.LbComboBox
+                  Layout.fillWidth = true
+                  model = ["Digital gamepad", "DualShock", "Dual Analog (SCPH-1180)", "Analog Joystick (SCPH-1110)", "Dance Pad", "Pop'n Music", "neGcon (NPC-101)", "Mouse (controller motion)", "GunCon (controller aim)", "Justifier (controller aim)"]
+                  currentIndex = playerRow.modelData.pointer == = "mouse" ? 7 : playerRow.modelData.pointer == = "gun_con" ? 8 : playerRow.modelData.pointer == = "justifier" ? 9 : playerRow.modelData.negcon ? 6 : playerRow.modelData.rhythm == = "dance_pad" ? 4 : playerRow.modelData.rhythm == = "popn_music" ? 5 : playerRow.modelData.analog_joystick ? 3 : playerRow.modelData.dualanalog ? 2 : playerRow.modelData.dualshock ? 1 : 0
+                  onActivated = runtime.editMode(playerRow.index, currentIndex)
+                  Accessible.name = "Emulated PlayStation controller mode"
+                # qml:ControllerNativeRuntimeDialog.qml:725 (LbCheckBox)
+                ui.LbCheckBox
+                  text = "Rumble"
+                  enabled = playerRow.modelData.dualshock and !playerRow.modelData.normalized_input
+                  checked = playerRow.modelData.rumble
+                  onToggled = runtime.editPlayer(playerRow.index, "rumble", checked)
+                # qml:ControllerNativeRuntimeDialog.qml:731 (Label)
+                ui.Label
+                  text = "Deadzone (%)"
+                # qml:ControllerNativeRuntimeDialog.qml:732 (LbSpinBox)
+                ui.LbSpinBox
+                  from = 0
+                  to = 99
+                  value = Math.round(playerRow.modelData.deadzone_basis_points / 100)
+                  enabled = playerRow.modelData.dualshock or !!playerRow.modelData.dualanalog or !!playerRow.modelData.analog_joystick or !!playerRow.modelData.negcon or !!playerRow.modelData.pointer
+                  onValueModified = runtime.editPlayer(playerRow.index, "deadzone_basis_points", value * 100)
+              # qml:ControllerNativeRuntimeDialog.qml:739 (LbButton)
+              ui.LbButton
+                text = "Preview source / destination layouts…"
+                onClicked = runtime.previewPlayerLayouts(playerRow.modelData)
+              # qml:ControllerNativeRuntimeDialog.qml:743 (Label)
+              ui.Label
+                Layout.fillWidth = true
+                visible = runtime.isSnes9x
+                wrapMode = Text.WordWrap
+                text = "SNES joypad: D-pad, A/B/X/Y, L/R, Start and Select. Preview shows calibration candidates, not verified native bindings."
+              # qml:ControllerNativeRuntimeDialog.qml:749 (LbCheckBox)
+              ui.LbCheckBox
+                text = "Normalize through a session virtual gamepad (no rumble)"
+                checked = !!playerRow.modelData.normalized_input
+                onToggled = runtime.editPlayer(playerRow.index, "normalized_input", checked)
+              # qml:ControllerNativeRuntimeDialog.qml:754 (RowLayout)
+              ui.Row
+                visible = !runtime.isDigitalCore and playerRow.modelData.pointer == = "mouse"
+                # qml:ControllerNativeRuntimeDialog.qml:756 (Label)
+                ui.Label
+                  text = "Mouse motion gain (%)"
+                # qml:ControllerNativeRuntimeDialog.qml:757 (LbSpinBox)
+                ui.LbSpinBox
+                  from = 1
+                  to = 400
+                  value = Math.round((playerRow.modelData.mouse_speed_basis_points == = undefined ? 10000 : playerRow.modelData.mouse_speed_basis_points) / 100)
+                  onValueModified = runtime.editPlayer(playerRow.index, "mouse_speed_basis_points", value * 100)
+                  Accessible.name = "Controller-driven mouse motion gain"
+                # qml:ControllerNativeRuntimeDialog.qml:763 (Label)
+                ui.Label
+                  text = "Core movement limits still apply"
+              # qml:ControllerNativeRuntimeDialog.qml:765 (LbCheckBox)
+              ui.LbCheckBox
+                visible = !runtime.isDigitalCore and(playerRow.modelData.pointer == = "gun_con" or playerRow.modelData.pointer == = "justifier")
+                text = "Aim with the desktop cursor; keep buttons on this controller (one player only)"
+                checked = !!playerRow.modelData.desktop_cursor
+                onToggled = runtime.editPlayer(playerRow.index, "desktop_cursor", checked)
+              # qml:ControllerNativeRuntimeDialog.qml:771 (LbComboBox)
+              ui.LbComboBox
+                Layout.fillWidth = true
+                visible = !runtime.isDigitalCore and playerRow.modelData.dualshock
+                model = playerRow.controls
+                currentIndex = playerRow.controls.indexOf(playerRow.modelData.analog_toggle_id)
+                displayText = currentIndex >= 0 ? currentText : "Choose a separate analog-mode toggle"
+                onActivated = runtime.editPlayer(playerRow.index, "analog_toggle_id", playerRow.controls[currentIndex])
+                Accessible.name = "DualShock analog-mode toggle"
+        # qml:ControllerNativeRuntimeDialog.qml:783 (LbButton)
+        ui.LbButton
+          text = "Add player"
+          enabled = runtime.unassignedPorts.length > 0 and runtime.controllers.length > 0
+          onClicked = { const port = runtime.unassignedPorts[0] if(port == = undefined) { runtime.errorText = "No unassigned connected port remains. Update this core's port topology first."; return } const controller = runtime.controllers.find(value => !runtime.players.some(player => player.controller_id == = value.id)) if(!controller) { runtime.errorText = "Connect another uniquely identified controller."; return } runtime.players = runtime.players.concat([{ controller_id : controller.id, virtual_port : port, dualshock : false, dualanalog : false, analog_joystick : false, rhythm : null, negcon : false, pointer : null, desktop_cursor : false, mouse_speed_basis_points : 10000, analog_toggle_id : null, deadzone_basis_points : 1000, rumble : false, normalized_input : false }]) }
+        # qml:ControllerNativeRuntimeDialog.qml:795 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = runtime.errorText
+          color = "#ffb454"
+        # qml:ControllerNativeRuntimeDialog.qml:796 (LbButton)
+        ui.LbButton
+          text = "Record runtime setup"
+          enabled = runtime.players.length > 0 and runtime.gpgxPlayersComplete and runtime.pcePlayersComplete and runtime.turboTopologyValid and(!runtime.isNintendo or(runtime.players.length == = runtime.portCapacity and runtime.missingNintendoSlots.length == = 0))
+          onClicked = { runtime.errorText = runtime.settingsModel.save_native_controller_runtime(JSON.stringify({ emulator_id : emulatorId.text.trim(), exe_directory : exeDirectory.text.trim(), probe_program : probeProgram.text.trim(), sdl_library : sdlLibrary.text.trim(), mono_program : directMono.checked ? monoProgram.text.trim() : null, library_paths : directMono.checked ? libraryDirectories.text.split("\n").map(path => path.trim()).filter(path => path.length) :[], managed_paths : directMono.checked ? managedDirectories.text.split("\n").map(path => path.trim()).filter(path => path.length) :[], unmanaged_directory : directMono.checked and unmanagedDirectory.text.trim() ? unmanagedDirectory.text.trim() : null, data_directory : directMono.checked and dataDirectory.text.trim() ? dataDirectory.text.trim() : null, base_config : directMono.checked and baseConfig.text.trim() ? baseConfig.text.trim() : null, snes9x_ports : runtime.snes9xPorts, neshawk_ports : runtime.neshawkPorts, smshawk_system : runtime.smshawkSystem, pcehawk_ports : runtime.pcehawkPorts, turbonyma_topology : runtime.turbonymaTopology, gpgx_topology : runtime.gpgxTopology, multitaps : runtime.isDigitalCore ?[false, false] :[firstTap.checked, secondTap.checked], players : runtime.players }), runtime.loadedSetup) if(!runtime.errorText.length) runtime.close() }
+        # qml:ControllerNativeRuntimeDialog.qml:819 (LbButton)
+        ui.LbButton
+          text = "Disable all native controller setups in staged settings"
+          onClicked = { runtime.errorText = runtime.settingsModel.save_native_controller_runtime("null", "null") if(!runtime.errorText.length) runtime.close() }
+        # qml:ControllerNativeRuntimeDialog.qml:826 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Staged changes save automatically. Disabling the adapter preserves physical and logical calibration records. This implementation has not been tested yet."
+          color = "#95a2b6"

@@ -1,0 +1,58 @@
+## Auto-ported from saturn.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native Saturn digital pad and six-way taps from pinned ss/smpc.cpp.
+# use super::{Input,Polarity,binding}
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:saturn.rs:6
+def CONTROLS -> Array[String]
+  ["up", "down", "left", "right", "a", "b", "c", "x", "y", "z", "ls", "rs", "start"]
+# rs:saturn.rs:10
+struct Player
+  port: i64
+  native_id: String
+  controls: Map[String, Input]
+
+def Player_default -> Player
+  Player
+    port: 0
+    native_id: ""
+
+# rs:saturn.rs:17
+def capacity multitaps:Array[bool] -> i64
+  (multitaps |> map (fn (enabled) = rs_compat.if_else enabled 6 1)).sum
+
+# rs:saturn.rs:24
+def assignments multitaps:Array[bool] players:Array[Player] -> Result[Map[String, String]]
+  mut max = capacity multitaps
+  ensure_macro (not players.is_empty and (players.length <= max)) "Invalid Saturn player count"
+  mut result = Dict {}
+  mut ports = Set {}
+  mut devices = Set {}
+  for player in players
+    ensure_macro ((1..=max).contains (usize_from player.port) and ports.insert player.port) "Invalid or duplicate Saturn port"
+    ensure_macro (devices.insert (binding player.native_id (Input.Button 0) 4096?)) "Saturn players share a joystick"
+    ensure_macro ((player.controls.length == CONTROLS.length) and CONTROLS.all (fn (key) = player.controls.contains_key key)) "Saturn digital pad requires all thirteen controls"
+    mut prefix = "ss.input.port${player.port}"
+    result.insert prefix "gamepad"
+    mut owners = Set {}
+    for _for0 in player.controls
+      mut key = _for0[0]
+      mut input = _for0[1]
+      ensure_macro (not (rs_compat.matches_pat input)) "Saturn digital controls require signed half-axes"
+      ensure_macro (owners.insert input) "Saturn controls have competing owners"
+      result.insert "$prefix.gamepad.$key" (binding player.native_id input 4096?)
+  for port in 1..=12
+    if not (ports.contains port)
+      result.insert "ss.input.port$port" "none"
+  for _for1 in multitaps.enumerate
+    mut index = _for1[0]
+    mut enabled = _for1[1]
+    result.insert "ss.input.sport${index + 1}.multitap" (rs_compat.if_else enabled "1" "0")
+  Ok result
+

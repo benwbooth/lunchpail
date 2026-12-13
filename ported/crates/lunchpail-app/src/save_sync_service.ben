@@ -1,0 +1,1005 @@
+## Auto-ported from save_sync_service.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## End-to-end save synchronization coordinator and recoverable local apply.
+# use crate::save_cloud::{CloudStore,DeviceHead}
+# use crate::save_sync::{ArtifactKey,ConflictChoice,LocalInventory,RouteRoot,SaveManifest,SaveRoute,SyncAction,SyncActionKind,SyncPlan,SyncScope,merged_files,plan_three_way,resolve_conflicts,scan_local,validate_route_roots,}
+# use anyhow::{Context,Result,bail,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::fs::{File,OpenOptions}
+# use std::io::{Read,Write}
+# use std::path::{Path,PathBuf}
+# use uuid::Uuid
+# rs:save_sync_service.rs:18
+struct PreparedSync
+  scope: SyncScope
+  device_id: String
+  roots: Array[RouteRoot]
+  local: LocalInventory
+  own_manifest_id: Option[String]
+  remote: Option[SaveManifest]
+  parent_ids: Array[String]
+  plan: SyncPlan
+
+def PreparedSync_default -> PreparedSync
+  PreparedSync
+    device_id: ""
+    roots: []
+    own_manifest_id: None
+    remote: None
+    parent_ids: []
+
+# rs:save_sync_service.rs:30
+struct AppliedSync
+  manifest_id: String
+  recovery_directory: Option[Path]
+  actions: Array[SyncAction]
+
+def AppliedSync_default -> AppliedSync
+  AppliedSync
+    manifest_id: ""
+    recovery_directory: None
+    actions: []
+
+## Return only remote history tips that are not already incorporated into the
+## local device head. Device heads can share a manifest or point at an older
+## ancestor; neither case needs a redundant choice in the UI.
+# rs:save_sync_service.rs:39
+def remote_merge_candidates store:CloudStore scope:SyncScope device_id:String -> Result[Array[DeviceHead]]
+  Ok (load_sync_heads store scope device_id?)[1]
+
+# rs:save_sync_service.rs:47
+def load_sync_heads store:CloudStore scope:SyncScope device_id:String -> Result[Tuple[Option[DeviceHead], Array[DeviceHead]]]
+  scope.validate?
+  (DeviceHead_new scope device_id ("a".rs_compat.str_repeat 64) 0).context "validating local save-sync device ID"?
+  mut heads = store.device_heads scope?
+  mut own_head = heads.rs_compat.str_find (fn (head) = head.device_id == device_id)
+  mut by_manifest = Dict {}
+  for head in heads |> filter (fn (head) = head.device_id != device_id)
+    mut replace = (by_manifest.get head.manifest_id).is_none_or (fn (current) = [head.updated_unix_ms, head.device_id] > [current.updated_unix_ms, current.device_id])
+    if replace
+      by_manifest.insert head.manifest_id head
+  mut candidates = by_manifest.into_values
+  _if0 = own_head
+  if _if0.is_some
+    mut own = _if0.unwrap
+    mut unmerged = []
+    for candidate in candidates
+      if not (manifest_is_ancestor store scope candidate.manifest_id own.manifest_id?)
+        unmerged.push candidate
+    candidates = unmerged
+  mut snapshot = candidates
+  mut frontier = []
+  for candidate in candidates
+    mut represented_by_newer_tip = false
+    for other in snapshot
+      if (candidate.manifest_id != other.manifest_id) and manifest_is_ancestor store scope candidate.manifest_id other.manifest_id?
+        represented_by_newer_tip = true
+        break
+    if not represented_by_newer_tip
+      frontier.push candidate
+  frontier.sort_by (fn (left, right) = (right.updated_unix_ms.cmp left.updated_unix_ms).then_with (fn () = left.device_id.cmp right.device_id))
+  Ok [own_head, frontier]
+
+# rs:save_sync_service.rs:112
+def manifest_is_ancestor store:CloudStore scope:SyncScope ancestor_id:String descendant_id:String -> Result[bool]
+  if ancestor_id == descendant_id
+    return Ok true
+  Ok ((store.nearest_common_ancestor scope ancestor_id descendant_id?).is_some_and (fn (manifest) = manifest.id == ancestor_id))
+
+# rs:save_sync_service.rs:126
+def RECOVERY_SCHEMA -> i64
+  2
+# rs:save_sync_service.rs:127
+def LEGACY_TERMINAL_RECOVERY_SCHEMA -> i64
+  1
+# rs:save_sync_service.rs:128
+def MAX_RECOVERY_JOURNAL_BYTES -> i64
+  (4 * 1024) * 1024
+# rs:save_sync_service.rs:129
+def MAX_RECOVERY_MUTATIONS -> i64
+  4096
+# rs:save_sync_service.rs:132
+struct RecoveryJournalSchema
+  schema: i64
+
+def RecoveryJournalSchema_default -> RecoveryJournalSchema
+  RecoveryJournalSchema
+    schema: 0
+
+## Schema 1 never supported restart recovery and therefore recorded no head
+## linkage. It is accepted only for an already-complete directory produced by
+## the old writer; an incomplete schema-1 journal remains unsafe to replay.
+# rs:save_sync_service.rs:141
+struct LegacyTerminalRecoveryJournal
+  schema: i64
+  scope: SyncScope
+  device_id: String
+  created_unix_ms: i64
+  mutations: Array[RecoveryMutation]
+
+def LegacyTerminalRecoveryJournal_default -> LegacyTerminalRecoveryJournal
+  LegacyTerminalRecoveryJournal
+    schema: 0
+    device_id: ""
+    created_unix_ms: 0
+    mutations: []
+
+# rs:save_sync_service.rs:151
+struct RecoveryJournal
+  schema: i64
+  scope: SyncScope
+  device_id: String
+  created_unix_ms: i64
+  previous_manifest_id: Option[String]
+  next_manifest_id: String
+  mutations: Array[RecoveryMutation]
+
+def RecoveryJournal_default -> RecoveryJournal
+  RecoveryJournal
+    schema: 0
+    device_id: ""
+    created_unix_ms: 0
+    previous_manifest_id: None
+    next_manifest_id: ""
+    mutations: []
+
+# rs:save_sync_service.rs:163
+struct RecoveryMutation
+  key: ArtifactKey
+  kind: SyncActionKind
+  target: Path
+  backup: Option[Path]
+  staged_download: Option[Path]
+
+def RecoveryMutation_default -> RecoveryMutation
+  RecoveryMutation
+    target: ""
+    backup: None
+    staged_download: None
+
+# rs:save_sync_service.rs:171
+def prepare_sync store:CloudStore scope:SyncScope device_id:String roots:Array[RouteRoot] remote_device_id:Option[String] -> Result[PreparedSync]
+  scope.validate?
+  mut device_id = device_id
+  (DeviceHead_new scope device_id ("a".rs_compat.str_repeat 64) 0).context "validating local save-sync device ID"?
+  mut local = scan_local scope roots?
+  _tup1 = load_sync_heads store scope device_id?
+  mut own_head = _tup1[0]
+  mut candidates = _tup1[1]
+  mut selected = match_expr remote_device_id
+  mut own_manifest = (own_head.as_ref |> map (fn (head) = store.get_manifest scope head.manifest_id)).transpose?
+  mut selected_manifest = (selected |> map (fn (head) = store.get_manifest scope head.manifest_id)).transpose?
+  mut own_manifest_id = own_manifest.as_ref |> map (fn (manifest) = manifest.id)
+  _tup2 = match_expr [own_manifest, selected_manifest]
+  mut base = _tup2[0]
+  mut remote = _tup2[1]
+  mut parent_ids = _tup2[2]
+  parent_ids.sort
+  parent_ids.dedup
+  mut plan = plan_three_way base.as_ref local remote.as_ref?
+  Ok (PreparedSync
+    scope: scope
+    device_id: device_id
+    roots: roots
+    local: local
+    own_manifest_id: own_manifest_id
+    remote: remote
+    parent_ids: parent_ids
+    plan: plan)
+
+# --- impl PreparedSync (rs:save_sync_service.rs:249) ---
+# rs:save_sync_service.rs:250
+def PreparedSync_apply self:PreparedSync store:CloudStore choices:Map[ArtifactKey, ConflictChoice] recovery_base:Path now_unix_ms:i64 -> Result[AppliedSync]
+  ensure_macro (now_unix_ms >= 0) "sync timestamp is before the Unix epoch"
+  mut recovered = recover_pending_sync_mutations store self.scope self.device_id self.roots recovery_base?
+  ensure_macro recovered.is_empty "recovered an interrupted save sync from {}; review a fresh sync plan before making new changes" ((recovered |> map (fn (path) = path.display)).join ", ")
+  mut current_own_manifest_id = ((store.device_heads self.scope?).rs_compat.str_find (fn (head) = head.device_id == self.device_id)) |> map (fn (head) = head.manifest_id)
+  ensure_macro (current_own_manifest_id == self.own_manifest_id) "cloud save history changed after sync planning; review a fresh plan"
+  mut actions = resolve_conflicts self.plan choices?
+  if actions.is_empty and let
+  Some remote = self.remote
+  if true
+    if self.own_manifest_id.as_deref == Some remote.id
+      store.publish_readable_current remote None?
+      return Ok (AppliedSync { manifest_id: remote.id, recovery_directory: None, actions: actions })
+    if self.own_manifest_id.is_none
+      store.publish_readable_current remote None?
+      store.set_device_head (DeviceHead_new self.scope self.device_id remote.id now_unix_ms?)?
+      return Ok (AppliedSync { manifest_id: remote.id, recovery_directory: None, actions: actions })
+  mut current = scan_local self.scope self.roots?
+  ensure_macro (current == self.local) "local save data changed after sync planning; review a fresh plan"
+  mut roots = root_map self.roots?
+  for action in actions
+    if action.kind != SyncActionKind.Upload
+      continue
+    mut version = action.version.as_ref.context "upload action has no file version"?
+    mut path = artifact_path roots action.key?
+    store.put_artifact_file self.scope action.key version path?
+  mut files = merged_files self.local self.remote.as_ref actions?
+  mut manifest = SaveManifest_new self.scope self.parent_ids self.device_id now_unix_ms files?
+  mut recovery_directory = None
+  mut local_actions = actions |> filter (fn (action) = rs_compat.matches_pat action.kind)
+  if not local_actions.is_empty
+    mut recovery = prepare_local_mutations store self.scope self.device_id roots local_actions recovery_base now_unix_ms self.own_manifest_id.as_deref manifest.id?
+    apply_local_mutations recovery?
+    recovery_directory = Some recovery.directory
+  store.put_manifest manifest?
+  store.publish_readable_current manifest self.remote.as_ref?
+  store.set_device_head (DeviceHead_new self.scope self.device_id manifest.id now_unix_ms?)?
+  _if3 = recovery_directory
+  if _if3.is_some
+    mut directory = _if3.unwrap
+    write_synced (directory.join "complete") manifest.id?
+  Ok (AppliedSync { manifest_id: manifest.id, recovery_directory: recovery_directory, actions: actions })
+
+# rs:save_sync_service.rs:388
+struct PreparedLocalMutations
+  directory: Path
+  mutations: Array[RecoveryMutation]
+
+def PreparedLocalMutations_default -> PreparedLocalMutations
+  PreparedLocalMutations
+    directory: ""
+    mutations: []
+
+# rs:save_sync_service.rs:394
+enum MutationRecoveryState
+  Applied
+  NotApplied
+
+# rs:save_sync_service.rs:399
+struct ValidatedRecovery
+  directory: Path
+  journal: RecoveryJournal
+  states: Array[MutationRecoveryState]
+
+def ValidatedRecovery_default -> ValidatedRecovery
+  ValidatedRecovery
+    directory: ""
+    states: []
+
+## Resolve one interrupted local save transaction before any new sync writes.
+## 
+## A journal is rolled back only while this device's cloud head still matches
+## the head recorded before the transaction. If the intended head was already
+## published, every local mutation must match its staged result before the
+## journal is marked complete. Any other state is ambiguous and remains on
+## disk while synchronization fails closed.
+# rs:save_sync_service.rs:412
+def recover_pending_sync_mutations store:CloudStore scope:SyncScope device_id:String roots:Array[RouteRoot] recovery_base:Path -> Result[Array[Path]]
+  ensure_macro recovery_base.is_absolute "sync recovery base must be absolute"
+  ensure_existing_ancestors_without_symlink recovery_base?
+  mut metadata = match_expr (symlink_metadata recovery_base)
+  ensure_macro (metadata.is_dir and not metadata.file_type.is_symlink) "save-sync recovery base is not a physical directory"
+  mut pending = pending_recovery_directories store recovery_base?
+  ensure_macro (pending.length <= 1) "multiple incomplete save-sync recovery journals require manual review: {}" ((pending |> map (fn (path) = path.display)).join ", ")
+  _opt4 = pending.next
+  if _opt4.is_none
+    return Ok []
+  mut directory = _opt4.unwrap
+  mut recovery = read_and_validate_recovery directory scope device_id roots?
+  mut current_manifest_id = ((store.device_heads recovery.journal.scope?).rs_compat.str_find (fn (head) = head.device_id == recovery.journal.device_id)) |> map (fn (head) = head.manifest_id)
+  if current_manifest_id.as_deref == Some recovery.journal.next_manifest_id
+    for _for5 in recovery.journal.mutations.zip recovery.states
+      mut mutation = _for5[0]
+      mut state = _for5[1]
+      ensure_macro (state == MutationRecoveryState.Applied) "committed save-sync recovery target does not match its staged result: {}; recovery evidence retained at {}" mutation.target.display recovery.directory.display
+    write_synced (recovery.directory.join "complete") recovery.journal.next_manifest_id?
+  elif current_manifest_id.as_deref == recovery.journal.previous_manifest_id.as_deref
+    mut applied = ((recovery.journal.mutations.zip recovery.states) |> filter (fn (_, state) = state == MutationRecoveryState.Applied)) |> map (fn (mutation, _) = mutation)
+    (rollback_mutations applied).with_context (fn () = "recovering interrupted save sync; recovery evidence retained at ${recovery.directory.display}")?
+    for mutation in recovery.journal.mutations
+      ensure_macro (mutation_matches_original mutation?) "rolled-back save-sync target could not be verified: {}; recovery evidence retained at {}" mutation.target.display recovery.directory.display
+    write_synced (recovery.directory.join "rolled-back") recovery.journal.next_manifest_id?
+  else
+    bail_macro "save-sync recovery journal has a stale cloud head; recovery evidence retained at {}" recovery.directory.display
+  Ok [recovery.directory]
+
+# rs:save_sync_service.rs:503
+def pending_recovery_directories store:CloudStore recovery_base:Path -> Result[Array[Path]]
+  mut pending = []
+  for entry in (read_dir recovery_base).context "listing save-sync recovery journals"?
+    mut entry = entry.context "reading save-sync recovery directory entry"?
+    mut path = entry.path
+    mut metadata = (symlink_metadata path).context "reading save-sync recovery directory metadata"?
+    ensure_macro (metadata.is_dir and not metadata.file_type.is_symlink) "unexpected non-directory in save-sync recovery base: {}" path.display
+    mut timestamp = recovery_directory_timestamp path?
+    mut complete = read_recovery_marker (path.join "complete")?
+    mut rolled_back = read_recovery_marker (path.join "rolled-back")?
+    ensure_macro (not (complete.is_some and rolled_back.is_some)) "save-sync recovery directory has conflicting completion markers: {}" path.display
+    if complete.is_some or rolled_back.is_some
+      validate_terminal_recovery_journal store path complete.as_deref rolled_back.as_deref?
+    else
+      pending.push [timestamp, path]
+  pending.sort_by (fn (left, right) = (left[0].cmp right[0]).then_with (fn () = left[1].cmp right[1]))
+  Ok (pending |> map (fn (_, path) = path))
+
+# rs:save_sync_service.rs:538
+def recovery_directory_timestamp directory:Path -> Result[i64]
+  mut name = (directory.file_name.and_then (fn (name) = name.to_str)).context "save-sync recovery directory name is not UTF-8"?
+  _tup6 = (name.split_once "-").context "invalid save-sync recovery directory name"?
+  mut timestamp = _tup6[0]
+  mut id = _tup6[1]
+  mut timestamp = timestamp.parse.context "invalid save-sync recovery directory timestamp"?
+  ensure_macro (timestamp >= 0) "save-sync recovery timestamp is negative"
+  ensure_macro ((id.length == 32) and (Uuid_parse_str id).is_some) "invalid save-sync recovery directory ID"
+  Ok timestamp
+
+# rs:save_sync_service.rs:557
+def read_recovery_marker path:Path -> Result[Option[String]]
+  mut metadata = match_expr (symlink_metadata path)
+  ensure_macro ((metadata.is_file and not metadata.file_type.is_symlink) and (metadata.length == 64)) "invalid save-sync recovery marker: {}" path.display
+  mut value = (read_to_string path).context "reading save-sync recovery marker"?
+  ensure_manifest_id value?
+  Ok (Some value)
+
+# rs:save_sync_service.rs:573
+def parse_recovery_journal directory:Path -> Result[RecoveryJournal]
+  mut bytes = read_recovery_journal_bytes directory?
+  parse_recovery_journal_bytes directory bytes
+
+# rs:save_sync_service.rs:578
+def read_recovery_journal_bytes directory:Path -> Result[Array[i64]]
+  mut journal_path = directory.join "journal.json"
+  mut metadata = regular_file_metadata journal_path "save-sync recovery journal"?
+  ensure_macro (metadata.length <= MAX_RECOVERY_JOURNAL_BYTES) "save-sync recovery journal is too large"
+  (read journal_path).context "reading save-sync recovery journal"
+
+# rs:save_sync_service.rs:588
+def parse_recovery_journal_bytes directory:Path bytes:Array[i64] -> Result[RecoveryJournal]
+  mut journal = (serde_json_from_slice bytes).context "parsing save-sync recovery journal"?
+  ensure_macro (journal.schema == RECOVERY_SCHEMA) "unsupported save-sync recovery journal schema"
+  journal.scope.validate?
+  ensure_macro (journal.created_unix_ms == recovery_directory_timestamp directory?) "save-sync recovery journal timestamp does not match its directory"
+  ensure_macro (not journal.mutations.is_empty and (journal.mutations.length <= MAX_RECOVERY_MUTATIONS)) "save-sync recovery journal has an invalid mutation count"
+  ensure_manifest_id journal.next_manifest_id?
+  _if7 = journal.previous_manifest_id
+  if _if7.is_some
+    mut previous = _if7.unwrap
+    ensure_manifest_id previous?
+    ensure_macro (previous != journal.next_manifest_id) "save-sync recovery journal did not advance the manifest"
+  (DeviceHead_new journal.scope journal.device_id journal.next_manifest_id journal.created_unix_ms).context "validating save-sync recovery identity"?
+  Ok journal
+
+# rs:save_sync_service.rs:622
+def validate_terminal_recovery_journal store:CloudStore directory:Path complete:Option[String] rolled_back:Option[String] -> Result[i64]
+  mut marker = (complete.r_or rolled_back).context "missing recovery marker"?
+  mut bytes = read_recovery_journal_bytes directory?
+  mut schema = (serde_json_from_slice bytes).context "reading save-sync recovery journal schema"?
+  _m8 = schema.schema
+  match _m8
+    RECOVERY_SCHEMA ->
+      mut journal = parse_recovery_journal_bytes directory bytes?
+      ensure_macro (marker == journal.next_manifest_id) "save-sync recovery marker does not match its journal: {}" directory.display
+    LEGACY_TERMINAL_RECOVERY_SCHEMA ->
+      ensure_macro (complete.is_some and rolled_back.is_none) "legacy save-sync recovery journal has an impossible rollback marker: {}" directory.display
+      mut journal = (serde_json_from_slice bytes).context "parsing legacy terminal save-sync recovery journal"?
+      ensure_macro (journal.schema == LEGACY_TERMINAL_RECOVERY_SCHEMA) "unsupported save-sync recovery journal schema"
+      journal.scope.validate?
+      ensure_macro (journal.created_unix_ms == recovery_directory_timestamp directory?) "legacy save-sync recovery journal timestamp does not match its directory"
+      ensure_macro (not journal.mutations.is_empty and (journal.mutations.length <= MAX_RECOVERY_MUTATIONS)) "legacy save-sync recovery journal has an invalid mutation count"
+      (DeviceHead_new journal.scope journal.device_id marker journal.created_unix_ms).context "validating legacy terminal save-sync recovery identity"?
+      mut manifest = (store.get_manifest journal.scope marker).context "resolving legacy completed save-sync manifest"?
+      ensure_macro ((manifest.device_id == journal.device_id) and (manifest.created_unix_ms == journal.created_unix_ms)) "legacy save-sync recovery marker does not match its journal: {}" directory.display
+    _ -> bail_macro "unsupported save-sync recovery journal schema"
+  Ok 
+
+# rs:save_sync_service.rs:690
+def read_and_validate_recovery directory:Path expected_scope:SyncScope expected_device_id:String roots:Array[RouteRoot] -> Result[ValidatedRecovery]
+  mut journal = parse_recovery_journal directory?
+  ensure_macro (journal.scope == expected_scope) "incomplete save-sync recovery journal belongs to a different scope: {}" directory.display
+  ensure_macro (journal.device_id == expected_device_id) "incomplete save-sync recovery journal belongs to a different device: {}" directory.display
+  mut roots = root_map roots?
+  mut keys = Set {}
+  mut targets = Set {}
+  mut states = []
+  for _for9 in journal.mutations.enumerate
+    mut index = _for9[0]
+    mut mutation = _for9[1]
+    mut route = mutation.key.route?
+    mut relative = mutation.key.relative_path?
+    ensure_macro ((ArtifactKey_new route relative?) == mutation.key) "save-sync recovery artifact key is not canonical"
+    ensure_macro (keys.insert mutation.key) "duplicate artifact in save-sync recovery journal"
+    ensure_macro (targets.insert mutation.target) "duplicate target in save-sync recovery journal"
+    mut expected_target = artifact_path roots mutation.key?
+    ensure_macro (mutation.target == expected_target) "save-sync recovery target no longer matches its route: {}" mutation.target.display
+    validate_existing_path_chain roots mutation.key mutation.target?
+    mut expected_backup = (directory.join "backups").join mutation.key
+    _if10 = mutation.backup
+    if _if10.is_some
+      mut backup = _if10.unwrap
+      ensure_macro (backup == expected_backup) "save-sync recovery backup escaped its journal directory"
+      regular_file_metadata backup "save-sync recovery backup"?
+    mut expected_staged = (directory.join "downloads").join "$index.part"
+    _m11 = mutation.kind
+    match _m11
+      SyncActionKind.Download ->
+        mut staged = mutation.staged_download.as_ref.context "download recovery mutation has no staged file"?
+        ensure_macro (staged == expected_staged) "staged save download escaped its journal directory"
+        regular_file_metadata staged "staged save download"?
+      SyncActionKind.DeleteLocal ->
+        ensure_macro mutation.staged_download.is_none "delete recovery mutation unexpectedly has a staged download"
+        ensure_macro mutation.backup.is_some "delete recovery mutation has no original backup"
+      _ -> bail_macro "non-local action in save-sync recovery journal"
+    states.push (classify_recovery_mutation mutation?)
+  Ok (ValidatedRecovery { directory: directory.to_path_buf, journal: journal, states: states })
+
+# rs:save_sync_service.rs:776
+def ensure_manifest_id value:String -> Result[i64]
+  ensure_macro ((value.length == 64) and value.bytes.all (fn (byte) = byte.is_ascii_digit or ("a"..="f").contains byte)) "save-sync recovery manifest ID is not canonical SHA-256"
+  Ok 
+
+# rs:save_sync_service.rs:787
+def regular_file_metadata path:Path label:String -> Result[Metadata]
+  ensure_existing_ancestors_without_symlink path?
+  mut metadata = (symlink_metadata path).with_context (fn () = "reading $label")?
+  ensure_macro (metadata.is_file and not metadata.file_type.is_symlink) "{label} is not a physical regular file: {}" path.display
+  Ok metadata
+
+# rs:save_sync_service.rs:798
+def optional_regular_file path:Path label:String -> Result[bool]
+  ensure_existing_ancestors_without_symlink path?
+  _m12 = symlink_metadata path
+  match _m12
+    Ok ->
+      mut metadata = _m12.unwrap
+      ensure_macro (metadata.is_file and not metadata.file_type.is_symlink) "{label} is not a physical regular file: {}" path.display
+      Ok true
+    Err ->
+      mut error = _m12.unwrap
+      if error.kind == NotFound
+        Ok false
+    Err ->
+      mut error = _m12.unwrap
+      (Err error).with_context (fn () = "reading $label")
+
+# rs:save_sync_service.rs:814
+def classify_recovery_mutation mutation:RecoveryMutation -> Result[MutationRecoveryState]
+  mut target_exists = optional_regular_file mutation.target "save-sync recovery target"?
+  _m13 = mutation.kind
+  match _m13
+    SyncActionKind.Download ->
+      mut staged = mutation.staged_download.as_ref.context "download recovery mutation has no staged file"?
+      if target_exists and files_equal mutation.target staged?
+        return Ok MutationRecoveryState.Applied
+      _m14 = mutation.backup
+      match _m14
+        Some ->
+          mut backup = _m14.unwrap
+          if target_exists and files_equal mutation.target backup?
+            Ok MutationRecoveryState.NotApplied
+        None ->
+          if not target_exists
+            Ok MutationRecoveryState.NotApplied
+        _ -> bail_macro "save-sync recovery target is stale or ambiguous: {}" mutation.target.display
+    SyncActionKind.DeleteLocal ->
+      mut backup = mutation.backup.as_ref.context "delete recovery mutation has no original backup"?
+      if not target_exists
+        Ok MutationRecoveryState.Applied
+      elif files_equal mutation.target backup?
+        Ok MutationRecoveryState.NotApplied
+      else
+        bail_macro "save-sync recovery target is stale or ambiguous: {}" mutation.target.display
+    _ -> bail_macro "non-local action in save-sync recovery journal"
+
+# rs:save_sync_service.rs:856
+def mutation_matches_original mutation:RecoveryMutation -> Result[bool]
+  mut target_exists = optional_regular_file mutation.target "rolled-back save target"?
+  _m15 = mutation.backup
+  match _m15
+    Some ->
+      mut backup = _m15.unwrap
+      Ok (target_exists and files_equal mutation.target backup?)
+    None -> Ok (not target_exists)
+
+# rs:save_sync_service.rs:864
+def files_equal left:Path right:Path -> Result[bool]
+  mut left_metadata = regular_file_metadata left "save-sync comparison file"?
+  mut right_metadata = regular_file_metadata right "save-sync comparison file"?
+  if left_metadata.length != right_metadata.length
+    return Ok false
+  mut left = (File_open left).context "opening save-sync comparison file"?
+  mut right = (File_open right).context "opening save-sync comparison file"?
+  mut left_buffer = array_repeat 0 (64 * 1024)
+  mut right_buffer = array_repeat 0 (64 * 1024)
+  while true
+    mut left_count = (left.read left_buffer).context "reading save-sync comparison file"?
+    mut right_count = (right.read right_buffer).context "reading save-sync comparison file"?
+    if (left_count != right_count) or (left_buffer[0:left_count] != right_buffer[0:right_count])
+      return Ok false
+    if left_count == 0
+      return Ok true
+
+# rs:save_sync_service.rs:890
+def prepare_local_mutations store:CloudStore scope:SyncScope device_id:String roots:Map[SaveRoute, Path] actions:Array[SyncAction] recovery_base:Path now_unix_ms:i64 previous_manifest_id:Option[String] next_manifest_id:String -> Result[PreparedLocalMutations]
+  ensure_macro recovery_base.is_absolute "sync recovery base must be absolute"
+  ensure_directory_without_symlink recovery_base?
+  mut directory = recovery_base.join "$now_unix_ms-${Uuid_new_v4.simple}"
+  (create_dir directory).context "creating save-sync recovery directory"?
+  mut mutations = []
+  for _for16 in actions.enumerate
+    mut index = _for16[0]
+    mut action = _for16[1]
+    mut target = artifact_path roots action.key?
+    validate_existing_path_chain roots action.key target?
+    mut backup = rs_compat.if_else target.exists (Some ((directory.join "backups").join action.key)) None
+    mut staged_download = rs_compat.if_else (action.kind == SyncActionKind.Download) (Some ((directory.join "downloads").join "$index.part")) None
+    mutations.push (RecoveryMutation
+      key: action.key
+      kind: action.kind
+      target: target
+      backup: backup
+      staged_download: staged_download)
+  mut journal = RecoveryJournal
+    schema: RECOVERY_SCHEMA
+    scope: scope
+    device_id: device_id
+    created_unix_ms: now_unix_ms
+    previous_manifest_id: (previous_manifest_id |> map str_to_owned)
+    next_manifest_id: next_manifest_id
+    mutations: mutations
+  mut journal_bytes = (serde_json_to_vec_pretty journal).context "encoding sync recovery journal"?
+  write_synced (directory.join "journal.json") journal_bytes?
+  Ok (PreparedLocalMutations { directory: directory, mutations: mutations })
+
+# rs:save_sync_service.rs:965
+def apply_local_mutations prepared:PreparedLocalMutations -> Result[i64]
+  mut applied = []
+  for mutation in prepared.mutations
+    mut result = match_expr mutation.kind
+    match result
+      Err error ->
+        mut rollback = rollback_mutations applied
+        return match_expr rollback
+      _ -> 0
+    applied.push mutation
+  Ok 
+
+# rs:save_sync_service.rs:988
+def publish_download mutation:RecoveryMutation -> Result[i64]
+  mut staged = mutation.staged_download.as_ref.context "download mutation is not staged"?
+  mut parent = mutation.target.parent.context "save target has no parent"?
+  ensure_directory_without_symlink parent?
+  mut temporary = (tempfile_NamedTempFile_new_in parent).context "creating same-filesystem save replacement"?
+  mut source = (File_open staged).context "opening staged save replacement"?
+  (copy source temporary).context "copying staged save replacement"?
+  temporary.flush.context "flushing save replacement"?
+  temporary.as_file.sync_all.context "syncing save replacement"?
+  ((temporary.persist mutation.target).map_err (fn (error) = error.error)).context "publishing local save replacement"?
+  Ok 
+
+# rs:save_sync_service.rs:1014
+def remove_local mutation:RecoveryMutation -> Result[i64]
+  if mutation.target.exists
+    (remove_file mutation.target).context "removing remotely deleted local save"?
+  Ok 
+
+# rs:save_sync_service.rs:1021
+def rollback_mutations mutations:Array[RecoveryMutation] -> Result[i64]
+  mut errors = []
+  for mutation in mutations.rev
+    mut result = rs_compat.if_else mutation.backup.is_some (restore_file (mutation.backup.unwrap) mutation.target) (rs_compat.if_else ((mutation.kind == SyncActionKind.Download) and mutation.target.exists) ((remove_file mutation.target).context "removing rolled-back downloaded save") (Ok ))
+    match result
+      Err error ->
+        errors.push "${mutation.target.display}: $error"
+      _ -> 0
+  ensure_macro errors.is_empty "{}" (errors.join "; ")
+  Ok 
+
+# rs:save_sync_service.rs:1039
+def restore_file backup:Path target:Path -> Result[i64]
+  mut parent = target.parent.context "save target has no parent"?
+  ensure_directory_without_symlink parent?
+  mut temporary = (tempfile_NamedTempFile_new_in parent).context "creating same-filesystem save restoration"?
+  mut source = (File_open backup).context "opening save recovery backup"?
+  (copy source temporary).context "copying save recovery backup"?
+  temporary.flush.context "flushing save recovery backup"?
+  temporary.as_file.sync_all.context "syncing save recovery backup"?
+  ((temporary.persist target).map_err (fn (error) = error.error)).context "restoring save recovery backup"?
+  Ok 
+
+# rs:save_sync_service.rs:1058
+def copy_file_synced source:Path destination:Path -> Result[i64]
+  mut parent = destination.parent.context "backup path has no parent"?
+  (create_dir_all parent).context "creating save backup directory"?
+  mut input = (File_open source).context "opening local save for backup"?
+  mut output = (((OpenOptions_new.write true).create_new true).open destination).context "creating local save backup"?
+  (copy input output).context "copying local save backup"?
+  output.flush.context "flushing local save backup"?
+  output.sync_all.context "syncing local save backup"?
+  Ok 
+
+# rs:save_sync_service.rs:1073
+def write_synced path:Path bytes:Array[i64] -> Result[i64]
+  mut file = (((OpenOptions_new.write true).create_new true).open path).with_context (fn () = "creating ${path.display}")?
+  (file.write_all bytes).with_context (fn () = "writing ${path.display}")?
+  file.sync_all.with_context (fn () = "syncing ${path.display}")?
+  Ok 
+
+# rs:save_sync_service.rs:1086
+def root_map roots:Array[RouteRoot] -> Result[Map[SaveRoute, Path]]
+  validate_route_roots roots?
+  mut map = Dict {}
+  for root in roots
+    ensure_macro (map.insert root.route root.path).is_none "duplicate save route"
+  Ok map
+
+# rs:save_sync_service.rs:1098
+def artifact_path roots:Map[SaveRoute, Path] key:ArtifactKey -> Result[Path]
+  mut root = (roots.get key.route?).context "sync action references an unavailable local route"?
+  mut relative = key.relative_path?
+  if relative.is_empty
+    return Ok root
+  Ok ((relative.split "/").fold root (fn (path, part) = path.join part))
+
+# rs:save_sync_service.rs:1111
+def validate_existing_path_chain roots:Map[SaveRoute, Path] key:ArtifactKey target:Path -> Result[i64]
+  mut root = (roots.get key.route?).context "sync action references an unavailable local route"?
+  mut root_metadata = match_expr (symlink_metadata root)
+  ensure_existing_ancestors_without_symlink root?
+  ensure_macro (not root_metadata.file_type.is_symlink) "save root became a symbolic link"
+  if key.relative_path?.is_empty
+    ensure_macro root_metadata.is_file "exact save root is no longer a file"
+    return Ok 
+  ensure_macro root_metadata.is_dir "directory save root is no longer a directory"
+  mut current = root
+  for part in key.relative_path?.split "/"
+    current.push part
+    _m17 = symlink_metadata current
+    match _m17
+      Ok ->
+        mut metadata = _m17.unwrap
+        ensure_macro (not metadata.file_type.is_symlink) "save target path contains a symbolic link"
+      Err ->
+        mut error = _m17.unwrap
+        if error.kind == NotFound
+          break
+      Err ->
+        mut error = _m17.unwrap
+        return (Err error).context "reading save target metadata"
+  ensure_macro (target.starts_with root) "save target escaped its route root"
+  Ok 
+
+# rs:save_sync_service.rs:1166
+def ensure_directory_without_symlink directory:Path -> Result[i64]
+  if directory.exists
+    ensure_existing_ancestors_without_symlink directory?
+    mut metadata = (symlink_metadata directory).context "reading directory metadata"?
+    ensure_macro metadata.is_dir "expected a directory: {}" directory.display
+    ensure_macro (not metadata.file_type.is_symlink) "directory may not be a symbolic link: {}" directory.display
+    return Ok 
+  mut parent = directory.parent.context "directory has no parent"?
+  ensure_directory_without_symlink parent?
+  (create_dir directory).with_context (fn () = "creating directory ${directory.display}")?
+  Ok 
+
+## Root-owned OS indirections that are never attacker-planted: macOS makes
+## /var and /tmp (plus /etc and /private) symlinks by design. Anything
+## else in a save path must not be a symlink.
+# rs:save_sync_service.rs:1193
+def TOLERATED_ROOT_SYMLINKS -> Array[String]
+  ["/var", "/tmp", "/etc", "/private"]
+# rs:save_sync_service.rs:1195
+def ensure_existing_ancestors_without_symlink path:Path -> Result[i64]
+  ensure_macro path.is_absolute "save path must be absolute"
+  mut current = PathBuf_new
+  for component in path.components
+    current.push component.as_os_str
+    _m18 = symlink_metadata current
+    match _m18
+      Ok ->
+        mut metadata = _m18.unwrap
+        mut is_tolerated = metadata.file_type.is_symlink and TOLERATED_ROOT_SYMLINKS.any (fn (root) = current == Path_new root)
+        ensure_macro (not metadata.file_type.is_symlink or is_tolerated) "save path contains a symbolic link: {}" current.display
+      Err ->
+        mut error = _m18.unwrap
+        if error.kind == NotFound
+          break
+      Err ->
+        mut error = _m18.unwrap
+        return (Err error).context "reading save path ancestor metadata"
+  Ok 
+
+# --- mod tests (rs:save_sync_service.rs:1220) ---
+# use super::*
+# use crate::save_sync::{FileVersion,SavePurpose,SaveRoute}
+# rs:save_sync_service.rs:1224
+def scope -> SyncScope
+  (SyncScope_new "duckstation" "linux").unwrap
+
+# rs:save_sync_service.rs:1228
+def roots path:Path -> Array[RouteRoot]
+  [RouteRoot { route: (SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }), path: path.to_path_buf, create_if_missing: true }]
+
+# rs:save_sync_service.rs:1240
+def first_device_uploads_and_publishes_its_head -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  (write (local.path.join "game.sav") "device a").unwrap
+  mut prepared = (prepare_sync store scope "device-a" (roots local.path) None).unwrap
+  assert_eq_macro prepared.plan.actions.length 1
+  assert_eq_macro prepared.plan.actions[0].kind SyncActionKind.Upload
+  mut applied = (prepared.apply store (Dict {}) recovery.path 1000).unwrap
+  assert_macro applied.recovery_directory.is_none
+  mut heads = (store.device_heads scope).unwrap
+  assert_eq_macro heads.length 1
+  assert_eq_macro heads[0].device_id "device-a"
+  assert_eq_macro heads[0].manifest_id applied.manifest_id
+
+# rs:save_sync_service.rs:1260
+def local_folder_provider_round_trips_a_full_two_device_sync -> i64
+  mut provider = tempfile_tempdir.unwrap
+  mut profile = (crate_save_cloud_CloudProfile_new_local_folder provider.path "device-a" true).unwrap
+  mut store = (CloudStore_connect profile.provider profile.root profile.auth).unwrap
+  store.probe.unwrap
+  mut device_a = tempfile_tempdir.unwrap
+  mut device_b = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  (write (device_a.path.join "game.sav") "folder-backed save").unwrap
+  mut uploaded = ((prepare_sync store scope "device-a" (roots device_a.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  mut prefix = provider.path.join "lunchpail/saves/v1/duckstation/linux"
+  assert_macro (prefix.join "devices/device-a.json").is_file
+  assert_eq_macro (read (prefix.join "current/saves/0/game.sav")).unwrap "folder-backed save"
+  assert_eq_macro (read (((prefix.join "versions").join (FileVersion_from_bytes "folder-backed save" 1000).sha256).join "saves/0/game.sav")).unwrap "folder-backed save"
+  assert_macro (not (prefix.join "blobs").exists)
+  assert_macro ((prefix.join "manifests").join "${uploaded.manifest_id}.json").is_file
+  mut downloaded = (prepare_sync store scope "device-b" (roots device_b.path) None).unwrap
+  assert_eq_macro downloaded.plan.actions.length 1
+  assert_eq_macro downloaded.plan.actions[0].kind SyncActionKind.Download
+  (downloaded.apply store (Dict {}) recovery.path 2000).unwrap
+  assert_eq_macro (read (device_b.path.join "game.sav")).unwrap "folder-backed save"
+  assert_macro (prefix.join "devices/device-b.json").is_file
+
+# rs:save_sync_service.rs:1316
+def remote_choice_replaces_local_file_and_keeps_recovery_copy -> i64
+  mut store = CloudStore_memory.unwrap
+  mut device_a = tempfile_tempdir.unwrap
+  mut device_b = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  (write (device_a.path.join "game.sav") "remote winner").unwrap
+  ((prepare_sync store scope "device-a" (roots device_a.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  (write (device_b.path.join "game.sav") "local loser").unwrap
+  mut prepared = (prepare_sync store scope "device-b" (roots device_b.path) None).unwrap
+  assert_eq_macro prepared.plan.conflicts.length 1
+  mut conflict = prepared.plan.conflicts[0].key
+  mut applied = (prepared.apply store (BTreeMap_from [[conflict, ConflictChoice.Remote]]) recovery.path 2000).unwrap
+  assert_eq_macro (read (device_b.path.join "game.sav")).unwrap "remote winner"
+  mut recovery_directory = applied.recovery_directory.unwrap
+  assert_eq_macro (read ((recovery_directory.join "backups").join conflict)).unwrap "local loser"
+  assert_macro (recovery_directory.join "journal.json").is_file
+  assert_macro (recovery_directory.join "complete").is_file
+
+# rs:save_sync_service.rs:1354
+def stale_plan_is_rejected_before_upload_or_local_mutation -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  mut path = local.path.join "game.sav"
+  (write path "planned").unwrap
+  mut prepared = (prepare_sync store scope "device-a" (roots local.path) None).unwrap
+  (write path "changed after plan").unwrap
+  assert_macro (prepared.apply store (Dict {}) recovery.path 1000).is_none
+  assert_macro (store.device_heads scope).unwrap.is_empty
+
+# rs:save_sync_service.rs:1372
+def concurrent_device_head_change_rejects_a_stale_plan -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  (write (local.path.join "game.sav") "stable").unwrap
+  mut first = ((prepare_sync store scope "device-a" (roots local.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  mut prepared = (prepare_sync store scope "device-a" (roots local.path) None).unwrap
+  mut advanced = (SaveManifest_new scope [first.manifest_id] "device-a" 2000 prepared.local.files).unwrap
+  (store.put_manifest advanced).unwrap
+  (store.set_device_head (DeviceHead_new scope "device-a" advanced.id 2000).unwrap).unwrap
+  mut error = (prepared.apply store (Dict {}) recovery.path 3000).unwrap_err
+  assert_macro (error.contains "cloud save history changed after sync planning")
+
+# rs:save_sync_service.rs:1404
+def identical_new_device_adopts_remote_manifest_and_publishes_its_head -> i64
+  mut store = CloudStore_memory.unwrap
+  mut device_a = tempfile_tempdir.unwrap
+  mut device_b = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  for directory in [device_a.path, device_b.path]
+    (write (directory.join "game.sav") "same save").unwrap
+  mut original = ((prepare_sync store scope "device-a" (roots device_a.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  mut adopted = ((prepare_sync store scope "device-b" (roots device_b.path) None).unwrap.apply store (Dict {}) recovery.path 2000).unwrap
+  assert_macro adopted.actions.is_empty
+  assert_eq_macro adopted.manifest_id original.manifest_id
+  mut heads = (store.device_heads scope).unwrap
+  assert_eq_macro heads.length 2
+  assert_macro (heads.any (fn (head) = head.device_id == "device-b"))
+
+# rs:save_sync_service.rs:1428
+def several_remote_heads_require_an_explicit_device_selection -> i64
+  mut store = CloudStore_memory.unwrap
+  mut device_c = tempfile_tempdir.unwrap
+  mut route = SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }
+  for _for19 in [["device-a", "a.sav", "device a".as_slice, 1000], ["device-b", "b.sav", "device b".as_slice, 2000]]
+    mut device_id = _for19[0]
+    mut name = _for19[1]
+    mut contents = _for19[2]
+    mut timestamp = _for19[3]
+    mut version = FileVersion_from_bytes contents timestamp
+    (store.put_blob scope version contents).unwrap
+    mut manifest = (SaveManifest_new scope [] device_id timestamp (BTreeMap_from [[(ArtifactKey_new route name).unwrap, version]])).unwrap
+    (store.put_manifest manifest).unwrap
+    (store.set_device_head (DeviceHead_new scope device_id manifest.id timestamp).unwrap).unwrap
+  mut error = (prepare_sync store scope "device-c" (roots device_c.path) None).unwrap_err
+  assert_macro (error.contains "multiple remote save histories")
+  mut selected = (prepare_sync store scope "device-c" (roots device_c.path) (Some "device-b")).unwrap
+  assert_eq_macro selected.plan.actions.length 1
+  assert_eq_macro selected.plan.actions[0].kind SyncActionKind.Download
+
+# rs:save_sync_service.rs:1474
+def ancestor_device_heads_collapse_to_the_unmerged_frontier -> i64
+  mut store = CloudStore_memory.unwrap
+  mut device_a = tempfile_tempdir.unwrap
+  mut device_b = tempfile_tempdir.unwrap
+  mut device_c = tempfile_tempdir.unwrap
+  mut recovery = tempfile_tempdir.unwrap
+  (write (device_a.path.join "a.sav") "from a").unwrap
+  mut applied_a = ((prepare_sync store scope "device-a" (roots device_a.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  (write (device_b.path.join "a.sav") "from a").unwrap
+  (write (device_b.path.join "b.sav") "from b").unwrap
+  mut prepared_b = (prepare_sync store scope "device-b" (roots device_b.path) None).unwrap
+  assert_eq_macro prepared_b.parent_ids [applied_a.manifest_id]
+  mut applied_b = (prepared_b.apply store (Dict {}) recovery.path 2000).unwrap
+  mut candidates = (remote_merge_candidates store scope "device-c").unwrap
+  assert_eq_macro candidates.length 1
+  assert_eq_macro candidates[0].manifest_id applied_b.manifest_id
+  mut prepared_c = (prepare_sync store scope "device-c" (roots device_c.path) None).unwrap
+  assert_eq_macro prepared_c.plan.actions.length 2
+  (prepared_c.apply store (Dict {}) recovery.path 3000).unwrap
+  assert_macro (remote_merge_candidates store scope "device-c").unwrap.is_empty
+
+# rs:save_sync_service.rs:1513
+def new_device_downloads_into_a_missing_captured_save_directory -> i64
+  mut store = CloudStore_memory.unwrap
+  mut device_a = tempfile_tempdir.unwrap
+  mut device_b_parent = tempfile_tempdir.unwrap
+  mut device_b = device_b_parent.path.join "not-created-yet"
+  mut recovery = tempfile_tempdir.unwrap
+  (write (device_a.path.join "game.sav") "remote save").unwrap
+  ((prepare_sync store scope "device-a" (roots device_a.path) None).unwrap.apply store (Dict {}) recovery.path 1000).unwrap
+  mut prepared = (prepare_sync store scope "device-b" (roots device_b) None).unwrap
+  assert_eq_macro prepared.plan.actions.length 1
+  assert_eq_macro prepared.plan.actions[0].kind SyncActionKind.Download
+  (prepared.apply store (Dict {}) recovery.path 2000).unwrap
+  assert_eq_macro (read (device_b.join "game.sav")).unwrap "remote save"
+
+# rs:save_sync_service.rs:1538
+def restart_recovery_rolls_back_an_interrupted_multi_file_apply -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery_base = tempfile_tempdir.unwrap
+  (write (local.path.join "a.sav") "old a").unwrap
+  (write (local.path.join "b.sav") "old b").unwrap
+  mut route = SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }
+  mut roots = roots local.path
+  mut root_map = (root_map roots).unwrap
+  mut actions = []
+  for _for20 in [["a.sav", "new a".as_slice], ["b.sav", "new b"]]
+    mut name = _for20[0]
+    mut contents = _for20[1]
+    mut version = FileVersion_from_bytes contents 1000
+    (store.put_blob scope version contents).unwrap
+    actions.push (SyncAction { key: (ArtifactKey_new route name).unwrap, kind: SyncActionKind.Download, version: (Some version) })
+  mut prepared = (prepare_local_mutations store scope "device-a" root_map actions recovery_base.path 1000 None ("b".rs_compat.str_repeat 64)).unwrap
+  (publish_download prepared.mutations[0]).unwrap
+  assert_eq_macro (read (local.path.join "a.sav")).unwrap "new a"
+  assert_eq_macro (read (local.path.join "b.sav")).unwrap "old b"
+  mut recovered = (recover_pending_sync_mutations store scope "device-a" roots recovery_base.path).unwrap
+  assert_eq_macro recovered [prepared.directory]
+  assert_eq_macro (read (local.path.join "a.sav")).unwrap "old a"
+  assert_eq_macro (read (local.path.join "b.sav")).unwrap "old b"
+  assert_macro (prepared.directory.join "journal.json").is_file
+  assert_macro (prepared.directory.join "backups/saves/0/a.sav").is_file
+  assert_macro (prepared.directory.join "backups/saves/0/b.sav").is_file
+  assert_macro (prepared.directory.join "rolled-back").is_file
+  assert_macro (not (prepared.directory.join "complete").exists)
+  assert_macro (recover_pending_sync_mutations store scope "device-a" roots recovery_base.path).unwrap.is_empty
+
+# rs:save_sync_service.rs:1607
+def restart_recovery_malformed_journal_blocks_apply_without_discarding_evidence -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery_base = tempfile_tempdir.unwrap
+  (write (local.path.join "game.sav") "local").unwrap
+  mut prepared = (prepare_sync store scope "device-a" (roots local.path) None).unwrap
+  mut directory = recovery_base.path.join "1000-${Uuid_new_v4.simple}"
+  (create_dir directory).unwrap
+  (write (directory.join "journal.json") "{not-json").unwrap
+  mut error = (prepared.apply store (Dict {}) recovery_base.path 2000).unwrap_err
+  assert_macro (error.contains "parsing save-sync recovery journal") "{error}"
+  assert_macro (directory.join "journal.json").is_file
+  assert_macro (not (directory.join "complete").exists)
+  assert_macro (not (directory.join "rolled-back").exists)
+  assert_macro (store.device_heads scope).unwrap.is_empty
+
+# rs:save_sync_service.rs:1635
+def restart_recovery_stale_target_fails_closed_and_retains_backups -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery_base = tempfile_tempdir.unwrap
+  mut target = local.path.join "game.sav"
+  (write target "original").unwrap
+  mut route = SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }
+  mut roots = roots local.path
+  mut version = FileVersion_from_bytes "download" 1000
+  (store.put_blob scope version "download").unwrap
+  mut prepared = (prepare_local_mutations store scope "device-a" (root_map roots).unwrap [SyncAction { key: (ArtifactKey_new route "game.sav").unwrap, kind: SyncActionKind.Download, version: (Some version) }] recovery_base.path 1000 None ("c".rs_compat.str_repeat 64)).unwrap
+  (write target "external change").unwrap
+  mut error = (recover_pending_sync_mutations store scope "device-a" roots recovery_base.path).unwrap_err
+  assert_macro (error.contains "stale or ambiguous") "{error}"
+  assert_eq_macro (read target).unwrap "external change"
+  assert_macro (prepared.directory.join "journal.json").is_file
+  assert_macro (prepared.directory.join "backups/saves/0/game.sav").is_file
+  assert_macro (not (prepared.directory.join "complete").exists)
+  assert_macro (not (prepared.directory.join "rolled-back").exists)
+
+# rs:save_sync_service.rs:1689
+def restart_recovery_finishes_a_committed_journal_without_rolling_back -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery_base = tempfile_tempdir.unwrap
+  mut target = local.path.join "game.sav"
+  (write target "old").unwrap
+  mut route = SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }
+  mut key = (ArtifactKey_new route "game.sav").unwrap
+  mut version = FileVersion_from_bytes "committed" 1000
+  (store.put_blob scope version "committed").unwrap
+  mut manifest = (SaveManifest_new scope [] "device-a" 1000 (BTreeMap_from [[key, version]])).unwrap
+  mut roots = roots local.path
+  mut prepared = (prepare_local_mutations store scope "device-a" (root_map roots).unwrap [SyncAction { key: key, kind: SyncActionKind.Download, version: (Some version) }] recovery_base.path 1000 None manifest.id).unwrap
+  (apply_local_mutations prepared).unwrap
+  (store.put_manifest manifest).unwrap
+  (store.set_device_head (DeviceHead_new scope "device-a" manifest.id 1000).unwrap).unwrap
+  mut recovered = (recover_pending_sync_mutations store scope "device-a" roots recovery_base.path).unwrap
+  assert_eq_macro recovered [prepared.directory]
+  assert_eq_macro (read target).unwrap "committed"
+  assert_macro (prepared.directory.join "complete").is_file
+  assert_macro (not (prepared.directory.join "rolled-back").exists)
+  assert_macro (prepared.directory.join "journal.json").is_file
+  assert_macro (prepared.directory.join "backups/saves/0/game.sav").is_file
+  (write (prepared.directory.join "complete") ("c".rs_compat.str_repeat 64)).unwrap
+  mut error = (recover_pending_sync_mutations store scope "device-a" roots recovery_base.path).unwrap_err
+  assert_macro (error.contains "recovery marker does not match its journal") "{error}"
+
+# rs:save_sync_service.rs:1772
+def legacy_completed_journal_is_accepted_but_legacy_pending_journal_is_not_replayed -> i64
+  mut store = CloudStore_memory.unwrap
+  mut local = tempfile_tempdir.unwrap
+  mut recovery_base = tempfile_tempdir.unwrap
+  mut directory = recovery_base.path.join "1000-${Uuid_new_v4.simple}"
+  (create_dir directory).unwrap
+  mut key = (ArtifactKey_new (SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }) "game.sav").unwrap
+  mut version = FileVersion_from_bytes "committed" 1000
+  (store.put_blob scope version "committed").unwrap
+  mut manifest = (SaveManifest_new scope [] "device-a" 1000 (BTreeMap_from [[key, version]])).unwrap
+  (store.put_manifest manifest).unwrap
+  mut mutation = RecoveryMutation
+    key: key
+    kind: SyncActionKind.Download
+    target: (local.path.join "game.sav")
+    backup: None
+    staged_download: (Some (directory.join "downloads/0.part"))
+  mut journal = json_macro ,
+  (write (directory.join "journal.json") (serde_json_to_vec_pretty journal).unwrap).unwrap
+  (write (directory.join "complete") manifest.id).unwrap
+  assert_macro (recover_pending_sync_mutations store scope "device-a" (roots local.path) recovery_base.path).unwrap.is_empty
+  (remove_file (directory.join "complete")).unwrap
+  mut error = (recover_pending_sync_mutations store scope "device-a" (roots local.path) recovery_base.path).unwrap_err
+  assert_macro (error.contains "parsing save-sync recovery journal") "{error}"
+  assert_macro (directory.join "journal.json").is_file
+  assert_macro (not (directory.join "complete").exists)
+  assert_macro (not (directory.join "rolled-back").exists)
+

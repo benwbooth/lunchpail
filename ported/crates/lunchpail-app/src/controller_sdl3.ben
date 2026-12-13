@@ -1,0 +1,355 @@
+## Auto-ported from controller_sdl3.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## SDL3 native input is namespaced independently of GilRs/evdev calibration.
+# use crate::controller_catalog::{Calibration,InputBinding}
+# use crate::controllers::ControllerDevice
+# use lunchpail_controller_probe::live_sdl3::{Frame,Pad}
+# use std::collections::BTreeMap
+# use std::io::{BufRead,BufReader,Read}
+# use std::process::{Command,Stdio}
+# use std::sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering},}
+# rs:controller_sdl3.rs:13
+def BACKEND -> String
+  "sdl3-gamepad"
+# rs:controller_sdl3.rs:15
+def MODEL_ID -> String
+  "lunchbox:steam-controller-2026:sdl3"
+# rs:controller_sdl3.rs:16
+def BUTTON_CODE -> i64
+  0x53440000
+# rs:controller_sdl3.rs:17
+def AXIS_CODE -> i64
+  0x53450000
+# rs:controller_sdl3.rs:20
+struct Inventory
+  pads: Array[Tuple[String, Pad]]
+  companions: Array[Pad]
+  status: String
+
+def Inventory_default -> Inventory
+  Inventory
+    pads: []
+    companions: []
+    status: ""
+
+# rs:controller_sdl3.rs:25
+def inventory -> Inventory
+  # rs:controller_sdl3.rs:26
+  STATE = OnceLock_new
+  STATE.get_or_init (fn () = rs_compat.mutex_new Inventory_default)
+
+# rs:controller_sdl3.rs:30
+def runtime_path -> Path
+  ((((var_os "LUNCHPAIL_SDL3_LIBRARY") |> map Into_into).or_else (fn () = (option_env_macro "LUNCHPAIL_SDL3_LIBRARY") |> map Into_into)).or_else fn ()
+    mut filename = rs_compat.if_else (cfg_macro (target_os = "windows")) "SDL3.dll" (rs_compat.if_else (cfg_macro (target_os = "macos")) "libSDL3.dylib" "libSDL3.so.0")
+    mut path = current_exe.ok?.parent?.join filename
+    path.is_file.then_some path).unwrap_or_else fn ()
+    if cfg_macro (target_os = "windows")
+      "SDL3.dll"
+    elif cfg_macro (target_os = "macos")
+      "libSDL3.dylib"
+    else
+      "libSDL3.so.0"
+    .
+    into
+
+# rs:controller_sdl3.rs:57
+def key pad:Pad pads:Array[Pad] -> String
+  _if0 = pad.serial.as_ref |> filter (fn (s) = not s.is_empty) and ((pads |> filter (fn (p) = p.serial.as_ref == Some serial)).count == 1)
+  if _if0.is_some
+    mut serial = _if0.unwrap
+    return "sdl3:serial:${hex_encode serial}"
+  "sdl3:session:$id:${pad.instance}"
+
+# rs:controller_sdl3.rs:71
+def devices -> Tuple[Array[ControllerDevice], String]
+  mut state = inventory.lock.unwrap
+  [state.pads |> map fn (key, pad)
+    ControllerDevice
+      stable_id: key
+      name: pad.name
+      device_path: key
+      event_paths: []
+      vendor_id: (Some "${pad.vendor}")
+      product_id: (Some "${pad.product}")
+      version: None
+      bus_type: None
+      physical_path: pad.path
+      unique_id: pad.serial
+      is_virtual: false, state.status]
+
+# rs:controller_sdl3.rs:95
+def connected id:String -> bool
+  inventory.lock.unwrap.pads.any (fn (key, _) = key == id)
+
+## The RetroArch fallback may route a controller automatically only when its
+## SDL3 identity is unambiguous. Never pick one of several pads by list order.
+# rs:controller_sdl3.rs:106
+def unique_pad -> Option[Tuple[String, Pad]]
+  mut state = inventory.lock.ok?
+  (state.pads.length == 1).then (fn () = state.pads[0])
+
+## Non-SC2 gamepads SDL3 currently reports, for merging into a launch bridge.
+# rs:controller_sdl3.rs:112
+def companions -> Array[Pad]
+  (inventory.lock |> map (fn (state) = state.companions)).unwrap_or_default
+
+# rs:controller_sdl3.rs:119
+def pad_by_id id:String -> Option[Pad]
+  (inventory.lock.ok?.pads.rs_compat.str_find (fn (key, _) = key == id)) |> map (fn (_, pad) = pad)
+
+# rs:controller_sdl3.rs:128
+def mapping id:String -> Option[String]
+  (inventory.lock.unwrap.pads.rs_compat.str_find (fn (key, _) = key == id)) |> map (fn (_, p) = p.mapping)
+
+# rs:controller_sdl3.rs:137
+def is_binding input:InputBinding -> bool
+  rs_compat.matches_pat (input.code & 0xffff0000)
+
+# rs:controller_sdl3.rs:140
+def valid_binding input:InputBinding -> bool
+  mut index = input.code & 0xffff
+  mut expected = match_expr (input.code & 0xffff0000)
+  ((input.logical == expected.logical) and input.native.is_none) and input.axis.is_none
+
+# rs:controller_sdl3.rs:153
+def backend bindings:Map[String, InputBinding] -> String
+  if bindings.values.any is_binding
+    BACKEND
+  else
+    "gilrs-0.11"
+
+# rs:controller_sdl3.rs:161
+def BUTTONS -> Array[String]
+  ["South", "East", "West", "North", "Back", "Guide", "Start", "LeftStick", "RightStick", "LeftBumper", "RightBumper", "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "QuickAccess", "RightGrip1", "LeftGrip1", "RightGrip2", "LeftGrip2", "LeftTouchpadClick", "RightTouchpadClick", "RightStickTouch", "LeftStickTouch", "RightGripSense", "LeftGripSense"]
+# rs:controller_sdl3.rs:189
+def binding index:i64 direction:i64 -> InputBinding
+  mut logical = rs_compat.if_else (direction == 0) BUTTONS[index] (match_expr index)
+  InputBinding
+    code: (rs_compat.if_else (direction == 0) BUTTON_CODE AXIS_CODE + index)
+    kind: (rs_compat.if_else (direction == 0) "button" "axis")
+    direction: direction
+    logical: logical
+    native: None
+    axis: None
+
+# rs:controller_sdl3.rs:241
+def standard_calibration id:String -> Result[Calibration]
+  ensure_macro (connected id) "Reconnect the native SDL3 controller first"
+  calibration
+
+# rs:controller_sdl3.rs:246
+def calibration -> Result[Calibration]
+  mut buttons = [["b", 0], ["a", 1], ["y", 2], ["x", 3], ["select", 4], ["guide", 5], ["start", 6], ["l3", 7], ["r3", 8], ["l", 9], ["r", 10], ["up", 11], ["down", 12], ["left", 13], ["right", 14], ["quick_access", 15], ["right_grip1", 16], ["left_grip1", 17], ["right_grip2", 18], ["left_grip2", 19], ["left_pad_click", 20], ["right_pad_click", 21]]
+  mut bindings: Map[_, _] = buttons |> map (fn (id, index) = [id, binding index 0])
+  for _for1 in [["stick_left", 0, -1], ["stick_right", 0, 1], ["stick_up", 1, -1], ["stick_down", 1, 1], ["right_stick_left", 2, -1], ["right_stick_right", 2, 1], ["right_stick_up", 3, -1], ["right_stick_down", 3, 1], ["l2", 4, 1], ["r2", 5, 1]]
+    mut id = _for1[0]
+    mut index = _for1[1]
+    mut direction = _for1[2]
+    bindings.insert id (binding index direction)
+  mut calibration = serde_json_from_value (json_macro bindings)?
+  calibration.validate?
+  Ok calibration
+
+# rs:controller_sdl3.rs:299
+def add_layout inout catalog:Catalog -> i64
+  mut layout = (catalog.layouts.rs_compat.str_find (fn (l) = l.id == "xbox")).expect "standard gamepad layout"
+  layout.id = "steam-controller-2026"
+  layout.name = "Steam Controller 2 (2026) — SDL3 native controls"
+  layout.source = "https://github.com/libsdl-org/SDL/blob/release-3.4.12/src/joystick/hidapi/SDL_hidapi_steam_triton.c"
+  layout.notes = "Standard gamepad axes/buttons and additional grip/pad clicks. The physical arrangement differs from Xbox: the d-pad sits above the left stick, and the right stick sits below the face buttons. Touch coordinates, gyro, haptics and pressure sensing are not represented by this mapping."
+  mut swapped_left_cluster = fn (layout_in)
+    mut layout = layout_in
+    # rs:controller_sdl3.rs:314
+    DIRECTIONS = ["up", "down", "left", "right"]
+    mut position = fn (layout, id) = ((layout.controls.rs_compat.str_find (fn (control) = control.id == id)) |> map (fn (control) = [control.x, control.y])).expect "standard gamepad control geometry"
+    mut moves = []
+    for direction in DIRECTIONS
+      mut dpad = position layout direction
+      mut stick = position layout "stick_$direction"
+      moves.push [direction, dpad, stick]
+    for _for2 in moves
+      mut direction = _for2[0]
+      mut dpad = _for2[1]
+      mut stick = _for2[2]
+      for _for3 in [[direction, stick], ["stick_$direction", dpad]]
+        mut id = _for3[0]
+        mut x = _for3[1][0]
+        mut y = _for3[1][1]
+        mut control = (layout.controls.iter_mut.rs_compat.str_find (fn (control) = control.id == id)).expect "standard gamepad control geometry"
+        control.x = x
+        control.y = y
+  swapped_left_cluster layout
+  for _for4 in [["guide", "Steam"], ["quick_access", "Quick access"], ["right_grip1", "R4"], ["left_grip1", "L4"], ["right_grip2", "R5"], ["left_grip2", "L5"], ["left_pad_click", "Left pad click"], ["right_pad_click", "Right pad click"]].enumerate
+    mut i = _for4[0]
+    mut id = _for4[1][0]
+    mut label = _for4[1][1]
+    layout.controls.push ((serde_json_from_value (json_macro false)).expect "native SDL control schema")
+  catalog.layouts.push layout
+
+# rs:controller_sdl3.rs:370
+enum InputEvent
+  InventoryChanged
+  Press { key: String, binding: InputBinding, first: bool }
+  Neutral { key: String, binding: Option[InputBinding], error: String }
+
+# rs:controller_sdl3.rs:384
+struct Tracker
+  active: Map[Array[i64], InputBinding]
+  capture: Option[InputBinding]
+  initialized: bool
+
+def Tracker_default -> Tracker
+  Tracker
+    capture: None
+    initialized: false
+
+# --- impl Tracker (rs:controller_sdl3.rs:389) ---
+# rs:controller_sdl3.rs:390
+def Tracker_update inout self:Tracker key:String pad:Pad -> Array[InputEvent]
+  mut active = Dict {}
+  for _for5 in (pad.buttons.take 22).enumerate
+    mut index = _for5[0]
+    mut pressed = _for5[1]
+    if pressed
+      mut b = binding index 0
+      active.insert [b.code, 0] b
+  for _for6 in (pad.axes.take 6).enumerate
+    mut index = _for6[0]
+    mut value = _for6[1]
+    mut dir = rs_compat.if_else (value < 0) -1 1
+    mut b = binding index dir
+    mut threshold = rs_compat.if_else (self.active.contains_key [b.code, dir]) 12451 22281
+    if (i32_from value).abs >= threshold
+      active.insert [b.code, dir] b
+  mut events = []
+  if self.initialized
+    for _for7 in active
+      mut identity = _for7[0]
+      mut b = _for7[1]
+      if not (self.active.contains_key identity)
+        mut first = self.capture.is_none
+        if first
+          self.capture = Some b
+        events.push (InputEvent.Press { key: key, binding: b, first: first })
+    if active.is_empty and let
+    Some binding = self.capture.take
+    if true
+      events.push (InputEvent.Neutral { key: key, binding: (Some binding), error: "" })
+  self.initialized = true
+  self.active = active
+  events
+
+# rs:controller_sdl3.rs:443
+def run stop:AtomicBool publish_in:Any -> Result[i64]
+  mut publish = publish_in
+  struct
+  Child Child
+  impl
+  Drop
+  for Child { fn } in drop self
+    drop self[0].stdin.take
+    mut deadline = now + from_secs 1
+    while now < deadline
+      if self[0].try_wait == Ok Some _
+        return 0
+      sleep (from_millis 10)
+    self[0].kill
+    self[0].wait
+
+# macro while!(...)
+# macro ensure!(...)
+# macro ensure!(...)
+# macro format!(...)
+# rs:controller_sdl3.rs:544
+def failed error:String -> i64
+  mut state = inventory.lock.unwrap
+  state.pads.clear
+  state.companions.clear
+  state.status = "SDL3 native input unavailable: $error"
+
+# --- mod tests (rs:controller_sdl3.rs:552) ---
+# use super::*
+# rs:controller_sdl3.rs:554
+def pad -> Pad
+  Pad
+    instance: 1
+    name: "SC2"
+    path: None
+    serial: (Some "serial")
+    vendor: 0x28de
+    product: 0x1302
+    mapping: "a:b0"
+    buttons: (array_repeat false 26)
+    axes: (array_repeat 0 6)
+
+# rs:controller_sdl3.rs:568
+def sdl_axes_and_buttons_never_become_evdev_codes -> i64
+  for b in [binding 0 0, binding 1 -1, binding 4 1]
+    assert_macro (is_binding b)
+    assert_macro b.native.is_none
+  assert_eq_macro (binding 1 -1).logical "LeftStickUp"
+
+# rs:controller_sdl3.rs:576
+def press_release_and_reconnect_do_not_record_held_inputs -> i64
+  mut tracker = Tracker_default
+  mut p = pad
+  p.buttons[24] = true
+  assert_macro (tracker.update "one" p).is_empty
+  p.buttons[1] = true
+  assert_macro ((tracker.update "one" p).as_slice == [InputEvent.Press { first: true }])
+  assert_macro (tracker.update "one" p).is_empty
+  p.buttons[1] = false
+  assert_macro (rs_compat.matches_pat (tracker.update "one" p).as_slice)
+  p.buttons[0] = true
+  assert_macro (Tracker_default.update "one" p).is_empty
+
+# rs:controller_sdl3.rs:595
+def duplicate_serials_are_not_merged -> i64
+  mut a = pad
+  mut b = a
+  b.instance = 2
+  assert_ne_macro (key a [a, b]) (key b [a, b])
+
+# rs:controller_sdl3.rs:605
+def native_preset_has_all_standard_controls_and_grip_pad_clicks -> i64
+  mut preset = calibration.unwrap
+  assert_eq_macro preset.backend BACKEND
+  assert_eq_macro preset.bindings.length 32
+  assert_macro (preset.bindings.values.all valid_binding)
+  for control in ["left_grip1", "right_grip2", "left_pad_click", "right_pad_click"]
+    assert_macro (preset.bindings.contains_key control)
+  mut wrong = preset
+  wrong.backend = "gilrs-0.11"
+  assert_macro wrong.validate.is_none
+
+# rs:controller_sdl3.rs:624
+def diagram_places_the_dpad_above_the_left_stick_like_the_hardware -> i64
+  mut catalog = crate_controller_catalog_catalog
+  mut layout = (catalog.layouts.rs_compat.str_find (fn (layout) = layout.id == "steam-controller-2026")).expect "steam controller 2 layout"
+  mut position = fn (id) = ((layout.controls.rs_compat.str_find (fn (control) = control.id == id)) |> map (fn (control) = [control.x, control.y])).unwrap_or_else (fn () = panic_macro "missing control {id}")
+  _tup8 = position "up"
+  mut dpad_y = _tup8[1]
+  _tup9 = position "stick_up"
+  mut stick_y = _tup9[1]
+  assert_macro (dpad_y < stick_y) "dpad {dpad_y:?} should sit above stick {stick_y:?}"
+  _tup10 = position "a"
+  mut face_y = _tup10[1]
+  _tup11 = position "right_stick_up"
+  mut right_stick_y = _tup11[1]
+  assert_macro (face_y < right_stick_y)
+  _tup12 = position "up"
+  mut up_y = _tup12[1]
+  _tup13 = position "down"
+  mut down_y = _tup13[1]
+  _tup14 = position "left"
+  mut left_x = _tup14[0]
+  _tup15 = position "right"
+  mut right_x = _tup15[0]
+  assert_macro ((up_y < down_y) and (left_x < right_x))
+

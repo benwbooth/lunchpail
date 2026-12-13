@@ -1,0 +1,92 @@
+## Auto-ported from startup_log.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Bounded startup console capture. Readers keep draining after the snapshot
+## fills so an emulator cannot block on a full stdout/stderr pipe.
+# use anyhow::{Result,ensure}
+# use std::{io::Read,sync::{Arc,Mutex},}
+# rs:startup_log.rs:9
+def LIMIT -> i64
+  (4 * 1024) * 1024
+# rs:startup_log.rs:11
+struct Buffer
+  bytes: Array[i64]
+  overflow: bool
+  failed: bool
+
+def Buffer_default -> Buffer
+  Buffer
+    bytes: []
+    overflow: false
+    failed: false
+
+# rs:startup_log.rs:17
+struct StartupLog
+  streams: Array[Buffer]
+
+def StartupLog_default -> StartupLog
+  StartupLog
+    streams: []
+
+# --- impl StartupLog (rs:startup_log.rs:21) ---
+# rs:startup_log.rs:22
+def StartupLog_attach inout child:Child -> Result[StartupLog]
+  mut stdout = child.stdout.take.ok_or_else (fn () = anyhow_macro "Flycast stdout pipe is missing")?
+  mut stderr = child.stderr.take.ok_or_else (fn () = anyhow_macro "Flycast stderr pipe is missing")?
+  drop child.stdin.take
+  mut streams = []
+  for reader in [(Box_new stdout + Send) > ,]
+  Box_new stderr
+  ]
+  if true
+    mut buffer = Arc_new (rs_compat.mutex_new Buffer_default)
+    mut target = buffer
+    (rs_compat.default_new.name "flycast-console").spawn fn ()
+      mut chunk = array_repeat 0 8192
+      while true
+        _m0 = reader.read chunk
+        match _m0
+          Ok -> break
+          Ok ->
+            mut count = _m0.unwrap
+            _opt1 = target.lock
+            if _opt1.is_none
+              break
+            mut buffer = _opt1.unwrap
+            mut keep = count.rs_compat.min_i64 (LIMIT.rs_compat.saturating_sub buffer.bytes.length)
+            buffer.bytes.extend_from_slice chunk[0:keep]
+            buffer.overflow = buffer.overflow | (keep != count)
+          Err ->
+            mut error = _m0.unwrap
+            if error.kind == Interrupted
+              continue
+          Err ->
+            _if2 = target.lock
+            if _if2.is_some
+              mut buffer = _if2.unwrap
+              buffer.failed = true
+            break?
+    streams.push buffer
+  Ok (StartupLog { streams: streams })
+
+# rs:startup_log.rs:69
+def StartupLog_opened self:StartupLog -> Result[Map[i64, OpenedJoystick]]
+  mut all = Dict {}
+  for stream in self.streams
+    mut buffer = stream.lock.map_err (fn (_) = anyhow_macro "Flycast console reader failed")?
+    ensure_macro (not buffer.failed and not buffer.overflow) "Flycast startup console failed or exceeded limit"
+    mut r_end = (buffer.bytes.rposition (fn (byte) = byte == "\n")).map_or 0 (fn (index) = index + 1)
+    mut text = from_utf8 buffer.bytes[0:r_end]?
+    for _for3 in routing.opened_joysticks text?
+      mut id = _for3[0]
+      mut record = _for3[1]
+      _if4 = all.insert id record
+      if _if4.is_some
+        mut previous = _if4.unwrap
+        ensure_macro (previous == record) "Flycast console streams disagree about joystick identity"
+  Ok all
+

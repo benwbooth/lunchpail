@@ -1,0 +1,102 @@
+## Auto-ported from routing.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native SDL player allocation and actual startup-record parsing.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:routing.rs:6
+struct Opened
+  instance: i64
+  player: i64
+  is_gamepad: bool
+  name: String
+
+def Opened_default -> Opened
+  Opened
+    instance: 0
+    player: 0
+    is_gamepad: false
+    name: ""
+
+## Input order and reported indices must be captured after SDL opens devices.
+## Inventory hints alone are not evidence of native opening order or indices.
+# rs:routing.rs:15
+def project open_order:Array[Array[i64]] -> Result[Map[i64, i64]]
+  ensure_macro (not open_order.is_empty and (open_order.length <= 256)) "Invalid PCSX2 SDL opening sequence"
+  mut assignments = Dict {}
+  mut occupied = Set {}
+  for _for0 in open_order
+    mut instance = _for0[0]
+    mut reported = _for0[1]
+    ensure_macro ((instance != 0) and not (assignments.contains_key instance)) "PCSX2 SDL instance was opened twice or is invalid"
+    mut player = rs_compat.if_else ((reported < 0) or occupied.contains reported) (((0..=255).rs_compat.str_find (fn (id) = not (occupied.contains id))).context "PCSX2 SDL player space exhausted"?) reported
+    mut encoded = (u8_try_from player).context "PCSX2 SDL player ID exceeds native binding field"?
+    occupied.insert player
+    assignments.insert instance encoded
+  Ok assignments
+
+# rs:routing.rs:42
+def startup_records log:String -> Result[Map[i64, Opened]]
+  ensure_macro (log.length <= ((4 * 1024) * 1024)) "PCSX2 startup log exceeds limit"
+  mut records = Dict {}
+  mut players = Set {}
+  for line in (log.split_inclusive "\n") |> filter (fn (line) = line.ends_with "\n")
+    _opt1 = line.split_once "SDLInputSource: Opened "
+    if _opt1.is_none
+      continue
+    _tu2 = _opt1.unwrap
+    mut tail = _tu2[1]
+    _tup3 = rs_compat.if_else (tail.rs_compat.str_strip_prefix "gamepad ".is_some) [true, (tail.rs_compat.str_strip_prefix "gamepad ".unwrap)] (rs_compat.if_else (tail.rs_compat.str_strip_prefix "joystick ".is_some) [false, (tail.rs_compat.str_strip_prefix "joystick ".unwrap)] (bail_macro "Unknown PCSX2 opened-device record"))
+    mut is_gamepad = _tup3[0]
+    mut tail = _tup3[1]
+    _tup4 = (tail.split_once " (instance id ").context "Malformed PCSX2 device record"?
+    mut index = _tup4[0]
+    mut tail = _tup4[1]
+    _tup5 = (tail.split_once ", player id ").context "Malformed PCSX2 instance record"?
+    mut instance = _tup5[0]
+    mut tail = _tup5[1]
+    _tup6 = (tail.split_once "): ").context "Malformed PCSX2 player record"?
+    mut player = _tup6[0]
+    mut name = _tup6[1]
+    mut instance = instance.parse?
+    mut player = player.parse?
+    mut name = name.trim_end_matches ["\r", "\n"]
+    ensure_macro ((((index.parse? == instance) and (instance != 0)) and not name.is_empty) and not (name.rs_compat.str_chars.any char_is_control)) "Invalid PCSX2 opened-device identity"
+    ensure_macro ((records.insert instance (Opened
+      instance: instance
+      player: player
+      is_gamepad: is_gamepad
+      name: name)).is_none and players.insert player) "PCSX2 opened duplicate device or player during handoff"
+    ensure_macro (records.length <= 256) "PCSX2 startup device count exceeds limit"
+  Ok records
+
+## Native disc-detail log emitted before UpdateGameSettingsLayer. Do not use
+## the separately reported current ELF CRC as the disc-settings identity.
+# rs:routing.rs:107
+def disc_identity log:String -> Result[Option[Tuple[String, i64]]]
+  ensure_macro (log.length <= ((4 * 1024) * 1024)) "PCSX2 identity log exceeds limit"
+  mut serial = None
+  mut identity = None
+  for line in (log.split_inclusive "\n") |> filter (fn (line) = line.ends_with "\n")
+    mut line = line.trim_end_matches ["\r", "\n"]
+    _if7 = line.split_once "  Serial: "
+    if _if7.is_some
+      _tu8 = _if7.unwrap
+      mut value = _tu8[1]
+      serial = Some value
+    else
+      _if9 = line.split_once "  CRC: "
+      if _if9.is_some
+        _tu10 = _if9.unwrap
+        mut value = _tu10[1]
+        ensure_macro ((value.length == 8) and value.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Invalid PCSX2 disc CRC record"
+        mut serial = serial.take.context "PCSX2 disc CRC has no matching serial record"?
+        mut current = [serial, u32_from_str_radix value 16?]
+        ensure_macro (identity.as_ref.is_none_or (fn (previous) = previous == current)) "PCSX2 disc identity changed during startup"
+        identity = Some current
+  Ok identity
+

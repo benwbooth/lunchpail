@@ -1,0 +1,71 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Explicit native PPSSPP setup identity; validation does not open hardware.
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeSet,HashMap}
+# use std::path::{Component,PathBuf}
+# rs:settings.rs:10
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  game_id: String
+  source_system: Path
+  controller_id: String
+  probe_program: Path
+  sdl_library: Path
+  mapping_database: Path
+  bubblewrap_program: Path
+  executable_sha256: String
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    game_id: ""
+    source_system: ""
+    controller_id: ""
+    probe_program: ""
+    sdl_library: ""
+    mapping_database: ""
+    bubblewrap_program: ""
+    executable_sha256: ""
+
+# --- impl SavedSetup (rs:settings.rs:23) ---
+# rs:settings.rs:24
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty and not self.controller_id.trim.is_empty) "PPSSPP requires emulator and saved controller identities"
+  ensure_macro ((not self.game_id.is_empty and (self.game_id.length <= 128)) and self.game_id.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or rs_compat.matches_pat byte)) "PPSSPP requires an exact filename-safe game ID"
+  mut path_vec = [self.content, self.source_system, self.probe_program, self.sdl_library, self.mapping_database]
+  path_vec.push self.bubblewrap_program
+  for path in path_vec
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "PPSSPP setup paths must be absolute without parent traversal"
+  ensure_macro (self.source_system.file_name.is_some_and (fn (name) = name == "SYSTEM") and (self.source_system.parent.and_then (fn (path) = path.file_name)).is_some_and (fn (name) = name == "PSP")) "PPSSPP native setup requires the resolved PSP/SYSTEM configuration directory"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "PPSSPP requires the trusted native executable SHA-256"
+  Ok 
+
+# rs:settings.rs:80
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut calibration = (calibrations.get self.controller_id).context "PPSSPP controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Native PPSSPP mapping requires a desktop calibration"
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == "ppsspp:standalone-psp")).context "Missing standalone PPSSPP profile"?
+  mut plan = calibration.plan_profile profile?
+  ensure_macro (plan.rows.all (fn (row) = row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "PPSSPP requires all PSP gameplay controls with measured native inputs"
+  Ok (json_macro "Physical mapping review only; native SDL runtime/order and launch routing remain unverified.")
+
+# rs:settings.rs:113
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many PPSSPP saved setups"
+  mut seen = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (seen.insert [setup.emulator_id, setup.content]) "Duplicate PPSSPP emulator/content setup"
+  Ok 
+

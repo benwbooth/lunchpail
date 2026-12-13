@@ -1,0 +1,77 @@
+## Auto-ported from controller_bluemsx_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## blueMSX standalone-native controller serialization.
+## 
+## Pinned blueMSX source exposes a native `bluemsx.ini` property tree and a
+## Windows keyboard-profile directory. The profile grammar can be rendered
+## when the caller has explicitly resolved a DirectInput runtime slot. SDL and
+## Linux remain unsupported because their source-backed frontends do not
+## expose a native joystick backend/profile writer.
+# use anyhow::{Result,ensure}
+# use std::collections::BTreeSet
+# rs:controller_bluemsx_standalone.rs:12
+def SOURCE_COMMIT -> String
+  "aef17c6c7e4a6cb93c58f6425569c4586a887be"
+# rs:controller_bluemsx_standalone.rs:15
+struct Port
+  player: i64
+  device_slot: i64
+  button1: i64
+  button2: Option[i64]
+
+def Port_default -> Port
+  Port
+    player: 0
+    device_slot: 0
+    button1: 0
+    button2: None
+
+## Render the native Windows keyboard-profile sections used by
+## `Win32keyboard.c`. The output is intended for `<root>/Keyboard Config`.
+# rs:controller_bluemsx_standalone.rs:27
+def profile_ini ports:Array[Port] -> Result[String]
+  ensure_macro (not ports.is_empty and (ports.length <= 2)) "blueMSX has two joystick ports"
+  mut out = ""
+  mut players = Set {}
+  mut slots = Set {}
+  for port in ports
+    ensure_macro ((1..=2).contains port.player and players.insert port.player) "blueMSX joystick port is invalid"
+    ensure_macro ((1..=8).contains port.device_slot and slots.insert port.device_slot) "blueMSX DirectInput slot is invalid"
+    ensure_macro ((1..=28).contains port.button1) "blueMSX button1 is invalid"
+    _if0 = port.button2
+    if _if0.is_some
+      mut button = _if0.unwrap
+      ensure_macro ((1..=28).contains button) "blueMSX button2 is invalid"
+    mut table = port.player
+    mut event_prefix = "joy${port.player}-"
+    mut value_prefix = "J${port.device_slot} "
+    out += "[Keymapping-$table]\n"
+    for _for1 in [["up", "${value_prefix}UP"], ["down", "${value_prefix}DOWN"], ["left", "${value_prefix}LEFT"], ["right", "${value_prefix}RIGHT"]]
+      mut event = _for1[0]
+      mut value = _for1[1]
+      out += "$event_prefix$event =$value\n"
+    out += "${event_prefix}button1 =${value_prefix}BT ${port.button1}\n"
+    _if2 = port.button2
+    if _if2.is_some
+      mut button = _if2.unwrap
+      out += "${event_prefix}button2 =${value_prefix}BT $button\n"
+    out.push "\n"
+  Ok out
+
+# --- mod tests (rs:controller_bluemsx_standalone.rs:81) ---
+# rs:controller_bluemsx_standalone.rs:83
+def renders_native_directinput_profile_sections -> i64
+  mut ini = (profile_ini [super.Port
+    player: 1
+    device_slot: 2
+    button1: 1
+    button2: (Some 2)]).unwrap
+  assert_macro (ini.contains "[Keymapping-1]")
+  assert_macro (ini.contains "joy1-up =J2 UP")
+  assert_macro (ini.contains "joy1-button2 =J2 BT 2")
+

@@ -1,0 +1,4681 @@
+## Auto-ported from CouchModeView.qml via ben-port (QML -> BenUI).
+import ui
+
+# pragma ComponentBehavior : Bound
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml:CouchModeView.qml:6 (Item)
+ui.Box
+  id = view
+  mut library: Any = None
+  mut details: Any = None
+  mut gamepad: Any = None
+  mut downloadQueue: Any = None
+  mut speech: Any = None
+  # qml:CouchModeView.qml:14 (MicrophoneActivity)
+  ui.MicrophoneActivity
+    id = microphoneActivity
+    speech = view.speech
+  mut assistant: Any = null
+  mut speechOutput: Any = null
+  conversationConfig: Any = assistant ? JSON.parse(assistant.config_json or "{}") :({ }
+  assistantSpeaking: bool = !!speechOutput and speechOutput.speaking
+  mut conversationCoolingDown: bool = false
+  mut ai: Any = null
+  mut windowActive: bool = true
+  mut installAction: String = ""
+  mut searchText: String = ""
+  mut searchOpen: bool = false
+  mut sfxEnabled: bool = true
+  mut sfxVolume: i64 = 0.22
+  movementCue: String = cinematicWheel ? "wheel" : wallView ? "wall" : albumView ? "flow" : "move"
+  # signal searchRequested(string text)
+  # signal platformSearchRequested(string text)
+  filterPanel: Any = browseFilter
+  browsingList: bool = !overlayOpen and !downloadOverlayOpen and !launchStatusOverlayOpen and !collectionWheelOpen and !variantWheelOpen
+  browseQuery: String = platformWheelOpen ? library.platform_search : searchText
+  audioSuppressedForVoice: bool = handsFreeController.capturingCommand or searchOverlay.microphoneBusy or assistantSpeaking
+  handsFreeSetupController: Any = handsFreeSetup
+  microphoneEnabled: bool = !!ai and ai.hands_free
+  handsFreeLabel: String = !microphoneEnabled ? "Mic off" : !handsFreeSetup.ready ?
+  Set up mic = speech.faulted ? "Mic error" : "Mic on"
+  handsFreePauseReason: String = !assistant or !assistant.ready ? "Assistant setup needed" : !speech.ready ?
+  Speech model setup needed = speech.faulted ? speech.status : !active or !visible ?
+  Couch mode is not active = !windowActive ? "Lunchpail is not focused" : details.game_running ?
+  A game is running = modelInstall.visible or handsFreeSetup.pending ? "Microphone setup is open" : launchStatusOverlayOpen ?
+  Game launch is open = searchOverlay.microphoneBusy ? "Push-to-talk is active" : assistant.busy ?
+  Processing your request = assistantSpeaking ? "Speaking a reply" : conversationCoolingDown ?
+  Waiting for reply audio to finish = speech.busy and !speech.listening ? "Processing speech" : ""
+  handsFreeHint: String = (handsFreeSetup.pending ? "Cancel microphone setup" : !handsFreeSetup.ready ? "Set up assistant microphone" : ai and ai.hands_free ? "Turn microphone off" : "Turn microphone on") + " · F4" +(ai and ai.hands_free and handsFreePauseReason ? " · " + handsFreePauseReason : "")
+  handsFreeAllowed: bool = !!ai and ai.hands_free and active and visible and windowActive and !details.game_running and !launchStatusOverlayOpen and !searchOverlay.microphoneBusy and !modelInstall.visible and !handsFreeSetup.pending and !!assistant and assistant.ready and !assistant.busy and !assistantSpeaking and !conversationCoolingDown
+  # qml:CouchModeView.qml:62
+  def acceptVoiceRequest text:Any -> Any
+    { speech.cancel() if(!searchOpen) openSearch("", false) if(!assistant or !assistant.ready) { searchOverlay.askMode = true searchOverlay.preserveRequest(text) openSearch(text, false) handsFreeSetup.request() } else assistant.ask(text) }
+  # qml:CouchModeView.qml:72 (CouchHandsFreeController)
+  ui.CouchHandsFreeController
+    id = handsFreeController
+    objectName = "couchHandsFreeController"
+    speech = view.speech
+    allowed = view.handsFreeAllowed
+    onCommandStarted = if(!view.searchOpen) view.openSearch("", false)
+    onSearchRequested = text => view.acceptVoiceRequest(text)
+  # qml:CouchModeView.qml:80 (Timer)
+  ui.Timer
+    id = voiceCooldown
+    interval = 900
+    onTriggered = view.conversationCoolingDown = false
+  onAssistantSpeakingChanged = { conversationCoolingDown = true if(!assistantSpeaking) voiceCooldown.restart() else voiceCooldown.stop() }
+  # qml:CouchModeView.qml:86 (Connections)
+  ui.Connections
+    target = view.assistant
+    ignoreUnknownSignals = true
+    # qml:CouchModeView.qml:88
+    def onBusyChanged -> Any
+      { if(!view.assistant.busy) { view.conversationCoolingDown = true; voiceCooldown.restart() } }
+  # qml:CouchModeView.qml:92
+  def toggleHandsFree -> Any
+    { if(!ai) return handsFreeSetup.toggle() }
+  # qml:CouchModeView.qml:96 (HandsFreeSetup)
+  ui.HandsFreeSetup
+    id = handsFreeSetup
+    ai = view.ai
+    assistant = view.assistant
+    onStoppedListening = view.speech.cancel()
+    onSettingsRequested = view.settingsRequested("local-ai")
+    onEnabledListening = { view.speech.refresh() view.speech.faulted = false handsFreeController.reconcile() }
+  # qml:CouchModeView.qml:108 (LocalModelInstall)
+  ui.LocalModelInstall
+    id = modelInstall
+    ai = view.ai
+    onReady = { view.speech.refresh() if(view.assistant) view.assistant.refresh() if(view.installAction == = "assistant") searchOverlay.submit() else searchOverlay.microphone() view.installAction = "" }
+    onDeclined = view.installAction = ""
+  feedbackReady: bool = feedback.ready
+  soundFeedback: Any = feedback
+  searchPanel: Any = searchOverlay
+  installDialog: Any = modelInstall
+  mut active: bool = false
+  mut inputEnabled: bool = true
+  mut pendingSc2Actions: Any = []
+  mut navigationZone: i64 = 2
+  mut categoryIndex: i64 = 0
+  mut actionIndex: i64 = 0
+  mut platformWheelOpen: bool = false
+  mut platformWheelIndex: i64 = 0
+  mut collectionWheelOpen: bool = false
+  mut collectionWheelIndex: i64 = 0
+  mut variantWheelOpen: bool = false
+  mut variantWheelIndex: i64 = 0
+  mut attractOpen: bool = false
+  mut attractProbeEnabled: bool = false
+  mut attractReason: String = "manual"
+  mut attractProgress: i64 = 0
+  mut launchStatusOverlayOpen: bool = false
+  mut launchSessionObserved: bool = false
+  mut launchCompletionPending: bool = false
+  mut downloadOverlayOpen: bool = false
+  mut overlayOpen: bool = false
+  mut overlayMode: String = "details"
+  detailsPage: Any = nativeDetails.item
+  mut menuActionIndex: i64 = 0
+  mut preferredGameId: String = ""
+  mut currentFilterKey: String = ""
+  mut currentPlatformName: String = ""
+  mut selectedGameId: String = ""
+  mut loadedGameId: String = ""
+  mut selectedDatabaseId: i64 = 0
+  mut selectedMediaId: f64 = 0
+  mut heroMediaId: f64 = 0
+  mut videoMuted: bool = false
+  # signal videoMuteRequested()
+  # signal videoRequested(url source)
+  # signal systemMediaRequested(string platform)
+  # qml:CouchModeView.qml:160 (CouchThemeRequest)
+  ui.CouchThemeRequest
+    id = themeRequest
+    library = view.library
+    active = view.active and !view.details.game_running
+    gameId = view.selectedGameId
+    platform = view.platformWheelOpen ? platformPresentation.platform : ""
+    themeVideoUrl = view.browsing.theme_video_url or ""
+    gameplayVideoUrl = view.browsing.video_url or ""
+  previewRecord: Any = JSON.parse(library.couch_preview_json or "{}")
+  browsing: Any = Object.assign({ game_id : "", description : "", release_date : "", genre : "", players : "", cooperative : "", rating : "", soundtrack_available : false, soundtrack_url : "", soundtrack_title : "", video_url : "", theme_video_url : "" }
+  previewRecord = { }
+  ,:
+    game_running = details.game_running, title : selectedTitle
+  mut selectedTitle: String = ""
+  mut selectedPlatform: String = ""
+  mut selectedLocal: bool = false
+  mut selectedDownloadable: bool = false
+  mut mediaRevision: i64 = library.media_revision
+  onMediaRevisionChanged = if(active and selectedGameId) previewRefresh.restart()
+  background: String = library.couch_theme_background
+  panel: String = library.couch_theme_panel
+  panelRaised: String = library.couch_theme_panel_raised
+  ink: String = library.couch_theme_ink
+  muted: String = library.couch_theme_muted
+  accent: String = library.couch_theme_accent
+  accentCool: String = library.couch_theme_accent_cool
+  playGreen: String = "#5ee391"
+  danger: String = library.couch_theme_danger
+  cardRadius: i64 = library.couch_theme_card_radius
+  heroScrimOpacity: i64 = library.couch_theme_hero_scrim_percent / 100.0
+  cinematicWheel: bool = library.couch_view_style == = "wheel"
+  wallView: bool = library.couch_view_style == = "wall"
+  albumView: bool = library.couch_view_style == = "album"
+  previewVideoUrl: String = themeRequest.previewVideoUrl
+  hasPreviewVideo: bool = previewVideoUrl.toString().length > 0
+  gameVideoPreview: Any = couchVideo
+  systemVideoPreview: Any = platformVideo
+  gameBrowser: Any = shelf
+  platformBrowser: Any = platformWheel
+  entryPending: bool = entrySelection.pending
+  # qml:CouchModeView.qml:204 (CouchEntrySelection)
+  ui.CouchEntrySelection
+    id = entrySelection
+    library = view.library
+    browser = shelf
+    active = view.active
+    onSettled = { view.loadedGameId = "" view.loadCurrentGame() }
+  # qml:CouchModeView.qml:214
+  def beginGameHandoff gameId:Any platform:Any -> Any
+    { entrySelection.begin(gameId, platform) selectedGameId = gameId selectedPlatform = platform selectedTitle = library.display_title_for_game(gameId) or(details.game_id == = gameId ? details.title : "") selectedDatabaseId = library.database_id_for_game(gameId) selectedMediaId = library.media_id_for_game(gameId) heroMediaId = selectedMediaId selectedLocal = library.local_for_game(gameId) selectedDownloadable = library.downloadable_for_game(gameId) loadedGameId = "" library.request_couch_preview(gameId) }
+  viewStyles: Any = ["wheel", "shelf", "wall", "album"]
+  viewLabels: Any = ["Logo wheel", "Cover shelf", "Cover wall", "Cover flow"]
+  viewLabel: String = viewLabels[Math.max(0, viewStyles.indexOf(library.couch_view_style))]
+  menuActionCount: i64 = 9
+  categories: Any = [{ label : "All games", key : "" }
+  ,:
+    label = "Platforms", key : "platform"
+  ,:
+    label = "Collections", key : "collections"
+  ,:
+    label = "My collection", key : "local"
+  ,:
+    label = "Minerva", key : "downloadable"
+  ,:
+    label = "Favorites", key : "favorites"
+  ,:
+    label = "Recent", key : "recent"
+  currentCollectionId: String = currentFilterKey.indexOf("collection:") == = 0 ? currentFilterKey.substring("collection:".length) : ""
+  currentShelfLabel: String = { library.collection_revision if(currentCollectionId.length > 0) { const index = collectionIndexForId(currentCollectionId) if(index >= 0) return library.collection_name_at(index).toUpperCase() } if(currentPlatformName.length > 0) return currentPlatformName.toUpperCase() for(let index = 0; index < categories.length; + + index) { if(categories[index].key == = currentFilterKey) return categories[index].label } return "ALL GAMES" }
+  heroUrl: String = { mediaRevision return active and heroMediaId > 0 ? library.artwork_url(heroMediaId, "fanart") : "" }
+  coverUrl: String = { mediaRevision return selectedMediaId > 0 ? library.artwork_url(selectedMediaId, "box-front") : "" }
+  favorite: bool = { library.favorite_revision return selectedGameId.length > 0 and library.is_favorite(selectedGameId) }
+  favoriteBusy: bool = { library.favorite_pending_count return selectedGameId.length > 0 and library.favorite_pending(selectedGameId) }
+  detailsCurrent: bool = selectedGameId.length > 0 and details.game_id == = selectedGameId and details.panel_open
+  mut pendingPrimaryGameId: String = ""
+  mut detailsTimedOut: bool = false
+  detailsRetryAvailable: bool = detailsTimedOut or(detailsCurrent and !details.loading and(details.message.indexOf("Could not load game details:") == = 0 or details.message.indexOf("Could not start details worker:") == = 0))
+  # signal detailsReloadRequested()
+  # qml:CouchModeView.qml:285
+  def continuePrimaryAction -> Any
+    { if(!active or !overlayOpen or pendingPrimaryGameId != = selectedGameId or !detailsCurrent or details.loading) return pendingPrimaryGameId = "" if(details.can_launch or details.local) { closeOverlay() activateAction(0) } else openDownloadOverlay() }
+  # qml:CouchModeView.qml:294 (Timer)
+  ui.Timer
+    id = detailsLoadingTimeout
+    interval = 20000
+    running = view.overlayOpen and(!view.detailsCurrent or view.details.loading)
+    onTriggered = view.detailsTimedOut = true
+  onDetailsCurrentChanged = Qt.callLater(continuePrimaryAction)
+  downloadJobIndex: i64 = { downloadQueue.revision return selectedGameId.length > 0 ? downloadQueue.job_index_for_game(selectedGameId) : - 1 }
+  downloadJobState: String = { downloadQueue.revision return downloadJobIndex >= 0 ? downloadQueue.job_state_at(downloadJobIndex) : "" }
+  downloadInProgress: bool = downloadJobIndex >= 0 and downloadJobState != = "IMPORTED" and downloadJobState != = "CANCELLED"
+  primaryAction: String = details.game_running ? details.session_stopping ?
+  Stopping… = "Stop emulator" : details.launch_busy ?
+  Cancel preparation = !detailsCurrent ? selectedLocal ? "Play" : selectedDownloadable ? "Install & play" : "View details" : detailsPrimary.label
+  # qml:CouchModeView.qml:319 (CouchPrimaryAction)
+  ui.CouchPrimaryAction
+    id = detailsPrimary
+    details = view.details
+    current = view.detailsCurrent
+    local = view.detailsCurrent ? view.details.local : view.selectedLocal
+    downloadable = view.detailsCurrent ? view.details.downloadable : view.selectedDownloadable
+    downloadState = view.downloadJobState
+    downloadProgress = { view.downloadQueue.revision return view.downloadJobIndex >= 0 ? view.downloadQueue.job_progress_at(view.downloadJobIndex) : 0 }
+    onRequested = function(kind) { if(kind == = "install") view.openDownloadOverlay() else if(kind == = "download") view.openDownloadOverlay() else if(kind == = "setup") view.manageGameRequested("launch") else if(kind == = "files") view.manageGameRequested("files") else { view.closeOverlay() view.activateAction(0) } }
+  # signal exitRequested()
+  # signal filterRequested(string key)
+  # signal platformRequested(string platform)
+  # signal collectionRequested(string collectionId , string collectionName)
+  # signal variantRequested(string gameId , int databaseId , string title , string platform , bool local , bool downloadable)
+  # signal gameSelected(string gameId , int databaseId , string title , string platform , bool local , bool downloadable)
+  # signal detailsRequested(string gameId , int databaseId , string title , string platform , bool local , bool downloadable)
+  # signal settingsRequested(string section)
+  # signal toolsRequested()
+  # signal launchRequested()
+  # signal downloadsRequested()
+  # signal manageGameRequested(string section)
+  # signal torrentImportRequested(string gameId , int databaseId , string title , string platform)
+  visible = active
+  focus = active
+  opacity = active ? 1 : 0 Behavior on
+  opacity:
+    duration = 260
+    type = Easing.OutCubic
+# qml:CouchModeView.qml:365 (CouchFeedback)
+ui.CouchFeedback
+  id = feedback
+  active = view.active and view.inputEnabled
+  muted = !view.sfxEnabled or view.audioSuppressedForVoice
+  volume = view.sfxVolume
+# qml:CouchModeView.qml:372 (function)
+ui.function
+# qml:CouchModeView.qml:372 (openSearch)
+ui.openSearch
+# qml:CouchModeView.qml:372 (()
+ui.(
+# qml:CouchModeView.qml:372 (initialText)
+ui.initialText
+# qml:CouchModeView.qml:372 (,)
+ui.,
+# qml:CouchModeView.qml:372 (microphone)
+ui.microphone
+# qml:CouchModeView.qml:372 ())
+ui.)
+# qml:CouchModeView.qml:383 (function)
+ui.function
+# qml:CouchModeView.qml:383 (filterList)
+ui.filterList
+# qml:CouchModeView.qml:383 (()
+ui.(
+# qml:CouchModeView.qml:383 (text)
+ui.text
+# qml:CouchModeView.qml:383 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:394 (function)
+ui.function
+# qml:CouchModeView.qml:394 (openFilter)
+ui.openFilter
+# qml:CouchModeView.qml:394 (()
+ui.(
+# qml:CouchModeView.qml:394 (text)
+ui.text
+# qml:CouchModeView.qml:394 ())
+ui.)
+# qml:CouchModeView.qml:401 (CouchBrowseFilter)
+ui.CouchBrowseFilter
+  id = browseFilter
+  z = 97
+  anchors.horizontalCenter = parent.horizontalCenter
+  y = 144
+  width = Math.min(800, parent.width - 100)
+  height = implicitHeight
+  visible = view.active and view.browsingList and !view.searchOpen and(editing or query.length > 0)
+  enabled = view.inputEnabled
+  query = view.browseQuery
+  scopeLabel = view.platformWheelOpen ? "platforms" : "games"
+  maximumLength = view.platformWheelOpen ? 80 : 200
+  resultCount = view.platformWheelOpen ? platformWheel.count : shelf.count
+  panelColor = view.panel
+  inkColor = view.ink
+  mutedColor = view.muted
+  accentColor = view.accent
+  onQueryEdited = text => view.filterList(text)
+  onFinished = if(view.active and view.inputEnabled) view.forceActiveFocus()
+  onNavigationRequested = action => view.handleNavigation(action)
+# qml:CouchModeView.qml:421 (function)
+ui.function
+# qml:CouchModeView.qml:421 (closeSearch)
+ui.closeSearch
+# qml:CouchModeView.qml:421 (()
+ui.(
+# qml:CouchModeView.qml:421 ())
+ui.)
+# qml:CouchModeView.qml:429 (MouseArea)
+ui.MouseArea
+  anchors.fill = parent
+  z = 99
+  visible = view.searchOpen
+  onClicked = view.closeSearch()
+  onWheel = event => { event.accepted = true }
+# qml:CouchModeView.qml:437 (CouchSearchOverlay)
+ui.CouchSearchOverlay
+  id = searchOverlay
+  z = 100
+  anchors.horizontalCenter = parent.horizontalCenter
+  y = 105
+  width = Math.min(960, parent.width - 100)
+  height = askMode ? Math.max(450, Math.min(800, view.height - 140)) : 335
+  visible = view.searchOpen and view.active
+  speech = view.speech
+  assistant = view.assistant
+  askMode = true
+  conversationOnly = true
+  microphoneController = view
+  speechOutput = view.speechOutput
+  query = view.searchText
+  resultCount = shelf.count
+  panelColor = view.panel
+  inkColor = view.ink
+  mutedColor = view.muted
+  accentColor = view.accent
+  onQueryEdited = text => view.searchRequested(text)
+  onCloseRequested = view.closeSearch()
+  onFeedbackRequested = kind => feedback.play(kind)
+  onSettingsRequested = { view.closeSearch(); view.settingsRequested("local-ai") }
+  onInstallationRequested = assistantModel => { if(assistantModel and view.conversationConfig.provider and view.conversationConfig.provider != = "builtin") { view.settingsRequested("local-ai") return } view.installAction = assistantModel ? "assistant" : "microphone" modelInstall.request(assistantModel, false) }
+  onGameChosen = game => { view.selectedGameId = game.id view.selectedDatabaseId = game.database_id view.selectedTitle = game.title view.selectedPlatform = game.platform view.selectedLocal = game.local view.selectedDownloadable = game.downloadable view.selectedMediaId = view.library.media_id_for_game(game.id) view.requestDetails() }
+# qml:CouchModeView.qml:481 (Loader)
+ui.Loader
+  anchors.horizontalCenter = parent.horizontalCenter
+  anchors.bottom = parent.bottom
+  anchors.bottomMargin = 85
+  width = Math.min(1080, parent.width - 100)
+  z = 98
+  active = view.active and !!view.assistant and !!view.speechOutput
+  sourceComponent:
+    # qml:CouchModeView.qml:487 (ConversationCaptions)
+    ui.ConversationCaptions
+      width = parent.width
+      assistant = view.assistant
+      speech = view.speech
+      speechOutput = view.speechOutput
+      enabledCaptions = view.conversationConfig.captions != = false
+      expanded = view.searchOpen
+      inkColor = view.ink
+      accentColor = view.accent
+      onConversationRequested = { searchOverlay.askMode = true; view.openSearch("", false) }
+# qml:CouchModeView.qml:497 (onInputEnabledChanged)
+ui.onInputEnabledChanged
+# qml:CouchModeView.qml:497 (:)
+ui.:
+  # qml:CouchModeView.qml:501
+  def ( -> Any
+    ) { if(view.inputEnabled and view.active and !view.searchOpen and searchOverlay.preservedRequest) view.openSearch(searchOverlay.preservedRequest, false) }
+# qml:CouchModeView.qml:509 (function)
+ui.function
+# qml:CouchModeView.qml:509 (accentFor)
+ui.accentFor
+# qml:CouchModeView.qml:509 (()
+ui.(
+# qml:CouchModeView.qml:509 (value)
+ui.value
+# qml:CouchModeView.qml:509 ())
+ui.)
+# qml:CouchModeView.qml:520 (function)
+ui.function
+# qml:CouchModeView.qml:520 (withAlpha)
+ui.withAlpha
+# qml:CouchModeView.qml:520 (()
+ui.(
+# qml:CouchModeView.qml:520 (value)
+ui.value
+# qml:CouchModeView.qml:520 (,)
+ui.,
+# qml:CouchModeView.qml:520 (opacity)
+ui.opacity
+# qml:CouchModeView.qml:520 ())
+ui.)
+# qml:CouchModeView.qml:524 (function)
+ui.function
+# qml:CouchModeView.qml:524 (toggleViewStyle)
+ui.toggleViewStyle
+# qml:CouchModeView.qml:524 (()
+ui.(
+# qml:CouchModeView.qml:524 ())
+ui.)
+  # qml:CouchModeView.qml:532
+  def ( -> Any
+    ) { if(platformWheelOpen) { platformWheel.currentIndex = selectedPlatformIndex platformWheel.positionViewAtIndex(selectedPlatformIndex, ListView.Contain) } if(selectedId.length > 0) focusGameById(selectedId) else if(shelf.currentIndex >= 0) shelf.positionViewAtIndex(shelf.currentIndex, ListView.Center) forceActiveFocus() }
+# qml:CouchModeView.qml:546 (function)
+ui.function
+# qml:CouchModeView.qml:546 (moveShelf)
+ui.moveShelf
+# qml:CouchModeView.qml:546 (()
+ui.(
+# qml:CouchModeView.qml:546 (delta)
+ui.delta
+# qml:CouchModeView.qml:546 ())
+ui.)
+  shelf.count = Math.max(0, Math.min(shelf.count - 1, shelf.currentIndex + delta)) if(previous != = shelf.currentIndex) feedback.play(view.movementCue) shelf.positionViewAtIndex(shelf.currentIndex, ListView.Contain)
+# qml:CouchModeView.qml:558 (function)
+ui.function
+# qml:CouchModeView.qml:558 (noteActivity)
+ui.noteActivity
+# qml:CouchModeView.qml:558 (()
+ui.(
+# qml:CouchModeView.qml:558 ())
+ui.)
+# qml:CouchModeView.qml:563 (function)
+ui.function
+# qml:CouchModeView.qml:563 (startAttractMode)
+ui.startAttractMode
+# qml:CouchModeView.qml:563 (()
+ui.(
+# qml:CouchModeView.qml:563 (reason)
+ui.reason
+# qml:CouchModeView.qml:563 ())
+ui.)
+  idle = "manual" navigationZone = 2 if(shelf.currentIndex < 0) shelf.currentIndex = 0 shelf.positionViewAtIndex(shelf.currentIndex, ListView.Center) captureCurrentGame() loadCurrentGame() attractOpen = true attractCycleTimer.restart() attractProgressAnimation.restart() forceActiveFocus() return true
+# qml:CouchModeView.qml:584 (function)
+ui.function
+# qml:CouchModeView.qml:584 (stopAttractMode)
+ui.stopAttractMode
+# qml:CouchModeView.qml:584 (()
+ui.(
+# qml:CouchModeView.qml:584 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:595 (function)
+ui.function
+# qml:CouchModeView.qml:595 (moveAttract)
+ui.moveAttract
+# qml:CouchModeView.qml:595 (()
+ui.(
+# qml:CouchModeView.qml:595 (delta)
+ui.delta
+# qml:CouchModeView.qml:595 ())
+ui.)
+# qml:CouchModeView.qml:606 (function)
+ui.function
+# qml:CouchModeView.qml:606 (chooseCategory)
+ui.chooseCategory
+# qml:CouchModeView.qml:606 (()
+ui.(
+# qml:CouchModeView.qml:606 (index)
+ui.index
+# qml:CouchModeView.qml:606 ())
+ui.)
+  ):
+  ):
+  ].key = "all" library.save_couch_state(shelfKey, "") filterRequested(categories[categoryIndex].key) shelf.currentIndex = 0
+# qml:CouchModeView.qml:626 (function)
+ui.function
+# qml:CouchModeView.qml:626 (syncCategory)
+ui.syncCategory
+# qml:CouchModeView.qml:626 (()
+ui.(
+# qml:CouchModeView.qml:626 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:636 (})
+ui.}
+# qml:CouchModeView.qml:637 (if)
+ui.if
+# qml:CouchModeView.qml:637 (()
+ui.(
+# qml:CouchModeView.qml:637 (currentPlatformName.length)
+ui.currentPlatformName.length
+# qml:CouchModeView.qml:637 (>)
+ui.>
+# qml:CouchModeView.qml:637 (0)
+ui.0
+# qml:CouchModeView.qml:637 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:645 (})
+ui.}
+# qml:CouchModeView.qml:646 (for)
+ui.for
+# qml:CouchModeView.qml:646 (()
+ui.(
+# qml:CouchModeView.qml:646 (let)
+ui.let
+# qml:CouchModeView.qml:646 (index)
+ui.index
+# qml:CouchModeView.qml:646 (=)
+ui.=
+# qml:CouchModeView.qml:646 (0)
+ui.0
+# qml:CouchModeView.qml:646 (;)
+ui.;
+# qml:CouchModeView.qml:646 (index)
+ui.index
+# qml:CouchModeView.qml:646 (<)
+ui.<
+# qml:CouchModeView.qml:646 (categories.length)
+ui.categories.length
+# qml:CouchModeView.qml:646 (;)
+ui.;
+# qml:CouchModeView.qml:646 (+)
+ui.+
+# qml:CouchModeView.qml:646 (+)
+ui.+
+# qml:CouchModeView.qml:646 (index)
+ui.index
+# qml:CouchModeView.qml:646 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:652 (categoryIndex)
+ui.categoryIndex
+# qml:CouchModeView.qml:652 (=)
+ui.=
+# qml:CouchModeView.qml:652 (0)
+ui.0
+# qml:CouchModeView.qml:653 (})
+ui.}
+# qml:CouchModeView.qml:655 (function)
+ui.function
+# qml:CouchModeView.qml:655 (platformIndexForName)
+ui.platformIndexForName
+# qml:CouchModeView.qml:655 (()
+ui.(
+# qml:CouchModeView.qml:655 (name)
+ui.name
+# qml:CouchModeView.qml:655 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:665 (function)
+ui.function
+# qml:CouchModeView.qml:665 (openPlatformWheel)
+ui.openPlatformWheel
+# qml:CouchModeView.qml:665 (()
+ui.(
+# qml:CouchModeView.qml:665 ())
+ui.)
+# qml:CouchModeView.qml:679 (function)
+ui.function
+# qml:CouchModeView.qml:679 (focusPlatform)
+ui.focusPlatform
+# qml:CouchModeView.qml:679 (()
+ui.(
+# qml:CouchModeView.qml:679 (name)
+ui.name
+# qml:CouchModeView.qml:679 ())
+ui.)
+# qml:CouchModeView.qml:689 (function)
+ui.function
+# qml:CouchModeView.qml:689 (closePlatformWheel)
+ui.closePlatformWheel
+# qml:CouchModeView.qml:689 (()
+ui.(
+# qml:CouchModeView.qml:689 ())
+ui.)
+# qml:CouchModeView.qml:696 (function)
+ui.function
+# qml:CouchModeView.qml:696 (movePlatformWheel)
+ui.movePlatformWheel
+# qml:CouchModeView.qml:696 (()
+ui.(
+# qml:CouchModeView.qml:696 (delta)
+ui.delta
+# qml:CouchModeView.qml:696 ())
+ui.)
+  platformWheel.count = Math.max(0, Math.min(platformWheel.count - 1, platformWheelIndex + delta)) platformWheel.currentIndex = platformWheelIndex platformWheel.positionViewAtIndex(platformWheelIndex, ListView.Contain)
+# qml:CouchModeView.qml:706 (function)
+ui.function
+# qml:CouchModeView.qml:706 (choosePlatform)
+ui.choosePlatform
+# qml:CouchModeView.qml:706 (()
+ui.(
+# qml:CouchModeView.qml:706 (index)
+ui.index
+# qml:CouchModeView.qml:706 ())
+ui.)
+# qml:CouchModeView.qml:721 (function)
+ui.function
+# qml:CouchModeView.qml:721 (collectionIndexForId)
+ui.collectionIndexForId
+# qml:CouchModeView.qml:721 (()
+ui.(
+# qml:CouchModeView.qml:721 (collectionId)
+ui.collectionId
+# qml:CouchModeView.qml:721 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:729 (function)
+ui.function
+# qml:CouchModeView.qml:729 (openCollectionWheel)
+ui.openCollectionWheel
+# qml:CouchModeView.qml:729 (()
+ui.(
+# qml:CouchModeView.qml:729 ())
+ui.)
+  selectedIndex = 0 collectionWheel.currentIndex = library.collection_count > 0 ?
+  collectionWheelIndex = - 1 if(collectionWheel.currentIndex >= 0) collectionWheel.positionViewAtIndex(collectionWheel.currentIndex, ListView.Center) collectionWheelOpen = true forceActiveFocus()
+# qml:CouchModeView.qml:745 (function)
+ui.function
+# qml:CouchModeView.qml:745 (focusCollection)
+ui.focusCollection
+# qml:CouchModeView.qml:745 (()
+ui.(
+# qml:CouchModeView.qml:745 (collectionId)
+ui.collectionId
+# qml:CouchModeView.qml:745 ())
+ui.)
+# qml:CouchModeView.qml:757 (function)
+ui.function
+# qml:CouchModeView.qml:757 (closeCollectionWheel)
+ui.closeCollectionWheel
+# qml:CouchModeView.qml:757 (()
+ui.(
+# qml:CouchModeView.qml:757 ())
+ui.)
+# qml:CouchModeView.qml:764 (function)
+ui.function
+# qml:CouchModeView.qml:764 (currentVariantIndex)
+ui.currentVariantIndex
+# qml:CouchModeView.qml:764 (()
+ui.(
+# qml:CouchModeView.qml:764 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:772 (function)
+ui.function
+# qml:CouchModeView.qml:772 (openVariantWheel)
+ui.openVariantWheel
+# qml:CouchModeView.qml:772 (()
+ui.(
+# qml:CouchModeView.qml:772 ())
+ui.)
+# qml:CouchModeView.qml:787 (function)
+ui.function
+# qml:CouchModeView.qml:787 (closeVariantWheel)
+ui.closeVariantWheel
+# qml:CouchModeView.qml:787 (()
+ui.(
+# qml:CouchModeView.qml:787 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:798 (function)
+ui.function
+# qml:CouchModeView.qml:798 (moveVariantWheel)
+ui.moveVariantWheel
+# qml:CouchModeView.qml:798 (()
+ui.(
+# qml:CouchModeView.qml:798 (delta)
+ui.delta
+# qml:CouchModeView.qml:798 ())
+ui.)
+# qml:CouchModeView.qml:807 (function)
+ui.function
+# qml:CouchModeView.qml:807 (focusVariant)
+ui.focusVariant
+# qml:CouchModeView.qml:807 (()
+ui.(
+# qml:CouchModeView.qml:807 (index)
+ui.index
+# qml:CouchModeView.qml:807 ())
+ui.)
+# qml:CouchModeView.qml:816 (function)
+ui.function
+# qml:CouchModeView.qml:816 (chooseVariant)
+ui.chooseVariant
+# qml:CouchModeView.qml:816 (()
+ui.(
+# qml:CouchModeView.qml:816 (index)
+ui.index
+# qml:CouchModeView.qml:816 ())
+ui.)
+# qml:CouchModeView.qml:845 (function)
+ui.function
+# qml:CouchModeView.qml:845 (focusGameById)
+ui.focusGameById
+# qml:CouchModeView.qml:845 (()
+ui.(
+# qml:CouchModeView.qml:845 (gameId)
+ui.gameId
+# qml:CouchModeView.qml:845 ())
+ui.)
+# qml:CouchModeView.qml:854 (function)
+ui.function
+# qml:CouchModeView.qml:854 (openRelatedGame)
+ui.openRelatedGame
+# qml:CouchModeView.qml:854 (()
+ui.(
+# qml:CouchModeView.qml:854 (index)
+ui.index
+# qml:CouchModeView.qml:854 ())
+ui.)
+# qml:CouchModeView.qml:872 (function)
+ui.function
+# qml:CouchModeView.qml:872 (moveCollectionWheel)
+ui.moveCollectionWheel
+# qml:CouchModeView.qml:872 (()
+ui.(
+# qml:CouchModeView.qml:872 (delta)
+ui.delta
+# qml:CouchModeView.qml:872 ())
+ui.)
+# qml:CouchModeView.qml:883 (function)
+ui.function
+# qml:CouchModeView.qml:883 (chooseCollection)
+ui.chooseCollection
+# qml:CouchModeView.qml:883 (()
+ui.(
+# qml:CouchModeView.qml:883 (index)
+ui.index
+# qml:CouchModeView.qml:883 ())
+ui.)
+# qml:CouchModeView.qml:898 (function)
+ui.function
+# qml:CouchModeView.qml:898 (captureCurrentGame)
+ui.captureCurrentGame
+# qml:CouchModeView.qml:898 (()
+ui.(
+# qml:CouchModeView.qml:898 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:917 (function)
+ui.function
+# qml:CouchModeView.qml:917 (loadCurrentGame)
+ui.loadCurrentGame
+# qml:CouchModeView.qml:917 (()
+ui.(
+# qml:CouchModeView.qml:917 ())
+ui.)
+# qml:CouchModeView.qml:931 (function)
+ui.function
+# qml:CouchModeView.qml:931 (requestDetails)
+ui.requestDetails
+# qml:CouchModeView.qml:931 (()
+ui.(
+# qml:CouchModeView.qml:931 ())
+ui.)
+# qml:CouchModeView.qml:937 (function)
+ui.function
+# qml:CouchModeView.qml:937 (openDownloadOverlay)
+ui.openDownloadOverlay
+# qml:CouchModeView.qml:937 (()
+ui.(
+# qml:CouchModeView.qml:937 ())
+ui.)
+# qml:CouchModeView.qml:949 (function)
+ui.function
+# qml:CouchModeView.qml:949 (closeDownloadOverlay)
+ui.closeDownloadOverlay
+# qml:CouchModeView.qml:949 (()
+ui.(
+# qml:CouchModeView.qml:949 ())
+ui.)
+# qml:CouchModeView.qml:956 (function)
+ui.function
+# qml:CouchModeView.qml:956 (activateAction)
+ui.activateAction
+# qml:CouchModeView.qml:956 (()
+ui.(
+# qml:CouchModeView.qml:956 (index)
+ui.index
+# qml:CouchModeView.qml:956 ())
+ui.)
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:980 (if)
+ui.if
+# qml:CouchModeView.qml:980 (()
+ui.(
+# qml:CouchModeView.qml:980 (details.loading)
+ui.details.loading
+# qml:CouchModeView.qml:980 ())
+ui.)
+# qml:CouchModeView.qml:985 (if)
+ui.if
+# qml:CouchModeView.qml:985 (()
+ui.(
+# qml:CouchModeView.qml:985 (details.can_launch)
+ui.details.can_launch
+# qml:CouchModeView.qml:985 (&&)
+ui.&&
+# qml:CouchModeView.qml:985 (!)
+ui.!
+# qml:CouchModeView.qml:985 (details.launch_busy)
+ui.details.launch_busy
+# qml:CouchModeView.qml:986 (&&)
+ui.&&
+# qml:CouchModeView.qml:986 (!)
+ui.!
+# qml:CouchModeView.qml:986 (details.game_running)
+ui.details.game_running
+# qml:CouchModeView.qml:986 ())
+ui.)
+# qml:CouchModeView.qml:990 (else)
+ui.else
+# qml:CouchModeView.qml:990 (if)
+ui.if
+# qml:CouchModeView.qml:990 (()
+ui.(
+# qml:CouchModeView.qml:990 (downloadInProgress)
+ui.downloadInProgress
+# qml:CouchModeView.qml:990 ())
+ui.)
+# qml:CouchModeView.qml:992 (else)
+ui.else
+# qml:CouchModeView.qml:992 (if)
+ui.if
+# qml:CouchModeView.qml:992 (()
+ui.(
+# qml:CouchModeView.qml:992 (details.local)
+ui.details.local
+# qml:CouchModeView.qml:992 ())
+ui.)
+# qml:CouchModeView.qml:994 (else)
+ui.else
+# qml:CouchModeView.qml:994 (if)
+ui.if
+# qml:CouchModeView.qml:994 (()
+ui.(
+# qml:CouchModeView.qml:994 (selectedDownloadable)
+ui.selectedDownloadable
+# qml:CouchModeView.qml:994 ())
+ui.)
+# qml:CouchModeView.qml:996 (else)
+ui.else
+# qml:CouchModeView.qml:999 (})
+ui.}
+# qml:CouchModeView.qml:999 (else)
+ui.else
+# qml:CouchModeView.qml:999 (if)
+ui.if
+# qml:CouchModeView.qml:999 (()
+ui.(
+# qml:CouchModeView.qml:999 (index)
+ui.index
+# qml:CouchModeView.qml:999 (==)
+ui.==
+# qml:CouchModeView.qml:999 (=)
+ui.=
+# qml:CouchModeView.qml:999 (1)
+ui.1
+# qml:CouchModeView.qml:999 ())
+ui.)
+# qml:CouchModeView.qml:1001 (else)
+ui.else
+# qml:CouchModeView.qml:1001 (if)
+ui.if
+# qml:CouchModeView.qml:1001 (()
+ui.(
+# qml:CouchModeView.qml:1001 (!)
+ui.!
+# qml:CouchModeView.qml:1001 (favoriteBusy)
+ui.favoriteBusy
+# qml:CouchModeView.qml:1001 ())
+ui.)
+# qml:CouchModeView.qml:1004 (})
+ui.}
+# qml:CouchModeView.qml:1006 (function)
+ui.function
+# qml:CouchModeView.qml:1006 (openOverlay)
+ui.openOverlay
+# qml:CouchModeView.qml:1006 (()
+ui.(
+# qml:CouchModeView.qml:1006 (mode)
+ui.mode
+# qml:CouchModeView.qml:1006 ())
+ui.)
+  menu = "details" overlayOpen = true menuActionIndex = 0 detailsScroller.contentY = 0 if(nativeDetails.item) nativeDetails.item.reset() forceActiveFocus()
+# qml:CouchModeView.qml:1024 (function)
+ui.function
+# qml:CouchModeView.qml:1024 (closeOverlay)
+ui.closeOverlay
+# qml:CouchModeView.qml:1024 (()
+ui.(
+# qml:CouchModeView.qml:1024 ())
+ui.)
+# qml:CouchModeView.qml:1034 (function)
+ui.function
+# qml:CouchModeView.qml:1034 (captureOverlay)
+ui.captureOverlay
+# qml:CouchModeView.qml:1034 (()
+ui.(
+# qml:CouchModeView.qml:1034 (path)
+ui.path
+# qml:CouchModeView.qml:1034 (,)
+ui.,
+# qml:CouchModeView.qml:1034 (callback)
+ui.callback
+# qml:CouchModeView.qml:1034 ())
+ui.)
+  # qml:CouchModeView.qml:1035
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1040 (function)
+ui.function
+# qml:CouchModeView.qml:1040 (captureTheme)
+ui.captureTheme
+# qml:CouchModeView.qml:1040 (()
+ui.(
+# qml:CouchModeView.qml:1040 (path)
+ui.path
+# qml:CouchModeView.qml:1040 (,)
+ui.,
+# qml:CouchModeView.qml:1040 (callback)
+ui.callback
+# qml:CouchModeView.qml:1040 ())
+ui.)
+  # qml:CouchModeView.qml:1041
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1046 (function)
+ui.function
+# qml:CouchModeView.qml:1046 (capturePlatformWheel)
+ui.capturePlatformWheel
+# qml:CouchModeView.qml:1046 (()
+ui.(
+# qml:CouchModeView.qml:1046 (path)
+ui.path
+# qml:CouchModeView.qml:1046 (,)
+ui.,
+# qml:CouchModeView.qml:1046 (callback)
+ui.callback
+# qml:CouchModeView.qml:1046 ())
+ui.)
+  # qml:CouchModeView.qml:1047
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1052 (function)
+ui.function
+# qml:CouchModeView.qml:1052 (captureCollectionWheel)
+ui.captureCollectionWheel
+# qml:CouchModeView.qml:1052 (()
+ui.(
+# qml:CouchModeView.qml:1052 (path)
+ui.path
+# qml:CouchModeView.qml:1052 (,)
+ui.,
+# qml:CouchModeView.qml:1052 (callback)
+ui.callback
+# qml:CouchModeView.qml:1052 ())
+ui.)
+  # qml:CouchModeView.qml:1053
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1058 (function)
+ui.function
+# qml:CouchModeView.qml:1058 (captureVariantWheel)
+ui.captureVariantWheel
+# qml:CouchModeView.qml:1058 (()
+ui.(
+# qml:CouchModeView.qml:1058 (path)
+ui.path
+# qml:CouchModeView.qml:1058 (,)
+ui.,
+# qml:CouchModeView.qml:1058 (callback)
+ui.callback
+# qml:CouchModeView.qml:1058 ())
+ui.)
+  # qml:CouchModeView.qml:1059
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1064 (function)
+ui.function
+# qml:CouchModeView.qml:1064 (captureAttract)
+ui.captureAttract
+# qml:CouchModeView.qml:1064 (()
+ui.(
+# qml:CouchModeView.qml:1064 (path)
+ui.path
+# qml:CouchModeView.qml:1064 (,)
+ui.,
+# qml:CouchModeView.qml:1064 (callback)
+ui.callback
+# qml:CouchModeView.qml:1064 ())
+ui.)
+  # qml:CouchModeView.qml:1065
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1070 (function)
+ui.function
+# qml:CouchModeView.qml:1070 (captureLaunchStatus)
+ui.captureLaunchStatus
+# qml:CouchModeView.qml:1070 (()
+ui.(
+# qml:CouchModeView.qml:1070 (path)
+ui.path
+# qml:CouchModeView.qml:1070 (,)
+ui.,
+# qml:CouchModeView.qml:1070 (callback)
+ui.callback
+# qml:CouchModeView.qml:1070 ())
+ui.)
+# qml:CouchModeView.qml:1074 (function)
+ui.function
+# qml:CouchModeView.qml:1074 (captureDownload)
+ui.captureDownload
+# qml:CouchModeView.qml:1074 (()
+ui.(
+# qml:CouchModeView.qml:1074 (path)
+ui.path
+# qml:CouchModeView.qml:1074 (,)
+ui.,
+# qml:CouchModeView.qml:1074 (callback)
+ui.callback
+# qml:CouchModeView.qml:1074 ())
+ui.)
+  # qml:CouchModeView.qml:1075
+  def ( -> Any
+    result) { callback(result.saveToFile(path)) }
+# qml:CouchModeView.qml:1080 (function)
+ui.function
+# qml:CouchModeView.qml:1080 (closeLaunchStatus)
+ui.closeLaunchStatus
+# qml:CouchModeView.qml:1080 (()
+ui.(
+# qml:CouchModeView.qml:1080 ())
+ui.)
+# qml:CouchModeView.qml:1086 (function)
+ui.function
+# qml:CouchModeView.qml:1086 (menuActionLabel)
+ui.menuActionLabel
+# qml:CouchModeView.qml:1086 (()
+ui.(
+# qml:CouchModeView.qml:1086 (index)
+ui.index
+# qml:CouchModeView.qml:1086 ())
+ui.)
+  Remove favorite = "Add favorite" if(index == = 2) return "Game details & tools" if(index == = 3) return "Releases & media" if(index == = 4) return "Start attract mode" if(index == = 5) return "Change view · " + viewLabel if(index == = 6) return library.couch_music_enabled ?
+  Mute background music = "Enable background music" return "Library & settings"
+# qml:CouchModeView.qml:1106 (function)
+ui.function
+# qml:CouchModeView.qml:1106 (menuActionDescription)
+ui.menuActionDescription
+# qml:CouchModeView.qml:1106 (()
+ui.(
+# qml:CouchModeView.qml:1106 (index)
+ui.index
+# qml:CouchModeView.qml:1106 ())
+ui.)
+  ):
+  Remove this exact game from Favorites. = "Keep this exact game in Favorites." if(index == = 2) return "All game information, patches, cheats, achievements, saves, controllers, display and launch settings." if(index == = 3) return "Browse exact regional and version releases before choosing one." if(index == = 4) return "Let Couch Mode rotate through games on the current shelf." if(index == = 5) return "Cycle animated wheel, classic shelf, cover wall and album views." if(index == = 6) return library.couch_music_enabled ?
+  Stop automatic cached game music throughout Couch Mode. = "Automatically play cached game music after selection settles." return "Search, downloads, notifications, imports, collections and every setting."
+# qml:CouchModeView.qml:1137 (function)
+ui.function
+# qml:CouchModeView.qml:1137 (menuActionEnabled)
+ui.menuActionEnabled
+# qml:CouchModeView.qml:1137 (()
+ui.(
+# qml:CouchModeView.qml:1137 (index)
+ui.index
+# qml:CouchModeView.qml:1137 ())
+ui.)
+# qml:CouchModeView.qml:1141 (function)
+ui.function
+# qml:CouchModeView.qml:1141 (nextMenuAction)
+ui.nextMenuAction
+# qml:CouchModeView.qml:1141 (()
+ui.(
+# qml:CouchModeView.qml:1141 (start)
+ui.start
+# qml:CouchModeView.qml:1141 (,)
+ui.,
+# qml:CouchModeView.qml:1141 (delta)
+ui.delta
+# qml:CouchModeView.qml:1141 ())
+ui.)
+  ):
+# qml:CouchModeView.qml:1153 (function)
+ui.function
+# qml:CouchModeView.qml:1153 (activateMenuAction)
+ui.activateMenuAction
+# qml:CouchModeView.qml:1153 (()
+ui.(
+# qml:CouchModeView.qml:1153 (index)
+ui.index
+# qml:CouchModeView.qml:1153 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1181 (function)
+ui.function
+# qml:CouchModeView.qml:1181 (handleNavigation)
+ui.handleNavigation
+# qml:CouchModeView.qml:1181 (()
+ui.(
+# qml:CouchModeView.qml:1181 (action)
+ui.action
+# qml:CouchModeView.qml:1181 ())
+ui.)
+  ):
+  back = ["accept", "favorite", "details", "menu"].indexOf(action) >= 0 ? "confirm" : platformWheelOpen or navigationZone == = 2 ?
+  movementCue = "move") return handled
+# qml:CouchModeView.qml:1197 (function)
+ui.function
+# qml:CouchModeView.qml:1197 (navigate)
+ui.navigate
+# qml:CouchModeView.qml:1197 (()
+ui.(
+# qml:CouchModeView.qml:1197 (action)
+ui.action
+# qml:CouchModeView.qml:1197 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1237 (if)
+ui.if
+# qml:CouchModeView.qml:1237 (()
+ui.(
+# qml:CouchModeView.qml:1237 (launchStatusOverlayOpen)
+ui.launchStatusOverlayOpen
+# qml:CouchModeView.qml:1237 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1258 (if)
+ui.if
+# qml:CouchModeView.qml:1258 (()
+ui.(
+# qml:CouchModeView.qml:1258 (downloadOverlayOpen)
+ui.downloadOverlayOpen
+# qml:CouchModeView.qml:1258 ())
+ui.)
+# qml:CouchModeView.qml:1259 (return)
+ui.return
+# qml:CouchModeView.qml:1259 (downloadScreen.handleNavigation)
+ui.downloadScreen.handleNavigation
+# qml:CouchModeView.qml:1259 (()
+ui.(
+# qml:CouchModeView.qml:1259 (action)
+ui.action
+# qml:CouchModeView.qml:1259 ())
+ui.)
+# qml:CouchModeView.qml:1260 (if)
+ui.if
+# qml:CouchModeView.qml:1260 (()
+ui.(
+# qml:CouchModeView.qml:1260 (platformWheelOpen)
+ui.platformWheelOpen
+# qml:CouchModeView.qml:1260 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1291 (if)
+ui.if
+# qml:CouchModeView.qml:1291 (()
+ui.(
+# qml:CouchModeView.qml:1291 (variantWheelOpen)
+ui.variantWheelOpen
+# qml:CouchModeView.qml:1291 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1313 (if)
+ui.if
+# qml:CouchModeView.qml:1313 (()
+ui.(
+# qml:CouchModeView.qml:1313 (collectionWheelOpen)
+ui.collectionWheelOpen
+# qml:CouchModeView.qml:1313 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+    0 = - 1 if(collectionWheel.currentIndex >= 0) collectionWheel.positionViewAtBeginning()
+  ):
+  else:
+# qml:CouchModeView.qml:1336 (if)
+ui.if
+# qml:CouchModeView.qml:1336 (()
+ui.(
+# qml:CouchModeView.qml:1336 (overlayOpen)
+ui.overlayOpen
+# qml:CouchModeView.qml:1336 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1380 (if)
+ui.if
+# qml:CouchModeView.qml:1380 (()
+ui.(
+# qml:CouchModeView.qml:1380 (action)
+ui.action
+# qml:CouchModeView.qml:1380 (==)
+ui.==
+# qml:CouchModeView.qml:1380 (=)
+ui.=
+# qml:CouchModeView.qml:1380 (back)
+ui.back
+# qml:CouchModeView.qml:1380 ())
+ui.)
+# qml:CouchModeView.qml:1383 (else)
+ui.else
+# qml:CouchModeView.qml:1383 (if)
+ui.if
+# qml:CouchModeView.qml:1383 (()
+ui.(
+# qml:CouchModeView.qml:1383 (action)
+ui.action
+# qml:CouchModeView.qml:1383 (==)
+ui.==
+# qml:CouchModeView.qml:1383 (=)
+ui.=
+# qml:CouchModeView.qml:1383 (up)
+ui.up
+# qml:CouchModeView.qml:1383 ())
+ui.)
+# qml:CouchModeView.qml:1390 (else)
+ui.else
+# qml:CouchModeView.qml:1390 (if)
+ui.if
+# qml:CouchModeView.qml:1390 (()
+ui.(
+# qml:CouchModeView.qml:1390 (action)
+ui.action
+# qml:CouchModeView.qml:1390 (==)
+ui.==
+# qml:CouchModeView.qml:1390 (=)
+ui.=
+# qml:CouchModeView.qml:1390 (down)
+ui.down
+# qml:CouchModeView.qml:1390 ())
+ui.)
+# qml:CouchModeView.qml:1397 (else)
+ui.else
+# qml:CouchModeView.qml:1397 (if)
+ui.if
+# qml:CouchModeView.qml:1397 (()
+ui.(
+# qml:CouchModeView.qml:1397 (action)
+ui.action
+# qml:CouchModeView.qml:1397 (==)
+ui.==
+# qml:CouchModeView.qml:1397 (=)
+ui.=
+# qml:CouchModeView.qml:1397 (left)
+ui.left
+# qml:CouchModeView.qml:1397 ())
+ui.)
+# qml:CouchModeView.qml:1406 (else)
+ui.else
+# qml:CouchModeView.qml:1406 (if)
+ui.if
+# qml:CouchModeView.qml:1406 (()
+ui.(
+# qml:CouchModeView.qml:1406 (action)
+ui.action
+# qml:CouchModeView.qml:1406 (==)
+ui.==
+# qml:CouchModeView.qml:1406 (=)
+ui.=
+# qml:CouchModeView.qml:1406 (right)
+ui.right
+# qml:CouchModeView.qml:1406 ())
+ui.)
+  ):
+  ):
+# qml:CouchModeView.qml:1418 (else)
+ui.else
+# qml:CouchModeView.qml:1418 (if)
+ui.if
+# qml:CouchModeView.qml:1418 (()
+ui.(
+# qml:CouchModeView.qml:1418 (action)
+ui.action
+# qml:CouchModeView.qml:1418 (==)
+ui.==
+# qml:CouchModeView.qml:1418 (=)
+ui.=
+# qml:CouchModeView.qml:1418 (page_left)
+ui.page_left
+# qml:CouchModeView.qml:1418 ())
+ui.)
+# qml:CouchModeView.qml:1421 (else)
+ui.else
+# qml:CouchModeView.qml:1421 (if)
+ui.if
+# qml:CouchModeView.qml:1421 (()
+ui.(
+# qml:CouchModeView.qml:1421 (action)
+ui.action
+# qml:CouchModeView.qml:1421 (==)
+ui.==
+# qml:CouchModeView.qml:1421 (=)
+ui.=
+# qml:CouchModeView.qml:1421 (page_right)
+ui.page_right
+# qml:CouchModeView.qml:1421 ())
+ui.)
+# qml:CouchModeView.qml:1424 (else)
+ui.else
+# qml:CouchModeView.qml:1424 (if)
+ui.if
+# qml:CouchModeView.qml:1424 (()
+ui.(
+# qml:CouchModeView.qml:1424 (action)
+ui.action
+# qml:CouchModeView.qml:1424 (==)
+ui.==
+# qml:CouchModeView.qml:1424 (=)
+ui.=
+# qml:CouchModeView.qml:1424 (home)
+ui.home
+# qml:CouchModeView.qml:1424 ())
+ui.)
+  0 = - 1
+# qml:CouchModeView.qml:1427 (else)
+ui.else
+# qml:CouchModeView.qml:1427 (if)
+ui.if
+# qml:CouchModeView.qml:1427 (()
+ui.(
+# qml:CouchModeView.qml:1427 (action)
+ui.action
+# qml:CouchModeView.qml:1427 (==)
+ui.==
+# qml:CouchModeView.qml:1427 (=)
+ui.=
+# qml:CouchModeView.qml:1427 (accept)
+ui.accept
+# qml:CouchModeView.qml:1427 ())
+ui.)
+# qml:CouchModeView.qml:1434 (else)
+ui.else
+# qml:CouchModeView.qml:1434 (if)
+ui.if
+# qml:CouchModeView.qml:1434 (()
+ui.(
+# qml:CouchModeView.qml:1434 (action)
+ui.action
+# qml:CouchModeView.qml:1434 (==)
+ui.==
+# qml:CouchModeView.qml:1434 (=)
+ui.=
+# qml:CouchModeView.qml:1434 (favorite)
+ui.favorite
+# qml:CouchModeView.qml:1434 ())
+ui.)
+# qml:CouchModeView.qml:1437 (else)
+ui.else
+# qml:CouchModeView.qml:1437 (if)
+ui.if
+# qml:CouchModeView.qml:1437 (()
+ui.(
+# qml:CouchModeView.qml:1437 (action)
+ui.action
+# qml:CouchModeView.qml:1437 (==)
+ui.==
+# qml:CouchModeView.qml:1437 (=)
+ui.=
+# qml:CouchModeView.qml:1437 (details)
+ui.details
+# qml:CouchModeView.qml:1437 ())
+ui.)
+# qml:CouchModeView.qml:1439 (else)
+ui.else
+# qml:CouchModeView.qml:1439 (if)
+ui.if
+# qml:CouchModeView.qml:1439 (()
+ui.(
+# qml:CouchModeView.qml:1439 (action)
+ui.action
+# qml:CouchModeView.qml:1439 (==)
+ui.==
+# qml:CouchModeView.qml:1439 (=)
+ui.=
+# qml:CouchModeView.qml:1439 (menu)
+ui.menu
+# qml:CouchModeView.qml:1439 ())
+ui.)
+# qml:CouchModeView.qml:1441 (else)
+ui.else
+# qml:CouchModeView.qml:1441 (if)
+ui.if
+# qml:CouchModeView.qml:1441 (()
+ui.(
+# qml:CouchModeView.qml:1441 (action)
+ui.action
+# qml:CouchModeView.qml:1441 (==)
+ui.==
+# qml:CouchModeView.qml:1441 (=)
+ui.=
+# qml:CouchModeView.qml:1441 (cycle_zone)
+ui.cycle_zone
+# qml:CouchModeView.qml:1441 ())
+ui.)
+# qml:CouchModeView.qml:1443 (else)
+ui.else
+# qml:CouchModeView.qml:1446 (return)
+ui.return
+# qml:CouchModeView.qml:1446 (true)
+ui.true
+# qml:CouchModeView.qml:1447 (})
+ui.}
+# qml:CouchModeView.qml:1449 (onActiveChanged)
+ui.onActiveChanged
+# qml:CouchModeView.qml:1449 (:)
+ui.:
+  ):
+  else:
+# qml:CouchModeView.qml:1486 (onSelectedGameIdChanged)
+ui.onSelectedGameIdChanged
+# qml:CouchModeView.qml:1486 (:)
+ui.:
+  ):
+# qml:CouchModeView.qml:1497 (Connections)
+ui.Connections
+  target = view.details
+  # qml:CouchModeView.qml:1499
+  def onLoadingChanged -> Any
+    { if(!view.details.loading) { view.detailsTimedOut = false Qt.callLater(view.continuePrimaryAction) } }
+  # qml:CouchModeView.qml:1505
+  def onLaunch_busyChanged -> Any
+    { if(view.details.launch_busy) { view.launchSessionObserved = false view.launchCompletionPending = false view.launchStatusOverlayOpen = true } }
+  # qml:CouchModeView.qml:1512
+  def onGame_runningChanged -> Any
+    { if(view.details.game_running) { view.launchSessionObserved = true view.launchCompletionPending = false view.launchStatusOverlayOpen = true } else if(view.launchSessionObserved) { view.launchSessionObserved = false view.launchCompletionPending = true if(view.active) { view.launchStatusOverlayOpen = true view.forceActiveFocus() } } }
+  # qml:CouchModeView.qml:1526
+  def onLaunch_statusChanged -> Any
+    { if(!view.details.launch_busy and !view.details.game_running and view.details.launch_status.indexOf("Could not launch") == = 0) { view.launchCompletionPending = true if(view.active) view.launchStatusOverlayOpen = true } }
+# qml:CouchModeView.qml:1536 (onCurrentFilterKeyChanged)
+ui.onCurrentFilterKeyChanged
+# qml:CouchModeView.qml:1536 (:)
+ui.:
+# qml:CouchModeView.qml:1536 (syncCategory)
+ui.syncCategory
+# qml:CouchModeView.qml:1536 (()
+ui.(
+# qml:CouchModeView.qml:1536 ())
+ui.)
+# qml:CouchModeView.qml:1537 (onCurrentPlatformNameChanged)
+ui.onCurrentPlatformNameChanged
+# qml:CouchModeView.qml:1537 (:)
+ui.:
+# qml:CouchModeView.qml:1537 (syncCategory)
+ui.syncCategory
+# qml:CouchModeView.qml:1537 (()
+ui.(
+# qml:CouchModeView.qml:1537 ())
+ui.)
+# qml:CouchModeView.qml:1538 (onPlatformWheelOpenChanged)
+ui.onPlatformWheelOpenChanged
+# qml:CouchModeView.qml:1538 (:)
+ui.:
+# qml:CouchModeView.qml:1538 (if)
+ui.if
+# qml:CouchModeView.qml:1538 (()
+ui.(
+# qml:CouchModeView.qml:1538 (browseFilter.editing)
+ui.browseFilter.editing
+# qml:CouchModeView.qml:1538 ())
+ui.)
+# qml:CouchModeView.qml:1538 (browseFilter.finish)
+ui.browseFilter.finish
+# qml:CouchModeView.qml:1538 (()
+ui.(
+# qml:CouchModeView.qml:1538 ())
+ui.)
+# qml:CouchModeView.qml:1540 (Keys.onPressed)
+ui.Keys.onPressed
+# qml:CouchModeView.qml:1540 (:)
+ui.:
+# qml:CouchModeView.qml:1540 (event)
+ui.event
+# qml:CouchModeView.qml:1540 (=>)
+ui.=>
+# qml:CouchModeView.qml:1540 (handleKey)
+ui.handleKey
+# qml:CouchModeView.qml:1540 (()
+ui.(
+# qml:CouchModeView.qml:1540 (event)
+ui.event
+# qml:CouchModeView.qml:1540 ())
+ui.)
+# qml:CouchModeView.qml:1542 (function)
+ui.function
+# qml:CouchModeView.qml:1542 (handleKey)
+ui.handleKey
+# qml:CouchModeView.qml:1542 (()
+ui.(
+# qml:CouchModeView.qml:1542 (event)
+ui.event
+# qml:CouchModeView.qml:1542 ())
+ui.)
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  ):
+  else:
+# qml:CouchModeView.qml:1611 (else)
+ui.else
+# qml:CouchModeView.qml:1611 (if)
+ui.if
+# qml:CouchModeView.qml:1611 (()
+ui.(
+# qml:CouchModeView.qml:1611 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1611 (==)
+ui.==
+# qml:CouchModeView.qml:1611 (=)
+ui.=
+# qml:CouchModeView.qml:1611 (Qt.Key_Return)
+ui.Qt.Key_Return
+# qml:CouchModeView.qml:1611 (||)
+ui.||
+# qml:CouchModeView.qml:1611 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1611 (==)
+ui.==
+# qml:CouchModeView.qml:1611 (=)
+ui.=
+# qml:CouchModeView.qml:1611 (Qt.Key_Enter)
+ui.Qt.Key_Enter
+# qml:CouchModeView.qml:1611 ())
+ui.)
+# qml:CouchModeView.qml:1613 (else)
+ui.else
+# qml:CouchModeView.qml:1613 (if)
+ui.if
+# qml:CouchModeView.qml:1613 (()
+ui.(
+# qml:CouchModeView.qml:1613 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1613 (==)
+ui.==
+# qml:CouchModeView.qml:1613 (=)
+ui.=
+# qml:CouchModeView.qml:1613 (Qt.Key_F)
+ui.Qt.Key_F
+# qml:CouchModeView.qml:1613 (&&)
+ui.&&
+# qml:CouchModeView.qml:1613 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1613 (&&)
+ui.&&
+# qml:CouchModeView.qml:1613 (!)
+ui.!
+# qml:CouchModeView.qml:1613 (favoriteBusy)
+ui.favoriteBusy
+# qml:CouchModeView.qml:1613 ())
+ui.)
+# qml:CouchModeView.qml:1615 (else)
+ui.else
+# qml:CouchModeView.qml:1615 (if)
+ui.if
+# qml:CouchModeView.qml:1615 (()
+ui.(
+# qml:CouchModeView.qml:1615 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1615 (==)
+ui.==
+# qml:CouchModeView.qml:1615 (=)
+ui.=
+# qml:CouchModeView.qml:1615 (Qt.Key_D)
+ui.Qt.Key_D
+# qml:CouchModeView.qml:1615 (&&)
+ui.&&
+# qml:CouchModeView.qml:1615 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1615 ())
+ui.)
+# qml:CouchModeView.qml:1617 (else)
+ui.else
+# qml:CouchModeView.qml:1617 (if)
+ui.if
+# qml:CouchModeView.qml:1617 (()
+ui.(
+# qml:CouchModeView.qml:1617 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1617 (==)
+ui.==
+# qml:CouchModeView.qml:1617 (=)
+ui.=
+# qml:CouchModeView.qml:1617 (Qt.Key_M)
+ui.Qt.Key_M
+# qml:CouchModeView.qml:1617 (&&)
+ui.&&
+# qml:CouchModeView.qml:1617 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1617 ())
+ui.)
+# qml:CouchModeView.qml:1619 (else)
+ui.else
+# qml:CouchModeView.qml:1619 (if)
+ui.if
+# qml:CouchModeView.qml:1619 (()
+ui.(
+# qml:CouchModeView.qml:1619 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1619 (==)
+ui.==
+# qml:CouchModeView.qml:1619 (=)
+ui.=
+# qml:CouchModeView.qml:1619 (Qt.Key_O)
+ui.Qt.Key_O
+# qml:CouchModeView.qml:1619 (&&)
+ui.&&
+# qml:CouchModeView.qml:1619 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1619 ())
+ui.)
+# qml:CouchModeView.qml:1623 (else)
+ui.else
+# qml:CouchModeView.qml:1623 (if)
+ui.if
+# qml:CouchModeView.qml:1623 (()
+ui.(
+# qml:CouchModeView.qml:1623 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1623 (==)
+ui.==
+# qml:CouchModeView.qml:1623 (=)
+ui.=
+# qml:CouchModeView.qml:1623 (Qt.Key_A)
+ui.Qt.Key_A
+# qml:CouchModeView.qml:1623 (&&)
+ui.&&
+# qml:CouchModeView.qml:1623 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1623 ())
+ui.)
+  else:
+# qml:CouchModeView.qml:1630 (else)
+ui.else
+# qml:CouchModeView.qml:1630 (if)
+ui.if
+# qml:CouchModeView.qml:1630 (()
+ui.(
+# qml:CouchModeView.qml:1630 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1630 (==)
+ui.==
+# qml:CouchModeView.qml:1630 (=)
+ui.=
+# qml:CouchModeView.qml:1630 (Qt.Key_V)
+ui.Qt.Key_V
+# qml:CouchModeView.qml:1630 (&&)
+ui.&&
+# qml:CouchModeView.qml:1630 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1631 (&&)
+ui.&&
+# qml:CouchModeView.qml:1631 (!)
+ui.!
+# qml:CouchModeView.qml:1631 (overlayOpen)
+ui.overlayOpen
+# qml:CouchModeView.qml:1631 (&&)
+ui.&&
+# qml:CouchModeView.qml:1631 (!)
+ui.!
+# qml:CouchModeView.qml:1631 (attractOpen)
+ui.attractOpen
+# qml:CouchModeView.qml:1632 (&&)
+ui.&&
+# qml:CouchModeView.qml:1632 (!)
+ui.!
+# qml:CouchModeView.qml:1632 (collectionWheelOpen)
+ui.collectionWheelOpen
+# qml:CouchModeView.qml:1633 (&&)
+ui.&&
+# qml:CouchModeView.qml:1633 (!)
+ui.!
+# qml:CouchModeView.qml:1633 (variantWheelOpen)
+ui.variantWheelOpen
+# qml:CouchModeView.qml:1633 (&&)
+ui.&&
+# qml:CouchModeView.qml:1633 (!)
+ui.!
+# qml:CouchModeView.qml:1633 (launchStatusOverlayOpen)
+ui.launchStatusOverlayOpen
+# qml:CouchModeView.qml:1633 ())
+ui.)
+# qml:CouchModeView.qml:1636 (else)
+ui.else
+# qml:CouchModeView.qml:1636 (if)
+ui.if
+# qml:CouchModeView.qml:1636 (()
+ui.(
+# qml:CouchModeView.qml:1636 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1636 (==)
+ui.==
+# qml:CouchModeView.qml:1636 (=)
+ui.=
+# qml:CouchModeView.qml:1636 (Qt.Key_P)
+ui.Qt.Key_P
+# qml:CouchModeView.qml:1636 (&&)
+ui.&&
+# qml:CouchModeView.qml:1636 (shortcut)
+ui.shortcut
+# qml:CouchModeView.qml:1637 (&&)
+ui.&&
+# qml:CouchModeView.qml:1637 (couchMusic.visible)
+ui.couchMusic.visible
+# qml:CouchModeView.qml:1638 (&&)
+ui.&&
+# qml:CouchModeView.qml:1638 (!)
+ui.!
+# qml:CouchModeView.qml:1638 (overlayOpen)
+ui.overlayOpen
+# qml:CouchModeView.qml:1638 (&&)
+ui.&&
+# qml:CouchModeView.qml:1638 (!)
+ui.!
+# qml:CouchModeView.qml:1638 (platformWheelOpen)
+ui.platformWheelOpen
+# qml:CouchModeView.qml:1639 (&&)
+ui.&&
+# qml:CouchModeView.qml:1639 (!)
+ui.!
+# qml:CouchModeView.qml:1639 (collectionWheelOpen)
+ui.collectionWheelOpen
+# qml:CouchModeView.qml:1639 (&&)
+ui.&&
+# qml:CouchModeView.qml:1639 (!)
+ui.!
+# qml:CouchModeView.qml:1639 (variantWheelOpen)
+ui.variantWheelOpen
+# qml:CouchModeView.qml:1640 (&&)
+ui.&&
+# qml:CouchModeView.qml:1640 (!)
+ui.!
+# qml:CouchModeView.qml:1640 (launchStatusOverlayOpen)
+ui.launchStatusOverlayOpen
+# qml:CouchModeView.qml:1640 ())
+ui.)
+# qml:CouchModeView.qml:1644 (else)
+ui.else
+# qml:CouchModeView.qml:1644 (if)
+ui.if
+# qml:CouchModeView.qml:1644 (()
+ui.(
+# qml:CouchModeView.qml:1644 (event.key)
+ui.event.key
+# qml:CouchModeView.qml:1644 (==)
+ui.==
+# qml:CouchModeView.qml:1644 (=)
+ui.=
+# qml:CouchModeView.qml:1644 (Qt.Key_Tab)
+ui.Qt.Key_Tab
+# qml:CouchModeView.qml:1644 ())
+ui.)
+# qml:CouchModeView.qml:1647 (if)
+ui.if
+# qml:CouchModeView.qml:1647 (()
+ui.(
+# qml:CouchModeView.qml:1647 (action.length)
+ui.action.length
+# qml:CouchModeView.qml:1647 (>)
+ui.>
+# qml:CouchModeView.qml:1647 (0)
+ui.0
+# qml:CouchModeView.qml:1647 ())
+ui.)
+# qml:CouchModeView.qml:1648 (event.accepted)
+ui.event.accepted
+# qml:CouchModeView.qml:1648 (=)
+ui.=
+# qml:CouchModeView.qml:1648 (handleNavigation)
+ui.handleNavigation
+# qml:CouchModeView.qml:1648 (()
+ui.(
+# qml:CouchModeView.qml:1648 (action)
+ui.action
+# qml:CouchModeView.qml:1648 ())
+ui.)
+# qml:CouchModeView.qml:1649 (})
+ui.}
+# qml:CouchModeView.qml:1651 (Rectangle)
+ui.Rect
+  anchors.fill = parent
+  color = view.background
+# qml:CouchModeView.qml:1656 (Image)
+ui.Image
+  id = themeBackgroundImage
+  anchors.fill = parent
+  source = view.active ? view.library.couch_theme_background_image : ""
+  asynchronous = true
+  cache = true
+  autoTransform = true
+  fillMode = Image.PreserveAspectCrop
+  opacity = status == = Image.Ready ? 1 : 0 Behavior on
+  opacity:
+    duration = 220
+# qml:CouchModeView.qml:1666 (})
+ui.}
+# qml:CouchModeView.qml:1668 (Image)
+ui.Image
+  id = heroImage
+  anchors.fill = parent
+  source = view.heroUrl
+  asynchronous = true
+  cache = true
+  autoTransform = true
+  fillMode = Image.PreserveAspectCrop
+  sourceSize = Qt.size(1920, 1080)
+  retainWhileLoading = true
+  opacity = status == = Image.Ready ?(view.cinematicWheel ? 1 : 0.78) : 0 Behavior on
+  opacity:
+    duration = 220
+# qml:CouchModeView.qml:1680 (})
+ui.}
+# qml:CouchModeView.qml:1682 (CouchVideoPreview)
+ui.CouchVideoPreview
+  id = couchVideo
+  objectName = "couchBackgroundVideo"
+  anchors.fill = parent
+  backgroundMode = true
+  visible = view.hasPreviewVideo
+  source = view.previewVideoUrl
+  active = view.active and visible and view.inputEnabled and !view.overlayOpen and !view.platformWheelOpen and !view.collectionWheelOpen and !view.variantWheelOpen and !view.attractOpen and !view.launchStatusOverlayOpen and !view.downloadOverlayOpen and !view.details.game_running
+  muted = view.videoMuted or view.audioSuppressedForVoice
+  label = view.browsing.theme_video_url ? "HYPERSPIN VIDEO THEME" : "GAMEPLAY PREVIEW"
+# qml:CouchModeView.qml:1697 (Rectangle)
+ui.Rect
+  anchors.fill = parent
+  gradient:
+    # qml:CouchModeView.qml:1699 (Gradient)
+    ui.Gradient
+      orientation = Gradient.Horizontal
+      # qml:CouchModeView.qml:1701 (GradientStop)
+      ui.GradientStop
+        position = 0.0
+        color = view.withAlpha(view.background, couchVideo.playing ? 0.88 : 0.96)
+      # qml:CouchModeView.qml:1702 (GradientStop)
+      ui.GradientStop
+        position = 0.38
+        color = view.withAlpha(view.background, couchVideo.playing ? 0.62 : 0.88)
+      # qml:CouchModeView.qml:1703 (GradientStop)
+      ui.GradientStop
+        position = 0.68
+        color = view.withAlpha(view.background, couchVideo.playing ? 0.12 : 0.3)
+      # qml:CouchModeView.qml:1704 (GradientStop)
+      ui.GradientStop
+        position = 1.0
+        color = view.withAlpha(view.background, couchVideo.playing ? 0.26 : 0.65)
+# qml:CouchModeView.qml:1708 (Rectangle)
+ui.Rect
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = parent.height * 0.43
+  gradient:
+    # qml:CouchModeView.qml:1713 (Gradient)
+    ui.Gradient
+      # qml:CouchModeView.qml:1714 (GradientStop)
+      ui.GradientStop
+        position = 0.0
+        color = view.withAlpha(view.background, 0)
+      # qml:CouchModeView.qml:1715 (GradientStop)
+      ui.GradientStop
+        position = 0.35
+        color = view.withAlpha(view.background, 0.72)
+      # qml:CouchModeView.qml:1716 (GradientStop)
+      ui.GradientStop
+        position = 1.0
+        color = view.background
+# qml:CouchModeView.qml:1720 (Rectangle)
+ui.Rect
+  anchors:
+    left = parent.left
+    right = parent.right
+    top = parent.top
+  height = 170
+  gradient:
+    # qml:CouchModeView.qml:1723 (Gradient)
+    ui.Gradient
+      # qml:CouchModeView.qml:1724 (GradientStop)
+      ui.GradientStop
+        position = 0
+        color = view.withAlpha(view.background, 0.94)
+      # qml:CouchModeView.qml:1725 (GradientStop)
+      ui.GradientStop
+        position = 0.75
+        color = view.withAlpha(view.background, 0.7)
+      # qml:CouchModeView.qml:1726 (GradientStop)
+      ui.GradientStop
+        position = 1
+        color = "transparent"
+# qml:CouchModeView.qml:1729 (Row)
+ui.Row
+  id = brand
+  anchors.left = parent.left
+  anchors.leftMargin = 54
+  anchors.top = parent.top
+  anchors.topMargin = 34
+  spacing = 13
+  # qml:CouchModeView.qml:1737 (AppIcon)
+  ui.AppIcon
+    width = 40
+    height = 40
+  # qml:CouchModeView.qml:1741 (Column)
+  ui.Column
+    anchors.verticalCenter = parent.verticalCenter
+    spacing = - 1
+    # qml:CouchModeView.qml:1744 (Text)
+    ui.Label
+      text = "LUNCHPAIL"
+      color = view.ink
+      font.pixelSize = 18
+      font.weight = Font.Black
+      font.letterSpacing = 1.8
+    # qml:CouchModeView.qml:1751 (Text)
+    ui.Label
+      text = "COUCH MODE"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 2.0
+# qml:CouchModeView.qml:1761 (Row)
+ui.Row
+  id = categoryRow
+  objectName = "couchCategories"
+  anchors.horizontalCenter = parent.horizontalCenter
+  anchors.top = brand.bottom
+  anchors.topMargin = 18
+  spacing = 12
+  # qml:CouchModeView.qml:1769 (Repeater)
+  ui.List
+    model = view.categories
+    delegate:
+      # qml:CouchModeView.qml:1771 (Rectangle)
+      ui.Rect
+        id = categoryButton
+        mut index: i64 = None
+        mut modelData: Any = None
+        width = categoryLabel.implicitWidth + 28
+        height = 36
+        radius = Math.max(8, view.cardRadius - 6)
+        color = view.categoryIndex == = index ?(view.navigationZone == = 0 ? view.withAlpha(view.accent, 0.9) : view.withAlpha(view.panelRaised, 0.78)) : categoryHover.hovered ? view.withAlpha(view.panelRaised, 0.58) : "transparent"
+        border.color = view.categoryIndex == = index ?
+        view.accent = "transparent"
+        border.width = 1 Behavior on
+        color:
+          duration = 170
+    scale = categoryHover.hovered ? 1.03 : 1 Behavior on
+    scale:
+      duration = 150
+      type = Easing.OutCubic
+  # qml:CouchModeView.qml:1789 (Rectangle)
+  ui.Rect
+    anchors:
+      bottom = parent.bottom
+      horizontalCenter = parent.horizontalCenter
+      bottomMargin = 1
+    height = 2
+    radius = 1
+    width = parent.width * 0.55
+    color = view.accent
+    opacity = view.categoryIndex == = categoryButton.index ? 1 : 0 Behavior on
+    opacity:
+      duration = 160
+# qml:CouchModeView.qml:1796 (Text)
+ui.Label
+  id = categoryLabel
+  anchors.centerIn = parent
+  text = categoryButton.modelData.label
+  color = view.categoryIndex == = categoryButton.index and view.navigationZone == = 0 ?
+  view.background = view.categoryIndex == = categoryButton.index ?
+  view.ink = view.muted
+  font.pixelSize = 12
+  font.weight = Font.Bold
+  font.letterSpacing = 0.8
+# qml:CouchModeView.qml:1808 (HoverHandler)
+ui.HoverHandler
+  id = categoryHover
+  onHoveredChanged = if(hovered) feedback.play("focus")
+# qml:CouchModeView.qml:1809 (TapHandler)
+ui.MouseArea
+  onTapped = { view.navigationZone = 0 view.chooseCategory(categoryButton.index) view.forceActiveFocus() }
+# qml:CouchModeView.qml:1816 (})
+ui.}
+# qml:CouchModeView.qml:1817 (})
+ui.}
+# qml:CouchModeView.qml:1818 (})
+ui.}
+# qml:CouchModeView.qml:1820 (Row)
+ui.Row
+  id = headerActions
+  objectName = "couchHeaderActions"
+  z = 31
+  anchors.right = parent.right
+  anchors.rightMargin = 50
+  anchors.verticalCenter = brand.verticalCenter
+  spacing = 8
+  # qml:CouchModeView.qml:1830 (CouchActionButton)
+  ui.CouchActionButton
+    id = searchButton
+    soundFeedback = feedback
+    soundCue = ""
+    text = "Assistant" +(view.speech.listening ? " · " + microphoneActivity.label : view.microphoneEnabled ? " · Mic on" : " · Space")
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = view.openSearch("", false)
+    ToolTip.visible = hovered
+    ToolTip.text = "Ask Lunchpail · Space / F3" +(view.microphoneEnabled ? " · Mic on" : " · Mic off")
+    Accessible.name = "Open Lunchpail assistant"
+  # qml:CouchModeView.qml:1840 (CouchActionButton)
+  ui.CouchActionButton
+    text = view.viewLabel + "  ▾"
+    soundFeedback = feedback
+    soundCue = ""
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = { view.noteActivity(); view.toggleViewStyle() }
+    ToolTip.visible = hovered
+    ToolTip.text = "Change view · Ctrl+V"
+    Accessible.name = "Change Couch Mode view, " + view.viewLabel
+  # qml:CouchModeView.qml:1849 (CouchActionButton)
+  ui.CouchActionButton
+    text = "Library & settings"
+    soundFeedback = feedback
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = view.toolsRequested()
+  # qml:CouchModeView.qml:1855 (CouchActionButton)
+  ui.CouchActionButton
+    width = 44
+    text = "×"
+    soundFeedback = feedback
+    soundCue = "back"
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = view.exitRequested()
+    Accessible.name = "Return to desktop mode"
+# qml:CouchModeView.qml:1864 (Rectangle)
+ui.Rect
+  anchors.fill = gameCopy
+  anchors.margins = - 20
+  visible = !view.cinematicWheel
+  radius = 20
+  color = view.withAlpha(view.panel, view.hasPreviewVideo ? 0.76 : 0.4)
+  border.color = view.withAlpha(view.ink, 0.09)
+  opacity = gameCopy.opacity
+# qml:CouchModeView.qml:1873 (Rectangle)
+ui.Rect
+  anchors:
+    left = gameCopy.left
+    leftMargin = - 22
+    top = gameCopy.top
+    topMargin = 4
+  width = 3
+  height = Math.min(90, gameCopy.height)
+  radius = 2
+  color = view.accent
+  visible = view.cinematicWheel
+# qml:CouchModeView.qml:1880 (Column)
+ui.Column
+  id = gameCopy
+  anchors.left = parent.left
+  anchors.leftMargin = 70
+  anchors.top = categoryRow.bottom
+  anchors.topMargin = view.wallView or view.albumView ? 28 : Math.max(42, parent.height * 0.055)
+  width = (view.wallView or view.albumView) and !view.hasPreviewVideo ? parent.width -
+  140 = Math.min(760, parent.width * 0.53 - 70)
+  spacing = view.wallView or view.albumView ? 8 : 14
+  transform:
+    # qml:CouchModeView.qml:1889 (Translate)
+    ui.Translate
+      id = copyEntrance
+  # qml:CouchModeView.qml:1891 (Row)
+  ui.Row
+    spacing = 9
+    # qml:CouchModeView.qml:1893 (Rectangle)
+    ui.Rect
+      width = platformText.implicitWidth + 18
+      height = 26
+      radius = Math.max(6, view.cardRadius - 8)
+      color = view.withAlpha(view.panelRaised, 0.72)
+      border.color = view.withAlpha(view.muted, 0.48)
+      # qml:CouchModeView.qml:1899 (Text)
+      ui.Label
+        id = platformText
+        anchors.centerIn = parent
+        text = view.selectedPlatform.length > 0 ? view.selectedPlatform.toUpperCase() : "CATALOG"
+        color = view.ink
+        font.pixelSize = 9
+        font.weight = Font.Bold
+        font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:1910 (Rectangle)
+    ui.Rect
+      width = stateText.implicitWidth + 18
+      height = 26
+      radius = Math.max(6, view.cardRadius - 8)
+      color = view.selectedLocal ? view.withAlpha(view.accentCool, 0.24) : view.selectedDownloadable ? view.withAlpha(view.accent, 0.24) : view.withAlpha(view.panelRaised, 0.72)
+      border.color = view.selectedLocal ? view.accentCool : view.selectedDownloadable ?
+      view.accent = view.withAlpha(view.muted, 0.48)
+      # qml:CouchModeView.qml:1920 (Text)
+      ui.Label
+        id = stateText
+        anchors.centerIn = parent
+        text = view.selectedLocal ? "INSTALLED" : view.selectedDownloadable ?
+        MINERVA = "CATALOG"
+        color = view.selectedLocal ? view.accentCool : view.selectedDownloadable ?
+        view.accent = view.muted
+        font.pixelSize = 9
+        font.weight = Font.Bold
+        font.letterSpacing = 0.9
+  # qml:CouchModeView.qml:1934 (Text)
+  ui.Label
+    width = parent.width
+    text = view.selectedTitle.length > 0 ? view.selectedTitle : "Choose a game"
+    color = view.ink
+    font.pixelSize = view.wallView or view.albumView ? 32 : Math.max(34, Math.min(56, view.width * 0.036))
+    font.weight = Font.Bold
+    lineHeight = 1.02
+    wrapMode = Text.WordWrap
+    maximumLineCount = 2
+    elide = Text.ElideRight
+  # qml:CouchModeView.qml:1946 (Row)
+  ui.Row
+    spacing = 18
+    visible = !view.wallView and !view.albumView and view.selectedGameId.length > 0
+    # qml:CouchModeView.qml:1949 (Text)
+    ui.Label
+      visible = view.browsing.release_date.length > 0
+      text = view.browsing.release_date
+      color = view.muted
+      font.pixelSize = 13
+      font.weight = Font.Medium
+    # qml:CouchModeView.qml:1956 (Text)
+    ui.Label
+      visible = view.browsing.genre.length > 0
+      text = view.browsing.genre
+      color = view.muted
+      font.pixelSize = 13
+      font.weight = Font.Medium
+    # qml:CouchModeView.qml:1963 (Text)
+    ui.Label
+      visible = view.browsing.players.length > 0
+      text = view.browsing.players + " players"
+      color = view.muted
+      font.pixelSize = 13
+      font.weight = Font.Medium
+    # qml:CouchModeView.qml:1970 (Text)
+    ui.Label
+      visible = view.browsing.cooperative == = "yes"
+      text = "CO-OP"
+      color = view.accentCool
+      font.pixelSize = 13
+      font.weight = Font.DemiBold
+    # qml:CouchModeView.qml:1977 (Text)
+    ui.Label
+      visible = view.browsing.rating.length > 0
+      text = "★ " + view.browsing.rating
+      color = view.accent
+      font.pixelSize = 13
+      font.weight = Font.DemiBold
+  # qml:CouchModeView.qml:1986 (Text)
+  ui.Label
+    width = parent.width
+    height = Math.min(implicitHeight, 112)
+    visible = !view.wallView and !view.albumView and !(view.cinematicWheel and view.hasPreviewVideo)
+    text = view.browsing.description
+    color = view.withAlpha(view.ink, 0.86)
+    font.pixelSize = 18
+    lineHeight = 1.34
+    wrapMode = Text.WordWrap
+    maximumLineCount = 5
+    elide = Text.ElideRight
+  # qml:CouchModeView.qml:1999 (Row)
+  ui.Row
+    id = actionRow
+    objectName = "couchPrimaryActions"
+    spacing = 10
+    # qml:CouchModeView.qml:2004 (Repeater)
+    ui.List
+      model = 3
+      delegate:
+        # qml:CouchModeView.qml:2006 (Rectangle)
+        ui.Rect
+          id = actionButton
+          mut index: i64 = None
+          mut selected: bool = view.navigationZone == = 1 and view.actionIndex == = index
+          playAction: bool = index == = 0 and view.primaryAction == = "Play"
+          width = index == = 0 ? 190 : index == = 1 ? 185 : 52
+          height = 50
+          radius = Math.max(8, view.cardRadius - 4)
+          color = index == = 0 ?(selected ? Qt.lighter(playAction ? view.playGreen : view.accent, 1.12) : view.withAlpha(playAction ? view.playGreen : view.accent, 0.9)) : selected ? view.withAlpha(view.muted, 0.82) : view.withAlpha(view.panelRaised, 0.76)
+          border.color = selected ? view.ink : index == = 0 ?(playAction ? view.playGreen : view.accent) : view.withAlpha(view.muted, 0.62)
+          border.width = selected ? 2 : 1
+          opacity = index == = 2 and view.favoriteBusy ? 0.55 : 1
+          scale = selected ? 1.035 : actionHover.hovered ? 1.018 : 1 Behavior on
+          scale:
+            duration = 100
+      # qml:CouchModeView.qml:2029 (Text)
+      ui.Label
+        anchors.centerIn = parent
+        text = actionButton.index == = 0 ? view.primaryAction : actionButton.index == = 1 ?
+        Game details = view.favoriteBusy ? "…" : view.favorite ? "★" : "☆"
+        color = actionButton.index == = 0 ? view.background : view.ink
+        font.pixelSize = actionButton.index == = 2 ? 22 : 16
+        font.weight = Font.Bold
+        font.letterSpacing = actionButton.index == = 2 ? 0 : 0.7
+      # qml:CouchModeView.qml:2039 (HoverHandler)
+      ui.HoverHandler
+        id = actionHover
+        onHoveredChanged = if(hovered) feedback.play("focus")
+      # qml:CouchModeView.qml:2040 (TapHandler)
+      ui.MouseArea
+        enabled = actionButton.index != = 2 or !view.favoriteBusy
+        onTapped = { view.navigationZone = 1 view.actionIndex = actionButton.index view.activateAction(actionButton.index) view.forceActiveFocus() }
+# qml:CouchModeView.qml:2053 (Text)
+ui.Label
+  width = parent.width
+  visible = view.detailsCurrent and view.selectedLocal and view.details.launch_status.length > 0
+  text = view.details.launch_status
+  color = view.details.can_launch ? view.accentCool : view.muted
+  font.pixelSize = 11
+  maximumLineCount = 2
+  elide = Text.ElideRight
+  wrapMode = Text.WordWrap
+# qml:CouchModeView.qml:2063 (})
+ui.}
+# qml:CouchModeView.qml:2065 (Rectangle)
+ui.Rect
+  id = coverFrame
+  visible = !view.cinematicWheel and !view.wallView and !view.albumView and !view.hasPreviewVideo
+  anchors.right = parent.right
+  anchors.rightMargin = Math.max(74, parent.width * 0.075)
+  anchors.top = brand.bottom
+  anchors.topMargin = 58
+  width = Math.min(330, parent.width * 0.21)
+  height = width * 1.38
+  radius = Math.min(32, view.cardRadius + 2)
+  color = view.accentFor(view.selectedTitle)
+  border.color = view.withAlpha(view.ink, 0.55)
+  border.width = 1
+  clip = true
+  rotation = 1.5
+  gradient:
+    # qml:CouchModeView.qml:2081 (Gradient)
+    ui.Gradient
+      # qml:CouchModeView.qml:2082 (GradientStop)
+      ui.GradientStop
+        position = 0
+        color = Qt.lighter(coverFrame.color, 1.2)
+      # qml:CouchModeView.qml:2083 (GradientStop)
+      ui.GradientStop
+        position = 1
+        color = Qt.darker(coverFrame.color, 1.65)
+  # qml:CouchModeView.qml:2086 (Image)
+  ui.Image
+    id = selectedCover
+    anchors.fill = parent
+    anchors.margins = 2
+    source = view.active and !view.cinematicWheel and !view.wallView and !view.albumView ? view.coverUrl : ""
+    asynchronous = true
+    cache = true
+    mipmap = true
+    autoTransform = true
+    fillMode = Image.PreserveAspectFit
+    sourceSize.width = Math.max(1, Math.round(width * 1.6))
+    sourceSize.height = Math.max(1, Math.round(height * 1.6))
+    opacity = status == = Image.Ready ? 1 : 0 Behavior on
+    opacity:
+      duration = 160
+# qml:CouchModeView.qml:2101 (Text)
+ui.Label
+  anchors.centerIn = parent
+  text = view.selectedTitle.length > 0 ? view.selectedTitle.charAt(0).toUpperCase() : "L"
+  color = view.withAlpha(view.ink, 0.87)
+  font.pixelSize = 104
+  font.weight = Font.Black
+  visible = selectedCover.status != = Image.Ready
+# qml:CouchModeView.qml:2110 (})
+ui.}
+# qml:CouchModeView.qml:2112 (Row)
+ui.Row
+  id = backgroundVideoControls
+  objectName = "couchBackgroundVideoControls"
+  x = 70
+  y = footer.y - height - 12
+  spacing = 8
+  z = 20
+  visible = view.hasPreviewVideo and !view.overlayOpen and !view.platformWheelOpen
+  # qml:CouchModeView.qml:2118 (CouchActionButton)
+  ui.CouchActionButton
+    text = couchVideo.paused ? "Play video" : "Pause video"
+    soundFeedback = feedback
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = couchVideo.paused = !couchVideo.paused
+  # qml:CouchModeView.qml:2119 (CouchActionButton)
+  ui.CouchActionButton
+    text = view.videoMuted ? "Unmute all game videos" : "Mute all game videos"
+    soundFeedback = feedback
+    iconName = view.videoMuted ? "mute" : "volume"
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = view.videoMuteRequested()
+    ToolTip.visible = hovered
+    ToolTip.text = text
+  # qml:CouchModeView.qml:2128 (CouchActionButton)
+  ui.CouchActionButton
+    text = "Fullscreen"
+    soundFeedback = feedback
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    onClicked = view.videoRequested(couchVideo.source)
+# qml:CouchModeView.qml:2130 (CouchMediaStatus)
+ui.CouchMediaStatus
+  id = gameMediaStatus
+  objectName = "couchGameMediaStatus"
+  x = 70
+  y = categoryRow.y + categoryRow.height + 6
+  width = Math.min(600, parent.width - 140)
+  visible = view.active and !!view.selectedGameId and !view.platformWheelOpen
+  library = view.library
+  gameId = view.selectedGameId
+  videoKind = themeRequest.videoKind
+  themePhase = themeRequest.phase
+  themeProgress = themeRequest.progress
+  themeMessage = themeRequest.status
+  selectionPending = themeRequest.pending
+  playbackError = couchVideo.errorMessage
+  ink = view.ink
+  muted = view.muted
+  accent = view.accentCool
+# qml:CouchModeView.qml:2148 (Text)
+ui.Label
+  anchors:
+    left = gameCopy.left
+    top = gameCopy.bottom
+    topMargin = 14
+  width = gameCopy.width
+  visible = entrySelection.unavailable
+  text = "This game is hidden by the current library filters. Its details are still available."
+  color = view.accent
+  font.pixelSize = 14
+  wrapMode = Text.WordWrap
+# qml:CouchModeView.qml:2156 (Item)
+ui.Box
+  id = shelfArea
+  x = view.cinematicWheel ? parent.width - width : view.wallView ? 60 : 0
+  y = view.cinematicWheel ? 0 : footer.y - height
+  width = view.cinematicWheel ? parent.width * 0.44 : view.wallView ? parent.width -
+  120 = parent.width
+  height = view.cinematicWheel ?
+  parent.height = view.wallView or view.albumView ? Math.max(180, footer.y - gameCopy.y - gameCopy.height - 28) : Math.max(250, parent.height * 0.30)
+  # qml:CouchModeView.qml:2167 (Text)
+  ui.Label
+    visible = !view.cinematicWheel
+    anchors.left = parent.left
+    anchors.leftMargin = view.cinematicWheel or view.wallView ? 8 : 70
+    anchors.top = parent.top
+    text = view.library.filtering ? "UPDATING…" : view.currentShelfLabel + "  ·  " + view.library.filtered_count + " GAMES"
+    color = view.navigationZone == = 2 ? view.accent : view.muted
+    font.pixelSize = 10
+    font.weight = Font.Bold
+    font.letterSpacing = 1.4
+  # qml:CouchModeView.qml:2181 (CouchGameBrowser)
+  ui.CouchGameBrowser
+    id = shelf
+    visible = !entrySelection.unavailable
+    anchors.left = parent.left
+    anchors.right = parent.right
+    anchors.top = parent.top
+    anchors.topMargin = view.cinematicWheel ? 0 : 25
+    anchors.bottom = parent.bottom
+    anchors.bottomMargin = view.wallView and backgroundVideoControls.visible ? backgroundVideoControls.height +
+    20 = 0
+    library = view.library
+    background = view.background
+    panel = view.panel
+    panelRaised = view.panelRaised
+    ink = view.ink
+    muted = view.muted
+    accent = view.accent
+    accentCool = view.accentCool
+    cardRadius = view.cardRadius
+    viewStyle = view.library.couch_view_style
+    navigationActive = view.navigationZone == = 2
+    hoverSelectionEnabled = view.active and view.inputEnabled and !view.overlayOpen and !view.platformWheelOpen and !view.collectionWheelOpen and !view.variantWheelOpen and !view.searchOpen and !view.attractOpen and !view.launchStatusOverlayOpen and !view.downloadOverlayOpen
+    onCardHovered = index => { view.navigationZone = 2; view.noteActivity() }
+    onCurrentGameChanged = { if(!view.active) return const previousGame = view.selectedGameId view.captureCurrentGame() if(previousGame.length > 0 and previousGame != = view.selectedGameId and !view.searchOpen and !view.attractOpen) feedback.play(view.movementCue) selectionDelay.restart() }
+    onCardActivated = index => { view.noteActivity() view.navigationZone = 2 const selectedAgain = shelf.currentIndex == = index feedback.play(selectedAgain ? "confirm" : view.movementCue) shelf.currentIndex = index view.forceActiveFocus() if(selectedAgain) view.requestDetails() }
+# qml:CouchModeView.qml:2229 (SemanticIcon)
+ui.SemanticIcon
+  objectName = "couchWheelPointer"
+  visible = view.cinematicWheel and !view.platformWheelOpen
+  anchors:
+    right = parent.right
+    rightMargin = 12
+    verticalCenter = parent.verticalCenter
+  width = Math.max(28, view.width * 0.025)
+  height = width * 1.4
+  name = "play"
+  filled = true
+  color = "#fff3dc"
+  rotation = 180
+  z = 4
+# qml:CouchModeView.qml:2238 (ParallelAnimation)
+ui.ParallelAnimation
+  id = selectionReveal
+  # qml:CouchModeView.qml:2240 (NumberAnimation)
+  ui.NumberAnimation
+    target = gameCopy
+    mut opacity: : = None
+    from = 0.45
+    to = 1
+    duration = 240
+  # qml:CouchModeView.qml:2241 (NumberAnimation)
+  ui.NumberAnimation
+    target = copyEntrance
+    mut x: : = None
+    from = 22
+    to = 0
+    duration = 280
+    easing.type = Easing.OutCubic
+# qml:CouchModeView.qml:2243 (NumberAnimation)
+ui.NumberAnimation
+  id = platformReveal
+  target = platformInfo
+  mut opacity: : = None
+  from = 0.4
+  to = 1
+  duration = 260
+  easing.type = Easing.OutCubic
+# qml:CouchModeView.qml:2245 (Row)
+ui.Row
+  id = footer
+  anchors.left = parent.left
+  anchors.leftMargin = 70
+  anchors.right = parent.right
+  anchors.rightMargin = 70
+  anchors.bottom = parent.bottom
+  anchors.bottomMargin = 18
+  height = 28
+  spacing = 22
+  # qml:CouchModeView.qml:2256 (Text)
+  ui.Label
+    text = view.gamepad.connected_count > 0 ?
+    D-PAD / STICK  MOVE = view.cinematicWheel ? "↑ ↓  BROWSE" : "← →  BROWSE"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2265 (Text)
+  ui.Label
+    text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +
+      SELECT = view.cinematicWheel ? "← →  MOVE" : "↑ ↓  MOVE"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2274 (Text)
+  ui.Label
+    text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("favorite") +
+      FAVORITE = "ENTER  SELECT"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2283 (Text)
+  ui.Label
+    text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("details") +
+      DETAILS = "CTRL+F  FAVORITE"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2292 (Text)
+  ui.Label
+    visible = view.gamepad.connected_count == = 0
+    text = "TYPE TO SEARCH · F2 MIC · F4 HANDS-FREE · CTRL+A ATTRACT · CTRL+V VIEW · CTRL+P MUSIC"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2300 (Item)
+  ui.Box
+    width = Math.max(0, parent.width - 760)
+    height = 1
+  # qml:CouchModeView.qml:2301 (Text)
+  ui.Label
+    text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+      PLATFORMS = "ESC  PLATFORMS"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+# qml:CouchModeView.qml:2312 (CouchBackgroundMusic)
+ui.CouchBackgroundMusic
+  id = couchMusic
+  anchors.right = parent.right
+  anchors.rightMargin = 70
+  anchors.bottom = footer.top
+  anchors.bottomMargin = 14
+  z = 40
+  width = Math.min(380, Math.max(300, view.width * 0.24))
+  height = 68
+  library = view.library
+  details = view.browsing
+  selectedGameId = view.selectedGameId
+  active = view.active
+  microphoneActive = view.audioSuppressedForVoice
+  blocked = !view.inputEnabled or view.launchStatusOverlayOpen or(couchVideo.playing and !view.videoMuted) or view.downloadOverlayOpen or view.platformWheelOpen or view.collectionWheelOpen or view.variantWheelOpen
+  panelColor = view.panel
+  inkColor = view.ink
+  mutedColor = view.muted
+  accentColor = view.accent
+# qml:CouchModeView.qml:2338 (Rectangle)
+ui.Rect
+  id = attractOverlay
+  anchors.fill = parent
+  z = 42
+  visible = view.attractOpen
+  color = view.background
+  # qml:CouchModeView.qml:2345 (Image)
+  ui.Image
+    anchors.fill = parent
+    source = view.attractOpen ? view.library.couch_theme_background_image : ""
+    asynchronous = true
+    cache = true
+    autoTransform = true
+    fillMode = Image.PreserveAspectCrop
+    opacity = status == = Image.Ready ? 1 : 0
+  # qml:CouchModeView.qml:2355 (Image)
+  ui.Image
+    anchors.fill = parent
+    source = view.attractOpen ? view.heroUrl : ""
+    asynchronous = true
+    cache = true
+    autoTransform = true
+    fillMode = Image.PreserveAspectCrop
+    sourceSize = Qt.size(1920, 1080)
+    retainWhileLoading = true
+    opacity = status == = Image.Ready ? 0.88 : 0 Behavior on
+    opacity:
+      duration = 420
+# qml:CouchModeView.qml:2368 (Rectangle)
+ui.Rect
+  anchors.fill = parent
+  gradient:
+    # qml:CouchModeView.qml:2370 (Gradient)
+    ui.Gradient
+      orientation = Gradient.Horizontal
+      # qml:CouchModeView.qml:2372 (GradientStop)
+      ui.GradientStop
+        position = 0
+        color = view.withAlpha(view.background, Math.min(0.99, view.heroScrimOpacity + 0.3))
+      # qml:CouchModeView.qml:2373 (GradientStop)
+      ui.GradientStop
+        position = 0.46
+        color = view.withAlpha(view.background, Math.min(0.9, view.heroScrimOpacity + 0.1))
+      # qml:CouchModeView.qml:2374 (GradientStop)
+      ui.GradientStop
+        position = 0.78
+        color = view.withAlpha(view.background, view.heroScrimOpacity * 0.42)
+      # qml:CouchModeView.qml:2375 (GradientStop)
+      ui.GradientStop
+        position = 1
+        color = view.withAlpha(view.background, Math.min(0.8, view.heroScrimOpacity + 0.04))
+# qml:CouchModeView.qml:2379 (Rectangle)
+ui.Rect
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = parent.height * 0.58
+  gradient:
+    # qml:CouchModeView.qml:2384 (Gradient)
+    ui.Gradient
+      # qml:CouchModeView.qml:2385 (GradientStop)
+      ui.GradientStop
+        position = 0
+        color = view.withAlpha(view.background, 0)
+      # qml:CouchModeView.qml:2386 (GradientStop)
+      ui.GradientStop
+        position = 0.34
+        color = view.withAlpha(view.background, 0.72)
+      # qml:CouchModeView.qml:2387 (GradientStop)
+      ui.GradientStop
+        position = 1
+        color = view.background
+# qml:CouchModeView.qml:2391 (Row)
+ui.Row
+  anchors.left = parent.left
+  anchors.leftMargin = 62
+  anchors.top = parent.top
+  anchors.topMargin = 42
+  spacing = 13
+  # qml:CouchModeView.qml:2398 (AppIcon)
+  ui.AppIcon
+    width = 42
+    height = 42
+  # qml:CouchModeView.qml:2402 (Column)
+  ui.Column
+    anchors.verticalCenter = parent.verticalCenter
+    spacing = 2
+    # qml:CouchModeView.qml:2405 (Text)
+    ui.Label
+      text = "LUNCHPAIL"
+      color = view.ink
+      font.pixelSize = 17
+      font.weight = Font.Black
+      font.letterSpacing = 1.8
+    # qml:CouchModeView.qml:2412 (Text)
+    ui.Label
+      text = "ATTRACT MODE"
+      color = view.accent
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 1.4
+# qml:CouchModeView.qml:2422 (Rectangle)
+ui.Rect
+  anchors.top = parent.top
+  anchors.topMargin = 46
+  anchors.right = parent.right
+  anchors.rightMargin = 62
+  width = attractModeLabel.implicitWidth + 30
+  height = 34
+  radius = Math.max(8, view.cardRadius - 5)
+  color = view.withAlpha(view.panel, 0.74)
+  border.color = view.withAlpha(view.muted, 0.52)
+  # qml:CouchModeView.qml:2432 (Text)
+  ui.Label
+    id = attractModeLabel
+    anchors.centerIn = parent
+    text = view.attractReason == = "idle" ? "IDLE SCREENSAVER" : "MANUAL SHOWCASE"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 1
+# qml:CouchModeView.qml:2443 (Rectangle)
+ui.Rect
+  id = attractCoverShadow
+  anchors.right = parent.right
+  anchors.rightMargin = Math.max(74, parent.width * 0.075)
+  anchors.verticalCenter = parent.verticalCenter
+  anchors.verticalCenterOffset = 30
+  width = Math.min(360, parent.width * 0.22)
+  height = width * 1.38
+  radius = Math.min(32, view.cardRadius + 8)
+  color = view.withAlpha(view.background, 0.7)
+  rotation = 2.5
+  # qml:CouchModeView.qml:2455 (Rectangle)
+  ui.Rect
+    id = attractCoverSurface
+    anchors.fill = parent
+    anchors.margins = 10
+    radius = Math.min(32, view.cardRadius + 4)
+    color = view.accentFor(view.selectedTitle)
+    border.color = view.withAlpha(view.ink, 0.55)
+    clip = true
+    gradient:
+      # qml:CouchModeView.qml:2463 (Gradient)
+      ui.Gradient
+        # qml:CouchModeView.qml:2464 (GradientStop)
+        ui.GradientStop
+          position = 0
+          color = Qt.lighter(attractCoverSurface.color, 1.2)
+        # qml:CouchModeView.qml:2468 (GradientStop)
+        ui.GradientStop
+          position = 1
+          color = Qt.darker(attractCoverSurface.color, 1.65)
+    # qml:CouchModeView.qml:2473 (Image)
+    ui.Image
+      id = attractCoverImage
+      anchors.fill = parent
+      anchors.margins = 2
+      source = view.attractOpen ? view.coverUrl : ""
+      asynchronous = true
+      cache = true
+      mipmap = true
+      autoTransform = true
+      fillMode = Image.PreserveAspectFit
+      sourceSize.width = Math.max(1, Math.round(width * 1.5))
+      sourceSize.height = Math.max(1, Math.round(height * 1.5))
+      opacity = status == = Image.Ready ? 1 : 0 Behavior on
+      opacity:
+        duration = 280
+  # qml:CouchModeView.qml:2488 (Text)
+  ui.Label
+    anchors.centerIn = parent
+    visible = attractCoverImage.status != = Image.Ready
+    text = view.selectedTitle.length > 0 ? view.selectedTitle.charAt(0).toUpperCase() : "L"
+    color = view.withAlpha(view.ink, 0.85)
+    font.pixelSize = 92
+    font.weight = Font.Black
+# qml:CouchModeView.qml:2498 (})
+ui.}
+# qml:CouchModeView.qml:2500 (Column)
+ui.Column
+  anchors.left = parent.left
+  anchors.leftMargin = Math.max(62, parent.width * 0.065)
+  anchors.right = attractCoverShadow.left
+  anchors.rightMargin = Math.max(70, parent.width * 0.055)
+  anchors.bottom = attractFooter.top
+  anchors.bottomMargin = 44
+  spacing = 14
+  # qml:CouchModeView.qml:2509 (Rectangle)
+  ui.Rect
+    width = 74
+    height = 5
+    radius = 3
+    color = view.accent
+  # qml:CouchModeView.qml:2515 (Text)
+  ui.Label
+    width = parent.width
+    text = view.selectedPlatform.toUpperCase()
+    color = view.accent
+    font.pixelSize = 11
+    font.weight = Font.Bold
+    font.letterSpacing = 1.5
+    elide = Text.ElideRight
+  # qml:CouchModeView.qml:2524 (Text)
+  ui.Label
+    width = parent.width
+    text = view.selectedTitle
+    color = view.ink
+    font.pixelSize = Math.max(38, Math.min(64, attractOverlay.width / 30))
+    font.weight = Font.Black
+    lineHeight = 0.98
+    wrapMode = Text.WordWrap
+    maximumLineCount = 2
+    elide = Text.ElideRight
+  # qml:CouchModeView.qml:2535 (Text)
+  ui.Label
+    width = Math.min(parent.width, 850)
+    visible = view.browsing.description.length > 0
+    text = view.browsing.description
+    color = view.withAlpha(view.ink, 0.84)
+    font.pixelSize = 15
+    lineHeight = 1.28
+    wrapMode = Text.WordWrap
+    maximumLineCount = 3
+    elide = Text.ElideRight
+  # qml:CouchModeView.qml:2546 (Row)
+  ui.Row
+    spacing = 10
+    # qml:CouchModeView.qml:2548 (Rectangle)
+    ui.Rect
+      width = attractStateLabel.implicitWidth + 22
+      height = 30
+      radius = Math.max(8, view.cardRadius - 6)
+      color = view.selectedLocal ? view.withAlpha(view.playGreen, 0.24) : view.selectedDownloadable ? view.withAlpha(view.accent, 0.24) : view.withAlpha(view.panelRaised, 0.76)
+      border.color = view.selectedLocal ? view.playGreen : view.selectedDownloadable ?
+      view.accent = view.withAlpha(view.muted, 0.58)
+      # qml:CouchModeView.qml:2558 (Text)
+      ui.Label
+        id = attractStateLabel
+        anchors.centerIn = parent
+        text = view.selectedLocal ? "INSTALLED" : view.selectedDownloadable ?
+        MINERVA AVAILABLE = "CATALOG"
+        color = view.selectedLocal ? view.playGreen : view.selectedDownloadable ?
+        view.accent = view.muted
+        font.pixelSize = 9
+        font.weight = Font.Bold
+        font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:2571 (Rectangle)
+    ui.Rect
+      visible = view.favorite
+      width = attractFavoriteLabel.implicitWidth + 22
+      height = 30
+      radius = Math.max(8, view.cardRadius - 6)
+      color = view.withAlpha(view.accent, 0.22)
+      border.color = view.accent
+      # qml:CouchModeView.qml:2578 (Text)
+      ui.Label
+        id = attractFavoriteLabel
+        anchors.centerIn = parent
+        text = "★ FAVORITE"
+        color = view.accent
+        font.pixelSize = 9
+        font.weight = Font.Bold
+        font.letterSpacing = 0.8
+# qml:CouchModeView.qml:2591 (Rectangle)
+ui.Rect
+  id = attractFooter
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = 78
+  color = view.withAlpha(view.panel, 0.86)
+  # qml:CouchModeView.qml:2599 (Rectangle)
+  ui.Rect
+    anchors.left = parent.left
+    anchors.right = parent.right
+    anchors.top = parent.top
+    height = 2
+    color = view.withAlpha(view.muted, 0.5)
+    # qml:CouchModeView.qml:2605 (Rectangle)
+    ui.Rect
+      width = parent.width * view.attractProgress
+      height = parent.height
+      color = view.accent
+  # qml:CouchModeView.qml:2612 (Row)
+  ui.Row
+    anchors.left = parent.left
+    anchors.leftMargin = 62
+    anchors.verticalCenter = parent.verticalCenter
+    spacing = 28
+    # qml:CouchModeView.qml:2617 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ?
+      D-PAD / STICK  NEXT GAME = "← →  NEXT GAME"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:2625 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +
+        GAME MENU = "ENTER  GAME MENU"
+      color = view.ink
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+  # qml:CouchModeView.qml:2636 (Text)
+  ui.Label
+    anchors.right = parent.right
+    anchors.rightMargin = 62
+    anchors.verticalCenter = parent.verticalCenter
+    text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+      RETURN TO BROWSING = "ESC  RETURN TO BROWSING"
+    color = view.muted
+    font.pixelSize = 9
+    font.weight = Font.Bold
+    font.letterSpacing = 0.8
+# qml:CouchModeView.qml:2650 (TapHandler)
+ui.MouseArea
+  onTapped = { view.stopAttractMode() view.openOverlay("menu") }
+# qml:CouchModeView.qml:2656 (})
+ui.}
+# qml:CouchModeView.qml:2658 (CouchDownloadScreen)
+ui.CouchDownloadScreen
+  id = downloadScreen
+  anchors.fill = parent
+  z = 58
+  active = view.downloadOverlayOpen and view.detailsCurrent
+  details = view.details
+  downloadQueue = view.downloadQueue
+  gameId = view.selectedGameId
+  gameTitle = view.selectedTitle
+  platformName = view.selectedPlatform
+  coverUrl = view.coverUrl
+  heroUrl = view.heroUrl
+  backgroundColor = view.background
+  panelColor = view.panel
+  panelRaisedColor = view.panelRaised
+  inkColor = view.ink
+  mutedColor = view.muted
+  accentColor = view.accent
+  accentCoolColor = view.accentCool
+  dangerColor = view.danger
+  cardRadius = view.cardRadius
+  inputHint = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") + "  SELECT   ·   " + view.gamepad.button_label("back") +
+    RETURN = "ENTER  SELECT   ·   ESC  RETURN"
+  onCloseRequested = view.closeDownloadOverlay()
+  onConfigureRequested = { view.settingsRequested("qbittorrent") }
+  onPlayRequested = { view.closeDownloadOverlay() view.activateAction(0) }
+  onSetupRequested = view.manageGameRequested("launch")
+  onImportTorrentRequested = { view.torrentImportRequested(view.selectedGameId, view.selectedDatabaseId, view.selectedTitle, view.selectedPlatform) }
+# qml:CouchModeView.qml:2700 (CouchLaunchScreen)
+ui.CouchLaunchScreen
+  id = launchStatusOverlay
+  anchors.fill = parent
+  z = 60
+  active = view.launchStatusOverlayOpen and view.detailsCurrent
+  details = view.details
+  gameTitle = view.selectedTitle
+  platformName = view.selectedPlatform
+  coverUrl = view.coverUrl
+  heroUrl = view.heroUrl
+  themeBackgroundUrl = view.library.couch_theme_background_image
+  backgroundColor = view.background
+  panelColor = view.panel
+  panelRaisedColor = view.panelRaised
+  inkColor = view.ink
+  mutedColor = view.muted
+  accentColor = view.accent
+  accentCoolColor = view.accentCool
+  dangerColor = view.danger
+  cardRadius = view.cardRadius
+  inputHint = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +(view.details.launch_busy ? "  CANCEL   ·   " : "  CLOSE   ·   ") + view.gamepad.button_label("details") + "  GAME DETAILS   ·   " + view.gamepad.button_label("menu") + "  GAME MENU   ·   " + view.gamepad.button_label("back") +
+    CLOSE = (view.details.launch_busy ? "ENTER  CANCEL   ·   " : "ENTER  CLOSE   ·   ") + "CTRL+D  GAME DETAILS   ·   CTRL+M  GAME MENU   ·   ESC  CLOSE"
+  onCloseRequested = view.closeLaunchStatus()
+  onCancelRequested = view.details.cancel_launch()
+  onDetailsRequested = { view.launchCompletionPending = false view.launchStatusOverlayOpen = false view.requestDetails() }
+  onMenuRequested = { view.launchCompletionPending = false view.launchStatusOverlayOpen = false view.openOverlay("menu") }
+# qml:CouchModeView.qml:2741 (Rectangle)
+ui.Rect
+  id = platformWheelOverlay
+  anchors.fill = parent
+  z = 45
+  visible = view.platformWheelOpen
+  color = view.withAlpha(view.background, 0.93)
+  # qml:CouchModeView.qml:2748 (CouchVideoPreview)
+  ui.CouchVideoPreview
+    id = platformVideo
+    objectName = "platformBackgroundVideo"
+    anchors.fill = parent
+    backgroundMode = true
+    source = platformPresentation.videoUrl
+    visible = source.toString().length > 0
+    active = view.active and view.platformWheelOpen and view.inputEnabled and visible and !view.details.game_running
+    muted = view.videoMuted or view.audioSuppressedForVoice
+    label = "PLATFORM VIDEO THEME"
+  # qml:CouchModeView.qml:2759 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    opacity = view.cinematicWheel ?(platformVideo.playing ? 0.08 : 0.5) : platformVideo.playing ? 0.32 : 1
+    gradient:
+      # qml:CouchModeView.qml:2762 (Gradient)
+      ui.Gradient
+        orientation = Gradient.Horizontal
+        # qml:CouchModeView.qml:2764 (GradientStop)
+        ui.GradientStop
+          position = 0
+          color = view.withAlpha(view.background, 0.96)
+        # qml:CouchModeView.qml:2765 (GradientStop)
+        ui.GradientStop
+          position = 0.55
+          color = view.withAlpha(view.panel, 0.89)
+        # qml:CouchModeView.qml:2766 (GradientStop)
+        ui.GradientStop
+          position = 1
+          color = view.withAlpha(view.background, 0.76)
+  # qml:CouchModeView.qml:2770 (Rectangle)
+  ui.Rect
+    id = platformWheelPanel
+    scale = view.platformWheelOpen ? 1 : 0.98
+    opacity = view.platformWheelOpen ? 1 : 0 Behavior on
+    scale:
+      duration = 260
+      type = Easing.OutCubic
+  opacity:
+    duration = 220
+# qml:CouchModeView.qml:2776 (anchors.centerIn)
+ui.anchors.centerIn
+# qml:CouchModeView.qml:2776 (:)
+ui.:
+# qml:CouchModeView.qml:2776 (parent)
+ui.parent
+# qml:CouchModeView.qml:2777 (width)
+ui.width
+# qml:CouchModeView.qml:2777 (:)
+ui.:
+# qml:CouchModeView.qml:2777 (view.cinematicWheel)
+ui.view.cinematicWheel
+# qml:CouchModeView.qml:2777 (?)
+ui.?
+# qml:CouchModeView.qml:2777 (parent.width)
+ui.parent.width
+# qml:CouchModeView.qml:2777 (:)
+ui.:
+# qml:CouchModeView.qml:2777 (parent.width)
+ui.parent.width
+# qml:CouchModeView.qml:2777 (-)
+ui.-
+# qml:CouchModeView.qml:2777 (100)
+ui.100
+# qml:CouchModeView.qml:2778 (height)
+ui.height
+# qml:CouchModeView.qml:2778 (:)
+ui.:
+# qml:CouchModeView.qml:2778 (view.cinematicWheel)
+ui.view.cinematicWheel
+# qml:CouchModeView.qml:2778 (?)
+ui.?
+# qml:CouchModeView.qml:2778 (parent.height)
+ui.parent.height
+# qml:CouchModeView.qml:2778 (:)
+ui.:
+# qml:CouchModeView.qml:2778 (parent.height)
+ui.parent.height
+# qml:CouchModeView.qml:2778 (-)
+ui.-
+# qml:CouchModeView.qml:2778 (90)
+ui.90
+# qml:CouchModeView.qml:2779 (radius)
+ui.radius
+# qml:CouchModeView.qml:2779 (:)
+ui.:
+# qml:CouchModeView.qml:2779 (Math.min)
+ui.Math.min
+# qml:CouchModeView.qml:2779 (()
+ui.(
+# qml:CouchModeView.qml:2779 (32)
+ui.32
+# qml:CouchModeView.qml:2779 (,)
+ui.,
+# qml:CouchModeView.qml:2779 (view.cardRadius)
+ui.view.cardRadius
+# qml:CouchModeView.qml:2779 (+)
+ui.+
+# qml:CouchModeView.qml:2779 (10)
+ui.10
+# qml:CouchModeView.qml:2779 ())
+ui.)
+# qml:CouchModeView.qml:2780 (color)
+ui.color
+# qml:CouchModeView.qml:2780 (:)
+ui.:
+# qml:CouchModeView.qml:2780 (view.cinematicWheel)
+ui.view.cinematicWheel
+# qml:CouchModeView.qml:2780 (?)
+ui.?
+# qml:CouchModeView.qml:2780 (transparent)
+ui.transparent
+# qml:CouchModeView.qml:2780 (:)
+ui.:
+# qml:CouchModeView.qml:2780 (view.withAlpha)
+ui.view.withAlpha
+# qml:CouchModeView.qml:2780 (()
+ui.(
+# qml:CouchModeView.qml:2780 (view.panel)
+ui.view.panel
+# qml:CouchModeView.qml:2780 (,)
+ui.,
+# qml:CouchModeView.qml:2780 (platformVideo.playing)
+ui.platformVideo.playing
+# qml:CouchModeView.qml:2780 (?)
+ui.?
+# qml:CouchModeView.qml:2780 (0.22)
+ui.0.22
+# qml:CouchModeView.qml:2780 (:)
+ui.:
+# qml:CouchModeView.qml:2780 (0.97)
+ui.0.97
+# qml:CouchModeView.qml:2780 ())
+ui.)
+# qml:CouchModeView.qml:2781 (border.color)
+ui.border.color
+# qml:CouchModeView.qml:2781 (:)
+ui.:
+# qml:CouchModeView.qml:2781 (view.withAlpha)
+ui.view.withAlpha
+# qml:CouchModeView.qml:2781 (()
+ui.(
+# qml:CouchModeView.qml:2781 (view.muted)
+ui.view.muted
+# qml:CouchModeView.qml:2781 (,)
+ui.,
+# qml:CouchModeView.qml:2781 (0.58)
+ui.0.58
+# qml:CouchModeView.qml:2781 ())
+ui.)
+# qml:CouchModeView.qml:2782 (border.width)
+ui.border.width
+# qml:CouchModeView.qml:2782 (:)
+ui.:
+# qml:CouchModeView.qml:2782 (view.cinematicWheel)
+ui.view.cinematicWheel
+# qml:CouchModeView.qml:2782 (?)
+ui.?
+# qml:CouchModeView.qml:2782 (0)
+ui.0
+# qml:CouchModeView.qml:2782 (:)
+ui.:
+# qml:CouchModeView.qml:2782 (1)
+ui.1
+# qml:CouchModeView.qml:2783 (clip)
+ui.clip
+# qml:CouchModeView.qml:2783 (:)
+ui.:
+# qml:CouchModeView.qml:2783 (true)
+ui.true
+# qml:CouchModeView.qml:2785 (SemanticIcon)
+ui.SemanticIcon
+  objectName = "couchPlatformWheelPointer"
+  visible = view.cinematicWheel
+  anchors:
+    right = parent.right
+    rightMargin = 12
+    verticalCenter = parent.verticalCenter
+  width = Math.max(28, view.width * 0.025)
+  height = width * 1.4
+  name = "play"
+  filled = true
+  color = "#fff3dc"
+  rotation = 180
+  z = 1
+# qml:CouchModeView.qml:2793 (Column)
+ui.Column
+  visible = view.cinematicWheel
+  anchors:
+    left = parent.left
+    leftMargin = parent.width * 0.035
+    bottom = parent.bottom
+    bottomMargin = 70
+  width = parent.width * 0.50
+  spacing = 8
+  # qml:CouchModeView.qml:2797 (Text)
+  ui.Label
+    width = parent.width
+    text = platformPresentation.platform
+    color = "white"
+    font.pixelSize = Math.max(24, view.height * 0.035)
+    font.weight = Font.DemiBold
+    style = Text.Outline
+    styleColor = "#16181c"
+    wrapMode = Text.WordWrap
+  # qml:CouchModeView.qml:2802 (Text)
+  ui.Label
+    text = "ENTER  BROWSE GAMES   ·   D  SYSTEM MEDIA"
+    color = "#dedee4"
+    font.pixelSize = 12
+    style = Text.Outline
+    styleColor = "#16181c"
+# qml:CouchModeView.qml:2809 (Rectangle)
+ui.Rect
+  objectName = "couchPlatformHeader"
+  z = 2
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.top = parent.top
+  height = 118
+  color = view.withAlpha(view.panelRaised, 0.86)
+  # qml:CouchModeView.qml:2818 (Column)
+  ui.Column
+    anchors.left = parent.left
+    anchors.leftMargin = 42
+    anchors.verticalCenter = parent.verticalCenter
+    spacing = 5
+    # qml:CouchModeView.qml:2824 (Text)
+    ui.Label
+      text = "CHOOSE A PLATFORM"
+      color = view.ink
+      font.pixelSize = 24
+      font.weight = Font.Black
+      font.letterSpacing = 1.3
+    # qml:CouchModeView.qml:2831 (Text)
+    ui.Label
+      text = platformWheel.count + " platforms · " + view.viewLabel
+      color = view.muted
+      font.pixelSize = 11
+      font.weight = Font.DemiBold
+      font.letterSpacing = 0.4
+  # qml:CouchModeView.qml:2840 (CouchActionButton)
+  ui.CouchActionButton
+    anchors.right = parent.right
+    anchors.rightMargin = 94
+    anchors.verticalCenter = parent.verticalCenter
+    width = 190
+    height = 44
+    text = view.viewLabel + "  ·  Ctrl+V"
+    soundFeedback = feedback
+    soundCue = ""
+    inkColor = view.ink
+    panelColor = view.panel
+    accentColor = view.accent
+    Accessible.name = "Change platform and game view"
+    onClicked = view.toggleViewStyle()
+  # qml:CouchModeView.qml:2852 (Rectangle)
+  ui.Rect
+    anchors.right = parent.right
+    anchors.rightMargin = 32
+    anchors.verticalCenter = parent.verticalCenter
+    width = 44
+    height = 44
+    radius = 13
+    color = platformCloseHover.hovered ? view.withAlpha(view.panelRaised, 0.9) : view.withAlpha(view.panel, 0.72)
+    border.color = platformCloseHover.hovered ?
+    view.accent = view.withAlpha(view.muted, 0.55)
+    # qml:CouchModeView.qml:2864 (Text)
+    ui.Label
+      anchors.centerIn = parent
+      text = "×"
+      color = view.ink
+      font.pixelSize = 23
+    # qml:CouchModeView.qml:2870 (HoverHandler)
+    ui.HoverHandler
+      id = platformCloseHover
+      onHoveredChanged = if(hovered) feedback.play("focus")
+    # qml:CouchModeView.qml:2871 (TapHandler)
+    ui.MouseArea
+      onTapped = view.exitRequested()
+# qml:CouchModeView.qml:2875 (CouchPlatformBrowser)
+ui.CouchPlatformBrowser
+  id = platformWheel
+  x = view.cinematicWheel ? parent.width - width : 24
+  width = parent.width *(view.cinematicWheel ? 0.44 : 0.62)
+  anchors.top = parent.top
+  anchors.topMargin = view.cinematicWheel ? 0 : 128
+  anchors.bottom = parent.bottom
+  anchors.bottomMargin = view.cinematicWheel ? 0 : 82
+  library = view.library
+  filtered = true
+  viewStyle = view.library.couch_view_style
+  panel = view.panel
+  ink = view.ink
+  muted = view.muted
+  accent = view.accent
+  hoverSelectionEnabled = view.active and view.inputEnabled and view.platformWheelOpen
+  onCurrentIndexChanged = { if(currentIndex < 0) return const changed = view.platformWheelIndex != = currentIndex view.platformWheelIndex = currentIndex if(changed and view.active and view.platformWheelOpen) feedback.play(view.movementCue) }
+  onActivated = index => view.choosePlatform(index)
+# qml:CouchModeView.qml:2898 (Rectangle)
+ui.Rect
+  visible = !view.cinematicWheel
+  x = platformInfo.x - 16
+  y = platformInfo.y - 16
+  width = platformInfo.width + 32
+  height = Math.min(platformInfo.height + 32, platformPresentation.height + 32)
+  radius = 20
+  color = view.withAlpha(view.panel, 0.88)
+  border.color = view.withAlpha(view.ink, 0.12)
+# qml:CouchModeView.qml:2907 (MomentumFlickable)
+ui.MomentumFlickable
+  id = platformInfo
+  visible = !view.cinematicWheel
+  anchors:
+    left = platformWheel.right
+    right = parent.right
+    top = parent.top
+    bottom = parent.bottom
+    topMargin = 145
+    bottomMargin = 90
+    leftMargin = 40
+    rightMargin = 40
+  clip = true
+  contentWidth = width
+  contentHeight = platformPresentation.height
+  # qml:CouchModeView.qml:2912 (Column)
+  ui.Column
+    id = platformPresentation
+    width = parent.width
+    mut platform: String = { platformWheel.count return platformWheel.nameAt(view.platformWheelIndex) }
+    onPlatformChanged = if(view.active and view.platformWheelOpen) platformReveal.restart()
+    mut videoUrl: String = { view.mediaRevision; return view.library.platform_media_url(platform, "video") }
+    compact: bool = view.height < 850
+    spacing = compact ? 12 : 24
+    # qml:CouchModeView.qml:2925 (Image)
+    ui.Image
+      id = platformHeroLogo
+      width = parent.width
+      height = status == = Image.Ready ?(platformPresentation.compact ? 64 : 120) : 0
+      source = { view.mediaRevision; return view.library.platform_media_url(platformPresentation.platform, "clear-logo") }
+      asynchronous = true
+      fillMode = Image.PreserveAspectFit
+      sourceSize = Qt.size(800, 260)
+    # qml:CouchModeView.qml:2931 (Text)
+    ui.Label
+      width = parent.width
+      text = platformPresentation.platform
+      color = view.ink
+      font.pixelSize = platformPresentation.compact ? 22 : 30
+      font.weight = Font.Bold
+      wrapMode = Text.WordWrap
+      horizontalAlignment = Text.AlignHCenter
+      maximumLineCount = 2
+      elide = Text.ElideRight
+    # qml:CouchModeView.qml:2937 (Row)
+    ui.Row
+      spacing = 8
+      visible = platformVideo.visible
+      # qml:CouchModeView.qml:2939 (CouchActionButton)
+      ui.CouchActionButton
+        text = platformVideo.paused ? "Play" : "Pause"
+        soundFeedback = feedback
+        inkColor = view.ink
+        panelColor = view.panel
+        accentColor = view.accent
+        onClicked = platformVideo.paused = !platformVideo.paused
+      # qml:CouchModeView.qml:2940 (CouchActionButton)
+      ui.CouchActionButton
+        text = view.videoMuted ? "Unmute all game videos" : "Mute all game videos"
+        soundFeedback = feedback
+        iconName = view.videoMuted ? "mute" : "volume"
+        inkColor = view.ink
+        panelColor = view.panel
+        accentColor = view.accent
+        onClicked = view.videoMuteRequested()
+        ToolTip.visible = hovered
+        ToolTip.text = text
+      # qml:CouchModeView.qml:2949 (CouchActionButton)
+      ui.CouchActionButton
+        text = "Fullscreen"
+        soundFeedback = feedback
+        inkColor = view.ink
+        panelColor = view.panel
+        accentColor = view.accent
+        onClicked = view.videoRequested(platformVideo.source)
+    # qml:CouchModeView.qml:2951 (Text)
+    ui.Label
+      width = parent.width
+      text = platformPresentation.videoUrl.toString() ? "System video theme ready" : themeRequest.status or "Select a system to find its video theme."
+      color = view.muted
+      font.pixelSize = 14
+      wrapMode = Text.WordWrap
+      horizontalAlignment = Text.AlignHCenter
+      maximumLineCount = 3
+      elide = Text.ElideRight
+    # qml:CouchModeView.qml:2959 (InlineProgressBar)
+    ui.InlineProgressBar
+      width = parent.width
+      height = 5
+      visible = !platformPresentation.videoUrl.toString() and["queued", "finding", "downloading"].indexOf(themeRequest.phase) >= 0
+      from = 0
+      to = 100
+      value = Math.max(0, themeRequest.progress)
+      indeterminate = themeRequest.progress <= 0
+      fillColor = view.accentCool
+      trackColor = view.withAlpha(view.muted, 0.2)
+    # qml:CouchModeView.qml:2969 (Text)
+    ui.Label
+      width = parent.width
+      text = "Browse this system’s games, or customize its wheel artwork and video theme."
+      color = view.muted
+      font.pixelSize = 16
+      lineHeight = 1.3
+      wrapMode = Text.WordWrap
+      horizontalAlignment = Text.AlignHCenter
+    # qml:CouchModeView.qml:2975 (CouchActionButton)
+    ui.CouchActionButton
+      width = parent.width
+      height = 52
+      text = (view.gamepad.connected_count > 0 ? view.gamepad.button_label("details") : "D") + "  ·  System media"
+      soundFeedback = feedback
+      inkColor = view.ink
+      panelColor = view.panel
+      accentColor = view.accent
+      contentItem:
+        # qml:CouchModeView.qml:2980 (LbButtonLabel)
+        ui.LbButtonLabel
+          control = parent
+          pixelSize = 18
+      onClicked = view.systemMediaRequested(platformPresentation.platform)
+# qml:CouchModeView.qml:2986 (Rectangle)
+ui.Rect
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = view.cinematicWheel ? 46 : 72
+  color = view.withAlpha(view.background, view.cinematicWheel ? 0.5 : 0.86)
+  # qml:CouchModeView.qml:2993 (Row)
+  ui.Row
+    anchors.centerIn = parent
+    spacing = 28
+    # qml:CouchModeView.qml:2996 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ?
+      D-PAD / STICK  BROWSE = "↑ ↓  BROWSE"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3004 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +
+        SELECT = "ENTER  SELECT"
+      color = view.accent
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3013 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+        CANCEL = "ESC  CANCEL"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+# qml:CouchModeView.qml:3024 (})
+ui.}
+# qml:CouchModeView.qml:3025 (})
+ui.}
+# qml:CouchModeView.qml:3027 (Rectangle)
+ui.Rect
+  id = collectionWheelOverlay
+  anchors.fill = parent
+  z = 46
+  visible = view.collectionWheelOpen
+  color = view.withAlpha(view.background, 0.93)
+  # qml:CouchModeView.qml:3034 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    gradient:
+      # qml:CouchModeView.qml:3036 (Gradient)
+      ui.Gradient
+        orientation = Gradient.Horizontal
+        # qml:CouchModeView.qml:3038 (GradientStop)
+        ui.GradientStop
+          position = 0
+          color = view.withAlpha(view.background, 0.96)
+        # qml:CouchModeView.qml:3039 (GradientStop)
+        ui.GradientStop
+          position = 0.55
+          color = view.withAlpha(view.panel, 0.89)
+        # qml:CouchModeView.qml:3040 (GradientStop)
+        ui.GradientStop
+          position = 1
+          color = view.withAlpha(view.background, 0.76)
+  # qml:CouchModeView.qml:3044 (Rectangle)
+  ui.Rect
+    id = collectionWheelPanel
+    anchors.centerIn = parent
+    width = Math.min(940, parent.width - 180)
+    height = Math.min(860, parent.height - 120)
+    radius = Math.min(32, view.cardRadius + 10)
+    color = view.withAlpha(view.panel, 0.97)
+    border.color = view.withAlpha(view.muted, 0.58)
+    border.width = 1
+    clip = true
+    # qml:CouchModeView.qml:3055 (Rectangle)
+    ui.Rect
+      anchors.left = parent.left
+      anchors.right = parent.right
+      anchors.top = parent.top
+      height = 118
+      color = view.withAlpha(view.panelRaised, 0.86)
+      # qml:CouchModeView.qml:3062 (Column)
+      ui.Column
+        anchors.left = parent.left
+        anchors.leftMargin = 42
+        anchors.verticalCenter = parent.verticalCenter
+        spacing = 5
+        # qml:CouchModeView.qml:3068 (Text)
+        ui.Label
+          text = "CHOOSE A COLLECTION"
+          color = view.ink
+          font.pixelSize = 24
+          font.weight = Font.Black
+          font.letterSpacing = 1.3
+        # qml:CouchModeView.qml:3075 (Text)
+        ui.Label
+          text = view.library.collection_count + " collection" +(view.library.collection_count == = 1 ? "" : "s") + " · exact saved identity"
+          color = view.muted
+          font.pixelSize = 11
+          font.weight = Font.DemiBold
+          font.letterSpacing = 0.4
+      # qml:CouchModeView.qml:3086 (Rectangle)
+      ui.Rect
+        anchors.right = parent.right
+        anchors.rightMargin = 32
+        anchors.verticalCenter = parent.verticalCenter
+        width = 44
+        height = 44
+        radius = 13
+        color = collectionCloseHover.hovered ? view.withAlpha(view.panelRaised, 0.9) : view.withAlpha(view.panel, 0.72)
+        border.color = collectionCloseHover.hovered ?
+        view.accent = view.withAlpha(view.muted, 0.55)
+        # qml:CouchModeView.qml:3098 (Text)
+        ui.Label
+          anchors.centerIn = parent
+          text = "×"
+          color = view.ink
+          font.pixelSize = 23
+        # qml:CouchModeView.qml:3104 (HoverHandler)
+        ui.HoverHandler
+          id = collectionCloseHover
+        # qml:CouchModeView.qml:3105 (TapHandler)
+        ui.MouseArea
+          onTapped = view.closeCollectionWheel()
+    # qml:CouchModeView.qml:3109 (MomentumListView)
+    ui.MomentumListView
+      id = collectionWheel
+      anchors.left = parent.left
+      anchors.leftMargin = 34
+      anchors.right = parent.right
+      anchors.rightMargin = 34
+      anchors.top = parent.top
+      anchors.topMargin = 128
+      anchors.bottom = parent.bottom
+      anchors.bottomMargin = 82
+      model = view.library.collection_count
+      clip = true
+      reuseItems = true
+      cacheBuffer = Math.max(0, Math.round(height))
+      spacing = 7
+      boundsBehavior = Flickable.StopAtBounds
+      snapMode = ListView.SnapToItem
+      preferredHighlightBegin = height * 0.5 - 49
+      preferredHighlightEnd = height * 0.5 + 49
+      highlightRangeMode = ListView.StrictlyEnforceRange
+      highlightMoveDuration = 120
+      onCurrentIndexChanged = { if(currentIndex >= 0) view.collectionWheelIndex = currentIndex }
+      delegate:
+        # qml:CouchModeView.qml:3135 (Item)
+        ui.Box
+          id = collectionRow
+          mut index: i64 = None
+          mut revision: i64 = view.library.collection_revision
+          mut collectionId: String = { revision return view.library.collection_id_at(index) }
+          mut collectionName: String = { revision return view.library.collection_name_at(index) }
+          mut description: String = { revision return view.library.collection_description_at(index) }
+          mut kind: String = { revision return view.library.collection_kind_at(index) }
+          mut ruleSummary: String = { revision return view.library.collection_rule_summary_at(index) }
+          mut gameCount: i64 = { revision return view.library.collection_game_count_at(index) }
+          mut selected: bool = collectionWheel.currentIndex == = index
+          mut distance: i64 = Math.abs(index - collectionWheel.currentIndex)
+          width = collectionWheel.width
+          height = selected ? 98 : 80
+          opacity = selected ? 1 : distance <= 2 ? 0.74 : 0.42
+          scale = selected ? 1 : 0.975
+          Accessible.name = collectionName + ", " + gameCount +(gameCount == = 1 ? " game" : " games") Behavior on
+          height:
+            duration = 110
+      opacity:
+        duration = 110
+    scale:
+      duration = 110
+  # qml:CouchModeView.qml:3175 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    anchors.leftMargin = collectionRow.selected ? 0 : 16
+    anchors.rightMargin = collectionRow.selected ? 0 : 16
+    radius = 16
+    color = collectionRow.selected ? view.withAlpha(view.panelRaised, 0.9) : collectionHover.hovered ? view.withAlpha(view.panelRaised, 0.55) : "transparent"
+    border.color = collectionRow.selected ? view.accent : "transparent"
+    border.width = collectionRow.selected ? 2 : 0
+    # qml:CouchModeView.qml:3188 (Rectangle)
+    ui.Rect
+      anchors.left = parent.left
+      anchors.leftMargin = 16
+      anchors.verticalCenter = parent.verticalCenter
+      width = collectionRow.selected ? 56 : 46
+      height = width
+      radius = 15
+      color = view.accentFor(collectionRow.collectionName)
+      border.color = view.withAlpha(view.ink, 0.51)
+      # qml:CouchModeView.qml:3197 (Text)
+      ui.Label
+        anchors.centerIn = parent
+        text = collectionRow.kind == = "smart" ? "⚡" : "▣"
+        color = view.withAlpha(view.ink, 0.97)
+        font.pixelSize = collectionRow.selected ? 24 : 19
+        font.weight = Font.Black
+    # qml:CouchModeView.qml:3206 (Column)
+    ui.Column
+      anchors.left = parent.left
+      anchors.leftMargin = collectionRow.selected ? 94 : 80
+      anchors.right = collectionCountColumn.left
+      anchors.rightMargin = 28
+      anchors.verticalCenter = parent.verticalCenter
+      spacing = 4
+      # qml:CouchModeView.qml:3214 (Row)
+      ui.Row
+        spacing = 10
+        # qml:CouchModeView.qml:3216 (Text)
+        ui.Label
+          text = collectionRow.collectionName
+          color = view.ink
+          font.pixelSize = collectionRow.selected ? 19 : 15
+          font.weight = collectionRow.selected ?
+          Font.Black = Font.DemiBold
+          elide = Text.ElideRight
+          width = Math.min(implicitWidth, collectionWheel.width * 0.46)
+        # qml:CouchModeView.qml:3226 (Text)
+        ui.Label
+          visible = collectionRow.collectionId == = view.currentCollectionId
+          text = "CURRENT SHELF"
+          color = view.accentCool
+          font.pixelSize = 8
+          font.weight = Font.Bold
+          font.letterSpacing = 1
+          anchors.verticalCenter = parent.verticalCenter
+      # qml:CouchModeView.qml:3237 (Text)
+      ui.Label
+        width = parent.width
+        text = collectionRow.description.length > 0 ?
+        collectionRow.description = collectionRow.kind == = "smart" ?
+        collectionRow.ruleSummary = "A manually curated game shelf"
+        color = view.muted
+        font.pixelSize = 10
+        maximumLineCount = collectionRow.selected ? 2 : 1
+        elide = Text.ElideRight
+        wrapMode = Text.WordWrap
+    # qml:CouchModeView.qml:3252 (Column)
+    ui.Column
+      id = collectionCountColumn
+      anchors.right = parent.right
+      anchors.rightMargin = 22
+      anchors.verticalCenter = parent.verticalCenter
+      spacing = 3
+      # qml:CouchModeView.qml:3258 (Text)
+      ui.Label
+        anchors.right = parent.right
+        text = collectionRow.gameCount.toLocaleString(Qt.locale(), "f", 0)
+        color = collectionRow.selected ? view.accent : view.ink
+        font.pixelSize = collectionRow.selected ? 18 : 14
+        font.weight = Font.Black
+      # qml:CouchModeView.qml:3266 (Text)
+      ui.Label
+        anchors.right = parent.right
+        text = collectionRow.kind == = "smart" ? "SMART" : "CURATED"
+        color = view.muted
+        font.pixelSize = 8
+        font.weight = Font.Bold
+        font.letterSpacing = 1
+    # qml:CouchModeView.qml:3276 (HoverHandler)
+    ui.HoverHandler
+      id = collectionHover
+    # qml:CouchModeView.qml:3277 (TapHandler)
+    ui.MouseArea
+      onTapped = view.chooseCollection(collectionRow.index)
+# qml:CouchModeView.qml:3281 (Text)
+ui.Label
+  anchors.centerIn = parent
+  visible = view.library.collection_count == = 0
+  width = Math.min(520, parent.width - 80)
+  text = "No collections yet\n\nCreate a manual or smart collection in Desktop Mode, then it will appear here automatically."
+  color = view.muted
+  font.pixelSize = 15
+  lineHeight = 1.35
+  horizontalAlignment = Text.AlignHCenter
+  wrapMode = Text.WordWrap
+# qml:CouchModeView.qml:3292 (})
+ui.}
+# qml:CouchModeView.qml:3294 (Rectangle)
+ui.Rect
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = 72
+  color = view.withAlpha(view.background, 0.86)
+  # qml:CouchModeView.qml:3301 (Row)
+  ui.Row
+    anchors.centerIn = parent
+    spacing = 28
+    # qml:CouchModeView.qml:3304 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ?
+      D-PAD / STICK  BROWSE = "↑ ↓  BROWSE"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3312 (Text)
+    ui.Label
+      text = view.library.collection_count > 0 ?(view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") + "  SELECT" : "ENTER  SELECT") : "DESKTOP MODE  CREATE COLLECTION"
+      color = view.accent
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3323 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+        CANCEL = "ESC  CANCEL"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+# qml:CouchModeView.qml:3334 (})
+ui.}
+# qml:CouchModeView.qml:3335 (})
+ui.}
+# qml:CouchModeView.qml:3337 (Rectangle)
+ui.Rect
+  id = variantWheelOverlay
+  anchors.fill = parent
+  z = 47
+  visible = view.variantWheelOpen
+  color = view.withAlpha(view.background, 0.94)
+  # qml:CouchModeView.qml:3344 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    gradient:
+      # qml:CouchModeView.qml:3346 (Gradient)
+      ui.Gradient
+        orientation = Gradient.Horizontal
+        # qml:CouchModeView.qml:3348 (GradientStop)
+        ui.GradientStop
+          position = 0
+          color = view.withAlpha(view.background, 0.97)
+        # qml:CouchModeView.qml:3349 (GradientStop)
+        ui.GradientStop
+          position = 0.55
+          color = view.withAlpha(view.panel, 0.9)
+        # qml:CouchModeView.qml:3350 (GradientStop)
+        ui.GradientStop
+          position = 1
+          color = view.withAlpha(view.background, 0.78)
+  # qml:CouchModeView.qml:3354 (Rectangle)
+  ui.Rect
+    id = variantWheelPanel
+    anchors.centerIn = parent
+    width = Math.min(1020, parent.width - 180)
+    height = Math.min(860, parent.height - 120)
+    radius = Math.min(32, view.cardRadius + 10)
+    color = view.withAlpha(view.panel, 0.98)
+    border.color = view.withAlpha(view.muted, 0.58)
+    border.width = 1
+    clip = true
+    # qml:CouchModeView.qml:3365 (Rectangle)
+    ui.Rect
+      anchors.left = parent.left
+      anchors.right = parent.right
+      anchors.top = parent.top
+      height = 132
+      color = view.withAlpha(view.panelRaised, 0.87)
+      # qml:CouchModeView.qml:3372 (Column)
+      ui.Column
+        anchors.left = parent.left
+        anchors.leftMargin = 42
+        anchors.verticalCenter = parent.verticalCenter
+        spacing = 5
+        # qml:CouchModeView.qml:3378 (Text)
+        ui.Label
+          text = "CHOOSE A RELEASE"
+          color = view.ink
+          font.pixelSize = 24
+          font.weight = Font.Black
+          font.letterSpacing = 1.3
+        # qml:CouchModeView.qml:3385 (Text)
+        ui.Label
+          text = view.details.variant_count + " exact catalog releases · region and version preferences"
+          color = view.muted
+          font.pixelSize = 11
+          font.weight = Font.DemiBold
+          font.letterSpacing = 0.35
+        # qml:CouchModeView.qml:3392 (Text)
+        ui.Label
+          text = view.details.media_visible ?
+          Cached video or manual media is available for this record. = "Media and acquisition state stay attached to each exact release."
+          color = view.details.media_visible ? view.accentCool : view.muted
+          font.pixelSize = 10
+          font.weight = Font.Medium
+      # qml:CouchModeView.qml:3402 (Rectangle)
+      ui.Rect
+        anchors.right = parent.right
+        anchors.rightMargin = 32
+        anchors.verticalCenter = parent.verticalCenter
+        width = 44
+        height = 44
+        radius = 13
+        color = variantCloseHover.hovered ? view.withAlpha(view.panelRaised, 0.9) : view.withAlpha(view.panel, 0.72)
+        border.color = variantCloseHover.hovered ?
+        view.accent = view.withAlpha(view.muted, 0.55)
+        # qml:CouchModeView.qml:3414 (Text)
+        ui.Label
+          anchors.centerIn = parent
+          text = "×"
+          color = view.ink
+          font.pixelSize = 23
+        # qml:CouchModeView.qml:3420 (HoverHandler)
+        ui.HoverHandler
+          id = variantCloseHover
+        # qml:CouchModeView.qml:3421 (TapHandler)
+        ui.MouseArea
+          onTapped = view.closeVariantWheel()
+    # qml:CouchModeView.qml:3425 (MomentumListView)
+    ui.MomentumListView
+      id = variantWheel
+      anchors.left = parent.left
+      anchors.leftMargin = 34
+      anchors.right = parent.right
+      anchors.rightMargin = 34
+      anchors.top = parent.top
+      anchors.topMargin = 142
+      anchors.bottom = parent.bottom
+      anchors.bottomMargin = 82
+      model = view.details.variant_count
+      clip = true
+      reuseItems = true
+      cacheBuffer = Math.max(0, Math.round(height))
+      spacing = 7
+      boundsBehavior = Flickable.StopAtBounds
+      snapMode = ListView.SnapToItem
+      preferredHighlightBegin = height * 0.5 - 53
+      preferredHighlightEnd = height * 0.5 + 53
+      highlightRangeMode = ListView.StrictlyEnforceRange
+      highlightMoveDuration = 120
+      onCurrentIndexChanged = { if(currentIndex >= 0) view.variantWheelIndex = currentIndex }
+      delegate:
+        # qml:CouchModeView.qml:3451 (Item)
+        ui.Box
+          id = variantRow
+          mut index: i64 = None
+          mut revision: i64 = view.details.detail_revision
+          mut releaseTitle: String = { revision return view.details.variant_title_at(index) }
+          mut releaseLabel: String = { revision return view.details.variant_label_at(index) }
+          mut releaseStatus: String = { revision const value = view.details.variant_status_at(index) return value.length > 0 ? value : "CATALOG" }
+          mut current: bool = { revision return view.details.variant_is_current_at(index) }
+          mut local: bool = { revision return view.details.variant_is_local_at(index) }
+          mut downloadable: bool = { revision return view.details.variant_is_downloadable_at(index) }
+          mut selected: bool = variantWheel.currentIndex == = index
+          mut distance: i64 = Math.abs(index - variantWheel.currentIndex)
+          width = variantWheel.width
+          height = selected ? 112 : 88
+          opacity = selected ? 1 : distance <= 2 ? 0.76 : 0.45
+          scale = selected ? 1 : 0.975
+          Accessible.name = releaseLabel + ", " + releaseStatus Behavior on
+          height:
+            duration = 110
+      opacity:
+        duration = 110
+    scale:
+      duration = 110
+  # qml:CouchModeView.qml:3491 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    anchors.leftMargin = variantRow.selected ? 0 : 16
+    anchors.rightMargin = variantRow.selected ? 0 : 16
+    radius = 16
+    color = variantRow.selected ? view.withAlpha(view.panelRaised, 0.92) : variantHover.hovered ? view.withAlpha(view.panelRaised, 0.56) : "transparent"
+    border.color = variantRow.selected ? view.accent : "transparent"
+    border.width = variantRow.selected ? 2 : 0
+    # qml:CouchModeView.qml:3504 (Rectangle)
+    ui.Rect
+      anchors.left = parent.left
+      anchors.leftMargin = 16
+      anchors.verticalCenter = parent.verticalCenter
+      width = variantRow.selected ? 62 : 50
+      height = width
+      radius = 16
+      color = view.accentFor(variantRow.releaseTitle)
+      border.color = view.withAlpha(view.ink, 0.51)
+      # qml:CouchModeView.qml:3513 (Text)
+      ui.Label
+        anchors.centerIn = parent
+        text = variantRow.current ? "✓" : "◇"
+        color = view.withAlpha(view.ink, 0.97)
+        font.pixelSize = variantRow.selected ? 25 : 20
+        font.weight = Font.Black
+    # qml:CouchModeView.qml:3522 (Column)
+    ui.Column
+      anchors.left = parent.left
+      anchors.leftMargin = variantRow.selected ? 98 : 84
+      anchors.right = variantStatusColumn.left
+      anchors.rightMargin = 24
+      anchors.verticalCenter = parent.verticalCenter
+      spacing = 5
+      # qml:CouchModeView.qml:3530 (Row)
+      ui.Row
+        spacing = 10
+        # qml:CouchModeView.qml:3532 (Text)
+        ui.Label
+          text = variantRow.releaseLabel
+          color = view.ink
+          font.pixelSize = variantRow.selected ? 19 : 15
+          font.weight = variantRow.selected ?
+          Font.Black = Font.DemiBold
+          elide = Text.ElideRight
+          width = Math.min(implicitWidth, variantWheel.width * 0.48)
+        # qml:CouchModeView.qml:3542 (Text)
+        ui.Label
+          visible = variantRow.current
+          text = "CURRENT"
+          color = view.accentCool
+          font.pixelSize = 8
+          font.weight = Font.Bold
+          font.letterSpacing = 1
+          anchors.verticalCenter = parent.verticalCenter
+      # qml:CouchModeView.qml:3552 (Text)
+      ui.Label
+        width = parent.width
+        text = variantRow.releaseTitle
+        color = view.muted
+        font.pixelSize = 10
+        maximumLineCount = variantRow.selected ? 2 : 1
+        elide = Text.ElideRight
+        wrapMode = Text.WordWrap
+    # qml:CouchModeView.qml:3563 (Column)
+    ui.Column
+      id = variantStatusColumn
+      anchors.right = parent.right
+      anchors.rightMargin = 22
+      anchors.verticalCenter = parent.verticalCenter
+      spacing = 5
+      # qml:CouchModeView.qml:3570 (Rectangle)
+      ui.Rect
+        anchors.right = parent.right
+        width = variantStatusText.implicitWidth + 16
+        height = 22
+        radius = 7
+        color = variantRow.releaseStatus == = "CURRENT" ? view.withAlpha(view.accentCool, 0.2) : variantRow.releaseStatus == = "INSTALLED" ? view.withAlpha(view.accentCool, 0.14) : variantRow.releaseStatus == = "MINERVA" ? view.withAlpha(view.accent, 0.2) : view.withAlpha(view.muted, 0.14)
+        border.color = variantRow.releaseStatus == = "CURRENT" ?
+        view.accentCool = variantRow.releaseStatus == = "MINERVA" ?
+        view.accent = view.withAlpha(view.muted, 0.5)
+        # qml:CouchModeView.qml:3586 (Text)
+        ui.Label
+          id = variantStatusText
+          anchors.centerIn = parent
+          text = variantRow.releaseStatus
+          color = variantRow.releaseStatus == = "CURRENT" or variantRow.releaseStatus == = "INSTALLED" ?
+          view.accentCool = variantRow.releaseStatus == = "MINERVA" ?
+          view.accent = view.muted
+          font.pixelSize = 8
+          font.weight = Font.Bold
+          font.letterSpacing = 0.55
+      # qml:CouchModeView.qml:3600 (Text)
+      ui.Label
+        anchors.right = parent.right
+        text = variantRow.local ? "INSTALLED" : variantRow.downloadable ?
+        DOWNLOADABLE = "CATALOG ONLY"
+        color = variantRow.local ? view.accentCool : variantRow.downloadable ?
+        view.accent = view.muted
+        font.pixelSize = 8
+        font.weight = Font.Bold
+        font.letterSpacing = 0.7
+    # qml:CouchModeView.qml:3613 (HoverHandler)
+    ui.HoverHandler
+      id = variantHover
+    # qml:CouchModeView.qml:3614 (TapHandler)
+    ui.MouseArea
+      enabled = !variantRow.current and !view.details.loading
+      onTapped = view.chooseVariant(variantRow.index)
+# qml:CouchModeView.qml:3620 (})
+ui.}
+# qml:CouchModeView.qml:3622 (Rectangle)
+ui.Rect
+  anchors.left = parent.left
+  anchors.right = parent.right
+  anchors.bottom = parent.bottom
+  height = 72
+  color = view.withAlpha(view.background, 0.86)
+  # qml:CouchModeView.qml:3629 (Row)
+  ui.Row
+    anchors.centerIn = parent
+    spacing = 28
+    # qml:CouchModeView.qml:3632 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ?
+      D-PAD / STICK  BROWSE = "↑ ↓  BROWSE"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3640 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +
+        SELECT = "ENTER  SELECT"
+      color = view.accent
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+    # qml:CouchModeView.qml:3649 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+        CANCEL = "ESC  CANCEL"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.8
+# qml:CouchModeView.qml:3660 (})
+ui.}
+# qml:CouchModeView.qml:3661 (})
+ui.}
+# qml:CouchModeView.qml:3663 (Rectangle)
+ui.Rect
+  id = couchOverlay
+  anchors.fill = parent
+  z = 50
+  visible = view.overlayOpen
+  color = view.withAlpha(view.background, 0.91)
+  # qml:CouchModeView.qml:3670 (Loader)
+  ui.Loader
+    id = nativeDetails
+    anchors.fill = parent
+    active = view.overlayOpen and view.overlayMode == = "details"
+    visible = active
+    sourceComponent:
+      # qml:CouchModeView.qml:3675 (CouchDetailsPage)
+      ui.CouchDetailsPage
+        details = view.details
+        gameTitle = view.selectedTitle
+        platform = view.selectedPlatform
+        coverUrl = view.coverUrl
+        backgroundUrl = view.heroUrl
+        logoUrl = { view.library.media_revision; return view.library.exact_artwork_url(view.selectedMediaId, "clear-logo") }
+        primaryAction = view.detailsRetryAvailable ? "Retry loading" : detailsPrimary.label
+        primaryHint = view.detailsRetryAvailable ? "Loading could not finish. Retry, or press Escape to go back." : detailsPrimary.hint
+        primaryKind = detailsPrimary.kind
+        primaryEnabled = view.detailsRetryAvailable or detailsPrimary.enabled
+        primaryProgress = detailsPrimary.progress
+        favorite = view.favorite
+        ready = view.detailsCurrent and !view.details.loading
+        background = view.background
+        panel = view.panel
+        ink = view.ink
+        muted = view.muted
+        accent = view.accentCool
+        onCloseRequested = view.closeOverlay()
+        onPrimaryRequested = { if(view.detailsRetryAvailable) { view.detailsTimedOut = false view.detailsReloadRequested() detailsLoadingTimeout.restart() } else detailsPrimary.activate() }
+        onFavoriteRequested = view.activateAction(2)
+        onVersionsRequested = view.openVariantWheel()
+        onManageRequested = section => view.manageGameRequested(section)
+  # qml:CouchModeView.qml:3705 (Rectangle)
+  ui.Rect
+    id = overlayPanel
+    visible = view.overlayMode == = "menu"
+    anchors.centerIn = parent
+    width = Math.min(1180, parent.width - 120)
+    height = Math.min(790, parent.height - 110)
+    radius = Math.min(32, view.cardRadius + 8)
+    color = view.withAlpha(view.panel, 0.96)
+    border.color = view.withAlpha(view.muted, 0.56)
+    border.width = 1
+    clip = true
+    # qml:CouchModeView.qml:3717 (Rectangle)
+    ui.Rect
+      anchors.left = parent.left
+      anchors.top = parent.top
+      anchors.bottom = parent.bottom
+      width = 350
+      color = view.withAlpha(view.background, 0.72)
+      # qml:CouchModeView.qml:3724 (Rectangle)
+      ui.Rect
+        id = overlayCover
+        anchors.top = parent.top
+        anchors.topMargin = 42
+        anchors.horizontalCenter = parent.horizontalCenter
+        width = 220
+        height = 304
+        radius = view.cardRadius
+        color = view.accentFor(view.selectedTitle)
+        border.color = view.withAlpha(view.ink, 0.55)
+        clip = true
+        gradient:
+          # qml:CouchModeView.qml:3735 (Gradient)
+          ui.Gradient
+            # qml:CouchModeView.qml:3736 (GradientStop)
+            ui.GradientStop
+              position = 0
+              color = Qt.lighter(overlayCover.color, 1.18)
+            # qml:CouchModeView.qml:3740 (GradientStop)
+            ui.GradientStop
+              position = 1
+              color = Qt.darker(overlayCover.color, 1.62)
+        # qml:CouchModeView.qml:3745 (Image)
+        ui.Image
+          id = overlayCoverImage
+          anchors.fill = parent
+          anchors.margins = 2
+          source = view.overlayOpen and view.overlayMode == = "menu" ? view.coverUrl : ""
+          asynchronous = true
+          cache = true
+          mipmap = true
+          autoTransform = true
+          fillMode = Image.PreserveAspectFit
+          sourceSize.width = 440
+          sourceSize.height = 608
+          opacity = status == = Image.Ready ? 1 : 0
+        # qml:CouchModeView.qml:3759 (Text)
+        ui.Label
+          anchors.centerIn = parent
+          visible = overlayCoverImage.status != = Image.Ready
+          text = view.selectedTitle.length > 0 ? view.selectedTitle.charAt(0).toUpperCase() : "L"
+          color = view.withAlpha(view.ink, 0.87)
+          font.pixelSize = 82
+          font.weight = Font.Black
+      # qml:CouchModeView.qml:3770 (Column)
+      ui.Column
+        anchors.left = parent.left
+        anchors.right = parent.right
+        anchors.top = overlayCover.bottom
+        anchors.topMargin = 28
+        anchors.margins = 34
+        spacing = 10
+        # qml:CouchModeView.qml:3778 (Text)
+        ui.Label
+          width = parent.width
+          text = view.selectedTitle
+          color = view.ink
+          font.pixelSize = 27
+          font.weight = Font.Black
+          wrapMode = Text.WordWrap
+          maximumLineCount = 3
+          elide = Text.ElideRight
+        # qml:CouchModeView.qml:3788 (Text)
+        ui.Label
+          width = parent.width
+          text = view.selectedPlatform.toUpperCase()
+          color = view.muted
+          font.pixelSize = 10
+          font.weight = Font.Bold
+          font.letterSpacing = 1.1
+          elide = Text.ElideRight
+        # qml:CouchModeView.qml:3797 (Rectangle)
+        ui.Rect
+          width = overlayStateText.implicitWidth + 20
+          height = 28
+          radius = Math.max(7, view.cardRadius - 7)
+          color = view.details.can_launch ? view.withAlpha(view.playGreen, 0.22) : view.selectedLocal ? view.withAlpha(view.accentCool, 0.22) : view.selectedDownloadable ? view.withAlpha(view.accent, 0.22) : view.withAlpha(view.panelRaised, 0.66)
+          border.color = view.details.can_launch ? view.playGreen : view.selectedLocal ?
+          view.accentCool = view.selectedDownloadable ? view.accent : view.withAlpha(view.muted, 0.54)
+          # qml:CouchModeView.qml:3809 (Text)
+          ui.Label
+            id = overlayStateText
+            anchors.centerIn = parent
+            text = view.details.can_launch ? "READY TO PLAY" : view.selectedLocal ?
+            SETUP REQUIRED = view.selectedDownloadable ? "MINERVA AVAILABLE" : "CATALOG RECORD"
+            color = view.details.can_launch ? view.playGreen : view.selectedLocal ?
+            view.accentCool = view.selectedDownloadable ? view.accent : view.muted
+            font.pixelSize = 9
+            font.weight = Font.Bold
+            font.letterSpacing = 0.8
+        # qml:CouchModeView.qml:3824 (Text)
+        ui.Label
+          width = parent.width
+          visible = view.details.emulator_name.length > 0
+          text = view.details.emulator_name
+          color = view.muted
+          font.pixelSize = 12
+          font.weight = Font.DemiBold
+          elide = Text.ElideRight
+    # qml:CouchModeView.qml:3836 (Item)
+    ui.Box
+      id = overlayContent
+      anchors.left = parent.left
+      anchors.leftMargin = 350
+      anchors.right = parent.right
+      anchors.top = parent.top
+      anchors.bottom = parent.bottom
+      # qml:CouchModeView.qml:3844 (Row)
+      ui.Row
+        id = overlayHeader
+        anchors.left = parent.left
+        anchors.leftMargin = 38
+        anchors.right = parent.right
+        anchors.rightMargin = 30
+        anchors.top = parent.top
+        anchors.topMargin = 30
+        height = 44
+        spacing = 14
+        # qml:CouchModeView.qml:3855 (Text)
+        ui.Label
+          width = Math.max(0, parent.width - overlayClose.width - parent.spacing)
+          anchors.verticalCenter = parent.verticalCenter
+          text = view.overlayMode == = "details" ?
+          GAME DETAILS = "GAME MENU"
+          color = view.ink
+          font.pixelSize = 18
+          font.weight = Font.Black
+          font.letterSpacing = 1.2
+        # qml:CouchModeView.qml:3865 (Rectangle)
+        ui.Rect
+          id = overlayClose
+          width = 42
+          height = 42
+          radius = Math.max(8, view.cardRadius - 4)
+          color = overlayCloseHover.hovered ? view.withAlpha(view.panelRaised, 0.9) : view.withAlpha(view.panelRaised, 0.62)
+          border.color = overlayCloseHover.hovered ? view.accent : view.withAlpha(view.muted, 0.54)
+          # qml:CouchModeView.qml:3875 (Text)
+          ui.Label
+            anchors.centerIn = parent
+            text = "×"
+            color = view.ink
+            font.pixelSize = 22
+          # qml:CouchModeView.qml:3881 (HoverHandler)
+          ui.HoverHandler
+            id = overlayCloseHover
+          # qml:CouchModeView.qml:3882 (TapHandler)
+          ui.MouseArea
+            onTapped = view.closeOverlay()
+      # qml:CouchModeView.qml:3886 (Row)
+      ui.Row
+        id = overlayTabs
+        anchors.left = parent.left
+        anchors.leftMargin = 38
+        anchors.top = overlayHeader.bottom
+        anchors.topMargin = 12
+        spacing = 10
+        # qml:CouchModeView.qml:3894 (Repeater)
+        ui.List
+          model = ["DETAILS", "GAME MENU"]
+          delegate:
+            # qml:CouchModeView.qml:3896 (Rectangle)
+            ui.Rect
+              id = overlayTab
+              mut index: i64 = None
+              mut modelData: String = None
+              mut selected: bool = view.overlayMode == =(index == = 0 ? "details" : "menu")
+              width = tabText.implicitWidth + 28
+              height = 38
+              radius = Math.max(8, view.cardRadius - 5)
+              color = selected ? view.withAlpha(view.accent, 0.18) : view.withAlpha(view.panelRaised, 0.58)
+              border.color = selected ? view.accent : view.withAlpha(view.muted, 0.44)
+              # qml:CouchModeView.qml:3909 (Text)
+              ui.Label
+                id = tabText
+                anchors.centerIn = parent
+                text = overlayTab.modelData
+                color = overlayTab.selected ? view.ink : view.muted
+                font.pixelSize = 10
+                font.weight = Font.Bold
+                font.letterSpacing = 0.8
+              # qml:CouchModeView.qml:3918 (TapHandler)
+              ui.MouseArea
+                onTapped = { view.overlayMode = overlayTab.index == = 0 ? "details" : "menu" if(view.overlayMode == = "details") detailsScroller.contentY = 0 view.forceActiveFocus() }
+      # qml:CouchModeView.qml:3931 (Item)
+      ui.Box
+        id = overlayBody
+        anchors.left = parent.left
+        anchors.leftMargin = 38
+        anchors.right = parent.right
+        anchors.rightMargin = 38
+        anchors.top = overlayTabs.bottom
+        anchors.topMargin = 22
+        anchors.bottom = overlayHelp.top
+        anchors.bottomMargin = 18
+        # qml:CouchModeView.qml:3942 (MomentumFlickable)
+        ui.MomentumFlickable
+          id = detailsScroller
+          anchors.fill = parent
+          visible = view.overlayMode == = "details"
+          clip = true
+          contentWidth = width
+          contentHeight = detailsContent.implicitHeight
+          boundsBehavior = Flickable.StopAtBounds
+          # qml:CouchModeView.qml:3951 (Column)
+          ui.Column
+            id = detailsContent
+            width = detailsScroller.width - 12
+            spacing = 18
+            # qml:CouchModeView.qml:3956 (Text)
+            ui.Label
+              width = parent.width
+              text = view.details.loading ?
+              Loading the exact game record… = view.details.description.length > 0 ? view.
+              details.description = "No description is available for this exact release."
+              color = view.withAlpha(view.ink, 0.88)
+              font.pixelSize = 15
+              lineHeight = 1.35
+              wrapMode = Text.WordWrap
+            # qml:CouchModeView.qml:3969 (Grid)
+            ui.Grid
+              width = parent.width
+              columns = 2
+              columnSpacing = 12
+              rowSpacing = 12
+              # qml:CouchModeView.qml:3975 (Repeater)
+              ui.List
+                model = [{ label : "RELEASED", value : view.details.release_date }
+                ,:
+                  label = "GENRE", value : view.details.genre
+                ,:
+                  label = "DEVELOPER", value : view.details.developer
+                ,:
+                  label = "PUBLISHER", value : view.details.publisher
+                ,:
+                  label = "PLAYERS", value : view.details.players
+                ,:
+                  label = "CO-OP", value : view.details.cooperative == = "yes" ?
+                  Supported = view.details.cooperative == = "no" ?
+                  Not supported = ""
+                ,:
+                  label = "RATING", value : view.details.rating.length > 0 ? "★ " + view.details.rating +(view.details.rating_count > 0 ? " · " + view.details.rating_count.toLocaleString(Qt.locale(), "f", 0) + " ratings" : "") : ""
+                ,:
+                  label = "AGE RATING", value : view.details.esrb
+                ,:
+                  label = "RELEASE TYPE", value : view.details.release_type
+                ,:
+                  label = "SERIES", value : view.details.series
+                ,:
+                  label = "REGION", value : view.details.region
+                ,:
+                  label = "VERSION", value : view.details.version
+                ,:
+                  label = "PLAY MODE", value : view.details.play_mode
+                ,:
+                  label = "RELEASE STATUS", value : view.details.release_status
+                ,:
+                  label = "METADATA", value : view.details.metadata_source
+                delegate:
+                  # qml:CouchModeView.qml:4000 (Rectangle)
+                  ui.Rect
+                    id = factCard
+                    mut modelData: Any = None
+                    visible = String(modelData.value).length > 0
+                    width = (detailsContent.width - 12) / 2
+                    height = visible ? 66 : 0
+                    radius = Math.max(8, view.cardRadius - 4)
+                    color = view.withAlpha(view.panelRaised, 0.4)
+                    border.color = view.withAlpha(view.muted, 0.35)
+                    # qml:CouchModeView.qml:4009 (Column)
+                    ui.Column
+                      anchors.fill = parent
+                      anchors.margins = 12
+                      spacing = 5
+                      # qml:CouchModeView.qml:4013 (Text)
+                      ui.Label
+                        text = factCard.modelData.label
+                        color = view.muted
+                        font.pixelSize = 8
+                        font.weight = Font.Bold
+                        font.letterSpacing = 1
+                      # qml:CouchModeView.qml:4020 (Text)
+                      ui.Label
+                        width = parent.width
+                        text = factCard.modelData.value
+                        color = view.ink
+                        font.pixelSize = 12
+                        font.weight = Font.DemiBold
+                        elide = Text.ElideRight
+            # qml:CouchModeView.qml:4033 (Rectangle)
+            ui.Rect
+              width = parent.width
+              height = activityContent.implicitHeight + 28
+              radius = Math.max(9, view.cardRadius - 2)
+              color = view.withAlpha(view.panelRaised, 0.4)
+              border.color = view.withAlpha(view.muted, 0.35)
+              # qml:CouchModeView.qml:4039 (Column)
+              ui.Column
+                id = activityContent
+                anchors.left = parent.left
+                anchors.right = parent.right
+                anchors.top = parent.top
+                anchors.margins = 14
+                spacing = 9
+                # qml:CouchModeView.qml:4046 (Text)
+                ui.Label
+                  text = "YOUR ACTIVITY"
+                  color = view.accent
+                  font.pixelSize = 9
+                  font.weight = Font.Bold
+                  font.letterSpacing = 1
+                # qml:CouchModeView.qml:4053 (Text)
+                ui.Label
+                  width = parent.width
+                  text = view.details.activity_visible ? view.details.play_count + " launches  ·  " + view.details.play_time + "  ·  " + view.details.completion_state.split("-").join(" ").toUpperCase() : "No play activity has been recorded for this game."
+                  color = view.ink
+                  font.pixelSize = 12
+                  font.weight = Font.DemiBold
+                  wrapMode = Text.WordWrap
+                # qml:CouchModeView.qml:4065 (Text)
+                ui.Label
+                  visible = view.details.last_played.length > 0
+                  text = "Last played " + view.details.last_played
+                  color = view.muted
+                  font.pixelSize = 11
+            # qml:CouchModeView.qml:4074 (Rectangle)
+            ui.Rect
+              width = parent.width
+              visible = view.details.notes.length > 0
+              height = visible ? notesContent.implicitHeight + 28 : 0
+              radius = Math.max(9, view.cardRadius - 2)
+              color = view.withAlpha(view.panelRaised, 0.4)
+              border.color = view.withAlpha(view.muted, 0.35)
+              # qml:CouchModeView.qml:4081 (Column)
+              ui.Column
+                id = notesContent
+                anchors.left = parent.left
+                anchors.right = parent.right
+                anchors.top = parent.top
+                anchors.margins = 14
+                spacing = 8
+                # qml:CouchModeView.qml:4088 (Text)
+                ui.Label
+                  text = "NOTES"
+                  color = view.accent
+                  font.pixelSize = 9
+                  font.weight = Font.Bold
+                  font.letterSpacing = 1
+                # qml:CouchModeView.qml:4095 (Text)
+                ui.Label
+                  width = parent.width
+                  text = view.details.notes
+                  color = view.ink
+                  font.pixelSize = 12
+                  lineHeight = 1.25
+                  wrapMode = Text.WordWrap
+            # qml:CouchModeView.qml:4106 (Flow)
+            ui.Flow
+              width = parent.width
+              visible = view.details.tag_count > 0
+              height = visible ? childrenRect.height : 0
+              spacing = 8
+              # qml:CouchModeView.qml:4111 (Repeater)
+              ui.List
+                model = view.details.tag_count
+                delegate:
+                  # qml:CouchModeView.qml:4113 (Rectangle)
+                  ui.Rect
+                    id = overlayTag
+                    mut index: i64 = None
+                    width = overlayTagText.implicitWidth + 20
+                    height = 28
+                    radius = Math.max(7, view.cardRadius - 7)
+                    color = view.withAlpha(view.accentCool, 0.16)
+                    border.color = view.accentCool
+                    # qml:CouchModeView.qml:4121 (Text)
+                    ui.Label
+                      id = overlayTagText
+                      anchors.centerIn = parent
+                      text = view.details.tag_at(overlayTag.index).toUpperCase()
+                      color = view.accentCool
+                      font.pixelSize = 9
+                      font.weight = Font.Bold
+                      font.letterSpacing = 0.6
+            # qml:CouchModeView.qml:4134 (Text)
+            ui.Label
+              width = parent.width
+              visible = view.details.firmware_rule_count > 0 or view.details.launch_status.length > 0
+              text = [view.details.launch_status, view.details.firmware_summary].filter(value => value.length > 0).join("\n")
+              color = view.details.can_launch ? view.accentCool : view.muted
+              font.pixelSize = 11
+              lineHeight = 1.3
+              wrapMode = Text.WordWrap
+          # qml:CouchModeView.qml:4148 (Rectangle)
+          ui.Rect
+            anchors.right = parent.right
+            width = 3
+            radius = 2
+            visible = detailsScroller.contentHeight > detailsScroller.height
+            height = visible ? Math.max(36, detailsScroller.height * detailsScroller.height / detailsScroller.contentHeight) : 0
+            y = visible ? detailsScroller.contentY *(detailsScroller.height - height) / Math.max(1, detailsScroller.contentHeight - detailsScroller.height) : 0
+            color = view.accent
+        # qml:CouchModeView.qml:4164 (Column)
+        ui.Column
+          id = gameMenu
+          anchors.fill = parent
+          visible = view.overlayMode == = "menu"
+          spacing = 12
+          # qml:CouchModeView.qml:4170 (Text)
+          ui.Label
+            width = parent.width
+            text = "Choose what to do with this exact release. Download and management actions hand off to the complete desktop tools without losing selection."
+            color = view.muted
+            font.pixelSize = 13
+            lineHeight = 1.3
+            wrapMode = Text.WordWrap
+          # qml:CouchModeView.qml:4179 (Repeater)
+          ui.List
+            model = view.menuActionCount
+            delegate:
+              # qml:CouchModeView.qml:4181 (Rectangle)
+              ui.Rect
+                id = menuAction
+                mut index: i64 = None
+                mut selected: bool = view.menuActionIndex == = index
+                playAction: bool = index == = 0 and view.primaryAction == = "Play"
+                width = gameMenu.width
+                height = 88
+                radius = Math.max(9, view.cardRadius - 2)
+                color = selected ? view.withAlpha(playAction ? view.playGreen : view.accent, 0.2) : menuHover.hovered ? view.withAlpha(view.panelRaised, 0.72) : view.withAlpha(view.panelRaised, 0.4)
+                border.color = selected ?(playAction ? view.playGreen : view.accent) : view.withAlpha(view.muted, 0.35)
+                border.width = selected ? 2 : 1
+                opacity = view.menuActionEnabled(menuAction.index) ? 1 : 0.46
+                scale = selected ? 1.012 : 1 Behavior on
+                scale:
+                  duration = 90
+            opacity:
+              duration = 110
+          # qml:CouchModeView.qml:4202 (Column)
+          ui.Column
+            anchors.left = parent.left
+            anchors.right = menuGlyph.left
+            anchors.rightMargin = 20
+            anchors.verticalCenter = parent.verticalCenter
+            anchors.leftMargin = 20
+            spacing = 7
+            # qml:CouchModeView.qml:4209 (Text)
+            ui.Label
+              width = parent.width
+              text = view.menuActionLabel(menuAction.index)
+              color = menuAction.playAction ? view.playGreen : menuAction.index == = 0 ?
+              view.accent = view.ink
+              font.pixelSize = 13
+              font.weight = Font.Bold
+              font.letterSpacing = 0.6
+              elide = Text.ElideRight
+            # qml:CouchModeView.qml:4219 (Text)
+            ui.Label
+              width = parent.width
+              text = view.menuActionDescription(menuAction.index)
+              color = view.muted
+              font.pixelSize = 11
+              elide = Text.ElideRight
+          # qml:CouchModeView.qml:4227 (Text)
+          ui.Label
+            id = menuGlyph
+            anchors.right = parent.right
+            anchors.rightMargin = 20
+            anchors.verticalCenter = parent.verticalCenter
+            text = menuAction.index == = 0 ? "▶" : menuAction.index == = 1 ?(view.favorite ? "★" : "☆") : menuAction.index == = 2 ?
+            ↗ = menuAction.index == = 3 ? "◈" : menuAction.index == = 4 ?
+            ◌ = menuAction.index == = 5 ? "▦" : menuAction.index == = 6 ?
+            ♪ = "×"
+            color = menuAction.selected ?(menuAction.playAction ? view.playGreen : view.accent) : view.muted
+            font.pixelSize = menuAction.index == = 1 ? 24 : 18
+            font.weight = Font.Bold
+          # qml:CouchModeView.qml:4246 (HoverHandler)
+          ui.HoverHandler
+            id = menuHover
+          # qml:CouchModeView.qml:4247 (TapHandler)
+          ui.MouseArea
+            enabled = view.menuActionEnabled(menuAction.index)
+            onTapped = { view.menuActionIndex = menuAction.index view.activateMenuAction(menuAction.index) view.forceActiveFocus() }
+  # qml:CouchModeView.qml:4260 (Row)
+  ui.Row
+    id = overlayHelp
+    anchors.left = parent.left
+    anchors.leftMargin = 38
+    anchors.right = parent.right
+    anchors.rightMargin = 38
+    anchors.bottom = parent.bottom
+    anchors.bottomMargin = 24
+    height = 24
+    spacing = 20
+    # qml:CouchModeView.qml:4271 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("page_left") + " / " + view.gamepad.button_label("page_right") +
+        SWITCH PANEL = "← →  SWITCH PANEL"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.7
+    # qml:CouchModeView.qml:4281 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("accept") +
+        SELECT = "ENTER  SELECT"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.7
+    # qml:CouchModeView.qml:4290 (Item)
+    ui.Box
+      width = Math.max(0, parent.width - 480)
+      height = 1
+    # qml:CouchModeView.qml:4291 (Text)
+    ui.Label
+      text = view.gamepad.connected_count > 0 ? view.gamepad.button_label("back") +
+        CLOSE = "ESC  CLOSE"
+      color = view.muted
+      font.pixelSize = 9
+      font.weight = Font.Bold
+      font.letterSpacing = 0.7
+# qml:CouchModeView.qml:4302 (})
+ui.}
+# qml:CouchModeView.qml:4303 (})
+ui.}
+# qml:CouchModeView.qml:4305 (NumberAnimation)
+ui.NumberAnimation
+  id = attractProgressAnimation
+  target = view
+  mut attractProgress: : = None
+  from = 0
+  to = 1
+  duration = Math.max(5000, view.library.couch_attract_cycle_seconds * 1000)
+# qml:CouchModeView.qml:4314 (Timer)
+ui.Timer
+  id = attractIdleTimer
+  interval = view.attractProbeEnabled ?
+  350 = Math.max(30, view.library.couch_attract_idle_seconds) * 1000
+  repeat = false
+  running = view.active and view.inputEnabled and(view.library.couch_attract_enabled or view.attractProbeEnabled) and !view.attractOpen and !view.searchOpen and !view.overlayOpen and !view.platformWheelOpen and !view.collectionWheelOpen and shelf.count > 0
+  onTriggered = view.startAttractMode("idle")
+# qml:CouchModeView.qml:4332 (Timer)
+ui.Timer
+  id = attractCycleTimer
+  interval = Math.max(5, view.library.couch_attract_cycle_seconds) * 1000
+  repeat = false
+  running = view.active and view.attractOpen and shelf.count > 0
+  onTriggered = view.moveAttract(1)
+# qml:CouchModeView.qml:4340 (Timer)
+ui.Timer
+  id = entrySound
+  interval = 280
+  onTriggered = if(view.active) feedback.play("enter")
+# qml:CouchModeView.qml:4345 (Timer)
+ui.Timer
+  id = selectionDelay
+  interval = 320
+  repeat = false
+  onTriggered = { if(view.active) view.loadCurrentGame() }
+# qml:CouchModeView.qml:4355 (Timer)
+ui.Timer
+  id = previewRefresh
+  interval = 240
+  onTriggered = if(view.active and view.selectedGameId) view.library.request_couch_preview(view.selectedGameId)
+# qml:CouchModeView.qml:4361 (Timer)
+ui.Timer
+  id = selectionRetry
+  interval = 40
+  repeat = false
+  onTriggered = { if(!view.active) return if(shelf.count > 0) { if(shelf.currentIndex < 0) { const preferredRow = view.library.row_for_game(view.preferredGameId) shelf.currentIndex = preferredRow >= 0 and preferredRow < shelf.count ? preferredRow : 0 shelf.positionViewAtIndex(shelf.currentIndex, ListView.Center) } view.loadCurrentGame() } else if(view.library.filtered_count > 0) { selectionRetry.restart() } }
+# qml:CouchModeView.qml:4385 (Connections)
+ui.Connections
+  target = view.library
+  # qml:CouchModeView.qml:4387
+  def onLoadingChanged -> Any
+    { if(!view.library.loading and view.active and !entrySelection.pending and view.selectedGameId.length > 0) entrySelection.begin(view.selectedGameId, view.library.current_platform) }
+  # qml:CouchModeView.qml:4395
+  def onFiltered_countChanged -> Any
+    { if(entrySelection.pending) { entrySelection.reconcile(); return } if(shelf.count <= 0) { view.stopAttractMode() shelf.currentIndex = - 1 view.selectedGameId = "" view.selectedDatabaseId = 0 view.selectedMediaId = 0 view.selectedTitle = "" return } shelf.currentIndex = Math.max(0, Math.min(shelf.currentIndex, shelf.count - 1)) if(view.active) selectionDelay.restart() }
+  # qml:CouchModeView.qml:4411
+  def onMedia_loadingChanged -> Any
+    { if(view.active and !view.library.media_loading) { view.loadedGameId = "" selectionDelay.restart() } }
+  # qml:CouchModeView.qml:4417
+  def onCollection_revisionChanged -> Any
+    { if(view.collectionWheelOpen) { view.collectionWheelIndex = view.library.collection_count > 0 ? Math.max(0, Math.min(view.collectionWheelIndex, view.library.collection_count - 1)) : 0 collectionWheel.currentIndex = view.library.collection_count > 0 ? view.collectionWheelIndex : - 1 } view.syncCategory() }
+# qml:CouchModeView.qml:4430 (Timer)
+ui.Timer
+  id = sc2NavigationDelay
+  interval = 40
+  repeat = false
+  onTriggered = { const action = view.pendingSc2Actions.shift() if(action and view.active and !view.gamepad.keyboard_handled_recently(action)) view.handleNavigation(action) if(view.pendingSc2Actions.length > 0) restart() }
+# qml:CouchModeView.qml:4444 (Connections)
+ui.Connections
+  target = view.gamepad
+  # qml:CouchModeView.qml:4446
+  def onNavigation_revisionChanged -> Any
+    { if(!view.active or !view.inputEnabled) return const action = view.gamepad.navigation_action if(view.gamepad.active_device != = "Steam Controller 2 (2026)") { view.handleNavigation(action) return } view.pendingSc2Actions.push(action) if(!sc2NavigationDelay.running) sc2NavigationDelay.start() }
+# qml:CouchModeView.qml:4458 (})
+ui.}

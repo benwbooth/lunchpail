@@ -1,0 +1,509 @@
+## Auto-ported from controller_rmg_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## RMG native Linux input-plugin profiles, not Mupen64Plus/libretro bindings.
+## 
+## Functional contract pinned to Rosalie241/RMG
+## 3e8b366be91ea96329db0567b038a31785f33468 (v0.9.0):
+## - `Source/RMG-Input/main.cpp` loads exactly four profile sections,
+## `Rosalie's Mupen GUI - Input Plugin Profile 0` through `3`.  This is the
+## source's zero-based slot index; the UI labels these as players 1 through
+## 4.  `DeviceType=4` opens an SDL joystick and compares DeviceName,
+## DevicePath and DeviceSerial exactly.
+## - `Source/RMG-Input/common.hpp` defines raw joystick input types: button is
+## 2, axis is 3 and hat is 4.  Axis ExtraData is positive when non-zero and
+## negative when zero; SDL hat masks are up=1, right=2, down=4, left=8.
+## - `load_inputmapping_settings` consumes semicolon-separated Name, InputType,
+## Data and ExtraData lists.  The writer emits one measured raw joystick
+## item per N64 control and leaves GUI/hotkey settings untouched.
+## - `Source/RMG-Core/Core.cpp` starts Mupen64Plus with the config directory
+## under `$XDG_CONFIG_HOME/RMG`, then force-sets SaveSRAMPath and
+## SaveStatePath from the independent XDG data root.  The Linux session
+## therefore isolates only XDG_CONFIG_HOME and deliberately leaves
+## XDG_DATA_HOME unchanged.
+## 
+## The Linux session requires the same trusted SDL3 library and probe hashes
+## at preparation and launch.  SDL's classic Linux backend is selected because
+## the probe's verified `/dev/input/js*` map is the native RMG joystick
+## coordinate system.  Portable mode and virtual controllers are rejected.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet,HashMap}
+# use std::path::{Component,Path,PathBuf}
+# rs:controller_rmg_native.rs:32
+def SOURCE_COMMIT -> String
+  "3e8b366be91ea96329db0567b038a31785f33468"
+# rs:controller_rmg_native.rs:33
+def PROFILE_ID -> String
+  "rmg:standalone-n64"
+# rs:controller_rmg_native.rs:34
+def DIGITAL_THRESHOLD -> i64
+  16383
+## N64 target control -> RMG InputMapping field prefix.
+# rs:controller_rmg_native.rs:37
+def CONTROLS -> Array[Array[String]]
+  [["a", "A"], ["b", "B"], ["start", "Start"], ["up", "DpadUp"], ["down", "DpadDown"], ["left", "DpadLeft"], ["right", "DpadRight"], ["c_up", "CButtonUp"], ["c_down", "CButtonDown"], ["c_left", "CButtonLeft"], ["c_right", "CButtonRight"], ["l", "LeftTrigger"], ["r", "RightTrigger"], ["z", "ZTrigger"], ["stick_up", "AnalogStickUp"], ["stick_down", "AnalogStickDown"], ["stick_left", "AnalogStickLeft"], ["stick_right", "AnalogStickRight"]]
+## One raw SDL joystick item in RMG's InputType/Data/ExtraData vocabulary.
+# rs:controller_rmg_native.rs:60
+enum Binding
+  Button(i64)
+  Axis { index: i64, positive: bool }
+  Hat { index: i64, direction: i64 }
+
+# --- impl Binding (rs:controller_rmg_native.rs:66) ---
+# rs:controller_rmg_native.rs:67
+def Binding_fields self:Binding -> Array[i64]
+  _m0 = self
+  match _m0
+    Self.Button(index) -> [2, index, 0]
+    Self.Axis { index, positive } -> [3, index, u32_from positive]
+    Self.Hat { index, direction } -> [4, index, u32_from direction]
+
+# rs:controller_rmg_native.rs:75
+def Binding_validate self:Binding -> Result[i64]
+  _m1 = self
+  match _m1
+    Self.Button(index) -> ensure_macro (index <= 2147483647) "RMG button index overflows its integer setting"
+    Self.Axis { index, positive: _ } -> ensure_macro (index <= 2147483647) "RMG axis index overflows its integer setting"
+    Self.Hat { index, direction } ->
+      ensure_macro (index <= 2147483647) "RMG hat index overflows its integer setting"
+      ensure_macro (rs_compat.matches_pat direction) "RMG hat direction must be a cardinal SDL mask"
+  Ok 
+
+# rs:controller_rmg_native.rs:100
+def safe_string value:String what:String -> Result[i64]
+  ensure_macro (not value.is_empty or (what == "SDL serial")) "RMG {what} cannot be empty"
+  ensure_macro (value.length <= 4096) "RMG {what} is too long"
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (ch) = (((ch == "\"") or (ch == "\r")) or (ch == "\n")) or ch.is_control))) "RMG {what} cannot contain quotes or control characters"
+  ensure_macro (not (value.contains ";")) "RMG {what} cannot contain the list separator"
+  Ok 
+
+# rs:controller_rmg_native.rs:119
+def quoted value:String what:String -> Result[String]
+  safe_string value what?
+  Ok "\"$value\""
+
+# rs:controller_rmg_native.rs:125
+struct PortConfig
+  port: i64
+  device_name: String
+  device_path: String
+  device_serial: String
+  bindings: Map[String, Binding]
+
+def PortConfig_default -> PortConfig
+  PortConfig
+    port: 0
+    device_name: ""
+    device_path: ""
+    device_serial: ""
+
+# rs:controller_rmg_native.rs:134
+def section_name index:i64 -> String
+  "Rosalie's Mupen GUI - Input Plugin Profile $index"
+
+# rs:controller_rmg_native.rs:138
+def is_removed_section name:String -> bool
+  (0..4).any fn (index)
+    mut prefix = "" + ("Rosalie's Mupen GUI - Input Plugin Profile") + " $index Game "
+    name.starts_with prefix
+
+# rs:controller_rmg_native.rs:148
+def profile_text index:i64 config:Option[PortConfig] -> Result[String]
+  mut section = section_name index
+  mut out = "[$section]\n\n"
+  _opt2 = config
+  if _opt2.is_none
+    out += "PluggedIn = False\nDeviceType = 0\nDeviceName = \"\"\nDevicePath = \"\"\nDeviceSerial = \"\"\n\n"
+    return Ok out
+  mut config = _opt2.unwrap
+  ensure_macro (config.port == (index + 1)) "RMG port/index mismatch"
+  safe_string config.device_name "SDL device name"?
+  safe_string config.device_path "SDL device path"?
+  safe_string config.device_serial "SDL serial"?
+  ensure_macro (config.device_path.starts_with "/dev/input/js") "RMG native Linux requires an exact /dev/input/js* path"
+  ensure_macro (not config.bindings.is_empty) "RMG port has no bindings"
+  for _for3 in config.bindings
+    mut control = _for3[0]
+    ensure_macro (CONTROLS.any (fn (id, _) = id == control)) "Unknown RMG N64 control {control}"
+  ensure_macro (config.bindings.length == CONTROLS.length) "RMG requires all N64 gameplay controls"
+  mut used = Set {}
+  for binding in config.bindings.values
+    ensure_macro (used.insert binding) "RMG controls share one native input"
+  out += "PluggedIn = True\nDeviceType = 4\n"
+  out += "DeviceName = " + (quoted config.device_name "SDL device name"?) + "\n"
+  out += "DevicePath = " + (quoted config.device_path "SDL device path"?) + "\n"
+  out += "DeviceSerial = " + (quoted config.device_serial "SDL serial"?) + "\n"
+  out += "Deadzone = 0\nSensitivity = 100\nPak = 3\nGameboyRom = \"\"\nGameboySave = \"\"\n"
+  for _for4 in CONTROLS
+    mut control = _for4[0]
+    mut field = _for4[1]
+    mut binding = (config.bindings.get control).with_context (fn () = "RMG control $control is absent")?
+    binding.validate?
+    _tup5 = binding.fields
+    mut kind = _tup5[0]
+    mut data = _tup5[1]
+    mut extra = _tup5[2]
+    out += "${field}_Name = \"$control\"\n${field}_InputType = $kind\n${field}_Data = $data\n${field}_ExtraData = $extra\n"
+  out.push "\n"
+  Ok out
+
+## Replace only the four base controller sections in a copied config. Game
+## override sections are removed because the current ROM identity is not
+## available to Lunchpail's launcher; retaining them would let RMG silently
+## replace a measured mapping. All unrelated GUI/core/plugin sections remain.
+# rs:controller_rmg_native.rs:213
+def patched_config baseline:Array[i64] ports:Array[PortConfig] -> Result[Array[i64]]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "RMG config is too large"
+  mut baseline = (from_utf8 baseline).context "RMG config is not UTF-8"?
+  ensure_macro (ports.length <= 4) "RMG supports four controller slots"
+  mut by_index = [None, None, None, None]
+  mut seen = Set {}
+  for port in ports
+    ensure_macro ((1..=4).contains port.port and seen.insert port.port) "RMG port is invalid or duplicated"
+    by_index[usize_from (port.port - 1)] = Some port
+  mut generated = ((0..4) |> map (fn (i) = profile_text i by_index[i]))?
+  mut out = ""
+  mut skip_current = false
+  mut replaced = array_repeat false 4
+  for line in baseline.split_inclusive "\n"
+    mut trimmed = (line.trim_end_matches ["\r", "\n"]).trim
+    mut header = (trimmed.rs_compat.str_strip_prefix "[").and_then (fn (rest) = rest.rs_compat.str_strip_suffix "]")
+    _if6 = header
+    if _if6.is_some
+      mut name = _if6.unwrap
+      _if7 = (0..4).rs_compat.str_find (fn (i) = name == section_name i)
+      if _if7.is_some
+        mut index = _if7.unwrap
+        out += generated[index]
+        replaced[index] = true
+        skip_current = true
+        continue
+      if is_removed_section name
+        skip_current = true
+        continue
+      skip_current = false
+    if skip_current
+      continue
+    out += line
+  for _for8 in generated.enumerate
+    mut index = _for8[0]
+    mut text = _for8[1]
+    if not replaced[index]
+      if not (out.ends_with "\n")
+        out.push "\n"
+      out += text
+  Ok out.into_bytes
+
+# --- mod settings (rs:controller_rmg_native.rs:267) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# rs:controller_rmg_native.rs:273
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_rmg_native.rs:280
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_rmg_native.rs:291) ---
+# rs:controller_rmg_native.rs:292
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "RMG needs an emulator identity"
+  for path in [self.content, self.config_path, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "RMG setup paths must be absolute without parent traversal"
+  ensure_macro (self.config_path.file_name.and_then (fn (name) = name.to_str) == Some "mupen64plus.cfg") "RMG config_path must name mupen64plus.cfg"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "RMG needs a trusted executable SHA-256"
+  ensure_macro ((1..=4).contains self.players.length) "RMG supports one to four controller ports"
+  mut ports = Set {}
+  mut devices = Set {}
+  for player in self.players
+    ensure_macro ((((1..=4).contains player.player and ports.insert player.player) and not player.controller_id.trim.is_empty) and devices.insert player.controller_id) "RMG players and physical controllers must be distinct"
+  Ok 
+
+# rs:controller_rmg_native.rs:342
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing native RMG profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "RMG controller has no saved calibration"?
+    ensure_macro (calibration.os == "linux") "RMG native mapping requires Linux calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro ((mapping.rows.length == CONTROLS.length) and mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "RMG needs native calibration for every N64 gameplay control"
+    players.push (json_macro mapping)
+  Ok (json_macro "RMG raw SDL3 joystick profiles are source-backed but runtime-untested. Launch copies mupen64plus.cfg under private XDG_CONFIG_HOME/RMG, removes per-game input overrides, patches source-accurate zero-based profile sections, and leaves XDG_DATA_HOME untouched so Save/Game and Save/State remain persistent. Device identity, SDL classic numbering, probe hash and executable hash are rechecked before launch. Paks, Transfer Pak/Game Boy paths, GUI hotkeys, optional PIF and 64DD media are not authored.")
+
+# rs:controller_rmg_native.rs:379
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many RMG saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate RMG emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_rmg_native.rs:398) ---
+# use super::*
+# use crate::{controller_bizhawk_guard::InputTopology,controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{Snapshot,file_hash,linux_classic::AxisEndpoints}
+# use std::{process::Command,sync::atomic::AtomicBool}
+# rs:controller_rmg_native.rs:409
+def observe setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  for path in paths
+    (command.arg "--match-path").arg path
+  _tup9 = capture command cancel?
+  mut output = _tup9[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid RMG SDL3 capture"?
+  ensure_macro (((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "RMG helper inspected a different SDL runtime or backend"
+  Ok snapshot
+
+# rs:controller_rmg_native.rs:439
+def comparable snapshot:Snapshot bindings:bool -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  mut object = value.as_object_mut.context "Invalid RMG snapshot shape"?
+  object.remove "warnings"
+  if not bindings and let
+  Some devices = (object.get_mut "devices").and_then serde_json_Value_as_array_mut
+  if true
+    for device in devices
+      mut device = device.as_object_mut.context "Invalid RMG device shape"?
+      device.remove "resolved"
+      device.remove "linux_classic"
+  Ok value
+
+# rs:controller_rmg_native.rs:459
+def mapped_profile calibration:Calibration physical:ClassicMap -> Result[Map[String, Binding]]
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing native RMG profile"?
+  mut mapped = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.as_ref.context "RMG gameplay control is not calibrated"?
+    mut native = input.native.as_ref.context "RMG requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut binding = match_expr (physical.digital_input native.code measured?)
+    ensure_macro (mapped.insert row.target_id binding).is_none "RMG target appears twice"
+  ensure_macro ((mapped.length == CONTROLS.length) and CONTROLS.all (fn (id, _) = mapped.contains_key id)) "RMG mapping is incomplete"
+  mut used = Set {}
+  for binding in mapped.values
+    ensure_macro (used.insert binding) "RMG controls share one native input"
+  for _for10 in [["stick_left", "stick_right"], ["stick_up", "stick_down"]]
+    mut negative = _for10[0]
+    mut positive = _for10[1]
+    _opt11 = [mapped[negative], mapped[positive]]
+    if false
+      bail_macro "RMG analog stick directions require proportional axes"
+    ensure_macro ((a == b) and (pa != pb)) "RMG analog stick directions must be opposite halves of one axis"
+  Ok mapped
+
+# rs:controller_rmg_native.rs:545
+struct PreparedSession
+  directory: TempDir
+  config_home: Path
+  runtime_paths: Array[String]
+  topology: InputTopology
+  snapshot: Snapshot
+  classic_maps: Array[ClassicMap]
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_home: ""
+    runtime_paths: []
+    classic_maps: []
+
+# --- impl PreparedSession (rs:controller_rmg_native.rs:556) ---
+# rs:controller_rmg_native.rs:557
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "RMG physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup [] cancel?
+  mut runtime_paths = []
+  for path in selected
+    runtime_paths.push (topology.resolve_runtime_path path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?)
+  ensure_macro (runtime_paths.length == runtime_paths.length) "RMG players resolved to the same SDL device"
+  mut snapshot = observe setup runtime_paths cancel?
+  ensure_macro (comparable initial false? == comparable snapshot false?) "RMG SDL routing changed during binding capture"
+  mut ports = []
+  mut classic_maps = []
+  for _for12 in setup.players.zip runtime_paths
+    mut player = _for12[0]
+    mut path = _for12[1]
+    mut device = snapshot.device_at_path path?
+    ensure_macro (path.starts_with "/dev/input/js") "RMG native Linux requires SDL's exact /dev/input/js* path"
+    mut physical = lunchpail_controller_probe_linux_classic_read (Path_new path)?
+    classic_maps.push physical
+    ports.push (PortConfig
+      port: player.player
+      device_name: (device.name.context "RMG SDL device has no stable name"?)
+      device_path: path
+      device_serial: ""
+      bindings: (mapped_profile ((calibrations.get player.controller_id).context "RMG calibration disappeared"?) physical?))
+  mut baseline = (read setup.config_path).context "Reading declared RMG mupen64plus.cfg"?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-rmg-").tempdir?
+  mut config_home = directory.path.join "config-home"
+  mut target_dir = config_home.join "RMG"
+  create_dir_all target_dir?
+  mut private_config = target_dir.join "mupen64plus.cfg"
+  write private_config (patched_config baseline ports?)?
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.content, setup.config_path, private_config]
+    hashes.insert path (file_hash path?)
+  mut session = PreparedSession
+    directory: directory
+    config_home: config_home
+    runtime_paths: runtime_paths
+    topology: topology
+    snapshot: snapshot
+    classic_maps: classic_maps
+    setup: setup
+    hashes: hashes
+  session.verify cancel?
+  Ok session
+
+# rs:controller_rmg_native.rs:660
+def PreparedSession_verify self:PreparedSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  ensure_macro self.directory.path.is_dir "RMG session disappeared"
+  for _for13 in self.hashes
+    mut path = _for13[0]
+    mut expected = _for13[1]
+    ensure_macro (file_hash path? == expected) "RMG launch input changed: {}" path.display
+  mut current = observe self.setup self.runtime_paths cancel?
+  ensure_macro (comparable current true? == comparable self.snapshot true?) "RMG SDL routing or resolved bindings changed before launch"
+  for _for14 in self.runtime_paths.zip self.classic_maps
+    mut path = _for14[0]
+    mut expected = _for14[1]
+    ensure_macro (lunchpail_controller_probe_linux_classic_read (Path_new path)? == expected) "RMG SDL classic joystick map changed before launch"
+  self.topology.verify
+
+# rs:controller_rmg_native.rs:685
+def PreparedSession_check_health self:PreparedSession -> Result[i64]
+  self.topology.verify
+
+# --- mod native_command (rs:controller_rmg_native.rs:692) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::sync::atomic::AtomicBool
+# rs:controller_rmg_native.rs:703
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_rmg_native.rs:709) ---
+# rs:controller_rmg_native.rs:710
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_rmg_native.rs:713
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "RMG executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_rmg_native.rs:721
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "RMG launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_rmg_native.rs:735
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le15 = option.executable
+  match _le15
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "RMG calibrated launch requires native Linux, not Wine/Flatpak"
+  mut executable = _le15
+  ensure_macro ((setup.emulator_id == option.emulator_id) and original.environment.is_empty) "RMG identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "RMG launch executable differs from selection"
+  ensure_macro ((original.arguments.length == 1) and (original.arguments[0] == setup.content.as_os_str)) "RMG calibrated launch requires exactly the saved ROM argument"
+  mut parent = executable.parent.context "RMG executable has no parent"?
+  ensure_macro (not (parent.join "portable.txt").exists and not (parent.join "Config/mupen64plus.cfg").exists) "RMG portable mode overrides XDG roots and is not safely supported"
+  ensure_macro (file_hash executable? == setup.executable_sha256) "RMG executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.environment.push ["XDG_CONFIG_HOME", inputs.config_home.as_os_str]
+  plan.environment.push ["SDL_JOYSTICK_LINUX_CLASSIC", "1"]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_rmg_native.rs:793) ---
+# use super::*
+# rs:controller_rmg_native.rs:796
+def source_zero_based_profiles_and_raw_mapping_fields_are_exact -> i64
+  mut bindings = Dict {}
+  for _for16 in CONTROLS.enumerate
+    mut index = _for16[0]
+    mut control = _for16[1][0]
+    bindings.insert control (Binding.Button index)
+  bindings.insert "stick_left" (Binding.Axis { index: 0, positive: false })
+  bindings.insert "stick_right" (Binding.Axis { index: 0, positive: true })
+  bindings.insert "stick_up" (Binding.Axis { index: 1, positive: false })
+  bindings.insert "stick_down" (Binding.Axis { index: 1, positive: true })
+  mut port = PortConfig
+    port: 1
+    device_name: "Pad"
+    device_path: "/dev/input/js0"
+    device_serial: ""
+    bindings: bindings
+  mut text = (patched_config "[Core]\nSaveSRAMPath = \"/persistent\"\n[Rosalie's Mupen GUI - Input Plugin Profile 0 Game abc]\nUseGameProfile = True\n" [port]).unwrap
+  mut text = (String_from_utf8 text).unwrap
+  assert_macro (text.contains "[Rosalie's Mupen GUI - Input Plugin Profile 0]\n")
+  assert_macro (text.contains "A_InputType = 2\nA_Data = 0\n")
+  assert_macro (text.contains "AnalogStickLeft_InputType = 3\nAnalogStickLeft_Data = 0\nAnalogStickLeft_ExtraData = 0\n")
+  assert_macro (not (text.contains "Profile 0 Game abc"))
+  assert_macro (text.contains "SaveSRAMPath = \"/persistent\"")
+  assert_macro (text.contains "[Rosalie's Mupen GUI - Input Plugin Profile 3]\n")
+

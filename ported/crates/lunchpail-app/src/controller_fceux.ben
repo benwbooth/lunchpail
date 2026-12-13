@@ -1,0 +1,62 @@
+## Auto-ported from controller_fceux.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## FCEUX Qt 2.6.6 native joystick profile controls, not libretro.
+## Source: 34eb7601c415b81901fd02afbd5cfdc84b5047ac,
+## src/drivers/Qt/sdl-joystick.cpp.
+# use anyhow::{Result,ensure}
+# mod configuration
+# mod isolation
+# mod layers
+# mod native_command
+# mod physical
+# mod prepared
+# mod profile
+# mod profile_mount
+# mod routing
+# mod session
+# mod settings
+# rs:controller_fceux.rs:19
+enum Input
+  Button(i64)
+  Axis { index: i64, positive: bool }
+  Hat { index: i64, direction: i64 }
+
+# --- impl Input (rs:controller_fceux.rs:25) ---
+# rs:controller_fceux.rs:26
+def Input_packed self:Input -> Result[i64]
+  Ok (match_expr self)
+
+# rs:controller_fceux.rs:51
+def Input_as_setting self:Input -> Result[String]
+  self.packed?
+  Ok (match_expr self)
+
+# rs:controller_fceux.rs:62
+def Input_measured_axis index:i64 released:i64 pressed:i64 -> Result[Input]
+  ensure_macro (released != pressed) "FCEUX axis has no measured travel"
+  mut positive = pressed > released
+  ensure_macro (rs_compat.if_else positive ((released < 16363) and (pressed >= 16363)) ((released > -16383) and (pressed <= -16383))) "FCEUX fixed native threshold cannot represent the measured axis gesture"
+  Ok (Input.Axis { index: index, positive: positive })
+
+# --- mod tests (rs:controller_fceux.rs:79) ---
+# use super::*
+# rs:controller_fceux.rs:83
+def native_profile_spellings_preserve_axis_and_hat_flags -> i64
+  assert_eq_macro (Input.Button 7).packed.unwrap 7
+  assert_eq_macro (Input.Button 7).as_setting.unwrap "b7"
+  assert_eq_macro (Input.Axis { index: 2, positive: true }).packed.unwrap 0x8002
+  assert_eq_macro (Input.Axis { index: 2, positive: false }).as_setting.unwrap "-a2"
+  assert_eq_macro (Input.Hat { index: 1, direction: 8 }).as_setting.unwrap "h1.8"
+  assert_macro (Input.Hat { index: 10, direction: 1 }).packed.is_none
+
+# rs:controller_fceux.rs:124
+def measured_axis_requires_crossing_the_pinned_fixed_threshold -> i64
+  assert_eq_macro (Input_measured_axis 0 0 16363).unwrap (Input.Axis { index: 0, positive: true })
+  assert_eq_macro (Input_measured_axis 1 0 -16383).unwrap (Input.Axis { index: 1, positive: false })
+  assert_macro (Input_measured_axis 0 16363 17000).is_none
+

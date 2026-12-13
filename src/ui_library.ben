@@ -1,0 +1,289 @@
+## Main Lunchpail desktop shell: Unified Top Bar, Left Sidebar, MomentumGridView/ListView, AlphabetRail, Status Bar, and vector art polish (pure BenLang).
+import db_catalog
+import ui
+import ui_theme
+import ui_views_sub
+
+def build_top_bar s:AppState -> El
+  sb_btn = ui_theme.lp_btn "☰" action="toggle:sidebar" width=32 height=30 active=s.sidebar_visible pad=4 size=13
+  det_btn = ui_theme.lp_btn "Info" action="toggle:details" width=44 height=30 active=s.details_visible pad=6 size=11
+
+  brand_badge = ui.Card pad=0 spacing=0 width=32 height=30 radius=8 bg=ui_theme.c_amber border=ui_theme.c_amber action="nav:library" children=[
+    ui.Label "" size=14 bold=true width=32 height=30 align=1 fg=(ui.rgb 16 20 28) action="brand:badge"
+  ]
+  brand_txt = ui.Column spacing=0 pad=0 width=140 height=30 children=[
+    ui.Label "LUNCHPAIL" size=13 bold=true height=16 fg=ui_theme.c_ink,
+    ui.Label "PLAY WITHOUT FRICTION" size=8 bold=true height=12 fg=ui_theme.c_muted
+  ]
+
+  search_box = ui.TextField text=s.search_query placeholder="Search games, platforms, genres..." focused=(s.focus_field == "search") width=240 action="focus:search"
+
+  asst_lbl = ui_theme.sel_str s.assistant_open "Assistant · On" "Assistant · Off"
+  asst_btn = ui_theme.lp_btn asst_lbl action="toggle:assistant" height=30 active=s.assistant_open pad=10 size=11
+  couch_btn = ui_theme.lp_btn "Couch" action="nav:couch" height=30 active=(s.active_screen == "couch") pad=10 size=11
+  ctrl_btn = ui_theme.lp_btn "Pad" action="nav:controllers" width=42 height=30 active=(s.active_screen == "controllers") pad=6 size=11
+  dl_btn = ui_theme.lp_btn "↓ ${s.downloads.length}" action="nav:downloads" width=46 height=30 active=(s.active_screen == "downloads") pad=8 size=11
+  bell_btn = ui_theme.lp_btn "Inbox 2" action="popup:notifications" width=62 height=30 active=(s.active_popup == "notifications") pad=8 size=11
+  set_btn = ui_theme.lp_btn "Prefs" action="nav:settings" width=48 height=30 active=(s.active_screen == "settings") pad=6 size=11
+  ref_btn = ui_theme.lp_btn "↻" action="action:refresh" width=32 height=30 pad=4 size=14
+
+  ui.Row spacing=8 pad=10 height=48 has_bg=true bg=ui_theme.c_bg children=[
+    sb_btn,
+    brand_badge,
+    brand_txt,
+    ui.Spacer 1,
+    search_box,
+    ui.Spacer 1,
+    det_btn,
+    asst_btn,
+    couch_btn,
+    ctrl_btn,
+    dl_btn,
+    bell_btn,
+    set_btn,
+    ref_btn,
+    ui.ChromeButtons
+  ]
+
+def build_sidebar s:AppState -> El
+  fav_cnt = db_catalog.count_favorites s.games
+  rec_cnt = db_catalog.count_recent s.games
+
+  lib_active = s.active_screen == "library" and s.selected_platform.is_empty and s.selected_collection.is_empty
+  fav_active = s.active_screen == "library" and s.selected_collection == "favorites"
+  rec_active = s.active_screen == "library" and s.selected_collection == "recent"
+
+  mut plat_rows: Array[El] = []
+  plat_rows.push (ui_theme.lp_sidebar_row "▪" "All Games" "${s.total_catalog_games}" "plat:" active=lib_active)
+
+  pq = s.platform_search.trim.to_lower
+  for p in s.platforms
+    if not pq.is_empty and (not (p.name.to_lower.contains pq)) and (not (p.short_name.to_lower.contains pq))
+      continue
+    is_sel = s.active_screen == "library" and s.selected_platform == p.name
+    pcol = ui.rgb p.color_r p.color_g p.color_b
+    plat_rows.push (ui_theme.lp_sidebar_row "" p.name "${p.count}" "plat:${p.name}" active=is_sel dot_col=pcol has_dot=true)
+
+  media_card = ui.Card pad=10 spacing=4 radius=10 bg=ui_theme.c_bg border=ui_theme.c_line action="nav:downloads" children=[
+    ui.Row spacing=6 height=16 children=[
+      ui.Label "MEDIA DOWNLOADS" size=9 bold=true flex=1 height=14 fg=ui_theme.c_ink,
+      ui.Label "idle" size=9 mono=true height=14 fg=ui_theme.c_muted
+    ],
+    ui.Label "Automatic media ready" size=11 height=15 fg=ui_theme.c_muted,
+    ui.Label "${s.downloads.length} queued · 0 errors" size=10 height=14 fg=ui_theme.c_muted
+  ]
+
+  ui.Card pad=10 spacing=8 width=242 radius=0 bg=ui_theme.c_panel border=ui_theme.c_line children=[
+    ui_theme.lp_sidebar_row "☰" "Library" "" "nav:library" active=lib_active,
+    ui.Row spacing=6 height=20 children=[
+      ui.Label "COLLECTIONS" size=10 bold=true flex=1 height=14 fg=ui_theme.c_muted,
+      ui_theme.lp_pill "+" action="nav:settings" width=24 height=18 pad=0,
+      ui_theme.lp_pill "…" action="popup:view" width=24 height=18 pad=0
+    ],
+    ui_theme.lp_sidebar_row "☆" "Favorites" "$fav_cnt" "col:favorites" active=fav_active,
+    ui_theme.lp_sidebar_row "↻" "Recently Played" "$rec_cnt" "col:recent" active=rec_active,
+    ui.Row spacing=6 height=18 children=[
+      ui.Label "PLATFORMS" size=10 bold=true flex=1 height=14 fg=ui_theme.c_muted,
+      ui.Label "${s.total_catalog_platforms}" size=10 mono=true height=14 fg=ui_theme.c_muted
+    ],
+    ui.TextField text=s.platform_search placeholder="Find a platform" focused=(s.focus_field == "platform_search") width=218 action="focus:platform_search",
+    ui.Scroll scroll_y=s.sidebar_scroll_y pad=0 spacing=4 flex=1 children=plat_rows,
+    media_card
+  ]
+
+def build_game_card g:GameItem selected:bool -> El
+  cols = db_catalog.platform_color g.platform
+  p_col = ui.rgb cols[0] cols[1] cols[2]
+  short_code = db_catalog.platform_short_code g.platform
+
+  bd = ui_theme.sel_col selected ui_theme.c_amber ui_theme.c_line
+  bg = ui_theme.sel_col selected (ui.rgb 24 34 52) ui_theme.c_card
+  fav_badge = ui_theme.sel_str g.favorite "★" "☆"
+  fav_col = ui_theme.sel_col g.favorite ui_theme.c_amber ui_theme.c_muted
+  inst_txt = ui_theme.sel_str g.installed "Ready" "Get"
+  inst_col = ui_theme.sel_col g.installed ui_theme.c_green ui_theme.c_muted
+
+  cover_art = ui.Card pad=10 spacing=6 height=152 radius=10 bg=(ui.rgb 16 23 36) border=p_col action="game:select:${g.id}" children=[
+    ui.Row spacing=6 height=20 children=[
+      ui_theme.lp_pill short_code action="" height=18 active=true accent_col=p_col,
+      ui.Spacer 1,
+      ui.Label fav_badge size=13 bold=true width=18 height=18 align=2 fg=fav_col action="game:fav:${g.id}"
+    ],
+    ui.Spacer 1,
+    ui.Label g.title size=13 bold=true height=20 fg=ui_theme.c_ink,
+    ui.Label g.developer size=10 height=14 fg=ui_theme.c_muted,
+    ui.Row spacing=4 height=4 radius=2 has_bg=true bg=p_col children=[]
+  ]
+
+  ui.Card pad=8 spacing=6 width=192 height=232 radius=12 bg=bg border=bd action="game:select:${g.id}" children=[
+    cover_art,
+    ui.Label g.title size=12 bold=true height=18 fg=ui_theme.c_ink,
+    ui.Row spacing=6 height=18 children=[
+      ui.Label "${g.year} · ${g.genre}" size=10 flex=1 height=15 fg=ui_theme.c_muted,
+      ui.Label inst_txt size=10 bold=true height=15 fg=inst_col
+    ]
+  ]
+
+def build_game_list_row g:GameItem selected:bool -> El
+  bd = ui_theme.sel_col selected ui_theme.c_amber ui_theme.c_line
+  bg = ui_theme.sel_col selected (ui.rgb 24 34 52) ui_theme.c_panel
+  inst_txt = ui_theme.sel_str g.installed "Installed" "Catalog"
+  inst_col = ui_theme.sel_col g.installed ui_theme.c_green ui_theme.c_muted
+  fav_txt = ui_theme.sel_str g.favorite "★" "☆"
+  fav_col = ui_theme.sel_col g.favorite ui_theme.c_amber ui_theme.c_muted
+
+  ui.Card pad=8 spacing=0 height=40 radius=8 bg=bg border=bd action="game:select:${g.id}" children=[
+    ui.Row spacing=10 height=22 children=[
+      ui.Label fav_txt size=13 width=18 height=18 fg=fav_col action="game:fav:${g.id}",
+      ui.Label g.title size=12 bold=true flex=1 height=18 fg=ui_theme.c_ink,
+      ui.Label (db_catalog.platform_short_code g.platform) size=11 mono=true width=64 height=18 fg=ui_theme.c_teal,
+      ui.Label g.genre size=11 width=110 height=18 fg=ui_theme.c_muted,
+      ui.Label g.year size=11 mono=true width=46 height=18 fg=ui_theme.c_muted,
+      ui.Label inst_txt size=11 bold=true width=72 height=18 align=2 fg=inst_col
+    ]
+  ]
+
+def build_alphabet_rail s:AppState -> El
+  letters = ["#", "A", "B", "C", "D", "E", "F", "G", "H", "L", "M", "P", "S", "T", "Z"]
+  mut pills: Array[El] = []
+  for ch in letters
+    is_a = s.alpha_filter == ch
+    fg = ui_theme.sel_col is_a ui_theme.c_amber ui_theme.c_muted
+    bg = ui_theme.sel_col is_a ui_theme.c_amber_tint (ui.rgba 0 0 0 0)
+    pills.push (ui.Button ch width=22 height=22 pad=0 radius=6 size=10 has_bg=true bg=bg has_fg=true fg=fg action="alpha:$ch")
+  ui.Column spacing=3 pad=4 width=30 children=pills
+
+def build_library_center s:AppState -> El
+  games = db_catalog.filtered_games s
+  mut heading = "All Games"
+  if s.selected_collection == "favorites"
+    heading = "Favorites"
+  elif s.selected_collection == "recent"
+    heading = "Recently Played"
+  elif not s.selected_platform.is_empty
+    heading = s.selected_platform
+
+  mut filter_cnt: i64 = 0
+  if s.hide_adult
+    filter_cnt += 1
+  if s.hide_non_retail
+    filter_cnt += 1
+  if s.installed_only
+    filter_cnt += 1
+  if not s.filter_region.is_empty
+    filter_cnt += 1
+  if not s.alpha_filter.is_empty
+    filter_cnt += 1
+
+  hdr_row = ui.Row spacing=8 height=42 children=[
+    ui.Column spacing=2 pad=0 flex=1 children=[
+      ui.Label heading size=22 bold=true height=26 fg=ui_theme.c_ink,
+      ui.Label "${games.length} shown · ${s.total_catalog_games} total" size=11 height=14 fg=ui_theme.c_muted
+    ],
+    ui_theme.lp_btn "Random" action="game:random" height=30 pad=10 size=12,
+    ui_theme.lp_btn "Filters $filter_cnt" action="popup:filters" height=30 active=(filter_cnt > 0 or s.active_popup == "filters") pad=10 size=12,
+    ui_theme.lp_btn "View" action="popup:view" height=30 active=(s.active_popup == "view") pad=12 size=12,
+    ui_theme.lp_btn "Grid" action="view:grid" width=46 height=30 active=(s.view_mode == "grid") pad=6 size=11,
+    ui_theme.lp_btn "List" action="view:list" width=42 height=30 active=(s.view_mode == "list") pad=6 size=11
+  ]
+
+  mut view_content: Array[El] = []
+  if games.length == 0
+    view_content.push (ui.Card pad=28 spacing=10 radius=12 bg=ui_theme.c_panel border=ui_theme.c_line children=[
+      ui.Label "No matching games" size=17 bold=true align=1 height=24 fg=ui_theme.c_ink,
+      ui.Label "Try clearing your search or release filters." size=12 align=1 height=18 fg=ui_theme.c_muted,
+      ui.Row spacing=8 height=32 children=[
+        ui.Spacer 1,
+        ui_theme.lp_btn "Reset Filters" action="filter:reset" height=30 primary=true,
+        ui.Spacer 1
+      ]
+    ])
+  elif s.view_mode == "list"
+    for g in games
+      view_content.push (build_game_list_row g (g.id == s.selected_game_id))
+  else
+    mut cards: Array[El] = []
+    for g in games
+      cards.push (build_game_card g (g.id == s.selected_game_id))
+    view_content.push (ui.Flow spacing=12 pad=2 children=cards)
+
+  body_row = ui.Row spacing=6 flex=1 children=[
+    ui.Scroll scroll_y=s.scroll_y pad=4 spacing=8 flex=1 children=view_content,
+    build_alphabet_rail s
+  ]
+
+  ui.Column spacing=10 pad=14 flex=1 has_bg=true bg=ui_theme.c_bg children=[
+    hdr_row,
+    ui.Divider,
+    body_row
+  ]
+
+def build_status_bar s:AppState -> El
+  dot_col = ui_theme.c_green
+  mut left_txt = s.status_msg
+  if not s.toast_msg.is_empty
+    left_txt = s.toast_msg
+  ui.Row spacing=8 pad=8 height=30 has_bg=true bg=ui_theme.c_panel children=[
+    ui.Row width=8 height=8 radius=4 has_bg=true bg=dot_col children=[],
+    ui.Label left_txt size=11 flex=1 height=16 fg=ui_theme.c_muted,
+    ui_theme.lp_pill "✓ 2 recent downloads" action="nav:downloads" height=22 active=false,
+    ui.Label "native BenUI shell" size=11 mono=true height=16 fg=ui_theme.c_muted
+  ]
+
+def build_app_tree s:AppState -> UiTree
+  top_bar = build_top_bar s
+  status_bar = build_status_bar s
+
+  mut mid_area = ui.Spacer 1
+  if s.active_screen == "couch"
+    mid_area = ui_views_sub.build_couch_mode_view s
+  elif s.active_screen == "controllers"
+    mid_area = ui_views_sub.build_controller_view s
+  elif s.active_screen == "downloads"
+    mid_area = ui_views_sub.build_downloads_view s
+  elif s.active_screen == "settings"
+    mid_area = ui_views_sub.build_settings_view s
+  else
+    mut panes: Array[El] = []
+    if s.sidebar_visible
+      panes.push (build_sidebar s)
+    panes.push (build_library_center s)
+    if s.details_visible
+      panes.push (ui_views_sub.build_details_pane s)
+    if s.assistant_open
+      panes.push (ui_views_sub.build_assistant_panel s)
+    mid_area = ui.Row spacing=0 flex=1 children=panes
+
+  mut root_children: Array[El] = [top_bar, mid_area, status_bar]
+  overlays = ui_views_sub.build_popups_and_modals s
+  for ov in overlays
+    root_children.push ov
+
+  root = ui.Column spacing=0 pad=0 flex=1 has_bg=true bg=ui_theme.c_bg children=root_children
+  ui.build_themed root ui_theme.lunchpail_theme s.win_w s.win_h
+
+def render_with_vector_polish canvas:i64 tree:UiTree s:AppState -> ()
+  ui.render_tree_hovered canvas tree s.hovered_action
+  # Draw crisp vector gamepad/lunchbox badge on the amber header logo
+  for n in tree.nodes
+    if n.action == "brand:badge" and n.rect.w > 10
+      r = n.rect
+      cx = r.x + r.w / 2
+      cy = r.y + r.h / 2
+      # Gamepad silhouette inside amber badge
+      ui.ui_fill_rect canvas (cx - 9) (cy - 5) 18 10 4 16 20 28 245
+      # D-pad cross on left
+      ui.ui_fill_rect canvas (cx - 6) (cy - 1) 4 2 0 255 180 84 255
+      ui.ui_fill_rect canvas (cx - 5) (cy - 2) 2 4 0 255 180 84 255
+      # A/B buttons on right
+      ui.ui_fill_rect canvas (cx + 3) (cy - 2) 2 2 1 94 227 145 255
+      ui.ui_fill_rect canvas (cx + 5) (cy) 2 2 1 255 180 84 255
+      break
+  if s.box_3d_mode and s.active_screen == "library" and s.details_visible
+    for n in tree.nodes
+      if n.action == "details:toggle_3d" and n.kind == "column" and n.rect.w > 120
+        r = n.rect
+        ui.ui_draw_line canvas (r.x + 8) (r.y + 4) (r.x + 18) (r.y - 4) 255 180 84 190
+        ui.ui_draw_line canvas (r.x + 18) (r.y - 4) (r.x + r.w - 4) (r.y - 4) 255 180 84 160
+        ui.ui_draw_line canvas (r.x + r.w - 4) (r.y - 4) (r.x + r.w - 1) (r.y + 8) 255 180 84 160
+        break

@@ -1,0 +1,1882 @@
+## Auto-ported from libretro_persistence.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import core
+
+## Isolated, fail-closed persistence oracle for explicitly trusted libretro cores.
+## 
+## The public driver always delegates each lifecycle to a fresh subprocess. The
+## worker runs an original diagnostic ROM, never user content, and exercises
+## the core's save-memory and serialization ABIs directly.
+# use crate::libretro_memory_map::{ExactMapping,MemoryMapSnapshot}
+# use crate::{file_hash,libretro_options::OptionEnvironment}
+# use anyhow::{Context,Result,bail,ensure}
+# use clap::{Parser,ValueEnum}
+# use libloading::Library
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeMap
+# use std::ffi::{CStr,CString,OsString,c_char,c_void}
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# use std::process::{Command,Stdio}
+# use std::sync::{Mutex,atomic::{AtomicBool,Ordering},}
+# use std::time::{Duration,Instant}
+# rs:libretro_persistence.rs:24
+def REPORT_SCHEMA -> i64
+  6
+# rs:libretro_persistence.rs:25
+def RETRO_MEMORY_SAVE_RAM -> i64
+  0
+# rs:libretro_persistence.rs:26
+def RETRO_MEMORY_SYSTEM_RAM -> i64
+  2
+# rs:libretro_persistence.rs:27
+def MARKER_OFFSET -> i64
+  0x100
+# rs:libretro_persistence.rs:28
+def STATE_MARKER -> Array[i64]
+  "LBSTATE1"
+# rs:libretro_persistence.rs:29
+def MUTATED_MARKER -> Array[i64]
+  "MUTATED!"
+# rs:libretro_persistence.rs:30
+def FIRST_SAVE_OBSERVATION -> Array[i64]
+  "LBSG01"
+# rs:libretro_persistence.rs:31
+def SECOND_SAVE_OBSERVATION -> Array[i64]
+  "LBSG02"
+# rs:libretro_persistence.rs:32
+def FIRST_NES_SAVE_OBSERVATION -> Array[i64]
+  "LBSR\x01"
+# rs:libretro_persistence.rs:33
+def SECOND_NES_SAVE_OBSERVATION -> Array[i64]
+  "LBSR\x02"
+# rs:libretro_persistence.rs:34
+def PSX_MEMORY_CARD_MARKER_OFFSET -> i64
+  0x1f000
+# rs:libretro_persistence.rs:35
+def CAPTURE_LIMIT -> i64
+  1024 * 1024
+# rs:libretro_persistence.rs:37
+def SYSTEM_DIRECTORY -> Option[CString]
+  rs_compat.mutex_new None
+# rs:libretro_persistence.rs:38
+def SAVE_DIRECTORY -> Option[CString]
+  rs_compat.mutex_new None
+# rs:libretro_persistence.rs:39
+def METADATA_VFS_ENABLED -> AtomicBool
+  rs_compat.atomic_new false
+# rs:libretro_persistence.rs:40
+def OPTIONS -> Option[OptionEnvironment]
+  rs_compat.mutex_new None
+# rs:libretro_persistence.rs:41
+def MEMORY_MAP -> Result[Option[MemoryMapSnapshot], String]
+  rs_compat.mutex_new (Ok None)
+# rs:libretro_persistence.rs:45
+enum PersistenceSystem
+  Gba
+  GbaSkyemu
+  GbaVbam
+  GameboyGambatte
+  GameboyMgba
+  GameboySameboy
+  GameboySkyemu
+  GameboyVbam
+  Atari2600Stella
+  GameGear
+  NesFceumm
+  NesMesen
+  NesNestopia
+  Snes9x
+  Bsnes
+  MesenS
+  PsxBeetle
+  PsxBeetleHw
+
+# --- impl PersistenceSystem (rs:libretro_persistence.rs:66) ---
+# rs:libretro_persistence.rs:67
+def PersistenceSystem_spec self:PersistenceSystem -> CoreSpec
+  _m0 = self
+  match _m0
+    Self.Gba -> CoreSpec
+      name: "mGBA"
+      version: "0.11-219-e31759b"
+      extension: "gba"
+      need_fullpath: false
+      pre_save_bytes: (128 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (32 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 430144)
+    Self.GbaSkyemu -> CoreSpec
+      name: "SkyEmu"
+      version: "adacd0788964ed89f5c43dcbc1f3cc26deec996c"
+      extension: "gba"
+      need_fullpath: false
+      pre_save_bytes: (128 * 1024)
+      post_save_bytes: (128 * 1024)
+      system_ram_bytes: (256 * 1024)
+      system_ram_offset: 0
+      memory_map: (Some (ExactMapping { address: 0x02000000, bytes: (256 * 1024), select: 0xff000000 }))
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 581832)
+    Self.GbaVbam -> CoreSpec
+      name: "VBA-M"
+      version: "2.1.3 115defb"
+      extension: "gba"
+      need_fullpath: false
+      pre_save_bytes: (32 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (256 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 723452)
+    Self.GameboyGambatte -> CoreSpec
+      name: "Gambatte"
+      version: "v0.5.0-netlink d9d6cd0"
+      extension: "gb"
+      need_fullpath: false
+      pre_save_bytes: (32 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (8 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 240
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 59650)
+    Self.GameboyMgba -> CoreSpec
+      name: "mGBA"
+      version: "0.11-219-e31759b"
+      extension: "gb"
+      need_fullpath: false
+      pre_save_bytes: (32 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (32 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 240
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 202816)
+    Self.GameboySameboy -> CoreSpec
+      name: "SameBoy"
+      version: "1.0.3 8230189"
+      extension: "gb"
+      need_fullpath: false
+      pre_save_bytes: (32 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (8 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 240
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 252666)
+    Self.GameboySkyemu -> CoreSpec
+      name: "SkyEmu"
+      version: "adacd0788964ed89f5c43dcbc1f3cc26deec996c"
+      extension: "gb"
+      need_fullpath: false
+      pre_save_bytes: (128 * 1024)
+      post_save_bytes: (128 * 1024)
+      system_ram_bytes: (96 * 1024)
+      system_ram_offset: 0xc000
+      memory_map: None
+      frame_limit: 240
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 246416)
+    Self.GameboyVbam -> CoreSpec
+      name: "VBA-M"
+      version: "2.1.3 115defb"
+      extension: "gb"
+      need_fullpath: false
+      pre_save_bytes: (32 * 1024)
+      post_save_bytes: (32 * 1024)
+      system_ram_bytes: (32 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 240
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 115948)
+    Self.Atari2600Stella -> CoreSpec
+      name: "Stella"
+      version: "8.0_pre c65c845"
+      extension: "bin"
+      need_fullpath: false
+      pre_save_bytes: 0
+      post_save_bytes: 0
+      system_ram_bytes: 128
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 120
+      first_observation: "LB26"
+      second_observation: ""
+      state_bytes: (Some 1041)
+    Self.GameGear -> CoreSpec
+      name: "Genesis Plus GX"
+      version: "v1.7.4 c2838c7"
+      extension: "gg"
+      need_fullpath: true
+      pre_save_bytes: (64 * 1024)
+      post_save_bytes: FIRST_SAVE_OBSERVATION.length
+      system_ram_bytes: (8 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 1036288)
+    Self.NesFceumm -> CoreSpec
+      name: "FCEUmm"
+      version: "(SVN) 5cd4a43"
+      extension: "nes"
+      need_fullpath: true
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (2 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_NES_SAVE_OBSERVATION
+      second_observation: SECOND_NES_SAVE_OBSERVATION
+      state_bytes: (Some 13726)
+    Self.NesMesen -> CoreSpec
+      name: "Mesen"
+      version: "0.9.9"
+      extension: "nes"
+      need_fullpath: true
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (2 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_NES_SAVE_OBSERVATION
+      second_observation: SECOND_NES_SAVE_OBSERVATION
+      state_bytes: (Some 35840)
+    Self.NesNestopia -> CoreSpec
+      name: "Nestopia"
+      version: "1.53.2 473d307"
+      extension: "nes"
+      need_fullpath: false
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (2 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_NES_SAVE_OBSERVATION
+      second_observation: SECOND_NES_SAVE_OBSERVATION
+      state_bytes: (Some 21471)
+    Self.Snes9x -> CoreSpec
+      name: "Snes9x"
+      version: "1.63 185488c"
+      extension: "sfc"
+      need_fullpath: false
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (128 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 823407)
+    Self.Bsnes -> CoreSpec
+      name: "bsnes"
+      version: "115"
+      extension: "sfc"
+      need_fullpath: true
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (128 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: None
+    Self.MesenS -> CoreSpec
+      name: "Mesen-S"
+      version: "0.4.0"
+      extension: "sfc"
+      need_fullpath: false
+      pre_save_bytes: (8 * 1024)
+      post_save_bytes: (8 * 1024)
+      system_ram_bytes: (128 * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 550912)
+    Self.PsxBeetle -> CoreSpec
+      name: "Beetle PSX"
+      version: "0.9.44.1 82d8e05"
+      extension: "exe"
+      need_fullpath: true
+      pre_save_bytes: (128 * 1024)
+      post_save_bytes: (128 * 1024)
+      system_ram_bytes: ((2 * 1024) * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 16777216)
+    Self.PsxBeetleHw -> CoreSpec
+      name: "Beetle PSX HW"
+      version: "0.9.44.1 82d8e05"
+      extension: "exe"
+      need_fullpath: true
+      pre_save_bytes: (128 * 1024)
+      post_save_bytes: (128 * 1024)
+      system_ram_bytes: ((2 * 1024) * 1024)
+      system_ram_offset: 0
+      memory_map: None
+      frame_limit: 12
+      first_observation: FIRST_SAVE_OBSERVATION
+      second_observation: SECOND_SAVE_OBSERVATION
+      state_bytes: (Some 16777216)
+
+# rs:libretro_persistence.rs:347
+def PersistenceSystem_slug self:PersistenceSystem -> String
+  _m1 = self
+  match _m1
+    Self.Gba -> "gba"
+    Self.GbaSkyemu -> "gba-skyemu"
+    Self.GbaVbam -> "gba-vbam"
+    Self.GameboyGambatte -> "gameboy-gambatte"
+    Self.GameboyMgba -> "gameboy-mgba"
+    Self.GameboySameboy -> "gameboy-sameboy"
+    Self.GameboySkyemu -> "gameboy-skyemu"
+    Self.GameboyVbam -> "gameboy-vbam"
+    Self.Atari2600Stella -> "atari2600-stella"
+    Self.GameGear -> "game-gear"
+    Self.NesFceumm -> "nes-fceumm"
+    Self.NesMesen -> "nes-mesen"
+    Self.NesNestopia -> "nes-nestopia"
+    Self.Snes9x -> "snes9x"
+    Self.Bsnes -> "bsnes"
+    Self.MesenS -> "mesen-s"
+    Self.PsxBeetle -> "psx-beetle"
+    Self.PsxBeetleHw -> "psx-beetle-hw"
+
+# rs:libretro_persistence.rs:370
+def PersistenceSystem_diagnostic_rom self:PersistenceSystem -> Array[i64]
+  _m2 = self
+  match _m2
+    Self.Gba -> gba_persistence_rom
+    Self.GameboyGambatte -> gameboy_persistence_rom
+    Self.Atari2600Stella -> crate_libretro_input_atari2600_diagnostic_rom
+    Self.GameGear -> game_gear_persistence_rom
+    Self.NesFceumm -> nes_persistence_rom
+    Self.Snes9x -> snes_persistence_rom
+    Self.PsxBeetle -> crate_libretro_input_psx_diagnostic_exe
+
+# rs:libretro_persistence.rs:386
+def PersistenceSystem_is_psx self:PersistenceSystem -> bool
+  rs_compat.matches_pat self
+
+# rs:libretro_persistence.rs:390
+def PersistenceSystem_save_supported self:PersistenceSystem -> bool
+  self != PersistenceSystem.Atari2600Stella
+
+# rs:libretro_persistence.rs:394
+def PersistenceSystem_state_marker_offset self:PersistenceSystem -> i64
+  if self == PersistenceSystem.Atari2600Stella
+    0x20
+  else
+    self.spec.system_ram_offset + MARKER_OFFSET
+
+# rs:libretro_persistence.rs:402
+def PersistenceSystem_state_ready_spec self:PersistenceSystem -> CoreSpec
+  if self == PersistenceSystem.Atari2600Stella
+    CoreSpec { system_ram_offset: 4 }
+  else
+    self.spec
+
+# rs:libretro_persistence.rs:413
+def PersistenceSystem_save_marker_offset self:PersistenceSystem -> i64
+  if self.is_psx
+    PSX_MEMORY_CARD_MARKER_OFFSET
+  else
+    0
+
+# rs:libretro_persistence.rs:421
+def PersistenceSystem_save_observation_source self:PersistenceSystem -> String
+  if self.is_psx
+    "frontend-libretro-memory-card-buffer"
+  else
+    "executed-diagnostic-program"
+
+# rs:libretro_persistence.rs:429
+def PersistenceSystem_core_option_overrides self:PersistenceSystem -> Map[String, String]
+  if self == PersistenceSystem.PsxBeetleHw
+    BTreeMap_from [["beetle_psx_hw_renderer", "software"]]
+  else
+    Dict {}
+
+# rs:libretro_persistence.rs:439
+struct CoreSpec
+  name: String
+  version: String
+  extension: String
+  need_fullpath: bool
+  pre_save_bytes: i64
+  post_save_bytes: i64
+  system_ram_bytes: i64
+  system_ram_offset: i64
+  memory_map: Option[ExactMapping]
+  frame_limit: i64
+  first_observation: Array[i64]
+  second_observation: Array[i64]
+  state_bytes: Option[i64]
+
+def CoreSpec_default -> CoreSpec
+  CoreSpec
+    name: ""
+    version: ""
+    extension: ""
+    need_fullpath: false
+    pre_save_bytes: 0
+    post_save_bytes: 0
+    system_ram_bytes: 0
+    system_ram_offset: 0
+    memory_map: None
+    frame_limit: 0
+    first_observation: []
+    second_observation: []
+    state_bytes: None
+
+# rs:libretro_persistence.rs:457
+struct SupervisorArgs
+  core: Path
+  sha256: String
+  system: PersistenceSystem
+  expected_version: Option[String]
+  expected_state_bytes: Option[i64]
+  output: Option[Path]
+  timeout_seconds: i64
+  runtime_library: Array[Path]
+  bios_dir: Option[Path]
+
+def SupervisorArgs_default -> SupervisorArgs
+  SupervisorArgs
+    core: ""
+    sha256: ""
+    expected_version: None
+    expected_state_bytes: None
+    output: None
+    timeout_seconds: 0
+    runtime_library: []
+    bios_dir: None
+
+# rs:libretro_persistence.rs:488
+enum WorkerPhase
+  SaveCreate
+  SaveReload
+  StateCreate
+  StateReload
+
+# --- impl WorkerPhase (rs:libretro_persistence.rs:495) ---
+# rs:libretro_persistence.rs:496
+def WorkerPhase_as_cli_value self:WorkerPhase -> String
+  _m3 = self
+  match _m3
+    Self.SaveCreate -> "save-create"
+    Self.SaveReload -> "save-reload"
+    Self.StateCreate -> "state-create"
+    Self.StateReload -> "state-reload"
+
+# rs:libretro_persistence.rs:507
+struct WorkerArgs
+  phase: WorkerPhase
+  core: Path
+  sha256: String
+  system: PersistenceSystem
+  expected_version: String
+  expected_state_bytes: Option[i64]
+  evidence: Path
+  runtime_library: Array[Path]
+  bios_dir: Option[Path]
+  report: Path
+
+def WorkerArgs_default -> WorkerArgs
+  WorkerArgs
+    core: ""
+    sha256: ""
+    expected_version: ""
+    expected_state_bytes: None
+    evidence: ""
+    runtime_library: []
+    bios_dir: None
+    report: ""
+
+# rs:libretro_persistence.rs:532
+struct CoreIdentity
+  name: String
+  version: String
+  sha256: String
+
+def CoreIdentity_default -> CoreIdentity
+  CoreIdentity
+    name: ""
+    version: ""
+    sha256: ""
+
+# rs:libretro_persistence.rs:540
+struct RuntimeLibrary
+  path: Path
+  sha256: String
+
+def RuntimeLibrary_default -> RuntimeLibrary
+  RuntimeLibrary
+    path: ""
+    sha256: ""
+
+# rs:libretro_persistence.rs:547
+struct FirmwareIdentity
+  filename: String
+  bytes: i64
+  sha256: String
+
+def FirmwareIdentity_default -> FirmwareIdentity
+  FirmwareIdentity
+    filename: ""
+    bytes: 0
+    sha256: ""
+
+# rs:libretro_persistence.rs:555
+struct WorkerReport
+  schema_version: i64
+  phase: WorkerPhase
+  system: PersistenceSystem
+  core: CoreIdentity
+  expected_state_bytes: Option[i64]
+  runtime_libraries: Array[RuntimeLibrary]
+  firmware: Array[FirmwareIdentity]
+  core_option_overrides: Map[String, String]
+  diagnostic_rom_sha256: String
+  save_status: String
+  pre_save_bytes: Option[i64]
+  post_save_bytes: Option[i64]
+  reported_system_ram_bytes: i64
+  system_ram_source: String
+  system_ram_emulated_address: Option[i64]
+  system_ram_bytes: i64
+  system_ram_offset: i64
+  save_observation_source: String
+  save_marker_offset: i64
+  observation_hex: Option[String]
+  save_sha256: Option[String]
+  state_bytes: Option[i64]
+  state_sha256: Option[String]
+  before_marker_hex: Option[String]
+  restored_marker_hex: Option[String]
+
+def WorkerReport_default -> WorkerReport
+  WorkerReport
+    schema_version: 0
+    expected_state_bytes: None
+    runtime_libraries: []
+    firmware: []
+    diagnostic_rom_sha256: ""
+    save_status: ""
+    pre_save_bytes: None
+    post_save_bytes: None
+    reported_system_ram_bytes: 0
+    system_ram_source: ""
+    system_ram_emulated_address: None
+    system_ram_bytes: 0
+    system_ram_offset: 0
+    save_observation_source: ""
+    save_marker_offset: 0
+    observation_hex: None
+    save_sha256: None
+    state_bytes: None
+    state_sha256: None
+    before_marker_hex: None
+    restored_marker_hex: None
+
+# rs:libretro_persistence.rs:584
+struct PersistenceReport
+  schema_version: i64
+  status: String
+  system: PersistenceSystem
+  core_path: Path
+  core: CoreIdentity
+  expected_state_bytes: i64
+  runtime_libraries: Array[RuntimeLibrary]
+  firmware: Array[FirmwareIdentity]
+  core_option_overrides: Map[String, String]
+  evidence_directory: Path
+  diagnostic_rom: Artifact
+  reported_system_ram_bytes: i64
+  system_ram_source: String
+  system_ram_emulated_address: Option[i64]
+  system_ram_bytes: i64
+  system_ram_offset: i64
+  save_ram: SaveRamReport
+  save_state: SaveStateReport
+
+def PersistenceReport_default -> PersistenceReport
+  PersistenceReport
+    schema_version: 0
+    status: ""
+    core_path: ""
+    expected_state_bytes: 0
+    runtime_libraries: []
+    firmware: []
+    evidence_directory: ""
+    reported_system_ram_bytes: 0
+    system_ram_source: ""
+    system_ram_emulated_address: None
+    system_ram_bytes: 0
+    system_ram_offset: 0
+
+# rs:libretro_persistence.rs:606
+struct Artifact
+  path: Path
+  bytes: i64
+  sha256: String
+
+def Artifact_default -> Artifact
+  Artifact
+    path: ""
+    bytes: 0
+    sha256: ""
+
+# rs:libretro_persistence.rs:613
+struct SaveRamReport
+  status: String
+  observation_source: Option[String]
+  marker_offset: Option[i64]
+  initial_observation_hex: Option[String]
+  fresh_process_observation_hex: Option[String]
+  initial: Option[Artifact]
+  after_reload: Option[Artifact]
+
+def SaveRamReport_default -> SaveRamReport
+  SaveRamReport
+    status: ""
+    observation_source: None
+    marker_offset: None
+    initial_observation_hex: None
+    fresh_process_observation_hex: None
+    initial: None
+    after_reload: None
+
+# rs:libretro_persistence.rs:630
+struct SaveStateReport
+  status: String
+  expected_bytes: i64
+  same_process_restored_marker_hex: String
+  fresh_process_before_marker_hex: String
+  fresh_process_restored_marker_hex: String
+  artifact: Artifact
+
+def SaveStateReport_default -> SaveStateReport
+  SaveStateReport
+    status: ""
+    expected_bytes: 0
+    same_process_restored_marker_hex: ""
+    fresh_process_before_marker_hex: ""
+    fresh_process_restored_marker_hex: ""
+
+# rs:libretro_persistence.rs:641
+struct SystemInfo
+  name: c_char
+  version: c_char
+  extensions: c_char
+  need_fullpath: bool
+  block_extract: bool
+
+def SystemInfo_default -> SystemInfo
+  SystemInfo
+    need_fullpath: false
+    block_extract: false
+
+# rs:libretro_persistence.rs:650
+struct GameInfo
+  path: c_char
+  data: c_void
+  size: i64
+  meta: c_char
+
+def GameInfo_default -> GameInfo
+  GameInfo
+    size: 0
+
+# rs:libretro_persistence.rs:658
+struct Variable
+  key: c_char
+  value: c_char
+
+# type Environment = extern
+# type Input = extern
+# type Video = extern
+# type Audio = extern
+# type AudioBatch = extern
+# type Poll = extern
+# rs:libretro_persistence.rs:670
+def environment command:i64 data:c_void -> bool
+  mut command = command & not 0x10000
+  _if4 = OPTIONS.lock and let
+  if _if4.is_some
+    mut options = _if4.unwrap
+  Some options = options.as_mut and let
+  Some result = options.handle command data and (result or (command != 15))
+  if true
+    return result
+  if command == 51
+    return false
+  if data.is_null
+    return false
+  _m5 = command
+  match _m5
+    3 ->
+      data.cast.write true
+      true
+    9 ->
+      mut slot = rs_compat.if_else (command == 9) SYSTEM_DIRECTORY SAVE_DIRECTORY
+      _opt6 = slot.lock
+      if _opt6.is_none
+        return false
+      mut slot = _opt6.unwrap
+      _opt7 = slot.as_ref
+      if _opt7.is_none
+        return false
+      mut directory = _opt7.unwrap
+      data.cast.write directory.as_ptr
+      true
+    10 -> data.cast <= 2
+    36 ->
+      mut captured = ((MemoryMapSnapshot_capture data.cast_const) |> map Some).map_err (fn (error) = error)
+      mut valid = captured.is_some
+      _opt8 = MEMORY_MAP.lock
+      if _opt8.is_none
+        return false
+      mut slot = _opt8.unwrap
+      slot = captured
+      valid
+    11 -> true
+    15 ->
+      mut variable = data.cast
+      if variable.key.is_null
+        return false
+      mut key = (CStr_from_ptr variable.key).to_bytes
+      variable.value = match_expr key
+      not variable.value.is_null
+    24 ->
+      data.cast.write (1 << 1)
+      true
+    27 -> crate_libretro_log_install data
+    39 ->
+      data.cast.write 0
+      true
+    47 ->
+      data.cast.write 3
+      true
+    _ ->
+      if METADATA_VFS_ENABLED.load 0
+        (crate_libretro_vfs_handle_environment command data) ?? false
+    _ -> false
+
+# rs:libretro_persistence.rs:756
+def video _:c_void _:i64 _:i64 _:i64 -> i64
+  0
+
+# rs:libretro_persistence.rs:757
+def audio _:i64 _:i64 -> i64
+  0
+
+# rs:libretro_persistence.rs:758
+def audio_batch _:i64 frames:i64 -> i64
+  frames
+
+# rs:libretro_persistence.rs:761
+def poll -> i64
+  0
+
+# rs:libretro_persistence.rs:762
+def input _:i64 _:i64 _:i64 _:i64 -> i64
+  0
+
+# rs:libretro_persistence.rs:766
+struct Core
+  library: Library
+  _runtime_dependencies: Array[Library]
+  deinit: extern
+  unload: extern
+  run: extern
+  memory: extern
+  memory_size: extern
+  serialize_size: extern
+  serialize: extern
+  unserialize: extern
+  initialized: bool
+  loaded: bool
+  identity: CoreIdentity
+
+def Core_default -> Core
+  Core
+    _runtime_dependencies: []
+    initialized: false
+    loaded: false
+
+# --- impl Core (rs:libretro_persistence.rs:782) ---
+# rs:libretro_persistence.rs:783
+def Core_drop inout self:Core -> i64
+  rs_compat.if_else self.initialized self.deinit 0
+  _if9 = SYSTEM_DIRECTORY.lock
+  if _if9.is_some
+    mut value = _if9.unwrap
+    value = None
+  _if10 = SAVE_DIRECTORY.lock
+  if _if10.is_some
+    mut value = _if10.unwrap
+    value = None
+  _if11 = OPTIONS.lock
+  if _if11.is_some
+    mut value = _if11.unwrap
+    value = None
+  _if12 = MEMORY_MAP.lock
+  if _if12.is_some
+    mut value = _if12.unwrap
+    value = Ok None
+  METADATA_VFS_ENABLED.store false 0
+
+# --- impl Core (rs:libretro_persistence.rs:808) ---
+# rs:libretro_persistence.rs:810
+def Core_load core_path:Path expected_hash:String expected_version:String system:PersistenceSystem content_path:Path content:Array[i64] root:Path system_directory:Option[Path] runtime_library_paths:Array[Path] -> Result[Core]
+  mut spec = system.spec
+  ensure_macro ((file_hash core_path?).eq_ignore_ascii_case expected_hash) "Core hash does not match --sha256"
+  for directory in ["system", "saves", "states", "xdg-config", "xdg-cache", "xdg-data"]
+    create_dir_all (root.join directory)?
+  mut system_directory = ((system_directory |> map Path_to_path_buf).unwrap_or_else (fn () = root.join "system")).canonicalize?
+  ensure_macro system_directory.is_dir "System directory is not a directory"
+  SYSTEM_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "System-directory callback lock poisoned")? = Some (path_c_string system_directory?)
+  SAVE_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "Save-directory callback lock poisoned")? = Some (path_c_string (root.join "saves")?)
+  OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option callback lock poisoned")? = Some (OptionEnvironment_new system.core_option_overrides?)
+  MEMORY_MAP.lock.map_err (fn (_) = anyhow_macro "Memory-map capture lock poisoned")? = Ok None
+  METADATA_VFS_ENABLED.store (system == PersistenceSystem.Atari2600Stella) 0
+  mut runtime_dependencies = []
+  for path in runtime_library_paths
+    runtime_dependencies.push (load_runtime_dependency path?)
+  mut library = (Library_new core_path).with_context (fn () = "Loading trusted core ${core_path.display}")?
+  mut api_version = library.get "retro_api_version\0"?
+  ensure_macro (api_version == 1) "Unsupported libretro API version"
+  mut get_system_info = library.get "retro_get_system_info\0"?
+  mut info = SystemInfo_default
+  get_system_info info
+  ensure_macro ((not info.name.is_null and not info.version.is_null) and not info.extensions.is_null) "Core returned incomplete identity"
+  mut name = (CStr_from_ptr info.name).to_str?
+  mut version = (CStr_from_ptr info.version).to_str?
+  mut extensions = (CStr_from_ptr info.extensions).to_str?
+  ensure_macro (name == spec.name) "Expected core {}, got {name}" spec.name
+  ensure_macro (version == expected_version) "Expected core version {expected_version}, got {version}"
+  ensure_macro ((extensions.split "|").any (fn (value) = value == spec.extension)) "Core does not advertise .{} content" spec.extension
+  ensure_macro (info.need_fullpath == spec.need_fullpath) "Core full-path contract changed"
+  mut init = library.get "retro_init\0"?
+  mut load_game = library.get "retro_load_game\0"?
+  mut set_environment = library.get "retro_set_environment\0"?
+  mut core = Core
+    _runtime_dependencies: runtime_dependencies
+    deinit: (library.get "retro_deinit\0"?)
+    unload: (library.get "retro_unload_game\0"?)
+    run: (library.get "retro_run\0"?)
+    memory: (library.get "retro_get_memory_data\0"?)
+    memory_size: (library.get "retro_get_memory_size\0"?)
+    serialize_size: (library.get "retro_serialize_size\0"?)
+    serialize: (library.get "retro_serialize\0"?)
+    unserialize: (library.get "retro_unserialize\0"?)
+    library: library
+    initialized: false
+    loaded: false
+    identity: (CoreIdentity { name: name, version: version, sha256: expected_hash.to_lower })
+  init
+  core.initialized = true
+  core.library.get "retro_set_input_state\0"? input
+  mut path = path_c_string content_path?
+  mut game = GameInfo
+    path: path.as_ptr
+    data: (rs_compat.if_else info.need_fullpath null content.as_ptr.cast)
+    size: (rs_compat.if_else info.need_fullpath 0 content.length)
+    meta: null
+  ensure_macro (load_game game) "Core rejected diagnostic content"
+  core.loaded = true
+  ((OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option callback lock poisoned")?).as_ref.context "Core-option callback state disappeared"?).effective_values?
+  Ok core
+
+# rs:libretro_persistence.rs:975
+def Core_memory_size self:Core id:i64 -> i64
+  (self.memory_size) id
+
+# rs:libretro_persistence.rs:979
+def Core_memory_slice self:Core id:i64 -> Result[Array[i64]]
+  mut size = self.memory_size id
+  mut data = (self.memory) id
+  ensure_macro ((size > 0) and not data.is_null) "Core memory {id} is unavailable"
+  Ok (from_raw_parts data.cast size)
+
+# rs:libretro_persistence.rs:989
+def Core_memory_slice_mut inout self:Core id:i64 -> Result[Array[i64]]
+  mut size = self.memory_size id
+  mut data = (self.memory) id
+  ensure_macro ((size > 0) and not data.is_null) "Core memory {id} is unavailable"
+  Ok (from_raw_parts_mut data.cast size)
+
+# rs:libretro_persistence.rs:999
+def Core_observation_memory_slice self:Core spec:CoreSpec -> Result[Array[i64]]
+  _if13 = spec.memory_map
+  if _if13.is_some
+    mut expected = _if13.unwrap
+    ensure_macro ((self.memory_size RETRO_MEMORY_SYSTEM_RAM == 0) and ((self.memory) RETRO_MEMORY_SYSTEM_RAM).is_null) "Mapped-memory core unexpectedly exposed RETRO_MEMORY_SYSTEM_RAM; re-audit its exact contract"
+    mut snapshot = ((MEMORY_MAP.lock.map_err (fn (_) = anyhow_macro "Memory-map capture lock poisoned")?).map_err anyhow_Error_msg?).context "Core did not publish a memory map"?
+    mut region = snapshot.exact_writable_region expected?
+    Ok (from_raw_parts region.pointer region.bytes)
+  else
+    self.memory_slice RETRO_MEMORY_SYSTEM_RAM
+
+# rs:libretro_persistence.rs:1019
+def Core_observation_memory_slice_mut inout self:Core spec:CoreSpec -> Result[Array[i64]]
+  _if14 = spec.memory_map
+  if _if14.is_some
+    mut expected = _if14.unwrap
+    ensure_macro ((self.memory_size RETRO_MEMORY_SYSTEM_RAM == 0) and ((self.memory) RETRO_MEMORY_SYSTEM_RAM).is_null) "Mapped-memory core unexpectedly exposed RETRO_MEMORY_SYSTEM_RAM; re-audit its exact contract"
+    mut snapshot = ((MEMORY_MAP.lock.map_err (fn (_) = anyhow_macro "Memory-map capture lock poisoned")?).map_err anyhow_Error_msg?).context "Core did not publish a memory map"?
+    mut region = snapshot.exact_writable_region expected?
+    Ok (from_raw_parts_mut region.pointer region.bytes)
+  else
+    self.memory_slice_mut RETRO_MEMORY_SYSTEM_RAM
+
+# rs:libretro_persistence.rs:1039
+def Core_run_until_observation self:Core expected:Array[i64] spec:CoreSpec frame_limit:i64 -> Result[Array[i64]]
+  mut observed = []
+  for _ in 0..frame_limit
+    self.run
+    mut memory = self.observation_memory_slice spec?
+    ensure_macro (memory.length >= (spec.system_ram_offset + expected.length)) "Observation RAM is too small for offset {}" spec.system_ram_offset
+    observed = memory[spec.system_ram_offset:spec.system_ram_offset + expected.length].to_vec
+    if observed == expected
+      return Ok observed
+  bail_macro "Diagnostic program did not publish {} at observation-RAM offset {} in {frame_limit} frames (observed {})" (bytes_hex expected) spec.system_ram_offset (bytes_hex observed)
+
+# rs:libretro_persistence.rs:1069
+def load_runtime_dependency path:Path -> Result[Library]
+  if true
+    mut library = (libloading_os_unix_Library_open (Some path) (libc.RTLD_NOW | libc.RTLD_GLOBAL)).with_context (fn () = "Loading trusted runtime dependency ${path.display}")?
+    Ok library
+  if true
+    (Library_new path).with_context (fn () = "Loading trusted runtime dependency ${path.display}")
+
+# rs:libretro_persistence.rs:1085
+def path_c_string path:Path -> Result[CString]
+  (CString_new (path.to_str.with_context (fn () = "Non-UTF-8 path: ${path.display}")?)).context "Path contains a NUL byte"
+
+# rs:libretro_persistence.rs:1093
+def bytes_hex bytes:Array[i64] -> String
+  bytes |> map (fn (value) = "$value")
+
+# rs:libretro_persistence.rs:1097
+def validate_hash hash:String -> Result[String]
+  ensure_macro ((hash.length == 64) and hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "--sha256 must contain exactly 64 hexadecimal digits"
+  Ok hash.to_lower
+
+# rs:libretro_persistence.rs:1105
+def resolve_expected_version system:PersistenceSystem override_value:Option[String] -> Result[String]
+  mut version = override_value ?? system.spec.version
+  ensure_macro (not version.is_empty and (version.length <= 256)) "--expected-version must contain between 1 and 256 bytes"
+  Ok version
+
+# rs:libretro_persistence.rs:1117
+def resolve_expected_state_bytes system:PersistenceSystem override_value:Option[i64] -> Result[Option[i64]]
+  mut bytes = override_value.r_or system.spec.state_bytes
+  _if15 = bytes
+  if _if15.is_some
+    mut bytes = _if15.unwrap
+    ensure_macro ((1..=(32 * 1024) * 1024).contains bytes) "--expected-state-bytes must be between 1 and 33554432"
+  Ok bytes
+
+# rs:libretro_persistence.rs:1131
+def runtime_inventory paths:Array[Path] -> Result[Tuple[Array[Path], Array[RuntimeLibrary]]]
+  mut canonical = []
+  mut inventory = []
+  for path in paths
+    ensure_macro path.is_absolute "Runtime library path must be absolute"
+    mut path = path.canonicalize.with_context (fn () = "Canonicalizing runtime library ${path.display}")?
+    ensure_macro (not (canonical.contains path)) "Duplicate runtime library {}" path.display
+    inventory.push (RuntimeLibrary { sha256: (file_hash path?), path: path })
+    canonical.push path
+  Ok [canonical, inventory]
+
+# rs:libretro_persistence.rs:1153
+def psx_firmware_inventory directory:Path -> Result[Tuple[Path, Array[FirmwareIdentity]]]
+  mut directory = directory.canonicalize.context "Canonicalizing PSX BIOS directory"?
+  ensure_macro directory.is_dir "PSX BIOS path is not a directory"
+  mut expected = [["scph5500.bin", "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb"], ["scph5501.bin", "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef"], ["scph5502.bin", "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09"]]
+  mut firmware = []
+  for _for16 in expected
+    mut filename = _for16[0]
+    mut expected_hash = _for16[1]
+    mut path = directory.join filename
+    mut metadata = (metadata path).with_context (fn () = "Reading required BIOS ${path.display}")?
+    ensure_macro metadata.is_file "{filename} is not a regular file"
+    mut bytes = (usize_try_from metadata.length).context "PSX BIOS file is too large"?
+    ensure_macro (bytes == (512 * 1024)) "{filename} is not exactly 512 KiB"
+    mut sha256 = (file_hash path).with_context (fn () = "Hashing required BIOS ${path.display}")?
+    ensure_macro (sha256 == expected_hash) "{filename} SHA-256 is not the pinned dump"
+    firmware.push (FirmwareIdentity { filename: filename, bytes: bytes, sha256: sha256 })
+  Ok [directory, firmware]
+
+# rs:libretro_persistence.rs:1195
+def diagnostic_path root:Path system:PersistenceSystem -> Path
+  root.join "persistence-diagnostic.${system.spec.extension}"
+
+# rs:libretro_persistence.rs:1202
+def save_path root:Path system:PersistenceSystem after_reload:bool -> Path
+  mut suffix = rs_compat.if_else after_reload "-after-reload" ""
+  (root.join "saves").join "${system.slug}-persistence$suffix.srm"
+
+# rs:libretro_persistence.rs:1208
+def state_path root:Path system:PersistenceSystem -> Path
+  (root.join "states").join "${system.slug}-persistence.state"
+
+# rs:libretro_persistence.rs:1213
+def pre_run_observation_bytes spec:CoreSpec reported_system_ram_bytes:i64 mapped_bytes:Any -> Result[i64]
+  if spec.memory_map.is_some
+    mapped_bytes
+  else
+    Ok reported_system_ram_bytes
+
+# rs:libretro_persistence.rs:1229
+def applied_core_option_overrides system:PersistenceSystem -> Result[Map[String, String]]
+  mut requested = system.core_option_overrides
+  mut options = OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option callback lock poisoned")?
+  mut effective = (options.as_ref.context "Core-option environment is unavailable"?).effective_values?
+  requested |> map fn (key, expected)
+    mut observed = (effective.get key).with_context (fn () = "Requested core option was not registered: $key")?
+    ensure_macro (observed == expected) "Core option {key} resolved to {observed}, expected {expected}"
+    Ok [key, expected]
+
+# rs:libretro_persistence.rs:1253
+def worker args:WorkerArgs -> Result[WorkerReport]
+  mut expected_hash = validate_hash args.sha256?
+  mut expected_version = resolve_expected_version args.system (Some args.expected_version)?
+  mut expected_state_bytes = resolve_expected_state_bytes args.system args.expected_state_bytes?
+  ensure_macro args.evidence.is_absolute "Worker evidence path is not absolute"
+  _tup17 = runtime_inventory args.runtime_library?
+  mut runtime_paths = _tup17[0]
+  mut runtime_libraries = _tup17[1]
+  mut spec = args.system.spec
+  _tup18 = rs_compat.if_else args.system.is_psx [Some ((psx_firmware_inventory (args.bios_dir.as_deref.context "PSX persistence requires --bios-dir"?)?)[0]), ((psx_firmware_inventory ((psx_firmware_inventory (args.bios_dir.as_deref.context "PSX persistence requires --bios-dir"?)?)[0])?)[1])] [None, []]
+  mut system_directory = _tup18[0]
+  mut firmware = _tup18[1]
+  mut rom = args.system.diagnostic_rom
+  mut rom_path = diagnostic_path args.evidence args.system
+  create_dir_all args.evidence?
+  write rom_path rom?
+  mut rom_hash = file_hash rom_path?
+  mut core = Core_load args.core expected_hash expected_version args.system rom_path rom args.evidence system_directory.as_deref runtime_paths?
+  mut core_option_overrides = applied_core_option_overrides args.system?
+  if args.system == PersistenceSystem.Bsnes
+    mut save_pointer = (core.memory) RETRO_MEMORY_SAVE_RAM
+    mut system_pointer = (core.memory) RETRO_MEMORY_SYSTEM_RAM
+    ensure_macro ((((core.memory_size RETRO_MEMORY_SAVE_RAM == 0) and save_pointer.is_null) and (core.memory_size RETRO_MEMORY_SYSTEM_RAM == 0)) and system_pointer.is_null) "bsnes memory-interface behavior changed; re-audit before enabling this oracle"
+    bail_macro "bsnes 115 deliberately exposes neither save RAM nor system RAM through the libretro memory interface (null pointers and zero sizes); this direct-memory oracle cannot observe save reload or state restoration"
+  mut reported_system_ram_bytes = core.memory_size RETRO_MEMORY_SYSTEM_RAM
+  mut system_ram_bytes = pre_run_observation_bytes spec reported_system_ram_bytes (fn () = Ok (core.observation_memory_slice spec?).length)?
+  ensure_macro (system_ram_bytes == spec.system_ram_bytes) "Expected {} bytes of observation RAM, got {system_ram_bytes}" spec.system_ram_bytes
+  mut marker_offset = args.system.state_marker_offset
+  ensure_macro (system_ram_bytes >= (marker_offset + STATE_MARKER.length)) "System RAM is too small for the configured diagnostic window"
+  mut report = WorkerReport
+    schema_version: REPORT_SCHEMA
+    phase: args.phase
+    system: args.system
+    core: core.identity
+    expected_state_bytes: expected_state_bytes
+    runtime_libraries: runtime_libraries
+    firmware: firmware
+    core_option_overrides: core_option_overrides
+    diagnostic_rom_sha256: rom_hash
+    save_status: (rs_compat.if_else args.system.save_supported "pass" "not_applicable")
+    pre_save_bytes: None
+    post_save_bytes: None
+    reported_system_ram_bytes: reported_system_ram_bytes
+    system_ram_source: (rs_compat.if_else spec.memory_map.is_some "retro-environment-memory-map" "retro-memory-system-ram")
+    system_ram_emulated_address: (spec.memory_map |> map (fn (mapping) = mapping.address))
+    system_ram_bytes: system_ram_bytes
+    system_ram_offset: spec.system_ram_offset
+    save_observation_source: args.system.save_observation_source
+    save_marker_offset: args.system.save_marker_offset
+    observation_hex: None
+    save_sha256: None
+    state_bytes: None
+    state_sha256: None
+    before_marker_hex: None
+    restored_marker_hex: None
+  _m19 = args.phase
+  match _m19
+    WorkerPhase.SaveCreate ->
+      if not args.system.save_supported
+        ensure_macro ((core.memory_size RETRO_MEMORY_SAVE_RAM == 0) and ((core.memory) RETRO_MEMORY_SAVE_RAM).is_null) "State-only core unexpectedly exposed save RAM"
+        report.pre_save_bytes = Some 0
+        report.post_save_bytes = Some 0
+        return Ok report
+      mut pre_size = core.memory_size RETRO_MEMORY_SAVE_RAM
+      ensure_macro (pre_size == spec.pre_save_bytes) "Expected {} pre-run save bytes, got {pre_size}" spec.pre_save_bytes
+      mut observed = rs_compat.if_else args.system.is_psx (core.memory_slice_mut RETRO_MEMORY_SAVE_RAM?)[(args.system.save_marker_offset):(args.system.save_marker_offset) + spec.first_observation.length].to_vec (core.run_until_observation spec.first_observation spec spec.frame_limit?)
+      mut post_size = core.memory_size RETRO_MEMORY_SAVE_RAM
+      ensure_macro (post_size == spec.post_save_bytes) "Expected {} post-run save bytes, got {post_size}" spec.post_save_bytes
+      mut save = (core.memory_slice RETRO_MEMORY_SAVE_RAM?).to_vec
+      mut offset = args.system.save_marker_offset
+      ensure_macro (save.get (offset..offset + spec.first_observation.length) == Some spec.first_observation) "Save buffer does not contain the expected observation"
+      mut path = save_path args.evidence args.system false
+      write path save?
+      report.pre_save_bytes = Some pre_size
+      report.post_save_bytes = Some post_size
+      report.observation_hex = Some (bytes_hex observed)
+      report.save_sha256 = Some (file_hash path?)
+    WorkerPhase.SaveReload ->
+      if not args.system.save_supported
+        ensure_macro ((core.memory_size RETRO_MEMORY_SAVE_RAM == 0) and ((core.memory) RETRO_MEMORY_SAVE_RAM).is_null) "State-only core unexpectedly exposed save RAM"
+        report.pre_save_bytes = Some 0
+        report.post_save_bytes = Some 0
+        return Ok report
+      mut path = save_path args.evidence args.system false
+      mut save = (read path).with_context (fn () = "Reading prior save ${path.display}")?
+      ensure_macro (save.length == spec.post_save_bytes) "Persisted save has the wrong length"
+      mut pre_size = core.memory_size RETRO_MEMORY_SAVE_RAM
+      ensure_macro (pre_size == spec.pre_save_bytes) "Expected {} pre-run save bytes, got {pre_size}" spec.pre_save_bytes
+      mut target = core.memory_slice_mut RETRO_MEMORY_SAVE_RAM?
+      target.fill 0xff
+      target[0:save.length].copy_from_slice save
+      mut observed = rs_compat.if_else args.system.is_psx (core.memory_slice RETRO_MEMORY_SAVE_RAM?)[(args.system.save_marker_offset):(args.system.save_marker_offset) + spec.second_observation.length].to_vec (core.run_until_observation spec.second_observation spec spec.frame_limit?)
+      mut post_size = core.memory_size RETRO_MEMORY_SAVE_RAM
+      ensure_macro (post_size == spec.post_save_bytes) "Expected {} post-reload save bytes, got {post_size}" spec.post_save_bytes
+      mut after = (core.memory_slice RETRO_MEMORY_SAVE_RAM?).to_vec
+      mut offset = args.system.save_marker_offset
+      ensure_macro (after.get (offset..offset + spec.second_observation.length) == Some spec.second_observation) "Reloaded save buffer does not contain the second observation"
+      mut after_path = save_path args.evidence args.system true
+      write after_path after?
+      report.pre_save_bytes = Some pre_size
+      report.post_save_bytes = Some post_size
+      report.observation_hex = Some (bytes_hex observed)
+      report.save_sha256 = Some (file_hash after_path?)
+    WorkerPhase.StateCreate ->
+      mut expected_state_bytes = expected_state_bytes.context "No pinned state size; supply --expected-state-bytes for this system"?
+      if args.system.is_psx
+        core.run
+      else
+        mut ready_spec = args.system.state_ready_spec
+        core.run_until_observation ready_spec.first_observation ready_spec ready_spec.frame_limit?
+      mut ram = core.observation_memory_slice_mut spec?
+      ensure_macro (ram.length >= (marker_offset + STATE_MARKER.length)) "System RAM is too small"
+      ram[marker_offset:marker_offset + STATE_MARKER.length].copy_from_slice STATE_MARKER
+      core.run
+      ensure_macro ((core.observation_memory_slice spec?)[marker_offset:marker_offset + STATE_MARKER.length] == STATE_MARKER) "Core did not retain the state marker through an emulated frame"
+      mut state_size = core.serialize_size
+      ensure_macro ((state_size > 0) and (state_size <= ((32 * 1024) * 1024))) "Invalid state size"
+      ensure_macro (state_size == expected_state_bytes) "Expected {expected_state_bytes} serialized bytes, got {state_size}"
+      mut state = array_repeat 0 state_size
+      ensure_macro ((core.serialize) state.as_mut_ptr.cast state.length) "Core refused state serialization"
+      mut ram = core.observation_memory_slice_mut spec?
+      ram[marker_offset:marker_offset + MUTATED_MARKER.length].copy_from_slice MUTATED_MARKER
+      core.run
+      ensure_macro ((core.observation_memory_slice spec?)[marker_offset:marker_offset + MUTATED_MARKER.length] == MUTATED_MARKER) "Core did not retain the mutated marker through an emulated frame"
+      ensure_macro ((core.unserialize) state.as_ptr.cast state.length) "Core refused same-process state restoration"
+      mut restored = (core.observation_memory_slice spec?)[marker_offset:marker_offset + STATE_MARKER.length].to_vec
+      ensure_macro (restored == STATE_MARKER) "Same-process state did not restore RAM"
+      mut path = state_path args.evidence args.system
+      write path state?
+      report.state_bytes = Some state_size
+      report.state_sha256 = Some (file_hash path?)
+      report.restored_marker_hex = Some (bytes_hex restored)
+    WorkerPhase.StateReload ->
+      mut expected_state_bytes = expected_state_bytes.context "No pinned state size; supply --expected-state-bytes for this system"?
+      if args.system.is_psx
+        core.run
+      else
+        mut ready_spec = args.system.state_ready_spec
+        core.run_until_observation ready_spec.first_observation ready_spec ready_spec.frame_limit?
+      mut before = (core.observation_memory_slice spec?)[marker_offset:marker_offset + STATE_MARKER.length].to_vec
+      ensure_macro (before != STATE_MARKER) "Fresh process unexpectedly contains state marker"
+      mut path = state_path args.evidence args.system
+      mut state = (read path).with_context (fn () = "Reading prior state ${path.display}")?
+      ensure_macro (state.length == expected_state_bytes) "Expected {expected_state_bytes} persisted state bytes, got {}" state.length
+      ensure_macro (core.serialize_size == state.length) "Fresh core reports a different serialization size"
+      ensure_macro ((core.unserialize) state.as_ptr.cast state.length) "Fresh core refused persisted state"
+      mut restored = (core.observation_memory_slice spec?)[marker_offset:marker_offset + STATE_MARKER.length].to_vec
+      ensure_macro (restored == STATE_MARKER) "Fresh-process state did not restore RAM"
+      report.state_bytes = Some state.length
+      report.state_sha256 = Some (file_hash path?)
+      report.before_marker_hex = Some (bytes_hex before)
+      report.restored_marker_hex = Some (bytes_hex restored)
+  Ok report
+
+# rs:libretro_persistence.rs:1600
+struct Capture
+  bytes: Array[i64]
+  truncated: bool
+
+def Capture_default -> Capture
+  Capture
+    bytes: []
+    truncated: false
+
+# rs:libretro_persistence.rs:1605
+def drain_bounded reader_in:Read -> i64
+
+# rs:libretro_persistence.rs:1629
+def run_worker executable:Path args:SupervisorArgs core:Path hash:String expected_version:String expected_state_bytes:Option[i64] evidence:Path phase:WorkerPhase -> Result[WorkerReport]
+  mut report_path = (evidence.join "workers").join "${phase.as_cli_value}.json"
+  mut command = Command_new executable
+  ((((((((((((((command.arg "__worker").arg "--phase").arg phase.as_cli_value).arg "--core").arg core).arg "--sha256").arg hash).arg "--system").arg (match_expr args.system)).arg "--expected-version").arg expected_version).arg "--evidence").arg evidence).arg "--report").arg report_path
+  _if20 = expected_state_bytes
+  if _if20.is_some
+    mut bytes = _if20.unwrap
+    (command.arg "--expected-state-bytes").arg bytes
+  for path in args.runtime_library
+    (command.arg "--runtime-library").arg path
+  _if21 = args.bios_dir
+  if _if21.is_some
+    mut path = _if21.unwrap
+    (command.arg "--bios-dir").arg path
+  mut child = ((((((command.env "XDG_CONFIG_HOME" (evidence.join "xdg-config")).env "XDG_CACHE_HOME" (evidence.join "xdg-cache")).env "XDG_DATA_HOME" (evidence.join "xdg-data")).stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped).spawn.context "Starting persistence worker"?
+  mut stdout = drain_bounded (child.stdout.take.context "Worker stdout unavailable"?)
+  mut stderr = drain_bounded (child.stderr.take.context "Worker stderr unavailable"?)
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs args.timeout_seconds
+  mut status = loop
+  if true
+    _if22 = child.try_wait?
+    if _if22.is_some
+      mut status = _if22.unwrap
+      break
+      status
+    if rs_compat.now >= deadline
+      child.kill
+      child.wait
+      mut stderr = stderr.join.map_err (fn (_) = anyhow_macro "Worker stderr reader panicked")??
+      bail_macro "Persistence worker {phase:?} exceeded {} seconds; stderr: {}" args.timeout_seconds (String_from_utf8_lossy stderr.bytes)
+    sleep (rs_compat.Duration_from_millis 10)
+  mut stdout = stdout.join.map_err (fn (_) = anyhow_macro "Worker stdout reader panicked")??
+  mut stderr = stderr.join.map_err (fn (_) = anyhow_macro "Worker stderr reader panicked")??
+  ensure_macro (not stdout.truncated and not stderr.truncated) "Worker output exceeded capture limit"
+  ensure_macro status.success "Persistence worker {phase:?} failed with {status}; stderr: {}" (String_from_utf8_lossy stderr.bytes)
+  mut report_bytes = (read report_path).with_context (fn () = "Reading worker report ${report_path.display}")?
+  ensure_macro (report_bytes.length <= CAPTURE_LIMIT) "Worker report exceeded size limit"
+  mut report = (serde_json_from_slice report_bytes).with_context (fn () = "Parsing worker $phase JSON")?
+  ensure_macro (report.schema_version == REPORT_SCHEMA) "Worker schema changed"
+  ensure_macro (report.phase == phase) "Worker returned the wrong phase"
+  ensure_macro (report.system == args.system) "Worker returned the wrong system"
+  ensure_macro (report.core.sha256 == hash) "Worker returned the wrong core hash"
+  Ok report
+
+# rs:libretro_persistence.rs:1756
+def create_evidence_directory requested:Option[Path] -> Result[Path]
+  mut path = rs_compat.if_else requested.is_some (requested.unwrap).to_path_buf (tempfile_Builder_new.prefix "lunchpail-libretro-persistence-").tempdir?.keep
+  if true
+    set_permissions path (from_mode 0o700)?
+  path.canonicalize.context "Canonicalizing evidence directory"
+
+# rs:libretro_persistence.rs:1781
+def artifact path:Path expected_hash:String -> Result[Artifact]
+  mut bytes = (usize_try_from (metadata path?).length).context "Artifact is too large"?
+  mut hash = file_hash path?
+  ensure_macro (hash == expected_hash) "Artifact changed after worker verification"
+  Ok (Artifact { path: path, bytes: bytes, sha256: hash })
+
+# rs:libretro_persistence.rs:1796
+def validate_reports system:PersistenceSystem hash:String expected_version:String expected_state_bytes:Option[i64] reports:Array[WorkerReport] -> Result[i64]
+  mut spec = system.spec
+  mut expected_identity = CoreIdentity { name: spec.name, version: expected_version, sha256: hash }
+  mut diagnostic_hash = reports[0].diagnostic_rom_sha256
+  mut runtime_libraries = reports[0].runtime_libraries
+  mut firmware = reports[0].firmware
+  mut core_option_overrides = system.core_option_overrides
+  mut expected_reported_system_ram_bytes = rs_compat.if_else spec.memory_map.is_some 0 spec.system_ram_bytes
+  mut expected_system_ram_source = rs_compat.if_else spec.memory_map.is_some "retro-environment-memory-map" "retro-memory-system-ram"
+  for report in reports
+    ensure_macro (report.core == expected_identity) "Core identity changed between workers"
+    ensure_macro (report.expected_state_bytes == expected_state_bytes) "Expected state size changed between workers"
+    ensure_macro (report.diagnostic_rom_sha256 == diagnostic_hash) "Diagnostic ROM changed between workers"
+    ensure_macro (report.save_status == rs_compat.if_else system.save_supported "pass" "not_applicable") "Save applicability changed between workers"
+    ensure_macro (report.runtime_libraries == runtime_libraries) "Runtime dependencies changed between workers"
+    ensure_macro (report.firmware == firmware) "Firmware identities changed between workers"
+    ensure_macro (report.core_option_overrides == core_option_overrides) "Core-option overrides changed between workers"
+    ensure_macro (report.system_ram_bytes == spec.system_ram_bytes) "System RAM size changed between workers"
+    ensure_macro (((report.reported_system_ram_bytes == expected_reported_system_ram_bytes) and (report.system_ram_source == expected_system_ram_source)) and (report.system_ram_emulated_address == spec.memory_map |> map (fn (mapping) = mapping.address))) "System RAM source contract changed between workers"
+    ensure_macro (report.system_ram_offset == spec.system_ram_offset) "System RAM offset changed between workers"
+    ensure_macro ((report.save_observation_source == system.save_observation_source) and (report.save_marker_offset == system.save_marker_offset)) "Save observation contract changed between workers"
+  if system.save_supported
+    ensure_macro (((reports[0].pre_save_bytes == Some spec.pre_save_bytes) and (reports[0].post_save_bytes == Some spec.post_save_bytes)) and (reports[0].observation_hex.as_deref == Some (bytes_hex spec.first_observation))) "Save-create report violated its contract"
+    ensure_macro (((reports[1].pre_save_bytes == Some spec.pre_save_bytes) and (reports[1].post_save_bytes == Some spec.post_save_bytes)) and (reports[1].observation_hex.as_deref == Some (bytes_hex spec.second_observation))) "Save-reload report violated its contract"
+  else
+    for report in reports[0:2]
+      ensure_macro ((((report.pre_save_bytes == Some 0) and (report.post_save_bytes == Some 0)) and report.observation_hex.is_none) and report.save_sha256.is_none) "State-only save disposition changed"
+  ensure_macro ((expected_state_bytes.is_some and (reports[2].state_bytes == expected_state_bytes)) and (reports[2].restored_marker_hex.as_deref == Some (bytes_hex STATE_MARKER))) "State-create report violated its contract"
+  ensure_macro (((reports[3].state_bytes == reports[2].state_bytes) and (reports[3].restored_marker_hex.as_deref == Some (bytes_hex STATE_MARKER))) and (reports[3].before_marker_hex.as_deref != Some (bytes_hex STATE_MARKER))) "State-reload report violated its contract"
+  ensure_macro (reports[2].state_sha256 == reports[3].state_sha256) "Persisted state hash changed between workers"
+  Ok 
+
+# rs:libretro_persistence.rs:1923
+def supervisor args_in:SupervisorArgs -> Result[PersistenceReport]
+  mut args = args_in
+  mut hash = validate_hash args.sha256?
+  mut expected_version = resolve_expected_version args.system args.expected_version.as_deref?
+  mut expected_state_bytes = resolve_expected_state_bytes args.system args.expected_state_bytes?
+  _tup23 = runtime_inventory args.runtime_library?
+  mut runtime_paths = _tup23[0]
+  mut runtime_libraries = _tup23[1]
+  args.runtime_library = runtime_paths
+  mut firmware = rs_compat.if_else args.system.is_psx ((psx_firmware_inventory ((psx_firmware_inventory (args.bios_dir.as_deref.context "PSX persistence requires --bios-dir"?)?)[0])?)[1]) []
+  mut core = args.core.canonicalize.with_context (fn () = "Canonicalizing core ${args.core.display}")?
+  ensure_macro core.is_file "Core path is not a file"
+  ensure_macro (file_hash core? == hash) "Core hash does not match --sha256"
+  mut evidence = create_evidence_directory args.output.as_deref?
+  mut executable = current_exe?.canonicalize?
+  mut phases = [WorkerPhase.SaveCreate, WorkerPhase.SaveReload, WorkerPhase.StateCreate, WorkerPhase.StateReload]
+  mut reports_vec = (phases |> map (fn (phase) = run_worker executable args core hash expected_version expected_state_bytes evidence phase))?
+  mut reports = reports_vec.try_into.map_err (fn (_) = anyhow_macro "Internal worker count changed")?
+  validate_reports args.system hash expected_version expected_state_bytes reports?
+  ensure_macro (reports[0].runtime_libraries == runtime_libraries) "Worker runtime dependency inventory differs from the supervisor"
+  ensure_macro (reports[0].firmware == firmware) "Worker firmware inventory differs from the supervisor"
+  mut initial_save_hash = reports[0].save_sha256.as_deref
+  mut reloaded_save_hash = reports[1].save_sha256.as_deref
+  if args.system.save_supported
+    ensure_macro (initial_save_hash.is_some and reloaded_save_hash.is_some) "Missing save artifact hash"
+  else
+    ensure_macro (initial_save_hash.is_none and reloaded_save_hash.is_none) "State-only core produced an unexpected save artifact hash"
+  mut state_hash = reports[2].state_sha256.as_deref.context "Missing state hash"?
+  mut expected_state_bytes = expected_state_bytes.context "No pinned state size; supply --expected-state-bytes for this system"?
+  mut report = PersistenceReport
+    schema_version: REPORT_SCHEMA
+    status: "pass"
+    system: args.system
+    core_path: core
+    core: reports[0].core
+    expected_state_bytes: expected_state_bytes
+    runtime_libraries: runtime_libraries
+    firmware: firmware
+    core_option_overrides: args.system.core_option_overrides
+    evidence_directory: evidence
+    diagnostic_rom: (artifact (diagnostic_path evidence args.system) reports[0].diagnostic_rom_sha256?)
+    reported_system_ram_bytes: reports[0].reported_system_ram_bytes
+    system_ram_source: reports[0].system_ram_source
+    system_ram_emulated_address: reports[0].system_ram_emulated_address
+    system_ram_bytes: args.system.spec.system_ram_bytes
+    system_ram_offset: args.system.spec.system_ram_offset
+    save_ram: (SaveRamReport
+    status: (rs_compat.if_else args.system.save_supported "pass" "not_applicable")
+    observation_source: (args.system.save_supported.then (fn () = args.system.save_observation_source))
+    marker_offset: (args.system.save_supported.then (fn () = args.system.save_marker_offset))
+    initial_observation_hex: (args.system.save_supported.then (fn () = bytes_hex args.system.spec.first_observation))
+    fresh_process_observation_hex: (args.system.save_supported.then (fn () = bytes_hex args.system.spec.second_observation))
+    initial: (initial_save_hash |> map (fn (hash) = artifact (save_path evidence args.system false) hash)).transpose?
+    after_reload: (reloaded_save_hash |> map (fn (hash) = artifact (save_path evidence args.system true) hash)).transpose?)
+    save_state: (SaveStateReport
+    status: "pass"
+    expected_bytes: expected_state_bytes
+    same_process_restored_marker_hex: (bytes_hex STATE_MARKER)
+    fresh_process_before_marker_hex: (reports[3].before_marker_hex.context "Missing fresh-process marker"?)
+    fresh_process_restored_marker_hex: (bytes_hex STATE_MARKER)
+    artifact: (artifact (state_path evidence args.system) state_hash?))
+  mut result_path = evidence.join "results.json"
+  write result_path (serde_json_to_vec_pretty report?)?
+  Ok report
+
+## Parse the public CLI, or the private subprocess protocol used by the driver.
+# rs:libretro_persistence.rs:2082
+def run_cli -> Result[i64]
+  mut raw = args_os
+  if (raw.get 1).is_some_and (fn (value) = value == "__worker")
+    mut worker_args = (once raw[0]).chain (raw.skip 2)
+    mut args = WorkerArgs_parse_from worker_args
+    ensure_macro args.report.is_absolute "Worker report path is not absolute"
+    mut canonical_evidence = args.evidence.canonicalize.context "Canonicalizing worker evidence directory"?
+    ensure_macro (args.evidence == canonical_evidence) "Worker evidence path is not canonical"
+    mut expected_report = (args.evidence.join "workers").join "${args.phase.as_cli_value}.json"
+    ensure_macro (args.report == expected_report) "Worker report path does not match its private phase path"
+    ensure_macro (not args.report.exists) "Worker report already exists"
+    mut report_path = args.report
+    mut report = worker args?
+    create_dir_all (report_path.parent.context "Worker report has no parent"?)?
+    write report_path (serde_json_to_vec report?)?
+  else
+    mut report = supervisor (SupervisorArgs_parse_from raw)?
+    print "${serde_json_to_string_pretty report?}"
+  Ok 
+
+# rs:libretro_persistence.rs:2125
+def arm_branch inout words:Array[i64] instruction:i64 target:i64 condition:i64 -> i64
+  mut displacement = (isize_try_from target).unwrap - (isize_try_from (instruction + 2)).unwrap
+  assert_macro ((-(1 << 23)..1 << 23).contains displacement)
+  words[instruction] = ((condition << 28) | 0x0a000000) | ((displacement) & 0x00ffffff)
+
+## Original ARM program that accesses the GBA SRAM bus byte-by-byte. It writes
+## `LBSG01` on a blank cartridge, increments it to `LBSG02` after a frontend
+## reload, and publishes the six bytes to EWRAM for independent observation.
+# rs:libretro_persistence.rs:2135
+def gba_persistence_rom -> Array[i64]
+  mut words = []
+  mut load_save = words.length
+  words.push 0
+  mut load_output = words.length
+  words.push 0
+  mut mismatch_branches = []
+  for _for24 in "LBSG".enumerate
+    mut offset = _for24[0]
+    mut expected = _for24[1]
+    words.push (0xe5d02000 | (u32_try_from offset).unwrap)
+    words.push (0xe3520000 | u32_from expected)
+    mismatch_branches.push words.length
+    words.push 0
+  words.push 0xe5d02005
+  words.push 0xe2822001
+  words.push 0xe5c02005
+  mut publish_branch = words.length
+  words.push 0
+  mut initialize = words.length
+  for _for25 in FIRST_SAVE_OBSERVATION.enumerate
+    mut offset = _for25[0]
+    mut value = _for25[1]
+    words.push (0xe3a02000 | u32_from value)
+    words.push (0xe5c02000 | (u32_try_from offset).unwrap)
+  mut publish = words.length
+  for offset in 0..FIRST_SAVE_OBSERVATION.length
+    words.push (0xe5d02000 | (u32_try_from offset).unwrap)
+    words.push (0xe5c12000 | (u32_try_from offset).unwrap)
+  mut halt = words.length
+  words.push 0
+  mut save_literal = words.length
+  words.push 0x0e000000
+  mut output_literal = words.length
+  words.push 0x02000000
+  for branch in mismatch_branches
+    arm_branch words branch initialize 1
+  arm_branch words publish_branch publish 14
+  arm_branch words halt halt 14
+  for _for26 in [[load_save, save_literal, 0], [load_output, output_literal, 1]]
+    mut instruction = _for26[0]
+    mut target = _for26[1]
+    mut register = _for26[2]
+    mut byte_offset = ((target - instruction) - 2) * 4
+    assert_macro (byte_offset <= 0xfff)
+    words[instruction] = (0xe59f0000 | (register << 12)) | (u32_try_from byte_offset).unwrap
+  mut rom = array_repeat 0 0x1000
+  rom[0:4].copy_from_slice 0xea00002e.to_le_bytes
+  rom[0xa0:0xac].copy_from_slice "LBSAVETEST00"
+  rom[0xb2] = 0x96
+  rom[0xbd] = (rom[0xa0:0xbd].fold 0 (fn (sum, byte) = sum.wrapping_sub byte)).wrapping_sub 0x19
+  for _for27 in words.enumerate
+    mut index = _for27[0]
+    mut word = _for27[1]
+    mut offset = 0xc0 + (index * 4)
+    rom[offset:offset + 4].copy_from_slice word.to_le_bytes
+  rom[0x300:0x309].copy_from_slice "SRAM_V113"
+  rom
+
+## Original LR35902 program in a 32 KiB MBC1+RAM+battery cartridge. It enables
+## external RAM, selects MBC1 RAM-banking mode and bank zero, performs the same
+## `LBSG01`/`LBSG02` transaction at `$A000`, and copies the result to `$C000`.
+# rs:libretro_persistence.rs:2202
+def gameboy_persistence_rom -> Array[i64]
+  # rs:libretro_persistence.rs:2203
+  CARTRIDGE_LOGO = [0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c, 0x00, 0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e, 0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd, 0xd9, 0x99, 0xbb, 0xbb, 0x67, 0x63, 0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc, 0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e]
+  mut program = [0xf3, 0x31, 0xf0, 0xdf, 0x3e, 0x0a, 0xea, 0x00, 0x00, 0x3e, 0x01, 0xea, 0x00, 0x60, 0xaf, 0xea, 0x00, 0x40, 0x21, 0x00, 0xa0]
+  mut mismatch_operands = []
+  for expected in "LBSG"
+    program.extend [0x7e, 0xfe, expected, 0x20, 0]
+    mismatch_operands.push (program.length - 1)
+    program.push 0x23
+  program.extend [0x23, 0x7e, 0x3c, 0x77, 0x18, 0]
+  mut publish_operand = program.length - 1
+  mut initialize = program.length
+  program.extend [0x21, 0x00, 0xa0]
+  for value in FIRST_SAVE_OBSERVATION
+    program.extend [0x36, value, 0x23]
+  mut publish = program.length
+  program.extend [0x21, 0x00, 0xa0, 0x11, 0x00, 0xc0, 0x06, 0x06, 0x2a, 0x12, 0x13, 0x05, 0x20, 0xfa, 0x76, 0x18, 0xfd]
+  for operand in mismatch_operands
+    mut delta = (isize_try_from initialize).unwrap - (isize_try_from (operand + 1)).unwrap
+    assert_macro ((-128..=127).contains delta)
+    program[operand] = delta
+  mut delta = (isize_try_from publish).unwrap - (isize_try_from (publish_operand + 1)).unwrap
+  assert_macro ((-128..=127).contains delta)
+  program[publish_operand] = delta
+  mut rom = array_repeat 0 (32 * 1024)
+  rom[0x100:0x104].copy_from_slice [0x00, 0xc3, 0x50, 0x01]
+  rom[0x104:0x134].copy_from_slice CARTRIDGE_LOGO
+  # rs:libretro_persistence.rs:2259
+  TITLE = "LUNCHPAILSAVE"
+  rom[0x134:0x134 + TITLE.length].copy_from_slice TITLE
+  rom[0x147] = 0x03
+  rom[0x148] = 0x00
+  rom[0x149] = 0x03
+  rom[0x14a] = 0x01
+  rom[0x14b] = 0x33
+  rom[0x150:0x150 + program.length].copy_from_slice program
+  rom[0x14d] = rom[0x134:0x14d].fold 0 (fn (sum, byte) = (sum.wrapping_sub byte).wrapping_sub 1)
+  mut global_checksum = (rom.enumerate |> filter (fn (index, _) = not (rs_compat.matches_pat index))).fold 0 (fn (sum, _, byte) = sum.wrapping_add (u16_from byte))
+  rom[0x14e:0x150].copy_from_slice global_checksum.to_be_bytes
+  rom
+
+## Original Z80 program for a 64 KiB Game Gear cartridge. The Sega mapper is
+## selected by ROM size, then `$FFFC = $08` maps cartridge SRAM at `$8000`.
+## The same `LBSG01`/`LBSG02` transaction is copied to work RAM at `$C000`.
+# rs:libretro_persistence.rs:2282
+def game_gear_persistence_rom -> Array[i64]
+  mut program = [0xf3, 0x31, 0xf0, 0xdf, 0x3e, 0x08, 0x32, 0xfc, 0xff, 0x21, 0x00, 0x80]
+  mut mismatch_operands = []
+  for expected in "LBSG"
+    program.extend [0x7e, 0xfe, expected, 0x20, 0]
+    mismatch_operands.push (program.length - 1)
+    program.push 0x23
+  program.extend [0x23, 0x7e, 0x3c, 0x77, 0x18, 0]
+  mut publish_operand = program.length - 1
+  mut initialize = program.length
+  program.extend [0x21, 0x00, 0x80]
+  for value in FIRST_SAVE_OBSERVATION
+    program.extend [0x36, value, 0x23]
+  mut publish = program.length
+  program.extend [0x21, 0x00, 0x80, 0x11, 0x00, 0xc0, 0x01, 0x06, 0x00, 0xed, 0xb0, 0x76, 0x18, 0xfd]
+  for operand in mismatch_operands
+    mut delta = (isize_try_from initialize).unwrap - (isize_try_from (operand + 1)).unwrap
+    assert_macro ((-128..=127).contains delta)
+    program[operand] = delta
+  mut delta = (isize_try_from publish).unwrap - (isize_try_from (publish_operand + 1)).unwrap
+  assert_macro ((-128..=127).contains delta)
+  program[publish_operand] = delta
+  mut rom = array_repeat 0 (64 * 1024)
+  rom[0:program.length].copy_from_slice program
+  rom[0x7ff0:0x7ff8].copy_from_slice "TMR SEGA"
+  rom[0x7fff] = 0x6e
+  mut checksum = rom[0:0x7ff0].fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))
+  rom[0x7ffa:0x7ffc].copy_from_slice checksum.to_le_bytes
+  rom
+
+## Original 6502/NROM-128 program with the iNES battery flag. It initializes
+## PRG RAM at `$6000` to `LBSR\x01`, increments the counter after reload, and
+## publishes the five bytes to zero-page RAM.
+# rs:libretro_persistence.rs:2335
+def nes_persistence_rom -> Array[i64]
+  # rs:libretro_persistence.rs:2336
+  HEADER_SIZE = 16
+  # rs:libretro_persistence.rs:2337
+  PRG_SIZE = 16 * 1024
+  # rs:libretro_persistence.rs:2338
+  CHR_SIZE = 8 * 1024
+  mut rom = array_repeat 0 ((HEADER_SIZE + PRG_SIZE) + CHR_SIZE)
+  rom[0:16].copy_from_slice ["N", "E", "S", 0x1a, 1, 1, 0x02, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+  mut program = [0x78, 0xd8, 0xa2, 0xff, 0x9a]
+  mut mismatch_operands = []
+  for _for28 in [[0x6000, "L"], [0x6001, "B"], [0x6002, "S"], [0x6003, "R"]]
+    mut address = _for28[0]
+    mut expected = _for28[1]
+    program.extend [0xad, address, address >> 8, 0xc9, expected, 0xd0, 0]
+    mismatch_operands.push (program.length - 1)
+  program.extend [0xee, 0x04, 0x60, 0x4c, 0, 0]
+  mut publish_operand = program.length - 2
+  mut initialize = program.length
+  for _for29 in [[0x6000, "L"], [0x6001, "B"], [0x6002, "S"], [0x6003, "R"], [0x6004, 1]]
+    mut address = _for29[0]
+    mut value = _for29[1]
+    program.extend [0xa9, value, 0x8d, address, address >> 8]
+  mut publish = program.length
+  for offset in 0..FIRST_NES_SAVE_OBSERVATION.length
+    mut address = 0x6000 + (u16_try_from offset).unwrap
+    program.extend [0xad, address, address >> 8, 0x85, (u8_try_from offset).unwrap]
+  mut halt_address = 0x8000 + (u16_try_from program.length).unwrap
+  program.extend [0x4c, halt_address, halt_address >> 8]
+  for operand in mismatch_operands
+    mut displacement = (isize_try_from initialize).unwrap - (isize_try_from (operand + 1)).unwrap
+    assert_macro ((-128..=127).contains displacement)
+    program[operand] = displacement
+  mut publish_address = 0x8000 + (u16_try_from publish).unwrap
+  program[publish_operand:publish_operand + 2].copy_from_slice publish_address.to_le_bytes
+  rom[HEADER_SIZE:HEADER_SIZE + program.length].copy_from_slice program
+  for vector in [0x3ffa, 0x3ffc, 0x3ffe]
+    rom[(HEADER_SIZE + vector):(HEADER_SIZE + vector) + 2].copy_from_slice 0x8000.to_le_bytes
+  rom
+
+## Original 65C816 LoROM program with an 8 KiB battery-backed SRAM header. It
+## accesses SRAM through bank `$70`, publishes to WRAM bank `$7E`, and uses the
+## same visible `LBSG01`/`LBSG02` fresh-process transaction as GBA/Game Gear.
+# rs:libretro_persistence.rs:2411
+def snes_persistence_rom -> Array[i64]
+  mut program = [0x78, 0xd8, 0xa2, 0xff, 0x9a]
+  mut mismatch_operands = []
+  for _for30 in "LBSG".enumerate
+    mut offset = _for30[0]
+    mut expected = _for30[1]
+    program.extend [0xaf, (u8_try_from offset).unwrap, 0x00, 0x70, 0xc9, expected, 0xd0, 0]
+    mismatch_operands.push (program.length - 1)
+  program.extend [0xaf, 0x05, 0x00, 0x70, 0x18, 0x69, 0x01, 0x8f, 0x05, 0x00, 0x70, 0x80, 0]
+  mut publish_operand = program.length - 1
+  mut initialize = program.length
+  for _for31 in FIRST_SAVE_OBSERVATION.enumerate
+    mut offset = _for31[0]
+    mut value = _for31[1]
+    program.extend [0xa9, value, 0x8f, (u8_try_from offset).unwrap, 0x00, 0x70]
+  mut publish = program.length
+  for offset in 0..FIRST_SAVE_OBSERVATION.length
+    program.extend [0xaf, (u8_try_from offset).unwrap, 0x00, 0x70, 0x8f, (u8_try_from offset).unwrap, 0x00, 0x7e]
+  mut halt_address = 0x8000 + (u16_try_from program.length).unwrap
+  program.extend [0x4c, halt_address, halt_address >> 8]
+  for operand in mismatch_operands
+    mut displacement = (isize_try_from initialize).unwrap - (isize_try_from (operand + 1)).unwrap
+    assert_macro ((-128..=127).contains displacement)
+    program[operand] = displacement
+  mut displacement = (isize_try_from publish).unwrap - (isize_try_from (publish_operand + 1)).unwrap
+  assert_macro ((-128..=127).contains displacement)
+  program[publish_operand] = displacement
+  mut rom = array_repeat 0 (32 * 1024)
+  rom[0:program.length].copy_from_slice program
+  # rs:libretro_persistence.rs:2472
+  TITLE = "LUNCHPAIL PERSISTENCE"
+  rom[0x7fc0:0x7fd5].copy_from_slice TITLE
+  rom[0x7fd5:0x7fdc].copy_from_slice [0x20, 0x02, 0x05, 0x03, 0x01, 0x33, 0x00]
+  for vector in (0x7fe4..0x8000).step_by 2
+    rom[vector:vector + 2].copy_from_slice 0x8000.to_le_bytes
+  mut checksum = (rom.fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))).wrapping_add 0x01fe
+  rom[0x7fdc:0x7fde].copy_from_slice (not checksum).to_le_bytes
+  rom[0x7fde:0x7fe0].copy_from_slice checksum.to_le_bytes
+  rom
+
+# --- mod tests (rs:libretro_persistence.rs:2496) ---
+# use super::*
+# rs:libretro_persistence.rs:2500
+def missing_psx_bios_reports_the_required_filename -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut error = (psx_firmware_inventory directory.path).unwrap_err
+  mut message = "$error"
+  assert_macro (message.contains "Reading required BIOS")
+  assert_macro (message.contains "scph5500.bin")
+
+# rs:libretro_persistence.rs:2509
+def gba_rom_is_reproducible_and_declares_sram -> i64
+  mut rom = gba_persistence_rom
+  assert_eq_macro rom gba_persistence_rom
+  assert_eq_macro rom.length 0x1000
+  assert_eq_macro (u32_from_le_bytes rom[0:4].try_into.unwrap) 0xea00002e
+  assert_eq_macro rom[0x300:0x309] "SRAM_V113"
+  assert_eq_macro rom[0xbd] ((rom[0xa0:0xbd].fold 0 (fn (sum, byte) = sum.wrapping_sub byte)).wrapping_sub 0x19)
+  assert_macro ((rom.windows 4).any (fn (bytes) = bytes == 0x0e000000.to_le_bytes))
+  assert_macro ((rom.windows 4).any (fn (bytes) = bytes == 0x02000000.to_le_bytes))
+
+# rs:libretro_persistence.rs:2536
+def game_gear_rom_is_reproducible_and_enables_sega_sram_mapper -> i64
+  mut rom = game_gear_persistence_rom
+  assert_eq_macro rom game_gear_persistence_rom
+  assert_eq_macro rom.length (64 * 1024)
+  assert_eq_macro rom[0:9] [0xf3, 0x31, 0xf0, 0xdf, 0x3e, 0x08, 0x32, 0xfc, 0xff]
+  assert_eq_macro rom[0x7ff0:0x7ff8] "TMR SEGA"
+  assert_eq_macro rom[0x7fff] 0x6e
+  assert_eq_macro (u16_from_le_bytes rom[0x7ffa:0x7ffc].try_into.unwrap) (rom[0:0x7ff0].fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte)))
+
+# rs:libretro_persistence.rs:2555
+def gameboy_rom_is_reproducible_and_declares_mbc1_battery_ram -> i64
+  mut rom = gameboy_persistence_rom
+  assert_eq_macro rom gameboy_persistence_rom
+  assert_eq_macro rom.length (32 * 1024)
+  assert_eq_macro rom[0x100:0x104] [0x00, 0xc3, 0x50, 0x01]
+  assert_eq_macro rom[0x134:0x141] "LUNCHPAILSAVE"
+  assert_eq_macro rom[0x147:0x14a] [0x03, 0x00, 0x03]
+  assert_eq_macro rom[0x14d] (rom[0x134:0x14d].fold 0 (fn (sum, byte) = (sum.wrapping_sub byte).wrapping_sub 1))
+  assert_eq_macro (u16_from_be_bytes rom[0x14e:0x150].try_into.unwrap) ((rom.enumerate |> filter (fn (index, _) = not (rs_compat.matches_pat index))).fold 0 (fn (sum, _, byte) = sum.wrapping_add (u16_from byte)))
+  assert_macro ((rom.windows 3).any (fn (bytes) = bytes == [0xea, 0x00, 0x00]))
+  assert_macro ((rom.windows 3).any (fn (bytes) = bytes == [0xea, 0x00, 0x60]))
+  assert_macro ((rom.windows 3).any (fn (bytes) = bytes == [0xea, 0x00, 0x40]))
+
+# rs:libretro_persistence.rs:2581
+def nes_rom_is_reproducible_and_declares_battery_prg_ram -> i64
+  mut rom = nes_persistence_rom
+  assert_eq_macro rom nes_persistence_rom
+  assert_eq_macro rom.length ((16 + (16 * 1024)) + (8 * 1024))
+  assert_eq_macro rom[0:9] ["N", "E", "S", 0x1a, 1, 1, 0x02, 0, 1]
+  for vector in [0x3ffa, 0x3ffc, 0x3ffe]
+    assert_eq_macro (u16_from_le_bytes rom[(16 + vector):(16 + vector) + 2].try_into.unwrap) 0x8000
+
+# rs:libretro_persistence.rs:2595
+def snes_rom_is_reproducible_and_declares_battery_sram -> i64
+  mut rom = snes_persistence_rom
+  assert_eq_macro rom snes_persistence_rom
+  assert_eq_macro rom.length (32 * 1024)
+  assert_eq_macro rom[0x7fc0:0x7fd5] "LUNCHPAIL PERSISTENCE"
+  assert_eq_macro rom[0x7fd5:0x7fdc] [0x20, 0x02, 0x05, 0x03, 0x01, 0x33, 0x00]
+  mut complement = u16_from_le_bytes rom[0x7fdc:0x7fde].try_into.unwrap
+  mut checksum = u16_from_le_bytes rom[0x7fde:0x7fe0].try_into.unwrap
+  assert_eq_macro complement (not checksum)
+  assert_eq_macro (rom.fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))) checksum
+  assert_macro ((rom.windows 4).any (fn (bytes) = bytes == [0xaf, 0x00, 0x00, 0x70]))
+  assert_macro ((rom.windows 4).any (fn (bytes) = bytes == [0x8f, 0x00, 0x00, 0x7e]))
+
+# rs:libretro_persistence.rs:2623
+def standard_memory_is_not_dereferenced_before_the_first_frame -> i64
+  mut mgba_gameboy = PersistenceSystem.GameboyMgba.spec
+  assert_eq_macro (pre_run_observation_bytes mgba_gameboy 32768 (fn () = panic_macro "standard-memory pointer was inspected before retro_run")).unwrap 32768
+  mut skyemu_gba = PersistenceSystem.GbaSkyemu.spec
+  assert_eq_macro (pre_run_observation_bytes skyemu_gba 0 (fn () = Ok 262144)).unwrap 262144
+
+# rs:libretro_persistence.rs:2641
+def exact_core_contracts_are_system_specific -> i64
+  mut gba = PersistenceSystem.Gba.spec
+  assert_eq_macro [gba.name, gba.pre_save_bytes, gba.post_save_bytes] ["mGBA", 131072, 32768]
+  mut gba_skyemu = PersistenceSystem.GbaSkyemu.spec
+  assert_eq_macro [gba_skyemu.name, gba_skyemu.pre_save_bytes, gba_skyemu.post_save_bytes, gba_skyemu.system_ram_bytes, gba_skyemu.state_bytes, gba_skyemu.memory_map] ["SkyEmu", 131072, 131072, 262144, Some 581832, Some (ExactMapping { address: 0x02000000, bytes: 262144, select: 0xff000000 })]
+  mut gba_vbam = PersistenceSystem.GbaVbam.spec
+  assert_eq_macro [gba_vbam.name, gba_vbam.version, gba_vbam.pre_save_bytes, gba_vbam.post_save_bytes, gba_vbam.system_ram_bytes, gba_vbam.system_ram_offset, gba_vbam.state_bytes] ["VBA-M", "2.1.3 115defb", 32768, 32768, 262144, 0, Some 723452]
+  mut gg = PersistenceSystem.GameGear.spec
+  assert_eq_macro [gg.name, gg.pre_save_bytes, gg.post_save_bytes] ["Genesis Plus GX", 65536, 6]
+  mut nestopia = PersistenceSystem.NesNestopia.spec
+  assert_eq_macro [nestopia.name, nestopia.version, nestopia.need_fullpath, nestopia.pre_save_bytes, nestopia.post_save_bytes, nestopia.system_ram_bytes, nestopia.state_bytes] ["Nestopia", "1.53.2 473d307", false, 8192, 8192, 2048, Some 21471]
+  mut snes = PersistenceSystem.Snes9x.spec
+  assert_eq_macro [snes.name, snes.pre_save_bytes, snes.post_save_bytes] ["Snes9x", 8192, 8192]
+  mut stella = PersistenceSystem.Atari2600Stella.spec
+  assert_eq_macro [stella.name, stella.version, stella.pre_save_bytes, stella.post_save_bytes, stella.system_ram_bytes, stella.state_bytes] ["Stella", "8.0_pre c65c845", 0, 0, 128, Some 1041]
+  assert_macro (not PersistenceSystem.Atari2600Stella.save_supported)
+  assert_eq_macro PersistenceSystem.Atari2600Stella.state_marker_offset 0x20
+  assert_eq_macro PersistenceSystem.Atari2600Stella.state_ready_spec.system_ram_offset 4
+  for _for32 in [[PersistenceSystem.PsxBeetle, "Beetle PSX"], [PersistenceSystem.PsxBeetleHw, "Beetle PSX HW"]]
+    mut system = _for32[0]
+    mut name = _for32[1]
+    mut psx = system.spec
+    assert_eq_macro psx.name name
+    assert_eq_macro psx.version "0.9.44.1 82d8e05"
+    assert_eq_macro psx.extension "exe"
+    assert_macro psx.need_fullpath
+    assert_eq_macro psx.pre_save_bytes 131072
+    assert_eq_macro psx.post_save_bytes 131072
+    assert_eq_macro psx.system_ram_bytes 2097152
+    assert_eq_macro psx.state_bytes (Some 16777216)
+    assert_eq_macro system.save_marker_offset 126976
+    assert_eq_macro system.save_observation_source "frontend-libretro-memory-card-buffer"
+  assert_macro PersistenceSystem.PsxBeetle.core_option_overrides.is_empty
+  assert_eq_macro PersistenceSystem.PsxBeetleHw.core_option_overrides (BTreeMap_from [["beetle_psx_hw_renderer", "software"]])
+  mut gameboy = [[PersistenceSystem.GameboyGambatte, "Gambatte", "v0.5.0-netlink d9d6cd0", 32768, 32768, 8192, 0, 59650], [PersistenceSystem.GameboyMgba, "mGBA", "0.11-219-e31759b", 32768, 32768, 32768, 0, 202816], [PersistenceSystem.GameboySameboy, "SameBoy", "1.0.3 8230189", 32768, 32768, 8192, 0, 252666], [PersistenceSystem.GameboySkyemu, "SkyEmu", "adacd0788964ed89f5c43dcbc1f3cc26deec996c", 131072, 131072, 98304, 49152, 246416], [PersistenceSystem.GameboyVbam, "VBA-M", "2.1.3 115defb", 32768, 32768, 32768, 0, 115948]]
+  for _for33 in gameboy
+    mut system = _for33[0]
+    mut name = _for33[1]
+    mut version = _for33[2]
+    mut pre = _for33[3]
+    mut post = _for33[4]
+    mut ram = _for33[5]
+    mut offset = _for33[6]
+    mut state = _for33[7]
+    mut spec = system.spec
+    assert_eq_macro spec.name name
+    assert_eq_macro spec.version version
+    assert_eq_macro spec.extension "gb"
+    assert_macro (not spec.need_fullpath)
+    assert_eq_macro spec.pre_save_bytes pre
+    assert_eq_macro spec.post_save_bytes post
+    assert_eq_macro spec.system_ram_bytes ram
+    assert_eq_macro spec.system_ram_offset offset
+    assert_eq_macro spec.memory_map None
+    assert_eq_macro spec.frame_limit 240
+    assert_eq_macro spec.first_observation FIRST_SAVE_OBSERVATION
+    assert_eq_macro spec.second_observation SECOND_SAVE_OBSERVATION
+    assert_eq_macro spec.state_bytes (Some state)
+  assert_macro (validate_hash ("a".rs_compat.str_repeat 64)).is_some
+  assert_macro (validate_hash ("a".rs_compat.str_repeat 63)).is_none
+  assert_macro (validate_hash ("" + ("a".rs_compat.str_repeat 63) + "z")).is_none
+
+# rs:libretro_persistence.rs:2847
+def caller_supplied_version_override_is_exact -> i64
+  assert_eq_macro (resolve_expected_version PersistenceSystem.NesFceumm None).unwrap "(SVN) 5cd4a43"
+  assert_eq_macro (resolve_expected_version PersistenceSystem.NesFceumm (Some "(SVN) 236ccdf")).unwrap "(SVN) 236ccdf"
+  assert_macro (resolve_expected_version PersistenceSystem.NesFceumm (Some "")).is_none
+  assert_macro (resolve_expected_version PersistenceSystem.NesFceumm (Some ("x".rs_compat.str_repeat 257))).is_none
+
+# rs:libretro_persistence.rs:2863
+def caller_supplied_state_size_override_is_exact_and_bounded -> i64
+  assert_eq_macro (resolve_expected_state_bytes PersistenceSystem.NesFceumm None).unwrap (Some 13726)
+  assert_eq_macro (resolve_expected_state_bytes PersistenceSystem.NesFceumm (Some 13758)).unwrap (Some 13758)
+  assert_macro (resolve_expected_state_bytes PersistenceSystem.NesFceumm (Some 0)).is_none
+  assert_macro (resolve_expected_state_bytes PersistenceSystem.NesFceumm (Some (((32 * 1024) * 1024) + 1))).is_none
+
+# rs:libretro_persistence.rs:2880
+def supervisor_rejects_cross_worker_report_drift -> i64
+  mut system = PersistenceSystem.Gba
+  mut spec = system.spec
+  mut hash = "a".rs_compat.str_repeat 64
+  mut identity = CoreIdentity { name: spec.name, version: spec.version, sha256: hash }
+  mut base = WorkerReport
+    schema_version: REPORT_SCHEMA
+    phase: WorkerPhase.SaveCreate
+    system: system
+    core: identity
+    expected_state_bytes: spec.state_bytes
+    runtime_libraries: []
+    firmware: []
+    core_option_overrides: (Dict {})
+    diagnostic_rom_sha256: ("b".rs_compat.str_repeat 64)
+    save_status: "pass"
+    pre_save_bytes: None
+    post_save_bytes: None
+    reported_system_ram_bytes: spec.system_ram_bytes
+    system_ram_source: "retro-memory-system-ram"
+    system_ram_emulated_address: None
+    system_ram_bytes: spec.system_ram_bytes
+    system_ram_offset: spec.system_ram_offset
+    save_observation_source: system.save_observation_source
+    save_marker_offset: system.save_marker_offset
+    observation_hex: None
+    save_sha256: None
+    state_bytes: None
+    state_sha256: None
+    before_marker_hex: None
+    restored_marker_hex: None
+  mut reports = from_fn (fn (_) = base)
+  reports[0].pre_save_bytes = Some spec.pre_save_bytes
+  reports[0].post_save_bytes = Some spec.post_save_bytes
+  reports[0].observation_hex = Some (bytes_hex FIRST_SAVE_OBSERVATION)
+  reports[0].save_sha256 = Some ("c".rs_compat.str_repeat 64)
+  reports[1].phase = WorkerPhase.SaveReload
+  reports[1].pre_save_bytes = Some spec.pre_save_bytes
+  reports[1].post_save_bytes = Some spec.post_save_bytes
+  reports[1].observation_hex = Some (bytes_hex SECOND_SAVE_OBSERVATION)
+  reports[1].save_sha256 = Some ("d".rs_compat.str_repeat 64)
+  reports[2].phase = WorkerPhase.StateCreate
+  reports[2].state_bytes = spec.state_bytes
+  reports[2].state_sha256 = Some ("e".rs_compat.str_repeat 64)
+  reports[2].restored_marker_hex = Some (bytes_hex STATE_MARKER)
+  reports[3].phase = WorkerPhase.StateReload
+  reports[3].state_bytes = spec.state_bytes
+  reports[3].state_sha256 = Some ("e".rs_compat.str_repeat 64)
+  reports[3].before_marker_hex = Some (bytes_hex MUTATED_MARKER)
+  reports[3].restored_marker_hex = Some (bytes_hex STATE_MARKER)
+  assert_macro (validate_reports system hash spec.version spec.state_bytes reports).is_some
+  reports[3].diagnostic_rom_sha256 = "f".rs_compat.str_repeat 64
+  assert_macro (validate_reports system hash spec.version spec.state_bytes reports).is_none
+  reports[3].diagnostic_rom_sha256 = reports[0].diagnostic_rom_sha256
+  reports[3].core.version = "unexpected"
+  assert_macro (validate_reports system hash spec.version spec.state_bytes reports).is_none
+  for report in reports
+    report.core.version = "caller-supplied-version"
+  assert_macro (validate_reports system hash "caller-supplied-version" spec.state_bytes reports).is_some
+  assert_macro (validate_reports system hash spec.version spec.state_bytes reports).is_none
+  for report in reports
+    report.expected_state_bytes = Some 13758
+  reports[2].state_bytes = Some 13758
+  reports[3].state_bytes = Some 13758
+  assert_macro (validate_reports system hash "caller-supplied-version" (Some 13758) reports).is_some
+  assert_macro (validate_reports system hash "caller-supplied-version" spec.state_bytes reports).is_none
+

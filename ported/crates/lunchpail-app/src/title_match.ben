@@ -1,0 +1,137 @@
+## Auto-ported from title_match.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import term
+
+## Conservative spelling/pronunciation similarity for catalog title recovery.
+## This proposes candidates, never IDs or actions. Exact matching, catalog
+## visibility, platform constraints, confidence and ambiguity live in the caller.
+# rs:title_match.rs:6
+struct Similarity
+  spelling: f64
+  phonetic: f64
+  score: f64
+
+def Similarity_default -> Similarity
+  Similarity
+    spelling: 0.0
+    phonetic: 0.0
+    score: 0.0
+
+# rs:title_match.rs:12
+def key text:String -> String
+  (text.to_lower.split (fn (c) = not c.is_alphanumeric)) |> map (fn (word) = rs_compat.if_else (word == "brothers") "bros" word)
+
+# rs:title_match.rs:19
+def compatible_initial left:String right:String -> bool
+  # rs:title_match.rs:20
+  def initial text:String -> i64
+    mut chars = (text.bytes |> filter u8_is_ascii_alphanumeric) |> map (fn (c) = c.to_lower)
+    _m0 = [chars.next ?? 0, chars.next ?? 0]
+    match _m0
+      _ ->
+        if (_m0[0] == "p") and (_m0[1] == "h")
+          "f"
+      _ ->
+        if (_m0[0] == "c") and (_m0[1] == "e")
+          "s"
+      _ ->
+        if (_m0[0] == "c")
+          "k"
+      _ ->
+        if (_m0[0] == "a")
+          "a"
+      _ ->
+        mut c = _m0[0]
+        c
+
+  initial left == initial right
+
+# rs:title_match.rs:33
+def identity_terms text:String -> Array[String]
+  (text.to_lower.split (fn (c) = not c.is_alphanumeric)) |> filter_map fn (word)
+    mut term = match_expr word
+    (term.rs_compat.str_chars.any (fn (c) = c.is_ascii_digit) or rs_compat.matches_pat term).then (fn () = term)
+
+# rs:title_match.rs:51
+def pronunciation text:String -> String
+  mut bytes = text
+  mut result = ""
+  mut i = 0
+  while i < bytes.length
+    mut next = (bytes.get (i + 1)) ?? 0
+    _tup1 = match_expr [bytes[i], next]
+    mut sound = _tup1[0]
+    mut advance = _tup1[1]
+    for c in sound.rs_compat.str_chars
+      if not (result.ends_with c)
+        result.push c
+    i += advance
+  result
+
+# rs:title_match.rs:77
+def distance a:Array[i64] b:Array[i64] -> i64
+  mut older = array_repeat 0 (b.length + 1)
+  mut previous: Array[_] = 0..=b.length
+  mut current = array_repeat 0 (b.length + 1)
+  for _for2 in a.enumerate
+    mut i = _for2[0]
+    mut left = _for2[1]
+    current[0] = i + 1
+    for _for3 in b.enumerate
+      mut j = _for3[0]
+      mut right = _for3[1]
+      current[j + 1] = ((previous[j + 1] + 1).rs_compat.min_i64 (current[j] + 1)).rs_compat.min_i64 (previous[j] + usize_from (left != right))
+      if (((i > 0) and (j > 0)) and (left == b[j - 1])) and (a[i - 1] == right)
+        current[j + 1] = current[j + 1].rs_compat.min_i64 (older[j - 1] + 1)
+    swap older previous
+    swap previous current
+  previous[b.length]
+
+# rs:title_match.rs:96
+def similarity left:String right:String -> Similarity
+  if not (compatible_initial left right)
+    return Similarity_default
+  mut a = key left
+  mut b = key right
+  if a.is_empty or b.is_empty
+    return Similarity_default
+  if a == b
+    return Similarity { spelling: 1.0, phonetic: 1.0, score: 1.0 }
+  if ((((not a.is_ascii or not b.is_ascii) or (a.length.rs_compat.min_i64 b.length < 4)) or (a.length.rs_compat.max_i64 b.length > 80)) or (identity_terms left != identity_terms right)) or ((a.length.rs_compat.min_i64 b.length * 10) < (a.length.rs_compat.max_i64 b.length * 6))
+    return Similarity_default
+  mut spelling = 1.0 - ((distance a b as f64) / (a.length.rs_compat.max_i64 b.length as f64))
+  if spelling < 0.5
+    return Similarity_default
+  mut pa = pronunciation a
+  mut pb = pronunciation b
+  if (pa.is_empty or pb.is_empty) or ((pa[0] != pb[0]) and (spelling < 0.9))
+    return Similarity_default
+  mut phonetic = 1.0 - ((distance pa pb as f64) / (pa.length.rs_compat.max_i64 pb.length as f64))
+  mut score = (0.35 * spelling) + (0.65 * phonetic)
+  if (phonetic < 0.68) or (score < 0.72)
+    return Similarity_default
+  Similarity { spelling: spelling, phonetic: phonetic, score: score }
+
+# --- mod tests (rs:title_match.rs:122) ---
+# use super::*
+# rs:title_match.rs:125
+def recovers_pronunciation_and_spacing_without_a_title_alias_list -> i64
+  for _for4 in [["facsinidu", "Faxanadu"], ["fax in a do", "Faxanadu"], ["faxanadoo", "Faxanadu"], ["fascinadu", "Faxanadu"], ["metrod", "Metroid"], ["castlevanya", "Castlevania"]]
+    mut heard = _for4[0]
+    mut title = _for4[1]
+    mut score = similarity heard title
+    assert_macro (score.score >= 0.80) "{heard} / {title}: {score:?}"
+  assert_eq_macro (key "Super Mario Brothers!") (key "Super Mario Bros.")
+
+# rs:title_match.rs:137
+def keeps_other_games_sequels_and_editions_distinct -> i64
+  for _for5 in [["Mario", "Faxanadu"], ["Mario", "Wario"], ["Faxanadu 2", "Faxanadu"], ["Metroid", "Metroid II"], ["Super Mario", "Super Mario Bros."], ["Super Mario Bros.", "New Super Mario Bros."], ["Sonic", "Sonic Collection"], ["Zelda", "Zelda Deluxe"], ["nothing matches", "Faxanadu"], ["", ""], ["Go", "God"], ["ゲーム", "ゲエム"]]
+    mut heard = _for5[0]
+    mut title = _for5[1]
+    assert_eq_macro (similarity heard title).score 0.0 "{heard} / {title}"
+

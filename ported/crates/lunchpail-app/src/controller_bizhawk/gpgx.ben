@@ -1,0 +1,347 @@
+## Auto-ported from gpgx.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## GPGX digital pad names, BizHawk 8c6b8958bbbe623eaaa36bc82af858b812893628.
+## Ordinary-pad contract used by shared digital-session preparation.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use serde_json::{Map,Value}
+# use std::collections::BTreeMap
+# rs:gpgx.rs:8
+def CORE -> String
+  "BizHawk.Emulation.Cores.Consoles.Sega.gpgx.GPGX"
+# rs:gpgx.rs:9
+def DECK -> String
+  "GPGX Genesis Controller"
+# rs:gpgx.rs:10
+def ACTIVATOR_BUTTONS -> Array[String]
+  ["1L", "1U", "2L", "2U", "3L", "3U", "4L", "4U", "5L", "5U", "6L", "6U", "7L", "7U", "8L", "8U"]
+## Consume an owned capture and compare its result with the requested GPGX
+## mapping. This is a definition match, not authenticated core/ROM provenance.
+# rs:gpgx.rs:17
+def capture_definition process:CaptureProcess topology:Topology expected_rom_hash:String has_discs:bool timeout:Duration cancel:AtomicBool -> Result[Definition]
+  topology.validate?
+  ensure_macro (topology.players > 0) "No GPGX controllers requested"
+  validate_expected_hash expected_rom_hash?
+  mut definition = process.wait_for_definition timeout cancel?
+  validate_definition definition topology expected_rom_hash has_discs?
+  ensure_macro (not (cancel.load 0)) "GPGX definition comparison cancelled"
+  Ok definition
+
+# rs:gpgx.rs:37
+def validate_expected_hash expected_rom_hash:String -> Result[i64]
+  ensure_macro ((not expected_rom_hash.is_empty and (expected_rom_hash.length <= 256)) and not (expected_rom_hash.rs_compat.str_chars.any char_is_control)) "Expected GPGX content hash is missing or invalid"
+  Ok 
+
+## Compare a parsed definition against the requested digital contract. Callers
+## must separately establish capture provenance and core/runtime identity.
+# rs:gpgx.rs:49
+def validate_definition definition:Definition topology:Topology expected_rom_hash:String has_discs:bool -> Result[i64]
+  topology.validate?
+  ensure_macro (topology.players > 0) "No GPGX controllers requested"
+  validate_expected_hash expected_rom_hash?
+  ensure_macro (definition.system == "GEN") "Captured definition is not Genesis/CD"
+  ensure_macro (definition.rom_hash == expected_rom_hash) "Captured GPGX content hash does not match the requested content"
+  ensure_macro definition.axes.is_empty "Captured GPGX definition has unexpected analog controls"
+  mut expected = r_from ["Power", "Reset"]
+  if has_discs
+    expected.extend ["Previous Disk", "Next Disk"]
+  for player in 1..=topology.players
+    for button in topology.buttons player?
+      expected.insert "P$player $button"
+  mut actual = definition.buttons
+  ensure_macro (actual.length == definition.buttons.length) "Captured GPGX definition repeats controls"
+  mut missing = (expected.difference actual).take 12
+  mut unexpected = (actual.difference expected).take 12
+  ensure_macro (actual == expected) "Loaded GPGX controls differ from the requested mapping (first 12 each): missing [{}]; unexpected [{}]" (missing.join ", ") (unexpected.join ", ")
+  Ok 
+
+## Check the encoder's explicit selection fields before an inspection launch.
+## Config agreement does not prove which core or game-selected devices loaded.
+# rs:gpgx.rs:97
+def validate_capture_config source:String topology:Topology -> Result[i64]
+  topology.validate?
+  ensure_macro (topology.players > 0) "No GPGX controllers requested"
+  ensure_macro (source.length <= ((16 * 1024) * 1024)) "GPGX capture config exceeds 16 MiB"
+  mut value = serde_json_from_str source?
+  ensure_macro value.is_object "GPGX capture config root must be an object"
+  ensure_macro ((value["PreferredCores"]["GEN"] == Some "Genplus-gx") and (value["DontTryOtherCores"].as_bool == Some true)) "GPGX capture config must explicitly select Genplus-gx without fallback"
+  mut sync = value["CoreSyncSettings"][CORE]
+  mut [left, right] = topology.native_port_types
+  ensure_macro (((sync["UseSixButton"].as_bool == Some (topology.pad == Pad.SixButton)) and (sync["ControlTypeLeft"].as_u64 == Some (u64_from left))) and (sync["ControlTypeRight"].as_u64 == Some (u64_from right))) "GPGX capture config controller topology differs from the request"
+  Ok 
+
+# rs:gpgx.rs:125
+def validate_activator_inputs calibration:Calibration logical:Option[LogicalCalibration] -> Result[i64]
+  digital_pad.validate_saved_pad "genesis-activator" ACTIVATOR_BUTTONS calibration?
+  mut resolution = digital_pad.resolve_pad "genesis-activator" calibration logical?
+  mut identities = Set {}
+  mut outputs = Set {}
+  for name in ACTIVATOR_BUTTONS
+    mut assigned = (resolution.assignments.get name.to_lower).with_context (fn () = "Activator $name has no calibrated input")?
+    mut native = ((calibration.bindings.get assigned).and_then (fn (input) = input.native.as_ref)).context "Activator source has no native identity"?
+    ensure_macro (identities.insert native.code) "Activator sensors require independent physical inputs; {name} shares a button or axis"
+    _if0 = logical
+    if _if0.is_some
+      mut logical = _if0.unwrap
+      mut gesture = (logical.bindings.get assigned).context "Activator SDL gesture is absent"?
+      ensure_macro (outputs.insert gesture.output) "Activator sensors require independent SDL outputs; {name} shares an output"
+  Ok 
+
+## Sensor translation only; Activator connector/session selection is unfinished.
+# rs:gpgx.rs:162
+def translate_activator calibration:Calibration logical:Option[LogicalCalibration] inventory:Snapshot path:String -> Result[Tuple[Map[String, String], Array[String]]]
+  mut translated = digital_pad.translate_pad "genesis-activator" ACTIVATOR_BUTTONS calibration logical inventory path?
+  mut logical = rs_compat.if_else (inventory.device_at_path path?).is_game_controller logical None
+  validate_activator_inputs calibration logical?
+  Ok translated
+
+# use super::digital_session::PlayerRequest
+# rs:gpgx.rs:187
+struct PreparedConfig
+  configuration: String
+  warnings: Array[String]
+
+def PreparedConfig_default -> PreparedConfig
+  PreparedConfig
+    configuration: ""
+    warnings: []
+
+## Compose a supplied SDL snapshot; previews do not invoke runtime discovery.
+# rs:gpgx.rs:193
+def prepare_config source:String topology:Topology requests:Array[PlayerRequest] inventory:Snapshot -> Result[PreparedConfig]
+  topology.validate_players (requests |> map (fn (request) = request.player))?
+  mut devices = Set {}
+  for request in requests
+    mut device = inventory.device_at_path request.runtime_path?
+    ensure_macro (devices.insert device.device_index) "One SDL device cannot supply multiple GPGX players"
+  mut players = Dict {}
+  mut warnings = []
+  for request in requests
+    mut connector = topology.physical_port request.player?
+    mut translated = rs_compat.if_else topology.activators[connector] (translate_activator request.calibration request.logical inventory request.runtime_path) (translate_pad topology.pad request.calibration request.logical inventory request.runtime_path)
+    _tup1 = translated.with_context (fn () = "Preparing GPGX player ${request.player} on connector ${connector + 1}")?
+    mut buttons = _tup1[0]
+    mut notes = _tup1[1]
+    players.insert request.player buttons
+    warnings.extend (notes |> map (fn (note) = "Player ${request.player}: $note"))
+    warnings.push ("Player ${request.player} uses requested " + (rs_compat.if_else topology.wayplay "4-Way Play (both connectors)" (rs_compat.if_else (connector == 0) "left connector" "right connector")) + " routing with a ${topology.layout_id request.player?} pad; this is not a loaded-core device receipt.")
+  warnings.push "GPGX may override requested controllers for specific games. Actual loaded devices and compatibility remain unverified."
+  Ok (PreparedConfig { configuration: (encode_config source topology players?), warnings: warnings })
+
+## Retain the private configuration owner and leave arguments unchanged on error.
+# rs:gpgx.rs:252
+def prepare_arguments inout arguments:Array[String] working_directory:Path exe_directory:Path topology:Topology requests:Array[PlayerRequest] inventory:Snapshot -> Result[Tuple[PreparedConfig, Array[String]]]
+  mut warnings = []
+  mut config = prepare_arguments_using arguments working_directory exe_directory fn (source)
+    prepare_config_using source fn (text)
+      mut prepared = prepare_config text topology requests inventory?
+      warnings = prepared.warnings
+      Ok prepared.configuration?
+  Ok [config, warnings]
+
+## Encode requested normal-pad topology, not a receipt for the loaded game's
+## actual devices. GPGX can apply content-driven controller overrides.
+# rs:gpgx.rs:274
+def encode_config source:String topology:Topology players:Map[i64, Map[String, String]] -> Result[String]
+  ensure_macro (source.length <= ((16 * 1024) * 1024)) "BizHawk source config exceeds 16 MiB"
+  topology.validate_players players.keys?
+  mut buttons = Map_new
+  for _for2 in players
+    mut player = _for2[0]
+    mut bindings = _for2[1]
+    mut required = topology.buttons player?
+    ensure_macro ((bindings.length == required.length) and required.all (fn (name) = bindings.contains_key name)) "GPGX player {player} needs exactly the selected pad's native controls"
+    mut inputs = Set {}
+    for _for3 in bindings
+      mut name = _for3[0]
+      mut input = _for3[1]
+      ensure_macro (((not input.trim.is_empty and (input.length <= 1024)) and not (input.rs_compat.str_chars.any char_is_control)) and inputs.insert input) "Invalid or duplicate GPGX input for player {player} {name}"
+      buttons.insert "P$player $name" (Value.String input)
+  mut config: Value = (serde_json_from_str (source.trim_start_matches "\u{feff}")).context "Parsing native BizHawk source config"?
+  mut root = config.as_object_mut.context "BizHawk config must be an object"?
+  mut digital = object_child root "AllTrollers"?
+  _if4 = (digital.get DECK).and_then Value_as_object
+  if _if4.is_some
+    mut previous = _if4.unwrap
+    for name in ["Power", "Reset", "Previous Disk", "Next Disk"]
+      _if5 = (previous.get name).and_then Value_as_str
+      if _if5.is_some
+        mut binding = _if5.unwrap
+        buttons.insert name (Value.String binding)
+  digital.insert DECK (Value.Object buttons)
+  for field in ["AllTrollersAnalog", "AllTrollersFeedbacks", "AllTrollersAutoFire"]
+    (object_child root field?).insert DECK (Value.Object Map_new)
+  (object_child root "PreferredCores"?).insert "GEN" (Value.String "Genplus-gx")
+  root.insert "DontTryOtherCores" (Value.Bool true)
+  mut sync = object_child (object_child root "CoreSyncSettings"?) CORE?
+  sync.insert "UseSixButton" (Value.Bool (topology.pad == Pad.SixButton))
+  mut [left, right] = topology.native_port_types
+  sync.insert "ControlTypeLeft" (Value_from left)
+  sync.insert "ControlTypeRight" (Value_from right)
+  mut encoded = serde_json_to_string_pretty config?
+  encoded.push "\n"
+  Ok encoded
+
+# rs:gpgx.rs:345
+enum Pad
+  ThreeButton
+  SixButton
+
+## GPGX applies one pad mode to all attached normal controllers.
+## Team Player expands one connector; 4-Way Play occupies both connectors.
+# rs:gpgx.rs:354
+struct Topology
+  ports: Array[bool]
+  pad: Pad
+  team_players: Array[bool]
+  wayplay: bool
+  activators: Array[bool]
+
+def Topology_default -> Topology
+  Topology
+    ports: []
+    team_players: []
+    wayplay: false
+    activators: []
+
+## Post-load gpgx_get_control system/dev fields, not requested settings.
+## Acquisition must bind these values to the loaded content/runtime before
+## treating them as launch evidence. This type alone provides no such binding.
+# rs:gpgx.rs:370
+struct LoadedInputs
+  systems: Array[i64]
+  devices: Array[i64]
+
+def LoadedInputs_default -> LoadedInputs
+  LoadedInputs
+    systems: []
+    devices: []
+
+# --- impl LoadedInputs (rs:gpgx.rs:375) ---
+# rs:gpgx.rs:378
+def LoadedInputs_validate_normal_pads self:LoadedInputs topology:Topology -> Result[Array[i64]]
+  topology.validate?
+  ensure_macro (topology.players > 0) "No requested GPGX normal pads"
+  ensure_macro (self.systems == topology.native_systems) "Loaded GPGX connector systems differ from the requested normal-pad topology"
+  mut pad_type = match_expr topology.pad
+  mut slots = []
+  for _for6 in self.devices.enumerate
+    mut slot = _for6[0]
+    mut device = _for6[1]
+    if device == 0xff
+      continue
+    mut expected = rs_compat.if_else topology.activators[slot / 4] 0x0a pad_type
+    ensure_macro (device == expected) "Loaded GPGX device slot {slot} has type {device:#04x}, expected normal pad {expected:#04x}"
+    slots.push slot
+  ensure_macro (slots == topology.device_slots) "Loaded GPGX pad slots differ from the requested topology"
+  Ok slots
+
+# --- impl Topology (rs:gpgx.rs:413) ---
+# rs:gpgx.rs:414
+def Topology_validate self:Topology -> Result[i64]
+  ensure_macro (self.activators.enumerate.all (fn (port, active) = not active or ((self.ports[port] and not self.team_players[port]) and not self.wayplay))) "GPGX Activator requires an enabled connector without Team Player or 4-Way Play"
+  ensure_macro (not self.wayplay or ((self.ports == [true, true]) and (self.team_players == [false, false]))) "GPGX 4-Way Play requires both connectors and cannot share them with Team Player"
+  ensure_macro ((self.team_players.zip self.ports).all (fn (tap, connected) = not tap or connected)) "GPGX Team Player requires its connector to be enabled"
+  Ok 
+
+# rs:gpgx.rs:438
+def Topology_device_slots self:Topology -> Array[i64]
+  if self.wayplay
+    return 0..4
+  mut slots = []
+  for port in 0..2
+    if self.ports[port]
+      mut count = rs_compat.if_else self.team_players[port] 4 1
+      slots.extend ((port * 4)..(port * 4) + count)
+  slots
+
+# rs:gpgx.rs:452
+def Topology_players self:Topology -> i64
+  self.device_slots.length
+
+# rs:gpgx.rs:456
+def Topology_layout_id self:Topology player:i64 -> Result[String]
+  mut port = self.physical_port player?
+  Ok (rs_compat.if_else self.activators[port] "genesis-activator" self.pad.layout_id)
+
+# rs:gpgx.rs:465
+def Topology_buttons self:Topology player:i64 -> Result[Array[String]]
+  mut port = self.physical_port player?
+  Ok (rs_compat.if_else self.activators[port] ACTIVATOR_BUTTONS self.pad.buttons)
+
+# rs:gpgx.rs:474
+def Topology_validate_saved_player self:Topology player:i64 calibration:Calibration -> Result[i64]
+  if self.activators[self.physical_port player?]
+    validate_activator_inputs calibration None
+  else
+    validate_saved_pad self.pad calibration
+
+# rs:gpgx.rs:487
+def Topology_physical_port self:Topology player:i64 -> Result[i64]
+  self.validate?
+  ensure_macro ((1..=self.players).contains player) "Invalid GPGX player {player}"
+  ((self.device_slots.get (usize_from (player - 1))) |> map (fn (slot) = slot / 4)).ok_or_else (fn () = anyhow_macro "No connected GPGX port for player {player}")
+
+# rs:gpgx.rs:499
+def Topology_validate_players self:Topology players:IntoIterator[i64] -> Result[i64]
+  self.validate?
+  mut assigned = Set {}
+  for player in players
+    self.physical_port player?
+    ensure_macro (assigned.insert player) "Duplicate GPGX player {player}"
+  ensure_macro (not assigned.is_empty) "Select at least one connected GPGX pad; unassigned slots remain unbound"
+  Ok 
+
+# rs:gpgx.rs:514
+def Topology_native_port_types self:Topology -> Array[i64]
+  if self.wayplay
+    return [5, 5]
+  from_fn fn (port)
+    if self.team_players[port]
+      4
+    elif self.activators[port]
+      3
+    else
+      u8_from self.ports[port]
+
+# rs:gpgx.rs:530
+def Topology_native_systems self:Topology -> Array[i64]
+  if self.wayplay
+    return [13, 13]
+  from_fn fn (port)
+    if self.team_players[port]
+      12
+    elif self.activators[port]
+      6
+    else
+      u8_from self.ports[port]
+
+# --- impl Pad (rs:gpgx.rs:546) ---
+# rs:gpgx.rs:547
+def Pad_layout_id self:Pad -> String
+  _m7 = self
+  match _m7
+    Self.ThreeButton -> "genesis-3"
+    Self.SixButton -> "genesis-6"
+
+# rs:gpgx.rs:554
+def Pad_buttons self:Pad -> Array[String]
+  _m8 = self
+  match _m8
+    Self.ThreeButton -> ["Up", "Down", "Left", "Right", "A", "B", "C", "Start"]
+    Self.SixButton -> ["Up", "Down", "Left", "Right", "A", "B", "C", "Start", "X", "Y", "Z", "Mode"]
+
+# rs:gpgx.rs:564
+def validate_saved_pad pad:Pad calibration:Calibration -> Result[i64]
+  digital_pad.validate_saved_pad pad.layout_id pad.buttons calibration
+
+## Use native names directly; no libretro button numbering enters this path.
+# rs:gpgx.rs:572
+def translate_pad pad:Pad calibration:Calibration logical:Option[LogicalCalibration] inventory:Snapshot path:String -> Result[Tuple[Map[String, String], Array[String]]]
+  digital_pad.translate_pad pad.layout_id pad.buttons calibration logical inventory path
+

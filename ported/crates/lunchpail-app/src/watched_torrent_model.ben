@@ -1,0 +1,289 @@
+## Auto-ported from watched_torrent_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:watched_torrent_model.rs:2) ---
+# macro include!(...)
+# macro include!(...)
+# type QString = String
+# type QUrl = QUrl
+# @attr [qobject ]
+# type WatchedTorrentModel = WatchedTorrentModelRust
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:25
+def initialize self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:28
+def refresh self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:31
+def archive_registered_file self:Any source:QUrl -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:34
+def file_name_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:37
+def file_path_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:40
+def file_url_at self:Any index:i64 -> QUrl
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:43
+def torrent_name_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:46
+def info_hash_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:49
+def detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:52
+def status_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:watched_torrent_model.rs:55
+def can_review_at self:Any index:i64 -> bool
+  0
+
+# --- impl WatchedTorrentModel (rs:watched_torrent_model.rs:58) ---
+# use std::pin::Pin
+# use cxx_qt::{CxxQtType,Threading}
+# use cxx_qt_lib::{QString,QUrl}
+# use crate::settings::SettingsStore
+# use crate::watched_torrent::{WatchedTorrentEntry,WatchedTorrentScan}
+# rs:watched_torrent_model.rs:69
+struct WatchedTorrentModelRust
+  initialized: bool
+  busy: bool
+  entry_count: i64
+  pending_count: i64
+  registered_count: i64
+  invalid_count: i64
+  revision: i64
+  directory: String
+  message: String
+  entries: Array[WatchedTorrentEntry]
+  generation: i64
+  refresh_requested: bool
+  pending_archive: Option[Path]
+  archive_notice: Option[String]
+
+def WatchedTorrentModelRust_default -> WatchedTorrentModelRust
+  WatchedTorrentModelRust
+    initialized: false
+    busy: false
+    entry_count: 0
+    pending_count: 0
+    registered_count: 0
+    invalid_count: 0
+    revision: 0
+    directory: ""
+    message: ""
+    entries: []
+    generation: 0
+    refresh_requested: false
+    pending_archive: None
+    archive_notice: None
+
+# --- impl WatchedTorrentModelRust (rs:watched_torrent_model.rs:86) ---
+# rs:watched_torrent_model.rs:87
+def WatchedTorrentModelRust_default -> WatchedTorrentModelRust
+  WatchedTorrentModelRust
+    initialized: false
+    busy: false
+    entry_count: 0
+    pending_count: 0
+    registered_count: 0
+    invalid_count: 0
+    revision: 0
+    directory: QString_default
+    message: (QString_from "Choose a watched torrent inbox. Lunchpail will detect .torrent files without queueing their payloads.")
+    entries: []
+    generation: 0
+    refresh_requested: false
+    pending_archive: None
+    archive_notice: None
+
+# rs:watched_torrent_model.rs:109
+def qstring value:String -> String
+  QString_from value.as_ref
+
+# --- impl WatchedTorrentModel (rs:watched_torrent_model.rs:113) ---
+# rs:watched_torrent_model.rs:114
+def WatchedTorrentModel_initialize inout self:WatchedTorrentModel -> i64
+  if self.as_ref.initialized
+    return 0
+  self.as_mut.set_initialized true
+  self.as_mut.refresh
+
+# rs:watched_torrent_model.rs:122
+def WatchedTorrentModel_refresh inout self:WatchedTorrentModel -> i64
+  if self.as_ref.busy
+    self.as_mut.rust_mut.refresh_requested = true
+    return 0
+  self.as_mut.rust_mut.refresh_requested = false
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Scanning the watched torrent inbox…")
+  mut previous = self.as_ref.rust.entries
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-watched-torrents").spawn fn ()
+    mut scanned = (SettingsStore_open_default.and_then fn (store)
+      mut settings = store.load?
+      crate_watched_torrent_scan_watched_torrents_cached settings.watched_torrent_directory settings.watched_torrent_archive_directory store previous).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_refresh generation scanned
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start watched torrent scan: $error")
+    _ -> 0
+
+# rs:watched_torrent_model.rs:161
+def WatchedTorrentModel_archive_registered_file inout self:WatchedTorrentModel source:QUrl -> i64
+  _opt0 = source.to_local_file |> map (fn (path) = Path path)
+  if _opt0.is_none
+    self.as_mut.set_message (qstring "Choose a local watched .torrent file.")
+    return 0
+  mut source = _opt0.unwrap
+  if self.as_ref.busy
+    self.as_mut.rust_mut.pending_archive = Some source
+    return 0
+  self.as_mut.start_archive source
+
+# rs:watched_torrent_model.rs:177
+def WatchedTorrentModel_start_archive inout self:WatchedTorrentModel source:Path -> i64
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Archiving registered torrent metadata…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-archive-torrent").spawn fn ()
+    mut archived = (SettingsStore_open_default.and_then fn (store)
+      mut settings = store.load?
+      crate_watched_torrent_archive_registered_torrent source settings.watched_torrent_directory settings.watched_torrent_archive_directory store).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_archive generation archived
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start torrent archival: $error")
+    _ -> 0
+
+# rs:watched_torrent_model.rs:210
+def WatchedTorrentModel_finish_archive inout self:WatchedTorrentModel generation:i64 archived:Result[Option[ArchivedTorrent], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m1 = archived
+  match _m1
+    Ok ->
+      mut archived = _m1.unwrap
+      mut source_name = (archived.source.file_name |> map (fn (name) = name.to_string_lossy.into_owned)).unwrap_or_else (fn () = "torrent metadata")
+      mut action = rs_compat.if_else archived.reused_existing "Removed duplicate $source_name; exact metadata was already archived at ${archived.destination.display}" "Archived $source_name at ${archived.destination.display}"
+      self.as_mut.rust_mut.archive_notice = Some action
+      self.as_mut.refresh
+    Ok ->
+      mut None = _m1.unwrap
+      self.as_mut.refresh
+    Err ->
+      mut error = _m1.unwrap
+      self.as_mut.set_message (qstring "Could not archive added torrent: $error")
+
+# rs:watched_torrent_model.rs:247
+def WatchedTorrentModel_finish_refresh inout self:WatchedTorrentModel generation:i64 scanned:Result[WatchedTorrentScan, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m2 = scanned
+  match _m2
+    Ok ->
+      mut scan = _m2.unwrap
+      self.as_mut.set_directory (qstring scan.root.to_string_lossy)
+      self.as_mut.set_entry_count ((i32_try_from scan.entries.length) ?? 2147483647)
+      self.as_mut.set_pending_count ((i32_try_from scan.pending_count) ?? 2147483647)
+      self.as_mut.set_registered_count ((i32_try_from scan.registered_count) ?? 2147483647)
+      self.as_mut.set_invalid_count ((i32_try_from scan.invalid_count) ?? 2147483647)
+      mut message = (self.as_mut.rust_mut.archive_notice.take |> map (fn (notice) = "$notice · ${scan.message}")).unwrap_or_else (fn () = scan.message)
+      self.as_mut.set_message (qstring message)
+      self.as_mut.rust_mut.entries = scan.entries
+      mut next = self.as_ref.revision.wrapping_add 1
+      self.as_mut.set_revision next
+    Err ->
+      mut error = _m2.unwrap
+      self.as_mut.rust_mut.entries.clear
+      self.as_mut.set_entry_count 0
+      self.as_mut.set_pending_count 0
+      self.as_mut.set_registered_count 0
+      self.as_mut.set_invalid_count 0
+      self.as_mut.set_message (qstring "Could not scan watched torrents: $error")
+  _if3 = self.as_mut.rust_mut.pending_archive.take
+  if _if3.is_some
+    mut source = _if3.unwrap
+    self.as_mut.start_archive source
+  elif self.as_ref.rust.refresh_requested
+    self.as_mut.rust_mut.refresh_requested = false
+    self.as_mut.refresh
+
+# rs:watched_torrent_model.rs:298
+def WatchedTorrentModel_file_name_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.file_name)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:304
+def WatchedTorrentModel_file_path_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.path.to_string_lossy)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:310
+def WatchedTorrentModel_file_url_at self:WatchedTorrentModel index:i64 -> QUrl
+  ((self.entry index) |> map (fn (entry) = QUrl_from_local_file (qstring entry.path.to_string_lossy))).unwrap_or_default
+
+# rs:watched_torrent_model.rs:316
+def WatchedTorrentModel_torrent_name_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.torrent_name)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:322
+def WatchedTorrentModel_info_hash_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.info_hash)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:328
+def WatchedTorrentModel_detail_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.detail)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:334
+def WatchedTorrentModel_status_at self:WatchedTorrentModel index:i64 -> String
+  ((self.entry index) |> map (fn (entry) = qstring entry.status)).unwrap_or_default
+
+# rs:watched_torrent_model.rs:340
+def WatchedTorrentModel_can_review_at self:WatchedTorrentModel index:i64 -> bool
+  (self.entry index).is_some_and (fn (entry) = entry.status == "pending")
+
+# rs:watched_torrent_model.rs:345
+def WatchedTorrentModel_entry self:WatchedTorrentModel index:i64 -> Option[WatchedTorrentEntry]
+  (usize_try_from index).ok.and_then (fn (index) = self.rust.entries.get index)
+

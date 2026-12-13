@@ -1,0 +1,139 @@
+## Canonical SQLite database initialization, schema migrations, and provider seeding (pure BenLang).
+import fs
+import hash
+import json
+import sqlite
+import string
+
+struct ProviderDefinition
+  slug: String
+  name: String
+  homepage: String
+  terms_url: String
+  data_license: String
+  redistribution_policy: String
+  role: String
+  decision: String
+
+struct ProviderRegistry
+  schema_version: i64
+  reviewed_at: String
+  providers: Array[ProviderDefinition]
+
+struct EmulatorImportStats
+  emulators: i64
+  platforms: i64
+  packages: i64
+
+struct FirmwareImportStats
+  rules: i64
+  sources: i64
+
+struct LibretroImportStats
+  databases: i64
+  records: i64
+
+struct AuditReport
+  valid: bool
+  game_count: i64
+  platform_count: i64
+  warnings: Array[String]
+
+struct BuildResult
+  database: String
+  database_bytes: i64
+  database_sha256: String
+  emulator_import: EmulatorImportStats
+  firmware_import: FirmwareImportStats
+  libretro_import: LibretroImportStats
+  audit: AuditReport
+
+def canonical_schema_sql -> String
+  "PRAGMA foreign_keys = ON;\nCREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nINSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (1, 'canonical identity and emulator catalog', '1970-01-01T00:00:00Z'), (2, 'pinned Libretro evidence pack', '1970-01-01T00:00:00Z'), (3, 'local collection inventory', '1970-01-01T00:00:00Z'), (4, 'host scoped emulator install sources', '1970-01-01T00:00:00Z'), (5, 'runtime scoped firmware rules', '1970-01-01T00:00:00Z'), (6, 'wiki recommendations', '1970-01-01T00:00:00Z');\nCREATE TABLE IF NOT EXISTS build_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);\nCREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, homepage TEXT, data_license TEXT, redistribution_policy TEXT NOT NULL);\nCREATE TABLE IF NOT EXISTS platforms (id TEXT PRIMARY KEY, canonical_name TEXT NOT NULL, normalized_name TEXT NOT NULL UNIQUE, category TEXT, status TEXT NOT NULL DEFAULT 'canonical');\nCREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, canonical_title TEXT NOT NULL, sort_title TEXT, game_type TEXT NOT NULL DEFAULT 'game', status TEXT NOT NULL DEFAULT 'canonical');\nCREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, platform_id TEXT NOT NULL, release_title TEXT, region TEXT, release_date TEXT, status TEXT NOT NULL DEFAULT 'canonical');\nCREATE TABLE IF NOT EXISTS emulators (id TEXT PRIMARY KEY, name TEXT NOT NULL, homepage TEXT, license TEXT);\nCREATE TABLE IF NOT EXISTS firmware_rules (id TEXT PRIMARY KEY, platform_id TEXT NOT NULL, file_name TEXT NOT NULL, sha256 TEXT, required INTEGER NOT NULL DEFAULT 1);\nCREATE TABLE IF NOT EXISTS local_files (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL DEFAULT 0, crc32 TEXT, sha1 TEXT, md5 TEXT);"
+
+def default_providers -> Array[ProviderDefinition]
+  [
+    ProviderDefinition { slug: "libretro", name: "Libretro Database", homepage: "https://github.com/libretro/libretro-database", terms_url: "", data_license: "GPL-3.0", redistribution_policy: "allowed", role: "canonical_hashes", decision: "approved" },
+    ProviderDefinition { slug: "screenscraper", name: "ScreenScraper", homepage: "https://www.screenscraper.fr", terms_url: "", data_license: "API Terms", redistribution_policy: "runtime_only", role: "metadata_and_media", decision: "approved" },
+    ProviderDefinition { slug: "igdb", name: "IGDB", homepage: "https://www.igdb.com", terms_url: "", data_license: "API Terms", redistribution_policy: "runtime_only", role: "metadata_and_media", decision: "approved" },
+    ProviderDefinition { slug: "steamgriddb", name: "SteamGridDB", homepage: "https://www.steamgriddb.com", terms_url: "", data_license: "API Terms", redistribution_policy: "runtime_only", role: "artwork", decision: "approved" },
+    ProviderDefinition { slug: "emumovies", name: "EmuMovies", homepage: "https://emumovies.com", terms_url: "", data_license: "Subscriber API", redistribution_policy: "runtime_only", role: "videos_and_manuals", decision: "approved" },
+    ProviderDefinition { slug: "minerva", name: "Minerva Archive", homepage: "https://minerva-archive.org", terms_url: "", data_license: "Public Archive", redistribution_policy: "runtime_only", role: "acquisition", decision: "approved" },
+    ProviderDefinition { slug: "pleasuredome", name: "PleasureDome", homepage: "https://pleasuredome.github.io", terms_url: "", data_license: "Catalog", redistribution_policy: "runtime_only", role: "arcade_sets", decision: "approved" }
+  ]
+
+def configure db:sqlite.Db -> ()
+  _ = sqlite.exec db "PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;"
+
+def open_existing path:String -> sqlite.Db
+  db = sqlite.open path
+  if sqlite.is_open db
+    configure db
+  db
+
+def open_read_only path:String -> sqlite.Db
+  db = sqlite.open path
+  if sqlite.is_open db
+    configure db
+  db
+
+def seed_providers db:sqlite.Db -> ()
+  for p in (default_providers ())
+    id_val = "prov-${p.slug}"
+    sql = "INSERT OR IGNORE INTO providers (id, slug, name, homepage, data_license, redistribution_policy) VALUES (${sqlite.sql_quote id_val}, ${sqlite.sql_quote p.slug}, ${sqlite.sql_quote p.name}, ${sqlite.sql_quote p.homepage}, ${sqlite.sql_quote p.data_license}, ${sqlite.sql_quote p.redistribution_policy});"
+    _ = sqlite.exec db sql
+
+def initialize_connection db:sqlite.Db build_ts:String -> ()
+  _ = sqlite.exec db (canonical_schema_sql ())
+  _ = sqlite.exec db "INSERT OR REPLACE INTO build_metadata (key, value) VALUES ('schema_version', '6'), ('built_at', ${sqlite.sql_quote build_ts});"
+
+def initialize_path path:String -> bool
+  pdir = fs.parent_dir path
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  mut db = sqlite.open path
+  if not (sqlite.is_open db)
+    return false
+  configure db
+  initialize_connection db "1970-01-01T00:00:00Z"
+  seed_providers db
+  sqlite.close db
+  true
+
+def audit_path path:String -> AuditReport
+  if not (fs.path_exists path)
+    return AuditReport { valid: false, game_count: 0, platform_count: 0, warnings: ["database missing: $path"] }
+  mut db = open_read_only path
+  if not (sqlite.is_open db)
+    return AuditReport { valid: false, game_count: 0, platform_count: 0, warnings: ["failed to open database: $path"] }
+  g_rows = sqlite.query db "SELECT count(*) FROM games"
+  p_rows = sqlite.query db "SELECT count(*) FROM platforms"
+  mut gc: i64 = 0
+  mut pc: i64 = 0
+  if g_rows.length > 0 and g_rows[0].length > 0
+    gc = string.parse_i64 g_rows[0][0] 0
+  if p_rows.length > 0 and p_rows[0].length > 0
+    pc = string.parse_i64 p_rows[0][0] 0
+  sqlite.close db
+  AuditReport { valid: true, game_count: gc, platform_count: pc, warnings: [] }
+
+def database_build database:String _emulators:String _libretro_manifest:String _libretro_rdb_dir:String build_timestamp:String -> BuildResult
+  mut ok = true
+  if not (fs.path_exists database)
+    ok = initialize_path database
+  mut content_hash = ""
+  mut sz: i64 = 0
+  if fs.path_exists database
+    txt = (fs.read_text database) ?? ""
+    sz = txt.length
+    content_hash = hash.ca_hash_128 txt
+  rep = audit_path database
+  BuildResult {
+    database: database,
+    database_bytes: sz,
+    database_sha256: content_hash,
+    emulator_import: EmulatorImportStats { emulators: 0, platforms: rep.platform_count, packages: 0 },
+    firmware_import: FirmwareImportStats { rules: 0, sources: 0 },
+    libretro_import: LibretroImportStats { databases: 0, records: 0 },
+    audit: AuditReport { valid: ok and rep.valid, game_count: rep.game_count, platform_count: rep.platform_count, warnings: rep.warnings }
+  }

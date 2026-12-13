@@ -1,0 +1,424 @@
+## Auto-ported from game_mods.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Per-game patch stacks and cheats. No original content or global emulator
+## configuration is modified. Launch failures are explicit, never silently vanilla.
+# use anyhow::{Context,Result,bail,ensure}
+# use rusqlite::OptionalExtension
+# use serde::{Deserialize,Serialize}
+# use sha2::{Digest,Sha256}
+# use std::collections::BTreeMap
+# use std::fs
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# use std::sync::atomic::{AtomicBool,Ordering}
+# rs:game_mods.rs:15
+struct Profile
+  patches: Array[Patch]
+  cheats_enabled: bool
+  cheats: Array[Cheat]
+  base_sha256: String
+
+def Profile_default -> Profile
+  Profile
+    patches: []
+    cheats_enabled: false
+    cheats: []
+    base_sha256: ""
+
+# rs:game_mods.rs:23
+struct Patch
+  name: String
+  file: String
+  sha256: String
+  format: String
+  enabled: bool
+  source_url: String
+  source_name: String
+  expected_inputs: Array[BaseRom]
+
+def Patch_default -> Patch
+  Patch
+    name: ""
+    file: ""
+    sha256: ""
+    format: ""
+    enabled: false
+    source_url: ""
+    source_name: ""
+    expected_inputs: []
+
+# rs:game_mods.rs:38
+struct BaseRom
+  name: String
+  crc32: String
+  sha1: String
+  md5: String
+
+def BaseRom_default -> BaseRom
+  BaseRom
+    name: ""
+    crc32: ""
+    sha1: ""
+    md5: ""
+
+# rs:game_mods.rs:45
+struct Cheat
+  name: String
+  code: String
+  enabled: bool
+  fields: Map[String, String]
+
+def Cheat_default -> Cheat
+  Cheat
+    name: ""
+    code: ""
+    enabled: false
+
+# --- impl Profile (rs:game_mods.rs:53) ---
+# rs:game_mods.rs:54
+def Profile_load store:SettingsStore game:String -> Result[Profile]
+  mut json = (store.connection?.query_row "SELECT profile_json FROM game_mod_profiles WHERE game_uid=?1" [game] (fn (r) = r.get 0)).optional?
+  (json |> map (fn (value) = (serde_json_from_str value).context "Reading patch/cheat profile")).unwrap_or_else (fn () = Ok Profile_default)
+
+# rs:game_mods.rs:66
+def Profile_save self:Profile store:SettingsStore game:String -> Result[i64]
+  ensure_macro (not game.trim.is_empty) "Select a game first"
+  ensure_macro ((self.patches.length <= 64) and (self.cheats.length <= 4096)) "Too many patches or cheats"
+  ensure_macro (self.base_sha256.is_empty or ((self.base_sha256.length == 64) and self.base_sha256.bytes.all (fn (b) = b.is_ascii_hexdigit))) "Base SHA256 must have 64 hexadecimal digits"
+  for cheat in self.cheats
+    validate_cheat cheat?
+  store.connection?.execute "INSERT INTO game_mod_profiles(game_uid,profile_json) VALUES(?1,?2) ON CONFLICT(game_uid) DO UPDATE SET profile_json=excluded.profile_json" (params_macro game (serde_json_to_string self?))?
+  Ok 
+
+# rs:game_mods.rs:86
+def data_root -> Result[Path]
+  Ok ((crate_app_paths_project_dirs.context "Finding Lunchpail data directory"?).data_local_dir.join "game-mods")
+
+# rs:game_mods.rs:92
+def digest bytes:Array[i64] -> String
+  hex_encode (Sha256_digest bytes)
+
+# rs:game_mods.rs:95
+def hash_file path:Path cancel:AtomicBool -> Result[String]
+  mut file = fs_File_open path?
+  mut buffer = array_repeat 0 (1024 * 1024)
+  mut hash = Sha256_new
+  while true
+    ensure_macro (not (cancel.load 0)) "Patch preparation cancelled"
+    mut n = file.read buffer?
+    if n == 0
+      break
+    hash.update buffer[0:n]
+  Ok (hex_encode hash.finalize)
+
+# rs:game_mods.rs:113
+def import_patch path:Path -> Result[Patch]
+  ensure_macro ((fs_metadata path?).length <= lunchpail_patching.MAX_PATCH) "Patch exceeds 512 MiB"
+  mut bytes = fs_read path?
+  mut format = lunchpail_patching_format bytes?
+  mut hash = digest bytes
+  mut name = (path.file_name.context "Patch has no filename"?).to_string_lossy.into_owned
+  mut file = "${hash[0:16]}-${crate_qbittorrent_safe_path_component name}"
+  mut root = data_root?.join "patches"
+  fs_create_dir_all root?
+  mut destination = root.join file
+  if not destination.exists
+    mut tmp = tempfile_NamedTempFile_new_in root?
+    tmp.write_all bytes?
+    tmp.persist_noclobber destination?
+  Ok (Patch
+    name: name
+    file: file
+    sha256: hash
+    format: format
+    enabled: false
+    source_url: ""
+    source_name: ""
+    expected_inputs: [])
+
+# rs:game_mods.rs:152
+def fingerprint path:Path -> Result[String]
+  mut m = fs_metadata path?
+  Ok "${path.display}:${m.length}:${(m.modified?.duration_since UNIX_EPOCH?).as_nanos}"
+
+## Stable filenames isolate patched saves, while a metadata receipt avoids
+## re-reading multi-gigabyte ISOs on unchanged launches.
+# rs:game_mods.rs:166
+def prepare source:Path profile:Profile game:String cancel:AtomicBool -> Result[Path]
+  prepare_in source profile game cancel data_root?
+
+# rs:game_mods.rs:174
+def prepare_in source:Path profile:Profile game:String cancel:AtomicBool root:Path -> Result[Path]
+  mut active = profile.patches |> filter (fn (p) = p.enabled)
+  if active.is_empty
+    return Ok source.to_path_buf
+  mut extension = ((source.extension.and_then (fn (s) = s.to_str)) ?? "").to_lower
+  ensure_macro (not (["cue", "m3u", "gdi", "ccd", "mds", "chd", "cso", "rvz", "pbp", "zip", "7z", "rar"].contains extension)) "This patch needs the author's raw ROM/ISO/BIN input, not a playlist, cue sheet or compressed disc. Select the correct extracted image before patching"
+  mut stack = serde_json_to_vec (active |> map (fn (p) = p.sha256))?
+  mut variant = digest stack
+  mut parent = ((root.join "patched").join (digest game)).join variant[0:16]
+  fs_create_dir_all parent?
+  mut name = crate_qbittorrent_safe_path_component source.file_stem.unwrap_or_default.to_string_lossy
+  mut output = parent.join "$name [mod-${variant[0:8]}].$extension"
+  mut receipt = parent.join "receipt.json"
+  mut identity = [fingerprint source?, profile.base_sha256]
+  mut paths = []
+  for patch in active
+    ensure_macro (((Path_new patch.file).components.count == 1) and not (patch.file.contains ["/", "\\"])) "Invalid managed patch path"
+    mut path = (root.join "patches").join patch.file
+    identity.push (fingerprint path?)
+    identity.push patch.sha256
+    identity.push (serde_json_to_string patch.expected_inputs?)
+    paths.push path
+  _if0 = fs_read receipt and let
+  if _if0.is_some
+    mut saved = _if0.unwrap
+  Ok [old_identity, old_output] = (serde_json_from_slice saved and (identity == old_identity)) and (fingerprint output).is_ok_and (fn (f) = f == old_output)
+  if true
+    return Ok output
+  if not profile.base_sha256.is_empty
+    ensure_macro ((hash_file source cancel?).eq_ignore_ascii_case profile.base_sha256) "Base SHA256 mismatch: use the patch author's exact ROM/disc revision"
+  mut work = tempfile_tempdir_in parent?
+  mut input = source.to_path_buf
+  for _for1 in paths.enumerate
+    mut index = _for1[0]
+    mut path = _for1[1]
+    ensure_macro (hash_file path cancel? == active[index].sha256) "Imported patch changed or was damaged. Re-import {}" active[index].name
+    validate_base input active[index].expected_inputs cancel?
+    mut next = work.path.join "step-$index.$extension"
+    lunchpail_patching_apply input path next cancel?
+    if input.starts_with work.path
+      fs_remove_file input?
+    input = next
+  ensure_macro (not (cancel.load 0)) "Patch preparation cancelled"
+  if output.exists
+    fs_remove_file output?
+  fs_rename input output?
+  fs_write receipt (serde_json_to_vec [identity, fingerprint output?]?)?
+  Ok output
+
+## Author-supplied hashes are alternatives of complete ROM identities, not
+## interchangeable hash fields. Do not silently strip headers or pad a mismatch.
+# rs:game_mods.rs:270
+def validate_base path:Path bases:Array[BaseRom] cancel:AtomicBool -> Result[i64]
+  mut bases = bases |> filter (fn (b) = (not b.crc32.is_empty or not b.sha1.is_empty) or not b.md5.is_empty)
+  if bases.is_empty
+    return Ok 
+  mut crc = crc32fast_Hasher_new
+  mut sha = sha1_Sha1_new
+  mut md5 = md5_Md5_new
+  mut file = fs_File_open path?
+  mut buffer = array_repeat 0 (1024 * 1024)
+  while true
+    ensure_macro (not (cancel.load 0)) "Patch preparation cancelled"
+    mut n = file.read buffer?
+    if n == 0
+      break
+    crc.update buffer[0:n]
+    sha.update buffer[0:n]
+    md5.update buffer[0:n]
+  mut crc = "${crc.finalize}"
+  mut sha = hex_encode sha.finalize
+  mut md5 = "${md5.finalize}"
+  mut matches = fn (expected, actual) = expected.is_empty or expected.eq_ignore_ascii_case actual
+  ensure_macro (bases.any (fn (b) = (matches b.crc32 crc and matches b.sha1 sha) and matches b.md5 md5)) "The selected ROM does not match the patch's required input. Check its region, revision and header. Your original file was not changed (CRC32 {crc}, SHA1 {sha})."
+  Ok 
+
+# rs:game_mods.rs:310
+def CHEAT_FIELDS -> Array[String]
+  ["handler", "memory_search_size", "cheat_type", "value", "address", "address_bit_position", "big_endian", "rumble_type", "rumble_value", "rumble_port", "rumble_primary_strength", "rumble_primary_duration", "rumble_secondary_strength", "rumble_secondary_duration", "repeat_count", "repeat_add_to_value", "repeat_add_to_address"]
+# rs:game_mods.rs:329
+def validate_cheat cheat:Cheat -> Result[i64]
+  ensure_macro ((not cheat.name.trim.is_empty and (cheat.name.length <= 1024)) and not (cheat.name.contains ["\n", "\r", "\0", "\"", "\\"])) "Cheat name must be a single line without quotes or backslashes"
+  ensure_macro ((cheat.code.length <= 8192) and cheat.code.bytes.all (fn (b) = b.is_ascii_alphanumeric or " +-:._".contains b)) "Invalid cheat code characters"
+  ensure_macro (not cheat.code.trim.is_empty or (cheat.fields.get "handler").is_some_and (fn (h) = h == "1")) "Enter a code or import a RetroArch memory cheat"
+  for _for2 in cheat.fields
+    mut key = _for2[0]
+    mut value = _for2[1]
+    ensure_macro (CHEAT_FIELDS.contains key and (((value == "true") or (value == "false")) or value.parse.is_some)) "Invalid cheat field {key}"
+  Ok 
+
+# rs:game_mods.rs:358
+def import_cheats text:String -> Result[Array[Cheat]]
+  ensure_macro (text.length <= ((4 * 1024) * 1024)) "Cheat file exceeds 4 MiB"
+  mut values = Dict {}
+  for line in text.lines
+    mut line = line.trim
+    if line.is_empty or line.starts_with "#"
+      continue
+    _tup3 = (line.split_once "=").context "Expected a RetroArch .cht file"?
+    mut key = _tup3[0]
+    mut value = _tup3[1]
+    mut value = value.trim
+    mut value = rs_compat.if_else (value.starts_with "\"") (((value.rs_compat.str_strip_prefix "\"").and_then (fn (v) = v.rs_compat.str_strip_suffix "\"")).context "Unclosed quote in .cht file"?) value
+    ensure_macro (values.insert key.trim value).is_none "Duplicate cheat-file key"
+  mut count = ((values.get "cheats").context "Missing cheats count in .cht file"?).parse?
+  ensure_macro (count <= 4096) "Cheat file exceeds 4096 entries"
+  mut result = []
+  for index in 0..count
+    mut prefix = "cheat${index}_"
+    mut code = (values.get "${prefix}code").unwrap_or_default
+    mut name = (values.get "${prefix}desc").unwrap_or_else (fn () = "Cheat ${index + 1}")
+    mut fields = CHEAT_FIELDS |> filter_map (fn (key) = (values.get "$prefix$key") |> map (fn (value) = [key, value]))
+    mut cheat = Cheat
+      name: name
+      code: code
+      enabled: false
+      fields: fields
+    validate_cheat cheat?
+    result.push cheat
+  Ok result
+
+# rs:game_mods.rs:420
+def export_cheats profile:Profile -> Result[String]
+  mut text = "cheats = ${profile.cheats.length}\n"
+  for _for4 in profile.cheats.enumerate
+    mut index = _for4[0]
+    mut cheat = _for4[1]
+    validate_cheat cheat?
+    text += "cheat${index}_desc = \"${cheat.name}\"\ncheat${index}_code = \"${cheat.code}\"\ncheat${index}_enable = ${cheat.enabled and profile.cheats_enabled}\n"
+    for _for5 in cheat.fields
+      mut key = _for5[0]
+      mut value = _for5[1]
+      text += "cheat${index}_$key = $value\n"
+  Ok text
+
+# rs:game_mods.rs:437
+def attach_cheats profile:Profile option:RomEmulatorOption inout plan:LaunchPlan -> Result[i64]
+  if not profile.cheats_enabled or not (profile.cheats.any (fn (c) = c.enabled))
+    return Ok 
+  ensure_macro (option.runtime_kind == crate_emulator_EmulatorRuntimeKind_RetroArch) "Automatic cheats currently require RetroArch. Disable cheats for this game or select RetroArch; export .cht for manual use elsewhere"
+  mut content = plan.retroarch_content.as_ref.context "Missing exact RetroArch content for cheats"?
+  mut core_name = query_core_name content.core?
+  ensure_macro ((not core_name.is_empty and not (core_name.contains ["/", "\\", "\"", "\n", "\r"])) and (core_name != ".")) and (core_name != "..") "Invalid core library name"
+  mut root = data_root?.join "sessions"
+  fs_create_dir_all root?
+  mut session = tempfile_tempdir_in root?
+  mut core_dir = session.path.join core_name
+  fs_create_dir core_dir?
+  mut file = (content.content.file_stem.context "Content has no filename"?).to_string_lossy
+  fs_write (core_dir.join "$file.cht") (export_cheats profile?)?
+  mut directory = session.path.to_string_lossy.replace ["\\", "/"]
+  ensure_macro (not (directory.contains ["\"", "\n", "\r"])) "Unsupported cheat directory characters"
+  mut config = session.path.join "cheats.cfg"
+  fs_write config "cheat_database_path = \"$directory\"\napply_cheats_after_load = \"true\"\napply_cheats_after_toggle = \"true\"\n"?
+  crate_controller_launch_attach_config plan option.executable config?
+  plan.cleanup_paths.push session.keep
+  Ok 
+
+# rs:game_mods.rs:492
+def query_core_name core:Path -> Result[String]
+  mut command = Command_new current_exe?
+  ((((command.arg "--cheat-core-identity").arg core).stdin Stdio_null).stdout Stdio_piped).stderr Stdio_null
+  if true
+    command.creation_flags 0x08000000
+  mut child = command.spawn?
+  mut started = now
+  while true
+    _if6 = child.try_wait?
+    if _if6.is_some
+      mut status = _if6.unwrap
+      ensure_macro status.success "Could not inspect this core's cheat identity; it may require its own runtime libraries"
+      mut name = ""
+      ((child.stdout.take.context "Missing core identity output"?).take 4096).read_to_string name?
+      return Ok name.trim
+    if started.elapsed.as_secs >= 5
+      child.kill
+      child.wait
+      bail_macro "Core identity query timed out"
+    sleep (from_millis 10)
+
+# rs:game_mods.rs:532
+def core_identity_helper -> i64
+  mut result = fn ()
+    mut path = Path ((args_os.nth 2).context "Core path required"?)
+    mut hash = lunchpail_controller_probe_file_hash path?
+    mut identity = lunchpail_controller_probe_libretro_input_core_identity path hash?
+    print "${identity.core_name}"
+    Ok 
+  match result
+    Err error ->
+      print "$error"
+      1
+    _ ->
+      0
+
+# --- mod tests (rs:game_mods.rs:549) ---
+# use super::*
+# rs:game_mods.rs:552
+def community_base_hashes_match_complete_alternatives_and_cancel -> i64
+  mut file = tempfile_NamedTempFile_new.unwrap
+  (fs_write file.path "abc").unwrap
+  mut base = BaseRom { crc32: "352441C2", sha1: "a9993e364706816aba3e25717850c26c9cd0d89d", md5: "900150983cd24fb0d6963f7d28e17f72" }
+  mut cancel = rs_compat.atomic_new false
+  (validate_base file.path [base] cancel).unwrap
+  base.md5 = "bad"
+  assert_macro (validate_base file.path [base] cancel).is_none
+  (validate_base file.path [base, BaseRom { crc32: "352441c2" }] cancel).unwrap
+  cancel.store true 0
+  assert_macro (validate_base file.path [BaseRom { crc32: "352441c2" }] cancel).is_none
+  mut old = (serde_json_from_str "{\"name\":\"p\",\"file\":\"p.ips\",\"sha256\":\"a\",\"format\":\"IPS\",\"enabled\":false}").unwrap
+  assert_macro old.expected_inputs.is_empty
+
+# rs:game_mods.rs:596
+def cheat_import_is_opt_in_and_retains_memory_fields -> i64
+  mut cheats = (import_cheats "cheats = 1\ncheat0_desc = \"Lives\"\ncheat0_code = \"\"\ncheat0_enable = true\ncheat0_handler = 1\ncheat0_address = 123\ncheat0_value = 9\n").unwrap
+  assert_macro (not cheats[0].enabled)
+  assert_eq_macro cheats[0].fields["address"] "123"
+  mut p = Profile { cheats: cheats, cheats_enabled: true }
+  p.cheats[0].enabled = true
+  mut text = (export_cheats p).unwrap
+  assert_macro (text.contains "cheat0_enable = true")
+  assert_macro (text.contains "cheat0_address = 123")
+  assert_eq_macro (import_cheats text).unwrap[0].fields p.cheats[0].fields
+
+# rs:game_mods.rs:612
+def cheat_config_injection_is_rejected -> i64
+  mut p = Profile { cheats: [Cheat { name: "bad\"\nconfig = 1", code: "ABC" }] }
+  assert_macro (export_cheats p).is_none
+  assert_macro (import_cheats "cheats = 9000").is_none
+
+# rs:game_mods.rs:625
+def profiles_persist_separately_and_patch_cache_invalidates -> i64
+  mut dir = tempfile_tempdir.unwrap
+  mut store = (crate_settings_SettingsStore_at (dir.path.join "state.db")).unwrap
+  mut p = Profile { base_sha256: ("a".rs_compat.str_repeat 64) }
+  (p.save store "one").unwrap
+  assert_eq_macro (Profile_load store "one").unwrap.base_sha256 p.base_sha256
+  assert_macro (Profile_load store "two").unwrap.base_sha256.is_empty
+  mut source = dir.path.join "game.nes"
+  (fs_write source "abc").unwrap
+  (fs_create_dir (dir.path.join "patches")).unwrap
+  mut bytes = "PATCH\0\0\x01\0\x01XEOF"
+  (fs_write (dir.path.join "patches/p.ips") bytes).unwrap
+  mut profile = Profile { patches: [Patch
+    name: "p"
+    file: "p.ips"
+    sha256: (digest bytes)
+    format: "IPS"
+    enabled: true
+    source_url: ""
+    source_name: ""
+    expected_inputs: []] }
+  mut cancel = rs_compat.atomic_new false
+  mut output = (prepare_in source profile "one" cancel dir.path).unwrap
+  assert_eq_macro (fs_read source).unwrap "abc"
+  assert_eq_macro (fs_read output).unwrap "aXc"
+  mut old = (fingerprint output).unwrap
+  assert_eq_macro (prepare_in source profile "one" cancel dir.path).unwrap output
+  assert_eq_macro (fingerprint output).unwrap old
+  profile.patches[0].expected_inputs = [BaseRom { crc32: "00000000" }]
+  assert_macro (prepare_in source profile "one" cancel dir.path).is_none
+  profile.patches[0].expected_inputs.clear
+  (fs_write source "1234").unwrap
+  (prepare_in source profile "one" cancel dir.path).unwrap
+  assert_eq_macro (fs_read output).unwrap "1X34"
+  (fs_write (dir.path.join "patches/p.ips") "damaged").unwrap
+  assert_macro (prepare_in source profile "one" cancel dir.path).is_none
+

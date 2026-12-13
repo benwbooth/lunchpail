@@ -1,0 +1,299 @@
+## Auto-ported from controller_zesarux_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## ZEsarUX native Linux real-joystick configuration.
+## 
+## The pinned source parses this file as command-line options.  Unlike the
+## SDL-index-only paths, Linux native input accepts an exact device pathname;
+## the writer consequently requires a stable `/dev/input/by-id/` symlink.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# rs:controller_zesarux_native.rs:10
+def PROFILE_ID -> String
+  "zesarux:standalone-spectrum-joystick"
+# rs:controller_zesarux_native.rs:13
+enum Binding
+  Button(i64)
+  Axis { index: i64, positive: bool }
+
+# --- impl Binding (rs:controller_zesarux_native.rs:18) ---
+# rs:controller_zesarux_native.rs:19
+def Binding_spec self:Binding -> String
+  _m0 = self
+  match _m0
+    Self.Button(index) -> index
+    Self.Axis { index, positive } ->
+      "" + (rs_compat.if_else positive "+" "-") + "$index"
+
+## ZX joystick controls consumed by ZEsarUX's `realjoystick` event table.
+# rs:controller_zesarux_native.rs:30
+def CONTROLS -> Array[String]
+  ["up", "down", "left", "right", "fire"]
+# rs:controller_zesarux_native.rs:32
+def valid_device_path path:String -> bool
+  (((rs_compat.default_new path).is_absolute and not (path.ends_with "/")) and not ((rs_compat.default_new path).components.any (fn (part) = part == Component.ParentDir))) and not (path.rs_compat.str_chars.any (fn (c) = (((c == "\"") or (c == "\n")) or (c == "\r")) or c.is_control))
+
+## Render an isolated ZEsarUX config file.  It uses `--configfile` at launch;
+## save-state/autosnapshot roots are deliberately caller-owned and are not
+## changed by this mapping-only writer.
+# rs:controller_zesarux_native.rs:46
+def config_text device_path:String mappings:Map[String, Binding] -> Result[String]
+  ensure_macro (valid_device_path device_path) "ZEsarUX requires an exact safe absolute joystick path"
+  ensure_macro ((mappings.length == CONTROLS.length) and mappings.keys.all (fn (key) = CONTROLS.contains key)) "ZEsarUX requires exactly the five Kempston controls"
+  mut out = "--joystickemulated Kempston\n--realjoystickpath \"$device_path\"\n"
+  mut used = Set {}
+  for control in CONTROLS
+    mut binding = (mappings.get control).ok_or_else (fn () = anyhow_macro "ZEsarUX control {control} is absent")?
+    ensure_macro (used.insert binding) "ZEsarUX joystick input is reused"
+    out += "--joystickevent "
+    out += binding.spec
+    out.push " "
+    out += control
+    out.push "\n"
+  Ok out
+
+## Append launch-owned joystick settings to a copied user configuration.
+## Later options win in ZEsarUX's command-style parser, while all unrelated
+## machine, firmware, media and save-state paths remain intact.
+# rs:controller_zesarux_native.rs:78
+def patch_config baseline:Array[i64] device_path:String mappings:Map[String, Binding] -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "ZEsarUX config is too large"
+  mut original = (from_utf8 baseline).context "ZEsarUX config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "ZEsarUX config contains a NUL byte"
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut output = original
+  if not output.is_empty and not (output.ends_with "\n")
+    output += newline
+  output += "# Lunchpail measured native joystick\n"
+  output += config_text device_path mappings?
+  Ok output
+
+# --- mod settings (rs:controller_zesarux_native.rs:103) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_zesarux_native.rs:110
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  executable_sha256: String
+  controller_id: String
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    executable_sha256: ""
+    controller_id: ""
+
+# --- impl SavedSetup (rs:controller_zesarux_native.rs:119) ---
+# rs:controller_zesarux_native.rs:120
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty and not self.controller_id.trim.is_empty) "ZEsarUX setup needs emulator and controller identities"
+  for path in [self.content, self.config_path]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "ZEsarUX setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "ZEsarUX setup needs a trusted executable SHA-256"
+  Ok 
+
+# rs:controller_zesarux_native.rs:145
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut calibration = (calibrations.get self.controller_id).context "ZEsarUX controller has no saved calibration"?
+  ensure_macro (calibration.os == "linux") "ZEsarUX native joystick requires Linux calibration"
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing ZEsarUX Kempston profile"?
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "ZEsarUX needs native calibration for every Kempston control"
+  Ok (json_macro "Native Linux launch copies the user config, appends a measured joydev Kempston table, and uses a private immutable symlink with --configfile first. Firmware, media, autosnapshot and save-state paths remain caller-owned. Runtime behavior is unverified.")
+
+# rs:controller_zesarux_native.rs:188
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many ZEsarUX saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate ZEsarUX emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_zesarux_native.rs:206) ---
+# use super::*
+# use crate::{controller_bizhawk_guard::InputTopology,controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{file_hash,linux_classic::RawMap}
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,sync::atomic::AtomicBool,}
+# rs:controller_zesarux_native.rs:219
+def binding raw:RawMap input:InputBinding -> Result[Binding]
+  mut native = input.native.as_ref.context "ZEsarUX requires a measured native control"?
+  mut code = native.code & 0xffff
+  _m1 = native.code >> 16
+  match _m1
+    1 -> ((raw.buttons.position (fn (candidate) = candidate == code)) |> map (fn (index) = Binding.Button index)).context "ZEsarUX physical button is absent from joydev"
+    3 ->
+      mut code = (u8_try_from code).context "Invalid ZEsarUX physical axis"?
+      mut index = (raw.axes.position (fn (candidate) = candidate == code)).context "ZEsarUX physical axis is absent from joydev"?
+      mut endpoints = input.axis.as_ref.context "ZEsarUX axis measurements are absent"?
+      mut correction = (raw.corrections.get code).context "ZEsarUX joydev axis correction is absent"?
+      mut released = correction.apply endpoints.released?
+      mut pressed = correction.apply endpoints.pressed?
+      ensure_macro ((released == 0) and (pressed != 0)) "ZEsarUX axis must return to joydev center and leave it when pressed"
+      Ok (Binding.Axis { index: index, positive: (pressed > 0) })
+    _ -> bail_macro "ZEsarUX calibration uses an unsupported event type"
+
+# rs:controller_zesarux_native.rs:262
+struct PreparedSession
+  directory: TempDir
+  private_config: Path
+  private_joystick: Path
+  topology: InputTopology
+  selected_path: Path
+  raw: RawMap
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    private_config: ""
+    private_joystick: ""
+    selected_path: ""
+
+# --- impl PreparedSession (rs:controller_zesarux_native.rs:273) ---
+# rs:controller_zesarux_native.rs:274
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut matches = inventory |> filter (fn (device) = device.stable_id == setup.controller_id)
+  ensure_macro ((matches.length == 1) and not matches[0].is_virtual) "ZEsarUX physical controller is missing or ambiguous"
+  mut selected_path = matches[0].device_path
+  mut topology = InputTopology_capture (from_ref selected_path)?
+  mut raw = lunchpail_controller_probe_linux_classic_read_raw selected_path?
+  mut calibration = (calibrations.get setup.controller_id).context "ZEsarUX calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing ZEsarUX Kempston profile"?
+  mut mappings = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.as_ref.context "ZEsarUX Kempston control is not calibrated"?
+    ensure_macro (CONTROLS.contains row.target_id) "ZEsarUX target is outside the Kempston contract"
+    ensure_macro (mappings.insert row.target_id (binding raw input?)).is_none "ZEsarUX target control appears twice"
+  topology.verify?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-zesarux-native-").tempdir?
+  mut private_joystick = directory.path.join "joystick"
+  symlink selected_path private_joystick?
+  mut baseline = (read setup.config_path).context "Reading the declared ZEsarUX configuration"?
+  mut private_config = directory.path.join "zesarux.conf"
+  write private_config (patch_config baseline (private_joystick.to_str.context "ZEsarUX private path is not UTF-8"?) mappings?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_path, private_config]
+    hashes.insert path (file_hash path?)
+  mut prepared = PreparedSession
+    directory: directory
+    private_config: private_config
+    private_joystick: private_joystick
+    topology: topology
+    selected_path: selected_path
+    raw: raw
+    setup: setup
+    hashes: hashes
+  prepared.verify cancel?
+  Ok prepared
+
+# rs:controller_zesarux_native.rs:355
+def PreparedSession_verify self:PreparedSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((self.directory.path.is_dir and self.private_config.is_file) and (read_link self.private_joystick? == self.selected_path)) "ZEsarUX private joystick session changed"
+  self.topology.verify?
+  for _for2 in self.hashes
+    mut path = _for2[0]
+    mut expected = _for2[1]
+    ensure_macro (file_hash path? == expected) "ZEsarUX launch input changed"
+  ensure_macro (lunchpail_controller_probe_linux_classic_read_raw self.selected_path? == self.raw) "ZEsarUX joydev numbering changed"
+  self.topology.verify
+
+# rs:controller_zesarux_native.rs:380
+def PreparedSession_check_health self:PreparedSession -> Result[i64]
+  self.topology.verify
+
+# --- mod native_command (rs:controller_zesarux_native.rs:387) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:controller_zesarux_native.rs:398
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_zesarux_native.rs:405) ---
+# rs:controller_zesarux_native.rs:406
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_zesarux_native.rs:410
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "ZEsarUX executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_zesarux_native.rs:419
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "ZEsarUX launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_zesarux_native.rs:433
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le3 = option.executable
+  match _le3
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "ZEsarUX calibrated launch requires native Linux"
+  mut executable = _le3
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "zesarux" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "ZEsarUX identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "ZEsarUX launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "ZEsarUX calibrated launch requires exactly the saved content argument"
+  ensure_macro (file_hash executable? == setup.executable_sha256) "ZEsarUX executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.arguments = ["--configfile", inputs.private_config.as_os_str, setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_zesarux_native.rs:484) ---
+# use super::*
+## Linux-only: asserts the stable /dev/input/by-id grammar; other
+## hosts pin SDL paths instead and never see joydev nodes.
+# rs:controller_zesarux_native.rs:491
+def emits_source_option_grammar_for_stable_linux_path -> i64
+  mut map = Dict {}
+  map.insert "up" (Binding.Axis { index: 1, positive: false })
+  map.insert "down" (Binding.Axis { index: 1, positive: true })
+  map.insert "left" (Binding.Axis { index: 0, positive: false })
+  map.insert "right" (Binding.Axis { index: 0, positive: true })
+  map.insert "fire" (Binding.Button 0)
+  mut text = (config_text "/dev/input/by-id/usb-Test-event-joystick" map).unwrap
+  assert_macro (text.contains "--realjoystickpath \"/dev/input/by-id/usb-Test-event-joystick\"")
+  assert_macro (text.contains "--joystickevent +0 right")
+
+# rs:controller_zesarux_native.rs:528
+def rejects_unstable_or_ambiguous_paths -> i64
+  mut map = Dict {}
+  assert_macro (config_text "relative/js0" map).is_none
+  assert_macro (config_text "/dev/input/by-id/one\"two" map).is_none
+

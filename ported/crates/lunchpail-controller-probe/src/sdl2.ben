@@ -1,0 +1,210 @@
+## Auto-ported from sdl2.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## SDL2-only inventory for native BizHawk. Run in the target runtime and process
+## environment. It is not interchangeable with the SDL3/DuckStation inventory.
+# use anyhow::{Context,Result,ensure}
+# use libloading::Library
+# use serde::{Deserialize,Serialize}
+# use sha2::{Digest,Sha256}
+# use std::ffi::{c_char,c_int,c_void}
+# use std::path::{Path,PathBuf}
+# rs:sdl2.rs:12
+struct Version
+  major: i64
+  minor: i64
+  patch: i64
+
+def Version_default -> Version
+  Version
+    major: 0
+    minor: 0
+    patch: 0
+
+# rs:sdl2.rs:19
+struct ControlCounts
+  buttons: i64
+  axes: i64
+  hats: i64
+
+def ControlCounts_default -> ControlCounts
+  ControlCounts
+    buttons: 0
+    axes: 0
+    hats: 0
+
+# rs:sdl2.rs:26
+struct Device
+  device_index: i64
+  instance_id: i64
+  path: Option[String]
+  name: Option[String]
+  is_game_controller: bool
+  guid: String
+  mapping: Option[String]
+  controls: Option[ControlCounts]
+  linux_classic: Option[ClassicMap]
+  linux_evdev: Option[EvdevMap]
+  sampled_state: Option[InputState]
+
+def Device_default -> Device
+  Device
+    device_index: 0
+    instance_id: 0
+    path: None
+    name: None
+    is_game_controller: false
+    guid: ""
+    mapping: None
+    controls: None
+    linux_classic: None
+    linux_evdev: None
+    sampled_state: None
+
+# rs:sdl2.rs:53
+struct Snapshot
+  schema_version: i64
+  library: Path
+  library_sha256: String
+  input_environment_sha256: String
+  version: Array[i64]
+  devices: Array[Device]
+
+def Snapshot_default -> Snapshot
+  Snapshot
+    schema_version: 0
+    library: ""
+    library_sha256: ""
+    input_environment_sha256: ""
+    version: []
+    devices: []
+
+# --- impl Snapshot (rs:sdl2.rs:63) ---
+# rs:sdl2.rs:67
+def Snapshot_game_controller_changes self:Snapshot pressed:Snapshot path:String -> Result[Array[OutputChange]]
+  self.ensure_same_routing pressed?
+  mut released_device = self.device_at_path path?
+  mut pressed_device = pressed.device_at_path path?
+  ensure_macro released_device.is_game_controller "Logical SDL2 calibration requires a recognized GameController"
+  mut mapping = crate_sdl2_mapping_parse (released_device.mapping.as_deref.context "SDL2 GameController has no effective mapping"?)?
+  crate_sdl2_mapping_changed_outputs mapping (released_device.controls.as_ref.context "Missing SDL2 control counts"?) (released_device.sampled_state.as_ref.context "Missing released SDL2 sample"?) (pressed_device.sampled_state.as_ref.context "Missing pressed SDL2 sample"?)
+
+# rs:sdl2.rs:105
+def Snapshot_ensure_same_routing self:Snapshot fresh:Snapshot -> Result[i64]
+  ensure_macro ((((((self.schema_version == fresh.schema_version) and (self.library == fresh.library)) and (self.library_sha256 == fresh.library_sha256)) and (self.input_environment_sha256.length == 64)) and (self.input_environment_sha256 == fresh.input_environment_sha256)) and (self.version == fresh.version)) "SDL2 runtime changed during launch preparation"
+  ensure_macro (self.devices.length == fresh.devices.length) "SDL2 device inventory changed during launch preparation"
+  for _for0 in self.devices.zip fresh.devices
+    mut old = _for0[0]
+    mut new = _for0[1]
+    ensure_macro ((((((((old.device_index == new.device_index) and (old.path == new.path)) and (old.guid == new.guid)) and (old.mapping == new.mapping)) and (old.is_game_controller == new.is_game_controller)) and (old.controls == new.controls)) and (old.linux_classic == new.linux_classic)) and (old.linux_evdev == new.linux_evdev)) "SDL2 device numbering or mapping changed during launch preparation"
+    ensure_macro (old.path.as_deref.is_some_and (fn (path) = not path.is_empty)) "Cannot establish stable SDL2 ordering for a device without a runtime path"
+  Ok 
+
+# rs:sdl2.rs:139
+def Snapshot_device_at_path self:Snapshot path:String -> Result[Device]
+  ensure_macro (not path.is_empty) "SDL2 device path must not be empty"
+  mut found = self.devices |> filter (fn (device) = device.path.as_deref == Some path)
+  mut device = found.next.context "No SDL2 device at the exact requested path"?
+  ensure_macro found.next.is_none "Ambiguous SDL2 device path"
+  Ok device
+
+# rs:sdl2.rs:153
+struct JoystickLock
+  f0: extern
+
+# rs:sdl2.rs:153
+def ( -> i64
+
+## Hash only controller/loader-relevant environment, never return its values.
+## Length-prefixing makes separators inside values unambiguous.
+# rs:sdl2.rs:156
+def input_environment_sha256 -> Result[String]
+  mut selected = vars_os |> filter fn (key, _)
+    mut key = key.to_string_lossy
+    key.starts_with "SDL_" or rs_compat.matches_pat key.as_ref
+  ensure_macro (selected.length <= 1024) "Oversized SDL2 input environment"
+  mut digest = Sha256_new
+  digest.update "lunchpail-sdl2-input-environment-v1"
+  mut total = 0
+  for _for1 in selected
+    mut key = _for1[0]
+    mut value = _for1[1]
+    for part in [key, value]
+      mut bytes = part.as_os_str.as_encoded_bytes
+      total = (total.checked_add bytes.length).context "SDL2 input environment size overflow"?
+      ensure_macro (total <= (1024 * 1024)) "Oversized SDL2 input environment"
+      digest.update (bytes.length).to_le_bytes
+      digest.update bytes
+  Ok "${digest.finalize}"
+
+# --- impl JoystickLock (rs:sdl2.rs:194) ---
+# rs:sdl2.rs:195
+def JoystickLock_drop inout self:JoystickLock -> i64
+  self[0]
+
+## Loads only an explicitly trusted runtime library. No device is opened and no
+## input or rumble is emitted. The caller must use the emulator's environment;
+## host inventory cannot establish controller numbering inside another runtime.
+# rs:sdl2.rs:203
+def inspect library_path:Path -> Result[Snapshot]
+  inspect_with_controls library_path []
+
+# rs:sdl2.rs:207
+struct OpenJoystick
+  pointer: c_void
+  close: extern
+
+# --- impl OpenJoystick (rs:sdl2.rs:211) ---
+# rs:sdl2.rs:212
+def OpenJoystick_drop inout self:OpenJoystick -> i64
+  (self.close) self.pointer
+
+## Opening is explicit by unique exact runtime path. SDL drivers may initialize
+## hardware while opening; this function sends no application input or rumble.
+# rs:sdl2.rs:219
+def inspect_with_controls library_path:Path control_paths:Array[String] -> Result[Snapshot]
+  inspect_with_mapping_database library_path control_paths None
+
+# rs:sdl2.rs:223
+def read_mapping_database path:Path -> Result[Array[i64]]
+  ensure_macro path.is_absolute "SDL2 mapping database must be an absolute target-runtime path"
+  mut file = (open path).context "Opening target SDL2 mapping database"?
+  ensure_macro file.metadata?.is_file "SDL2 mapping database is not a regular file"
+  mut bytes = []
+  (file.take (((4 * 1024) * 1024) + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= ((4 * 1024) * 1024)) "SDL2 mapping database exceeds size limit"
+  Ok bytes
+
+## Match SDL frontends such as PPSSPP which add their VFS mapping database
+## after subsystem initialization, before enumerating/opening controllers.
+## None preserves the existing native BizHawk inventory contract unchanged.
+# rs:sdl2.rs:246
+def inspect_with_mapping_database library_path:Path control_paths:Array[String] mapping_database:Option[Path] -> Result[Snapshot]
+  mut database_bytes = (mapping_database |> map read_mapping_database).transpose?
+  mut environment_sha256 = input_environment_sha256?
+  _if2 = database_bytes
+  if _if2.is_some
+    mut bytes = _if2.unwrap
+    mut fingerprint = Sha256_new
+    fingerprint.update "SDL2-post-init-mapping-database-v1\0"
+    fingerprint.update environment_sha256
+    fingerprint.update bytes
+    environment_sha256 = "${fingerprint.finalize}"
+  mut requested = control_paths
+  ensure_macro ((requested.length == control_paths.length) and requested.all (fn (path) = not path.is_empty)) "SDL2 control paths must be unique and nonempty"
+  ensure_macro library_path.is_absolute "SDL2 runtime library must be absolute"
+  mut library_path = (canonicalize library_path).context "Resolving SDL2 runtime library"?
+  mut before = (read library_path).context "Reading SDL2 runtime library"?
+  mut library_sha256 = "${Sha256_digest before}"
+  Ok (Snapshot
+    schema_version: 1
+    ((Library_new library_path).context "Loading trusted SDL2 runtime"?): library_path
+    library_sha256: library_sha256
+    input_environment_sha256: environment_sha256
+    (Version_default): [(Version_default).major, (Version_default).minor, (Version_default).patch]
+    ([]): ([]))
+

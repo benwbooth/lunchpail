@@ -1,0 +1,74 @@
+## Auto-ported from configuration.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native cfg_input YAML, generated independently of user-owned profiles.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:configuration.rs:5
+struct Player
+  player: i64
+  device: String
+  controls: Map[String, String]
+
+def Player_default -> Player
+  Player
+    player: 0
+    device: ""
+
+# rs:configuration.rs:13
+struct AnalogSettings
+  stick_deadzone: i64
+  stick_anti_deadzone: i64
+  trigger_threshold: i64
+
+def AnalogSettings_default -> AnalogSettings
+  AnalogSettings
+    stick_deadzone: 0
+    stick_anti_deadzone: 0
+    trigger_threshold: 0
+
+# --- impl AnalogSettings (rs:configuration.rs:19) ---
+# rs:configuration.rs:20
+def AnalogSettings_default -> AnalogSettings
+  AnalogSettings { stick_deadzone: 8000, stick_anti_deadzone: 4259, trigger_threshold: 0 }
+
+# rs:configuration.rs:30
+def quoted value:String -> Result[String]
+  Ok (serde_json_to_string value?)
+
+# rs:configuration.rs:35
+def render players:Array[Player] analog:AnalogSettings -> Result[String]
+  ensure_macro (not players.is_empty and (players.length <= 7)) "RPCS3 requires one to seven players"
+  ensure_macro ([analog.stick_deadzone, analog.stick_anti_deadzone, analog.trigger_threshold].all (fn (value) = value < 32767)) "RPCS3 analog threshold must leave a usable SDL range"
+  mut by_player = Dict {}
+  mut devices = Set {}
+  for player in players
+    player_key player.player?
+    ensure_macro ((by_player.insert player.player player).is_none and devices.insert player.device) "RPCS3 player/device assignments must be distinct"
+    ensure_macro ((not player.device.is_empty and (player.device.length <= 4096)) and not (player.device.rs_compat.str_chars.any char_is_control)) "RPCS3 native device identifier is missing or invalid"
+    validate_controls player.controls?
+  mut yaml = ""
+  for id in 1..=7
+    yaml += "${quoted (player_key id?)?}:\n"
+    _opt0 = by_player.get id
+    if _opt0.is_none
+      yaml += "  Handler: Null\n"
+      continue
+    mut player = _opt0.unwrap
+    yaml += "  Handler: SDL\n  Device: ${quoted player.device?}\n  Buddy Device: \"\"\n  Config:\n"
+    mut controls = player.controls
+    for key in ["PS Button", "Pressure Intensity Button", "Analog Limiter Button", "Orientation Reset Button"]
+      (controls.entry key).or_default
+    for _for1 in controls
+      mut key = _for1[0]
+      mut value = _for1[1]
+      yaml += "    ${quoted key?}: ${quoted value?}\n"
+    for side in ["Left", "Right"]
+      yaml += "    $side Stick Deadzone: ${analog.stick_deadzone}\n    $side Stick Anti-Deadzone: ${analog.stick_anti_deadzone}\n    $side Trigger Threshold: ${analog.trigger_threshold}\n"
+    yaml += "    Device Class Type: 0\n    Orientation Enabled: false\n"
+  Ok yaml
+

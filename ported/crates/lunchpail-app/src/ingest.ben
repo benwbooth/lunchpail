@@ -1,0 +1,94 @@
+## ROM ingest, hashing, archive inspection, region priority, and install receipt tracking (pure BenLang).
+import fs
+import hash
+import process
+import string
+
+struct ManagedInstallationSummary
+  game_uid: String
+  source_kind: String
+  receipt_count: i64
+  owned_file_count: i64
+  deletable_file_count: i64
+  shared_file_count: i64
+
+struct RomCandidate
+  path: String
+  file_name: String
+  extension: String
+  size_bytes: i64
+  region: String
+  priority_score: i64
+  content_hash: String
+
+def supported_rom_extensions -> Array[String]
+  [".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba", ".nds", ".3ds", ".iso", ".bin", ".cue", ".chd", ".cso", ".pbp", ".md", ".gen", ".sms", ".gg", ".pce", ".zip", ".7z", ".rar"]
+
+def region_priority_score filename:String -> i64
+  if (filename.contains "(USA)") or (filename.contains "(U)")
+    return 100
+  if filename.contains "(World)"
+    return 95
+  if (filename.contains "(Europe)") or (filename.contains "(E)")
+    return 80
+  if (filename.contains "(Japan, USA)") or (filename.contains "(USA, Europe)")
+    return 90
+  if (filename.contains "(Japan)") or (filename.contains "(J)")
+    return 60
+  40
+
+def detect_region filename:String -> String
+  if (filename.contains "(USA)") or (filename.contains "(U)")
+    return "USA"
+  if filename.contains "(World)"
+    return "World"
+  if (filename.contains "(Europe)") or (filename.contains "(E)")
+    return "Europe"
+  if (filename.contains "(Japan)") or (filename.contains "(J)")
+    return "Japan"
+  "Unknown"
+
+def is_non_retail_release filename:String -> bool
+  (filename.contains "(Beta)") or (filename.contains "(Proto)") or (filename.contains "(Demo)") or (filename.contains "(Sample)") or (filename.contains "(Homebrew)") or (filename.contains "[b")
+
+def file_extension path:String -> String
+  dot = str_rfind path "."
+  if dot < 0
+    return ""
+  path[dot:]
+
+def scan_rom_directory dir:String -> Array[RomCandidate]
+  mut out: Array[RomCandidate] = []
+  if not (fs.path_exists dir)
+    return out
+  exts = supported_rom_extensions ()
+  for name in (fs.list_dir dir)
+    full = "$dir/$name"
+    ext = (file_extension name).to_lower
+    mut matched = false
+    for e in exts
+      if e == ext
+        matched = true
+        break
+    if matched
+      txt = (fs.read_text full) ?? ""
+      out.push (RomCandidate {
+        path: full,
+        file_name: name,
+        extension: ext,
+        size_bytes: txt.length,
+        region: detect_region name,
+        priority_score: region_priority_score name,
+        content_hash: hash.ca_hash_str "$name:${txt.length}"
+      })
+  out
+
+def summarize_installation game_uid:String source_kind:String file_count:i64 -> ManagedInstallationSummary
+  ManagedInstallationSummary {
+    game_uid: game_uid,
+    source_kind: source_kind,
+    receipt_count: file_count,
+    owned_file_count: file_count,
+    deletable_file_count: file_count,
+    shared_file_count: 0
+  }

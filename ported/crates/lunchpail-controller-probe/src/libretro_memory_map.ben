@@ -1,0 +1,161 @@
+## Auto-ported from libretro_memory_map.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Bounded capture of Libretro's experimental memory-map callback.
+## 
+## Some cores expose useful emulated RAM only through
+## `RETRO_ENVIRONMENT_SET_MEMORY_MAPS`, not `RETRO_MEMORY_SYSTEM_RAM`. The
+## diagnostic processes load explicitly trusted native cores, but still copy
+## and validate descriptor metadata immediately instead of retaining pointers
+## to the core-owned descriptor array itself.
+# use anyhow::{Result,ensure}
+# use std::ffi::{c_char,c_void}
+# rs:libretro_memory_map.rs:12
+def RETRO_MEMDESC_CONST -> i64
+  1
+# rs:libretro_memory_map.rs:13
+def MAX_DESCRIPTORS -> i64
+  4096
+# rs:libretro_memory_map.rs:16
+struct NativeMemoryDescriptor
+  flags: i64
+  pointer: c_void
+  offset: i64
+  start: i64
+  select: i64
+  disconnect: i64
+  len: i64
+  addrspace: c_char
+
+def NativeMemoryDescriptor_default -> NativeMemoryDescriptor
+  NativeMemoryDescriptor
+    flags: 0
+    offset: 0
+    start: 0
+    select: 0
+    disconnect: 0
+    len: 0
+
+# rs:libretro_memory_map.rs:28
+struct NativeMemoryMap
+  descriptors: NativeMemoryDescriptor
+  num_descriptors: i64
+
+def NativeMemoryMap_default -> NativeMemoryMap
+  NativeMemoryMap
+    num_descriptors: 0
+
+# rs:libretro_memory_map.rs:34
+struct Descriptor
+  flags: i64
+  pointer: i64
+  offset: i64
+  start: i64
+  select: i64
+  disconnect: i64
+  len: i64
+  has_addrspace: bool
+
+def Descriptor_default -> Descriptor
+  Descriptor
+    flags: 0
+    pointer: 0
+    offset: 0
+    start: 0
+    select: 0
+    disconnect: 0
+    len: 0
+    has_addrspace: false
+
+# rs:libretro_memory_map.rs:46
+struct MemoryMapSnapshot
+  descriptors: Array[Descriptor]
+
+def MemoryMapSnapshot_default -> MemoryMapSnapshot
+  MemoryMapSnapshot
+    descriptors: []
+
+# rs:libretro_memory_map.rs:51
+struct ExactMapping
+  address: i64
+  bytes: i64
+  select: i64
+
+def ExactMapping_default -> ExactMapping
+  ExactMapping
+    address: 0
+    bytes: 0
+    select: 0
+
+# rs:libretro_memory_map.rs:58
+struct MemoryRegion
+  pointer: i64
+  bytes: i64
+
+def MemoryRegion_default -> MemoryRegion
+  MemoryRegion
+    pointer: 0
+    bytes: 0
+
+# --- impl MemoryMapSnapshot (rs:libretro_memory_map.rs:63) ---
+# rs:libretro_memory_map.rs:74
+def MemoryMapSnapshot_capture data:c_void -> Result[MemoryMapSnapshot]
+  ensure_macro (not data.is_null) "Core supplied a null memory map"
+  mut map = data.cast
+  mut count = usize_try_from map.num_descriptors?
+  ensure_macro ((count > 0) and (count <= MAX_DESCRIPTORS)) "Core memory map has an invalid descriptor count"
+  ensure_macro (not map.descriptors.is_null) "Core memory map has no descriptor array"
+  mut native = from_raw_parts map.descriptors count
+  mut descriptors = native |> map fn (descriptor)
+    Descriptor
+      flags: descriptor.flags
+      pointer: descriptor.pointer
+      offset: descriptor.offset
+      start: descriptor.start
+      select: descriptor.select
+      disconnect: descriptor.disconnect
+      len: descriptor.len
+      has_addrspace: (not descriptor.addrspace.is_null)
+  Ok (MemoryMapSnapshot { descriptors: descriptors })
+
+# rs:libretro_memory_map.rs:106
+def MemoryMapSnapshot_exact_writable_region self:MemoryMapSnapshot expected:ExactMapping -> Result[MemoryRegion]
+  ensure_macro (expected.bytes > 0) "Expected memory-map region is empty"
+  mut matches = self.descriptors |> filter (fn (descriptor) = (((((((descriptor.pointer != 0) and ((descriptor.flags & RETRO_MEMDESC_CONST) == 0)) and (descriptor.offset == 0)) and (descriptor.start == expected.address)) and (descriptor.select == expected.select)) and (descriptor.disconnect == 0)) and (descriptor.len == expected.bytes)) and not descriptor.has_addrspace)
+  mut descriptor = matches.next.ok_or_else (fn () = anyhow_macro "Exact writable memory-map region was not published")?
+  ensure_macro matches.next.is_none "Exact writable memory-map region is ambiguous"
+  Ok (MemoryRegion { pointer: descriptor.pointer, bytes: descriptor.len })
+
+# --- impl MemoryRegion (rs:libretro_memory_map.rs:132) ---
+# rs:libretro_memory_map.rs:133
+def MemoryRegion_pointer self:MemoryRegion -> i64
+  self.pointer
+
+# rs:libretro_memory_map.rs:137
+def MemoryRegion_bytes self:MemoryRegion -> i64
+  self.bytes
+
+# --- mod tests (rs:libretro_memory_map.rs:143) ---
+# use super::*
+# rs:libretro_memory_map.rs:147
+def exact_mapping_rejects_const_mirrored_and_ambiguous_regions -> i64
+  mut base = Descriptor
+    flags: 0
+    pointer: 0x1000
+    offset: 0
+    start: 0x02000000
+    select: 0xff000000
+    disconnect: 0
+    len: (256 * 1024)
+    has_addrspace: false
+  mut expected = ExactMapping { address: 0x02000000, bytes: (256 * 1024), select: 0xff000000 }
+  mut snapshot = MemoryMapSnapshot { descriptors: [base] }
+  assert_eq_macro (snapshot.exact_writable_region expected).unwrap.bytes (256 * 1024)
+  for changed in [Descriptor { flags: 1 }, Descriptor { disconnect: 1 }, Descriptor { has_addrspace: true }]
+    assert_macro ((MemoryMapSnapshot { descriptors: [changed] }).exact_writable_region expected).is_none
+  assert_macro ((MemoryMapSnapshot { descriptors: [base, base] }).exact_writable_region expected).is_none
+

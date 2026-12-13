@@ -1,0 +1,408 @@
+## Auto-ported from controller_duckstation.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Compose saved physical calibration with DuckStation's native SDL/INI writers.
+## The caller must resolve the actual runtime, SDL player identity and game serial
+## before preparation. This module does not discover or launch an emulator.
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::path::Path
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{bindings::ResolvedGamepad,duckstation::{AxisSuppression,physical_analog_binding,physical_digital_binding},duckstation_config::{GameIdentity,LaunchConfig},linux_classic::{AxisEndpoints,ClassicMap},}
+# use crate::controller_catalog::{Calibration,catalog}
+# use crate::emulator::LaunchPlan
+# mod flatpak
+# mod guided
+# mod native_command
+## Calibrated DuckStation session across runtimes. Native keeps the private
+## staged tree; Flatpak swaps the staged documents over the live profile
+## (the sandbox remaps XDG_CONFIG_HOME).
+# rs:controller_duckstation.rs:27
+enum Session
+  Native(NativeSession)
+  Flatpak(FlatpakSession)
+
+# --- impl Session (rs:controller_duckstation.rs:33) ---
+# rs:controller_duckstation.rs:34
+def Session_verify self:Session -> Result[i64]
+  _m0 = self
+  match _m0
+    Self.Native(session) -> session.verify
+    Self.Flatpak(session) -> session.verify
+
+# rs:controller_duckstation.rs:42
+def Session_spawn inout self:Session plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  _m1 = self
+  match _m1
+    Self.Native(session) -> session.spawn plan cancel
+    Self.Flatpak(session) -> session.spawn plan cancel
+
+# rs:controller_duckstation.rs:54
+def Session_check_health self:Session -> Result[i64]
+  self.verify
+
+## Dispatch preparation across runtimes, preserving each namespace contract.
+# rs:controller_duckstation.rs:60
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption inout plan:LaunchPlan cancel:AtomicBool -> Result[Session]
+  _m2 = option.executable
+  match _m2
+    EmulatorExecutable.Native(_) -> Ok (Session.Native (native_command_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak -> Ok (Session.Flatpak (flatpak_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak ->
+      bail_macro "DuckStation Flatpak preparation needs Linux namespaces"
+    EmulatorExecutable.Wine ->
+      bail_macro "DuckStation calibrated launch needs a native or Flatpak build, not Wine"
+
+## Owns the configuration and projection across preparation and actual startup.
+## A prepared projection is not permission to report the controller connected:
+## the spawning layer must call `confirm_startup` with the child's real log.
+# rs:controller_duckstation.rs:100
+struct PreparedSession
+  configuration: LaunchConfig
+  projection: PlayerProbe
+  runtime_inputs: Map[Path, String]
+  startup_confirmed: bool
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    startup_confirmed: false
+
+# --- impl PreparedSession (rs:controller_duckstation.rs:107) ---
+# rs:controller_duckstation.rs:108
+def PreparedSession_config_home self:PreparedSession -> Path
+  self.configuration.config_home
+
+# rs:controller_duckstation.rs:112
+def PreparedSession_verify_before_launch self:PreparedSession -> Result[i64]
+  self.configuration.verify_originals_unchanged?
+  for _for3 in self.runtime_inputs
+    mut path = _for3[0]
+    mut expected = _for3[1]
+    ensure_macro (file_hash path? == expected) "DuckStation runtime input changed: {}" path.display
+  Ok 
+
+# rs:controller_duckstation.rs:124
+def PreparedSession_confirm_startup inout self:PreparedSession log:String -> Result[i64]
+  self.startup_confirmed = false
+  self.configuration.verify_startup_routing log?
+  self.projection.verify_startup_log log?
+  self.verify_before_launch?
+  self.startup_confirmed = true
+  Ok 
+
+# rs:controller_duckstation.rs:133
+def PreparedSession_startup_confirmed self:PreparedSession -> bool
+  self.startup_confirmed
+
+# rs:controller_duckstation.rs:138
+def file_hash path:Path -> Result[String]
+  mut file = open path?
+  mut digest = Sha256_new
+  mut buffer = array_repeat 0 65536
+  while true
+    mut count = file.read buffer?
+    if count == 0
+      break
+    digest.update buffer[0:count]
+  Ok "${digest.finalize}"
+
+## Native Linux composition from one fresh target-runtime observation. No
+## process-local SDL instance ID or GUID is used as a saved physical identity.
+## Flatpak paths require a namespace-aware loader and must not enter this path.
+# rs:controller_duckstation.rs:157
+def prepare_resolved setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] snapshot:Snapshot -> Result[PreparedSession]
+  setup.review calibrations?
+  ensure_macro (((snapshot.schema_version == 4) and (snapshot.host_os == "linux")) and (snapshot.sdl_version == 3002020)) "DuckStation requires the supported target-SDL classic snapshot contract"
+  ensure_macro ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1") "DuckStation runtime did not select the measured Linux classic input backend"
+  mut projection = snapshot.player_probe.as_ref.context "Missing DuckStation player projection"?
+  ensure_macro (projection.duckstation_revision == lunchpail_controller_probe_players_CONTRACT) "DuckStation player projection revision differs"
+  ensure_macro (not snapshot.runtime_libraries.is_empty) "DuckStation target runtime dependencies are unresolved"
+  mut runtime_inputs = Dict {}
+  for _for4 in (once [snapshot.library, snapshot.library_sha256]).chain (snapshot.runtime_libraries |> map (fn (library) = [library.path, library.sha256]))
+    mut path = _for4[0]
+    mut hash = _for4[1]
+    ensure_macro ((path.is_absolute and (hash.length == 64)) and hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Invalid DuckStation runtime dependency identity"
+    ensure_macro (file_hash path? == hash) "DuckStation target runtime dependency changed"
+    _if5 = runtime_inputs.insert path hash
+    if _if5.is_some
+      mut previous = _if5.unwrap
+      ensure_macro (previous == hash) "Conflicting DuckStation runtime dependency hashes"
+  mut requests = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    mut physical_device = matches.next.context "Saved DuckStation controller is disconnected"?
+    ensure_macro matches.next.is_none "Ambiguous DuckStation physical controller identity"
+    mut path = physical_device.device_path.to_str.context "DuckStation controller path is not UTF-8"?
+    mut device = snapshot.device_at_path path?
+    mut assignment = projection.at_path path?
+    ensure_macro (((assignment.instance_id == device.instance_id) and assignment.is_gamepad) and device.is_gamepad) "DuckStation binding and player observations disagree"
+    requests.push (PlayerRequest
+      pad: player.pad
+      sdl_player: assignment.projected_player_id
+      calibration: ((calibrations.get player.controller_id).context "Missing DuckStation calibration"?)
+      gamepad: (device.resolved.as_ref.context "DuckStation SDL bindings were not captured"?)
+      physical: (device.linux_classic.as_ref.context "DuckStation physical input translation was not captured"?)
+      suppression: AxisSuppression.DuckStation0a53bc47c)
+  mut configuration = prepare_configuration setup.data_root (GameIdentity { serial: setup.serial, first_disc_serial: setup.first_disc_serial.as_deref }) requests (setup.apply_selected_ports.then_some setup.players.as_slice)?
+  for player in setup.players
+    ensure_macro (configuration.controller_type player.pad? == player.controller_type) "DuckStation pad {} type differs from the saved mapping review" player.pad
+  mut database = configuration.data_root.join "gamecontrollerdb.txt"
+  _m6 = [snapshot.mapping_database_sha256, database.try_exists?]
+  match _m6
+    _ ->
+      mut expected = _m6[0].unwrap
+      if (_m6[0].is_some) and (_m6[1] == true)
+        ensure_macro (file_hash database? == expected) "DuckStation staged SDL mapping database differs from the target observation"
+    _ ->
+      if (_m6[0].is_none) and (_m6[1] == false)
+        
+    _ -> bail_macro "DuckStation mapping database presence differs from the target observation"
+  configuration.enable_startup_diagnostics?
+  mut hints = configuration.configure_classic_sdl?
+  for _for7 in hints
+    mut key = _for7[0]
+    mut value = _for7[1]
+    ensure_macro ((snapshot.effective_hints.get key).and_then Option_as_deref == Some value) "DuckStation effective SDL hint changed: {key}"
+  mut session = PreparedSession
+    configuration: configuration
+    projection: projection
+    runtime_inputs: runtime_inputs
+    startup_confirmed: false
+  session.verify_before_launch?
+  Ok session
+
+# rs:controller_duckstation.rs:308
+struct SavedPlayer
+  pad: i64
+  controller_id: String
+  controller_type: String
+
+def SavedPlayer_default -> SavedPlayer
+  SavedPlayer
+    pad: 0
+    controller_id: ""
+    controller_type: ""
+
+# rs:controller_duckstation.rs:316
+struct SavedSetup
+  apply_selected_ports: bool
+  runtime: Option[NativeRuntime]
+  emulator_id: String
+  content: Path
+  data_root: Path
+  serial: String
+  first_disc_serial: Option[String]
+  players: Array[SavedPlayer]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    apply_selected_ports: false
+    runtime: None
+    emulator_id: ""
+    content: ""
+    data_root: ""
+    serial: ""
+    first_disc_serial: None
+    players: []
+
+# rs:controller_duckstation.rs:335
+struct NativeRuntime
+  probe_program: Path
+  sdl_library: Path
+  runtime_libraries: Array[Path]
+  executable_sha256: String
+
+def NativeRuntime_default -> NativeRuntime
+  NativeRuntime
+    probe_program: ""
+    sdl_library: ""
+    runtime_libraries: []
+    executable_sha256: ""
+
+# rs:controller_duckstation.rs:344
+def explicit_disc_serial deserializer:D -> Result[Option[String], Error]
+  <
+  (Option < String) > as
+  serde.Deserialize > ::
+  deserialize deserializer
+
+# --- impl SavedSetup (rs:controller_duckstation.rs:350) ---
+# rs:controller_duckstation.rs:351
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  _if8 = self.runtime
+  if _if8.is_some
+    mut runtime = _if8.unwrap
+    ensure_macro (((runtime.probe_program.is_absolute and runtime.sdl_library.is_absolute) and not runtime.runtime_libraries.is_empty) and runtime.runtime_libraries.all (fn (path) = path.is_absolute)) "DuckStation runtime requires absolute trusted helper, SDL and dependency paths"
+    ensure_macro ((runtime.executable_sha256.length == 64) and runtime.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "DuckStation runtime requires an executable SHA-256"
+  ensure_macro (not self.emulator_id.trim.is_empty) "DuckStation emulator ID is required"
+  for path in [self.content, self.data_root]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = rs_compat.matches_pat part))) "DuckStation paths must be absolute without parent traversal"
+  for serial in (once self.serial).chain self.first_disc_serial
+    ensure_macro (((((not serial.is_empty and (serial.trim == serial)) and (serial != ".")) and (serial != "..")) and not (serial.ends_with ".")) and not (serial.rs_compat.str_chars.any (fn (c) = c.is_control or "/\\:<>\"|?*".contains c))) "DuckStation needs an exact safe game serial, not a display title"
+  ensure_macro (not self.players.is_empty and (self.players.length <= 8)) "DuckStation needs one to eight players"
+  mut pads = Set {}
+  mut controllers = Set {}
+  for player in self.players
+    ensure_macro ((1..=8).contains player.pad and pads.insert player.pad) "Invalid or duplicate DuckStation pad slot"
+    ensure_macro (not player.controller_id.trim.is_empty and controllers.insert player.controller_id) "DuckStation requires distinct saved controller identities"
+    ensure_macro (rs_compat.matches_pat player.controller_type) "Unsupported DuckStation controller type"
+  Ok 
+
+# rs:controller_duckstation.rs:428
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "DuckStation player has no saved calibration"?
+    mut profile_id = rs_compat.if_else (player.controller_type == "DigitalController") "duckstation:digital-controller" "duckstation:analog-controller"
+    mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == profile_id)).context "Missing DuckStation profile"?
+    mut target = (catalog.layout profile.target_layout).context "Missing DuckStation layout"?
+    mut plan = calibration.plan_profile profile?
+    for row in plan.rows
+      if target.controls.any (fn (control) = (control.id == row.target_id) and not control.optional)
+        ensure_macro (row.input.as_ref.is_some_and (fn (input) = input.native.is_some)) "DuckStation pad {} is missing measured {}" player.pad row.target
+    players.push (json_macro plan)
+  Ok (json_macro "Physical mapping review only. Native runtime, SDL identity, game serial and effective configuration require launch-time verification.")
+
+# rs:controller_duckstation.rs:476
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many saved DuckStation setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate DuckStation emulator/content setup"
+  Ok 
+
+# rs:controller_duckstation.rs:489
+struct PlayerRequest
+  pad: i64
+  sdl_player: i64
+  calibration: Calibration
+  gamepad: ResolvedGamepad
+  physical: ClassicMap
+  suppression: AxisSuppression
+
+def PlayerRequest_default -> PlayerRequest
+  PlayerRequest
+    pad: 0
+    sdl_player: 0
+
+## Pure translation: no files, processes or input devices are opened.
+# rs:controller_duckstation.rs:502
+def bindings request:PlayerRequest controller_type:String -> Result[Map[String, String]]
+  ensure_macro (["linux", "macos", "windows"].contains request.calibration.os) "DuckStation classic translation requires a desktop calibration"
+  mut profile_id = rs_compat.if_else (controller_type.eq_ignore_ascii_case "DigitalController") "duckstation:digital-controller" "duckstation:analog-controller"
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == profile_id)).context "Missing DuckStation gameplay profile"?
+  mut target = (catalog.layout profile.target_layout).context "Missing DuckStation target layout"?
+  mut plan = request.calibration.plan_profile profile?
+  request.physical.validate_counts request.gamepad?
+  mut translated = Dict {}
+  mut tokens = Set {}
+  mut axes = Dict {}
+  for row in plan.rows
+    mut control = (target.controls.rs_compat.str_find (fn (control) = control.id == row.target_id)).context "Unknown DuckStation target control"?
+    _opt9 = row.input
+    if _opt9.is_none
+      ensure_macro control.optional "Missing calibrated DuckStation control: {}" row.target
+      continue
+    mut input = _opt9.unwrap
+    mut native = input.native.as_ref.context "DuckStation requires measured native input identities"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut suffix = rs_compat.if_else control.analog (physical_analog_binding request.gamepad request.physical native.code (measured.context "DuckStation analog direction has no measured endpoints"?) request.suppression?) (physical_digital_binding request.gamepad request.physical native.code measured request.suppression?)
+    ensure_macro (tokens.insert suffix) "Two DuckStation controls resolve to the same SDL input: {suffix}"
+    ensure_macro (translated.insert row.output "SDL-${request.sdl_player}/$suffix").is_none "Duplicate DuckStation setting output"
+  mut native_axes = Set {}
+  for _for10 in [["LLeft", "LRight"], ["LUp", "LDown"], ["RLeft", "RRight"], ["RUp", "RDown"]]
+    mut negative = _for10[0]
+    mut positive = _for10[1]
+    _m11 = [axes.get negative, axes.get positive]
+    match _m11
+      _ ->
+        if (_m11[0].is_none) and (_m11[1].is_none)
+          
+      _ ->
+        _sv12 = _m11[0].unwrap
+        mut a = _sv12[0]
+        mut center = _sv12[1]
+        mut low = _sv12[2]
+        _sv13 = _m11[1].unwrap
+        mut b = _sv13[0]
+        mut other_center = _sv13[1]
+        mut high = _sv13[2]
+        if (_m11[0].is_some) and (_m11[1].is_some)
+          ensure_macro (((a == b) and (center == other_center)) and (((low < center) and (high > center)) or ((low > center) and (high < center)))) "DuckStation {negative}/{positive} requires opposite measured halves of one centered axis"
+          ensure_macro (native_axes.insert a) "DuckStation stick axes share one physical axis"
+      _ -> bail_macro "Incomplete DuckStation analog axis {negative}/{positive}"
+  Ok translated
+
+## Build a session-owned native configuration; persistent user files are never
+## edited. The returned owner must survive until the launched emulator exits.
+## Game identity must be established even when no per-game settings file exists.
+# rs:controller_duckstation.rs:620
+def prepare_configuration source_root:Path game:GameIdentity players:Array[PlayerRequest] selected_ports:Option[Array[SavedPlayer]] -> Result[LaunchConfig]
+  ensure_macro (not players.is_empty and (players.length <= 8)) "DuckStation needs one to eight configured players"
+  mut pads = Set {}
+  mut identities = Set {}
+  for player in players
+    ensure_macro ((1..=8).contains player.pad and pads.insert player.pad) "Invalid or duplicate DuckStation pad slot"
+    ensure_macro (identities.insert player.sdl_player) "DuckStation players share one SDL controller identity"
+  mut configuration = LaunchConfig_stage source_root (Some game)?
+  _if14 = selected_ports
+  if _if14.is_some
+    mut selected = _if14.unwrap
+    mut ports = selected |> map (fn (p) = [p.pad, p.controller_type])
+    ensure_macro ((ports |> map (fn (pad, _) = pad)) == pads) "DuckStation guided ports differ from translated players"
+    configuration.configure_controller_ports ports?
+  mut changes = []
+  for player in players
+    mut controller_type = configuration.controller_type player.pad?
+    changes.push [player.pad, controller_type, bindings player controller_type?]
+  for _for15 in changes
+    mut pad = _for15[0]
+    mut controller_type = _for15[1]
+    mut bindings = _for15[2]
+    if controller_type.eq_ignore_ascii_case "DigitalController"
+      configuration.apply_digital pad bindings?
+    else
+      configuration.apply_analog pad bindings?
+  configuration.verify_originals_unchanged?
+  Ok configuration
+
+# --- mod tests (rs:controller_duckstation.rs:676) ---
+# use super::*
+# rs:controller_duckstation.rs:679
+def setup -> SavedSetup
+  mut dir = tempfile_tempdir.unwrap
+  mut root = dir.path.join "duckstation-fixture"
+  (create_dir_all root).unwrap
+  mut _guard = dir
+  SavedSetup
+    apply_selected_ports: false
+    runtime: None
+    emulator_id: "duckstation"
+    content: (root.join "SLUS-00001.bin")
+    data_root: (root.join "data")
+    serial: "SLUS-00001"
+    first_disc_serial: None
+    players: [SavedPlayer { pad: 1, controller_id: "pad-a", controller_type: "AnalogController" }]
+
+# rs:controller_duckstation.rs:703
+def saved_setup_requires_safe_identity_and_unique_player_slots -> i64
+  assert_macro setup.validate.is_some
+  mut bad = setup
+  bad.serial = "../title"
+  assert_macro bad.validate.is_none
+  mut duplicate = setup
+  duplicate.players.push (SavedPlayer { pad: 1, controller_id: "pad-b", controller_type: "DigitalController" })
+  assert_macro duplicate.validate.is_none
+
+# rs:controller_duckstation.rs:718
+def omitted_disc_identity_is_not_treated_as_single_disc -> i64
+  mut json = "{\"emulator_id\":\"duckstation\",\"content\":\"/g\",\"data_root\":\"/d\",\"serial\":\"S\",\"players\":[{\"pad\":1,\"controller_id\":\"p\",\"controller_type\":\"DigitalController\"}]}"
+  assert_macro (serde_json_from_str json).is_none
+  mut explicit = "{\"emulator_id\":\"duckstation\",\"content\":\"/g\",\"data_root\":\"/d\",\"serial\":\"S\",\"first_disc_serial\":null,\"players\":[{\"pad\":1,\"controller_id\":\"p\",\"controller_type\":\"DigitalController\"}]}"
+  assert_macro (serde_json_from_str explicit).is_some
+

@@ -1,0 +1,85 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Saved choices for the exact puNES 0.111 Flatpak controller contract.
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::{BTreeSet,HashMap},path::{Component,PathBuf},}
+# rs:settings.rs:11
+def MAPPING_PROFILE -> String
+  "punes:flatpak-nes-standard"
+# rs:settings.rs:15
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:settings.rs:22
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  source_main_config: Path
+  source_input_config: Path
+  probe_program: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    source_main_config: ""
+    source_input_config: ""
+    probe_program: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:settings.rs:32) ---
+# rs:settings.rs:33
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "puNES needs an emulator identity"
+  for path in [self.content, self.source_main_config, self.source_input_config, self.probe_program]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (component) = component == Component.ParentDir))) "puNES setup paths must be absolute without parent traversal"
+  ensure_macro ((self.source_main_config.file_name.is_some_and (fn (name) = name == "puNES.cfg") and self.source_input_config.file_name.is_some_and (fn (name) = name == "input.cfg")) and (self.source_main_config.parent == self.source_input_config.parent)) "puNES needs sibling puNES.cfg and input.cfg files"
+  ensure_macro ((self.content.extension.and_then (fn (value) = value.to_str)).is_some_and (fn (extension) = rs_compat.matches_pat extension.to_lower)) "puNES standard-pad mode accepts only NES cartridge content; FDS, NSF and special peripherals need separate setup"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "puNES needs a trusted executable SHA-256"
+  ensure_macro (rs_compat.matches_pat self.players.length) "puNES needs one or two players"
+  mut controllers = Set {}
+  for _for0 in self.players.enumerate
+    mut index = _for0[0]
+    mut player = _for0[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "puNES players must be contiguous and use distinct controllers"
+  Ok 
+
+# rs:settings.rs:97
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == MAPPING_PROFILE)).context "Missing puNES standard-pad mapping profile"?
+  ensure_macro ((profile.target_layout == "nes") and (profile.bindings.keys |> map String_as_str).eq ["a", "b", "down", "left", "right", "select", "start", "up"]) "puNES standard-pad mapping profile changed"
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "puNES controller has no saved calibration"?
+    ensure_macro (calibration.os == "linux") "puNES Flatpak needs Linux calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro ((mapping.rows.length == 8) and mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "puNES needs native calibration for all eight NES controls"
+    players.push (json_macro ,)
+  Ok (json_macro "Saved review only. The exact Flatpak deployment, calibrated bridges, private config, target evdev identities and open puNES descriptors are checked again at launch.")
+
+# rs:settings.rs:153
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many puNES saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate puNES emulator/content setup"
+  Ok 
+

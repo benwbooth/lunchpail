@@ -1,0 +1,2015 @@
+## Auto-ported from catalog.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+# use std::cmp::Ordering
+# use std::collections::{HashMap,HashSet}
+# use std::env
+# use std::path::{Path,PathBuf}
+# use std::sync::Arc
+# use anyhow::{Context,Result,bail}
+# use directories::ProjectDirs
+# use rusqlite::{Connection,OpenFlags,params}
+# use crate::list_view::{ListColumn,ListColumnFilter,ListMetadata,ListMetadataBuilder}
+# use crate::settings::GameMetadataOverride
+# rs:catalog.rs:15
+struct Game
+  id: String
+  launchbox_db_id: i64
+  media_id: i64
+  title: String
+  platform: String
+  status: String
+  local: bool
+  downloadable: bool
+  non_retail: bool
+  has_non_retail_release: bool
+  adult: bool
+  release_regions: i64
+  cooperative: String
+  search_key: String
+
+def Game_default -> Game
+  Game
+    id: ""
+    launchbox_db_id: 0
+    media_id: 0
+    title: ""
+    platform: ""
+    status: ""
+    local: false
+    downloadable: false
+    non_retail: false
+    has_non_retail_release: false
+    adult: false
+    release_regions: 0
+    cooperative: ""
+    search_key: ""
+
+## Media providers can search by exact title/platform even when a source row
+## has no LaunchBox ID. Keep those caches stable and disjoint from real IDs.
+# rs:catalog.rs:34
+def stable_media_id launchbox_db_id:i64 game_uid:String -> i64
+  if launchbox_db_id > 0
+    return launchbox_db_id
+  # rs:catalog.rs:38
+  FNV_OFFSET = 0xcbf29ce484222325
+  # rs:catalog.rs:39
+  FNV_PRIME = 0x00000100000001b3
+  # rs:catalog.rs:40
+  SYNTHETIC_MARKER = 1 << 51
+  mut hash = game_uid.fold FNV_OFFSET (fn (hash, byte) = (hash ^ u64_from byte).wrapping_mul FNV_PRIME)
+  (i64_try_from (SYNTHETIC_MARKER | (hash & (SYNTHETIC_MARKER - 1)))).expect "synthetic media IDs remain exactly representable in QML"
+
+# rs:catalog.rs:49
+struct Platform
+  name: String
+  game_count: i64
+  search_key: String
+
+def Platform_default -> Platform
+  Platform
+    name: ""
+    game_count: 0
+    search_key: ""
+
+# rs:catalog.rs:56
+struct Catalog
+  games: Array[Game]
+  platforms: Array[Platform]
+  list_metadata: ListMetadata
+  local_file_count: i64
+  offer_count: i64
+  emulator_count: i64
+  source_label: String
+
+def Catalog_default -> Catalog
+  Catalog
+    games: []
+    platforms: []
+    local_file_count: 0
+    offer_count: 0
+    emulator_count: 0
+    source_label: ""
+
+# rs:catalog.rs:67
+struct CatalogPreview
+  catalog: Catalog
+  total_game_count: i64
+
+def CatalogPreview_default -> CatalogPreview
+  CatalogPreview
+    total_game_count: 0
+
+# rs:catalog.rs:73
+struct CatalogPreviewFocus
+  platform: String
+  game_uid: String
+
+def CatalogPreviewFocus_default -> CatalogPreviewFocus
+  CatalogPreviewFocus
+    platform: ""
+    game_uid: ""
+
+# rs:catalog.rs:79
+struct Filter
+  search: String
+  platform: String
+  availability: String
+  tag: String
+  hide_non_retail: bool
+  hide_adult: bool
+  release_region_mask: i64
+  include_adult_releases: bool
+  include_non_retail_releases: bool
+  favorite_game_ids: Array[String]
+  collection_game_ids: Array[String]
+  collection_game_order: Map[String, i64]
+  recent_game_order: Map[String, i64]
+  display_titles: Map[String, String]
+  game_tags: Map[String, Array[String]]
+  game_custom_fields: Map[String, Array[String]]
+  metadata_overrides: Map[String, GameMetadataOverride]
+  list_column_filters: Map[ListColumn, ListColumnFilter]
+  sort_field: String
+  sort_descending: bool
+
+def Filter_default -> Filter
+  Filter
+    search: ""
+    platform: ""
+    availability: ""
+    tag: ""
+    hide_non_retail: false
+    hide_adult: false
+    release_region_mask: 0
+    include_adult_releases: false
+    include_non_retail_releases: false
+    favorite_game_ids: []
+    collection_game_ids: []
+    sort_field: ""
+    sort_descending: false
+
+# rs:catalog.rs:103
+struct ListFacetValue
+  value: String
+  game_count: i64
+
+def ListFacetValue_default -> ListFacetValue
+  ListFacetValue
+    value: ""
+    game_count: 0
+
+# rs:catalog.rs:109
+struct ListFacetResult
+  values: Array[ListFacetValue]
+  total_distinct: i64
+
+def ListFacetResult_default -> ListFacetResult
+  ListFacetResult
+    values: []
+    total_distinct: 0
+
+# rs:catalog.rs:114
+def requested_database_path -> Option[Path]
+  ((((requested_path "--database" "LUNCHPAIL_DATABASE") |> filter (fn (path) = not path.as_os_str.is_empty)).or_else (fn () = [Path "build/lunchpail.db", Path "lunchpail.db", Path "build/lunchbox.db", Path "lunchbox.db"].rs_compat.str_find (fn (path) = path.is_file))).or_else fn ()
+    mut executable = env_current_exe.ok?
+    (executable.parent?.join "../share/lunchpail/lunchpail.db").canonicalize.ok).or_else (fn () = (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_dir.join "lunchpail.db")) |> filter (fn (path) = path.is_file))
+
+# rs:catalog.rs:142
+def requested_discovery_database_path -> Option[Path]
+  (requested_path "--games-database" "LUNCHPAIL_GAMES_DATABASE").or_else (fn () = existing_path [Path "lunchpail-games.db", Path "lunchbox-games.db", Path "db/games.db", legacy_data_path "games.db", project_data_path "games.db"])
+
+# rs:catalog.rs:154
+def requested_minerva_database_path -> Option[Path]
+  (requested_path "--minerva-database" "LUNCHPAIL_MINERVA_DATABASE").or_else (fn () = existing_path [Path "minerva.db", Path "db/minerva.db", legacy_data_path "minerva.db", project_data_path "minerva.db"])
+
+## The PleasureDome pinball catalog, modelled on the Minerva catalog: torrents
+## whose platform rows point at the `Pinball` and `OpenBOR` shelves. Supplied by
+## the user because the sets are not redistributable and their trackers need the
+## user's own passkey.
+# rs:catalog.rs:169
+def requested_pleasuredome_database_path -> Option[Path]
+  (requested_path "--pleasuredome-database" "LUNCHPAIL_PLEASUREDOME_DATABASE").or_else (fn () = existing_path [Path "pleasuredome.db", Path "db/pleasuredome.db", legacy_data_path "pleasuredome.db", project_data_path "pleasuredome.db"])
+
+# rs:catalog.rs:180
+def requested_user_database_path -> Option[Path]
+  (requested_path "--user-database" "LUNCHPAIL_USER_DATABASE").or_else (fn () = existing_path [legacy_data_path "user.db", project_data_path "user.db"])
+
+# rs:catalog.rs:185
+def requested_path argument_name:String environment_name:String -> Option[Path]
+  mut equals_prefix = "$argument_name="
+  mut arguments = env_args_os.skip 1
+  while true
+    _wl0 = arguments.next
+    if _wl0.is_none
+      break
+    mut argument = _wl0.unwrap
+    if argument == argument_name
+      return arguments.next |> map Path
+    _if1 = argument.to_str and let
+    if _if1.is_some
+      mut argument = _if1.unwrap
+    Some path = argument.rs_compat.str_strip_prefix equals_prefix
+    if true
+      return Some (Path path)
+  ((env_var_os environment_name) |> filter (fn (path) = not path.is_empty)) |> map Path
+
+# rs:catalog.rs:204
+def requested_value argument_name:String environment_name:String -> Option[String]
+  mut equals_prefix = "$argument_name="
+  mut arguments = env_args.skip 1
+  while true
+    _wl2 = arguments.next
+    if _wl2.is_none
+      break
+    mut argument = _wl2.unwrap
+    if argument == argument_name
+      return arguments.next |> filter (fn (value) = not value.is_empty)
+    _if3 = argument.rs_compat.str_strip_prefix equals_prefix
+    if _if3.is_some
+      mut value = _if3.unwrap
+      return (not value.is_empty).then (fn () = value)
+  (env_var environment_name).ok |> filter (fn (value) = not value.is_empty)
+
+# rs:catalog.rs:221
+def existing_path paths:Array[Path] -> Option[Path]
+  paths.rs_compat.str_find (fn (path) = path.is_file)
+
+# rs:catalog.rs:225
+def legacy_data_path file_name:String -> Path
+  (directories_BaseDirs_new |> map (fn (dirs) = (dirs.data_dir.join "lunchpail").join file_name)).unwrap_or_else (fn () = Path file_name)
+
+# rs:catalog.rs:231
+def project_data_path file_name:String -> Path
+  (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_dir.join file_name)).unwrap_or_else (fn () = Path file_name)
+
+# rs:catalog.rs:237
+def load path:Path -> Result[Catalog]
+  mut connection = open_read_only path "Lunchpail database"?
+  validate_canonical_schema connection?
+  match crate_arcade_initialize connection
+    Err error ->
+      print "LUNCHPAIL_ARCADE_IDENTITIES_UNAVAILABLE $error"
+    _ -> 0
+  match crate_arcade_content_initialize connection
+    Err error ->
+      print "LUNCHPAIL_ARCADE_ADULT_METADATA_UNAVAILABLE $error"
+    _ -> 0
+  match crate_release_content_initialize connection
+    Err error ->
+      print "LUNCHPAIL_NON_RETAIL_METADATA_UNAVAILABLE $error"
+    _ -> 0
+  _if4 = requested_discovery_database_path
+  if _if4.is_some
+    mut discovery_path = _if4.unwrap
+    return load_discovery_catalog connection discovery_path requested_minerva_database_path.as_deref requested_pleasuredome_database_path.as_deref requested_user_database_path.as_deref
+  load_canonical_catalog connection
+
+## Load enough of the discovery catalog to paint and interact with the first
+## screen while the complete in-memory search index is built. This is never a
+## substitute for the full load: the library model replaces it atomically.
+# rs:catalog.rs:266
+def load_preview path:Path focus:CatalogPreviewFocus -> Result[Option[CatalogPreview]]
+  mut canonical = open_read_only path "Lunchpail database"?
+  validate_canonical_schema canonical?
+  match crate_arcade_initialize canonical
+    Err error ->
+      print "LUNCHPAIL_ARCADE_IDENTITIES_UNAVAILABLE $error"
+    _ -> 0
+  match crate_arcade_content_initialize canonical
+    Err error ->
+      print "LUNCHPAIL_ARCADE_ADULT_METADATA_UNAVAILABLE $error"
+    _ -> 0
+  match crate_release_content_initialize canonical
+    Err error ->
+      print "LUNCHPAIL_NON_RETAIL_METADATA_UNAVAILABLE $error"
+    _ -> 0
+  _opt5 = requested_discovery_database_path
+  if _opt5.is_none
+    return Ok None
+  mut discovery_path = _opt5.unwrap
+  mut native_state_path = crate_settings_state_database_path?
+  (load_preview_from_sources canonical discovery_path requested_minerva_database_path.as_deref requested_pleasuredome_database_path.as_deref requested_user_database_path.as_deref (native_state_path.is_file.then_some native_state_path.as_path) focus) |> map Some
+
+# rs:catalog.rs:296
+def load_preview_from_sources canonical:Connection discovery_path:Path minerva_path:Option[Path] pleasuredome_path:Option[Path] user_path:Option[Path] native_state_path:Option[Path] focus:CatalogPreviewFocus -> Result[CatalogPreview]
+  mut discovery = open_read_only discovery_path "Lunchpail discovery database"?
+  validate_discovery_schema discovery?
+  mut installed = load_installed_games_with_native_state user_path native_state_path?
+  mut minerva = load_download_coverage minerva_path pleasuredome_path native_state_path?
+  mut total_game_count = (count discovery "games" "1"?).rs_compat.saturating_add installed.local_only_games.length
+  mut order = rs_compat.if_else (column_exists discovery "games" "sort_title"?) "coalesce(nullif(g.sort_title, ''), g.title)" "g.title"
+  mut release_type = optional_game_column discovery "release_type"?
+  mut version = optional_game_column discovery "version"?
+  mut esrb = optional_game_column discovery "esrb"?
+  mut genre = optional_game_column discovery "genre"?
+  mut query = "SELECT g.id, g.title, p.name, coalesce(g.status, 'canonical'),\n                coalesce(g.launchbox_db_id, 0), $release_type, $version, $esrb, $genre\n         FROM games g\n         JOIN platforms p ON p.id = g.platform_id\n         WHERE (?1 = '' OR p.name = ?1)\n         ORDER BY (g.id = ?2) DESC, $order COLLATE NOCASE, g.id\n         LIMIT 240"
+  mut statement = discovery.prepare query?
+  mut rows = statement.query_map (params_macro focus.platform focus.game_uid) (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?, row.get 5?, row.get 6?, row.get 7?, row.get 8?])?
+  mut games = []
+  mut list_metadata = ListMetadataBuilder_with_capacity games.capacity
+  for row in rows
+    _tup6 = row?
+    mut id = _tup6[0]
+    mut title = _tup6[1]
+    mut platform = _tup6[2]
+    mut status = _tup6[3]
+    mut database_id = _tup6[4]
+    mut release_type = _tup6[5]
+    mut version = _tup6[6]
+    mut esrb = _tup6[7]
+    mut genre = _tup6[8]
+    mut local = installed.is_local id title platform database_id
+    mut non_retail = is_non_retail_game_on_platform title platform release_type.as_deref version.as_deref
+    mut adult = is_adult_game_on_platform title platform esrb.as_deref genre.as_deref
+    mut release_regions = release_region_membership title None
+    mut media_id = stable_media_id database_id id
+    games.push (Game
+      search_key: "${title.to_lower}\n${platform.to_lower}"
+      downloadable: (not local and minerva.platform_names.contains (normalize_platform_key platform))
+      id: id
+      launchbox_db_id: database_id
+      media_id: media_id
+      title: title
+      platform: platform
+      status: status
+      local: local
+      non_retail: non_retail
+      has_non_retail_release: non_retail
+      adult: adult
+      release_regions: release_regions
+      cooperative: "unknown")
+    list_metadata.push_empty
+  for game in installed.local_only_games
+    games.push game
+    list_metadata.push_empty
+  apply_alternate_release_regions discovery games?
+  mut linked_release_families = load_linked_release_families discovery ((not focus.platform.trim.is_empty).then_some focus.platform)?
+  mut list_metadata = list_metadata.finish
+  apply_release_families games list_metadata linked_release_families
+  mut canonical_aliases = canonical_platform_aliases canonical?
+  mut platform_statement = discovery.prepare "SELECT p.name, count(g.id)\n         FROM platforms p\n         LEFT JOIN games g ON g.platform_id = p.id\n         GROUP BY p.id, p.name\n         HAVING count(g.id) > 0\n         ORDER BY p.name COLLATE NOCASE"?
+  mut platform_rows = platform_statement.query_map [] fn (row)
+    mut name = row.get 0?
+    mut aliases = (canonical_aliases.get (normalize_platform_key name)) |> map String_as_str
+    Ok (Platform { search_key: (platform_search_key name aliases), name: name, game_count: (row.get 1?) })?
+  mut platforms = platform_rows?
+  for local_game in installed.local_only_games
+    mut name = canonical_platform_name local_game.platform
+    _if7 = platforms.iter_mut.rs_compat.str_find (fn (platform) = platform.name == name)
+    if _if7.is_some
+      mut platform = _if7.unwrap
+      platform.game_count = platform.game_count.rs_compat.saturating_add 1
+    else
+      platforms.push (Platform { name: name, game_count: 1, search_key: (platform_search_key name None) })
+  platforms.sort_by (fn (left, right) = (left.name.to_lower.cmp right.name.to_lower).then_with (fn () = left.name.cmp right.name))
+  apply_grouped_platform_counts_from_sql platforms
+  validate_unique_media_ids games?
+  Ok (CatalogPreview { catalog: (Catalog
+    games: games
+    platforms: platforms
+    list_metadata: list_metadata
+    local_file_count: installed.file_count
+    offer_count: minerva.offer_count
+    emulator_count: (count canonical "emulators" "1"?)
+    source_label: "Discovery catalog: ${discovery_path.display}"), total_game_count: total_game_count })
+
+# rs:catalog.rs:446
+def open_read_only path:Path description:String -> Result[Connection]
+  mut connection = (Connection_open_with_flags path (OpenFlags.SQLITE_OPEN_READ_ONLY | OpenFlags.SQLITE_OPEN_NO_MUTEX)).with_context (fn () = "opening $description ${path.display}")?
+  connection.busy_timeout (from_secs 2)?
+  connection.execute_batch "PRAGMA foreign_keys = ON;\n\\n         PRAGMA query_only = ON;\n\\n         PRAGMA trusted_schema = OFF;\n\\n         PRAGMA temp_store = MEMORY;\n\\n         PRAGMA cache_size = -16384;\n\\n         PRAGMA mmap_size = 268435456;"?
+  Ok connection
+
+# rs:catalog.rs:459
+def validate_canonical_schema connection:Connection -> Result[i64]
+  mut schema_version = (connection.query_row "SELECT coalesce(max(version), 0) FROM schema_migrations" [] (fn (row) = row.get 0)).context "reading Lunchpail schema version"?
+  if schema_version != 6
+    bail_macro "unsupported Lunchpail schema version {schema_version}; expected version 6"
+  Ok 
+
+# rs:catalog.rs:473
+def load_canonical_catalog connection:Connection -> Result[Catalog]
+  mut game_type = rs_compat.if_else (column_exists connection "games" "game_type"?) "games.game_type" "NULL"
+  mut query = "WITH local_games AS (\n\\n             SELECT DISTINCT releases.game_id\n\\n             FROM local_files\n\\n             JOIN release_artifacts USING (artifact_id)\n\\n             JOIN releases ON releases.id = release_artifacts.release_id\n\\n             WHERE local_files.availability = 'present'\n\\n         ), offer_games AS (\n\\n             SELECT DISTINCT releases.game_id\n\\n             FROM acquisition_offers\n\\n             JOIN release_artifacts USING (artifact_id)\n\\n             JOIN releases ON releases.id = release_artifacts.release_id\n\\n             WHERE acquisition_offers.availability <> 'unavailable'\n\\n         )\n\\n         SELECT games.id, games.canonical_title,\n\\n                coalesce(platforms.canonical_name, ''), games.status,\n\\n                local_games.game_id IS NOT NULL, offer_games.game_id IS NOT NULL, $game_type\n\\n         FROM games\n\\n         LEFT JOIN releases ON releases.id = (\n\\n             SELECT candidate.id FROM releases AS candidate\n\\n             WHERE candidate.game_id = games.id\n\\n             ORDER BY candidate.status = 'canonical' DESC, candidate.id\n\\n             LIMIT 1\n\\n         )\n\\n         LEFT JOIN platforms ON platforms.id = releases.platform_id\n\\n         LEFT JOIN local_games ON local_games.game_id = games.id\n\\n         LEFT JOIN offer_games ON offer_games.game_id = games.id\n\\n         WHERE games.status NOT IN ('deprecated', 'merged')\n\\n         ORDER BY coalesce(nullif(games.sort_title, ''), games.canonical_title) COLLATE NOCASE,\n\\n                  games.id"
+  mut statement = connection.prepare query?
+  mut game_rows = statement.query_map [] fn (row)
+    mut id = row.get 0?
+    mut title = row.get 1?
+    mut platform = row.get 2?
+    mut game_type = row.get 6?
+    mut non_retail = is_non_retail_game_on_platform title platform game_type.as_deref None
+    mut adult = is_adult_game_on_platform title platform None None
+    mut release_regions = release_region_membership title None
+    Ok (Game
+      media_id: (stable_media_id 0 id)
+      id: id
+      launchbox_db_id: 0
+      search_key: "${title.to_lower}\n${platform.to_lower}"
+      title: title
+      platform: platform
+      status: (row.get 3?)
+      local: (row.get 4?)
+      downloadable: (row.get 5?)
+      non_retail: non_retail
+      has_non_retail_release: non_retail
+      adult: adult
+      release_regions: release_regions
+      cooperative: "unknown")?
+  mut games = game_rows?
+  mut list_metadata = ListMetadataBuilder_with_capacity games.length
+  for _ in games
+    list_metadata.push_empty
+  mut has_platform_aliases = table_exists connection "platform_aliases"?
+  mut alias_column = rs_compat.if_else has_platform_aliases "coalesce(group_concat(DISTINCT platform_aliases.alias), '')" "''"
+  mut alias_join = rs_compat.if_else has_platform_aliases "LEFT JOIN platform_aliases ON platform_aliases.platform_id = platforms.id" ""
+  mut platform_query = "SELECT platforms.canonical_name, count(DISTINCT games.id),\n\\n                $alias_column\n\\n         FROM platforms\n\\n         $alias_join\n\\n         LEFT JOIN releases ON releases.platform_id = platforms.id\n\\n         LEFT JOIN games ON games.id = releases.game_id\n\\n                          AND games.status NOT IN ('deprecated', 'merged')\n\\n         WHERE platforms.status <> 'deprecated'\n\\n         GROUP BY platforms.id, platforms.canonical_name\n\\n         ORDER BY platforms.canonical_name COLLATE NOCASE"
+  mut platform_statement = connection.prepare platform_query?
+  mut platform_rows = platform_statement.query_map [] fn (row)
+    mut name = row.get 0?
+    mut aliases = row.get 2?
+    Ok (Platform { search_key: (platform_search_key name (Some aliases)), name: name, game_count: (row.get 1?) })?
+  mut platforms = platform_rows?
+  mut list_metadata = list_metadata.finish
+  apply_release_families games list_metadata LinkedReleaseFamilies_default
+  apply_grouped_platform_counts games platforms
+  validate_unique_media_ids games?
+  Ok (Catalog
+    games: games
+    platforms: platforms
+    list_metadata: list_metadata
+    local_file_count: (count connection "local_files" "availability = 'present'"?)
+    offer_count: (count connection "acquisition_offers" "availability <> 'unavailable'"?)
+    emulator_count: (count connection "emulators" "1"?)
+    source_label: "Lunchpail canonical catalog")
+
+# rs:catalog.rs:565
+struct InstalledGames
+  database_ids: Array[i64]
+  game_uids: Array[String]
+  state_database_platforms: Map[i64, Array[String]]
+  state_exact_pairs: Array[Array[String]]
+  local_only_games: Array[Game]
+  native_file_paths: Array[Path]
+  file_count: i64
+
+def InstalledGames_default -> InstalledGames
+  InstalledGames
+    database_ids: []
+    game_uids: []
+    state_exact_pairs: []
+    local_only_games: []
+    native_file_paths: []
+    file_count: 0
+
+# rs:catalog.rs:582
+def installed_platform_key platform:String -> String
+  platform.trim.to_lower
+
+# rs:catalog.rs:586
+def installed_title_key title:String -> String
+  title.trim.to_lower
+
+# --- impl InstalledGames (rs:catalog.rs:590) ---
+# rs:catalog.rs:591
+def InstalledGames_is_local self:InstalledGames id:String title:String platform:String database_id:i64 -> bool
+  if self.game_uids.contains id
+    return true
+  mut platform_key = installed_platform_key platform
+  if database_id > 0
+    if self.database_ids.contains database_id
+      return true
+    if (self.state_database_platforms.get database_id).is_some_and (fn (platforms) = platforms.contains platform_key)
+      return true
+  self.state_exact_pairs.contains [platform_key, installed_title_key title]
+
+# rs:catalog.rs:614
+def InstalledGames_add_state_identity inout self:InstalledGames database_id:i64 game_uid:Option[String] title:String platform:String -> i64
+  self.file_count = self.file_count.rs_compat.saturating_add 1
+  _if8 = game_uid |> filter (fn (value) = not value.is_empty)
+  if _if8.is_some
+    mut game_uid = _if8.unwrap
+    self.game_uids.insert game_uid
+  mut platform_key = installed_platform_key platform
+  mut title_key = installed_title_key title
+  if platform_key.is_empty or title_key.is_empty
+    return 0
+  if database_id > 0
+    (self.state_database_platforms.entry database_id).or_default.insert platform_key
+  self.state_exact_pairs.insert [platform_key, title_key]
+
+# rs:catalog.rs:641
+struct MinervaCoverage
+  platform_names: Array[String]
+  offer_count: i64
+
+def MinervaCoverage_default -> MinervaCoverage
+  MinervaCoverage
+    platform_names: []
+    offer_count: 0
+
+# rs:catalog.rs:646
+def load_discovery_catalog canonical:Connection discovery_path:Path minerva_path:Option[Path] pleasuredome_path:Option[Path] user_path:Option[Path] -> Result[Catalog]
+  mut native_state_path = crate_settings_state_database_path?
+  load_discovery_catalog_with_native_state canonical discovery_path minerva_path pleasuredome_path user_path (native_state_path.is_file.then_some native_state_path.as_path)
+
+## Reads a nullable text column as a borrowed slice, avoiding a `String`
+## allocation per row for values that repeat across games.
+# rs:catalog.rs:668
+def text_column row:Row index:i64 -> Option[String]
+  _m9 = row.get_ref index
+  match _m9
+    Ok ->
+      mut text = _m9.unwrap
+      (from_utf8 text).ok
+    _ -> None
+
+# rs:catalog.rs:675
+def load_discovery_catalog_with_native_state canonical:Connection discovery_path:Path minerva_path:Option[Path] pleasuredome_path:Option[Path] user_path:Option[Path] native_state_path:Option[Path] -> Result[Catalog]
+  mut discovery = open_read_only discovery_path "Lunchpail discovery database"?
+  validate_discovery_schema discovery?
+  mut installed = load_installed_games_with_native_state user_path native_state_path?
+  mut minerva = load_download_coverage minerva_path pleasuredome_path native_state_path?
+  mut game_capacity = count discovery "games" "1"?
+  mut games = []
+  mut list_metadata = ListMetadataBuilder_with_capacity game_capacity
+  mut release_type = optional_game_column discovery "release_type"?
+  mut esrb = optional_game_column discovery "esrb"?
+  mut genre = optional_game_column discovery "genre"?
+  mut cooperative = optional_game_column discovery "cooperative"?
+  mut developer = optional_game_column discovery "developer"?
+  mut publisher = optional_game_column discovery "publisher"?
+  mut release_date = optional_game_column discovery "release_date"?
+  mut release_year = optional_game_column discovery "release_year"?
+  mut players = optional_game_column discovery "players"?
+  mut rating = optional_game_column discovery "rating"?
+  mut sort_title = optional_game_column discovery "sort_title"?
+  mut series = optional_game_column discovery "series"?
+  mut region = optional_game_column discovery "region"?
+  mut play_mode = optional_game_column discovery "play_mode"?
+  mut version = optional_game_column discovery "version"?
+  mut notes = optional_game_column discovery "notes"?
+  mut rating_count = optional_game_column discovery "rating_count"?
+  mut query = "SELECT g.id, g.title, p.name, coalesce(g.status, 'canonical'),\n                coalesce(g.launchbox_db_id, 0), $release_type, $esrb, $genre,\n                $cooperative, $developer, $publisher, $release_date,\n                $release_year, $players, $rating, $sort_title, $series, $region,\n                $play_mode, $version,\n                CASE\n                    WHEN lower(trim(coalesce(g.status, ''))) IN\n                         ('', 'canonical', 'deprecated', 'merged') THEN NULL\n                    ELSE trim(g.status)\n                END,\n                $notes, $rating_count\n         FROM games g\n         JOIN platforms p ON p.id = g.platform_id\n         ORDER BY coalesce(nullif(g.sort_title, ''), g.title) COLLATE NOCASE, g.id"
+  mut statement = discovery.prepare query?
+  mut rows = statement.query []?
+  mut platform_forms: Map[String, Tuple[String, bool]] = Dict {}
+  while true
+    _wl10 = rows.next?
+    if _wl10.is_none
+      break
+    mut row = _wl10.unwrap
+    mut id = row.get 0?
+    mut title = row.get 1?
+    mut platform = row.get 2?
+    mut status = row.get 3?
+    mut database_id = row.get 4?
+    mut release_type = text_column row 5
+    mut esrb = text_column row 6
+    mut genre = text_column row 7
+    mut region = text_column row 17
+    mut cooperative = row.get 8?
+    mut local = installed.is_local id title platform database_id
+    _tup11 = [(((platform_forms.entry platform).or_insert_with (fn () = [platform.to_lower, minerva.platform_names.contains (normalize_platform_key platform)]))[0]), (((platform_forms.entry platform).or_insert_with (fn () = [platform.to_lower, minerva.platform_names.contains (normalize_platform_key platform)]))[1])]
+    mut platform_lower = _tup11[0]
+    mut minerva_covered = _tup11[1]
+    mut non_retail = is_non_retail_game_on_platform title platform release_type (text_column row 19)
+    mut adult = is_adult_game_on_platform title platform esrb.as_deref genre.as_deref
+    mut release_regions = release_region_membership title region.as_deref
+    mut media_id = stable_media_id database_id id
+    mut search_key = String_with_capacity ((title.length + platform_lower.length) + 1)
+    search_key.extend (title.rs_compat.str_chars.flat_map char_to_lowercase)
+    search_key.push "\n"
+    search_key += platform_lower
+    games.push (Game
+      id: id
+      launchbox_db_id: database_id
+      media_id: media_id
+      search_key: search_key
+      title: title
+      platform: platform
+      status: status
+      local: local
+      downloadable: (minerva_covered and not local)
+      non_retail: non_retail
+      has_non_retail_release: non_retail
+      adult: adult
+      release_regions: release_regions
+      cooperative: (cooperative_status cooperative))
+    mut release_year = row.get 12?
+    mut rating = row.get 14?
+    mut rating_votes = row.get 22?
+    list_metadata.push_text (text_column row 15) (text_column row 9) (text_column row 10) (text_column row 11) genre.as_deref (text_column row 13) esrb.as_deref release_type.as_deref (text_column row 16) region.as_deref (text_column row 18) (text_column row 19) (text_column row 20) (text_column row 21) (i32_try_from release_year.unwrap_or_default).unwrap_or_default rating rating_votes?
+  for game in installed.local_only_games
+    games.push game
+    list_metadata.push_empty
+  apply_alternate_release_regions discovery games?
+  mut linked_release_families = load_linked_release_families discovery None?
+  mut list_metadata = list_metadata.finish
+  apply_release_families games list_metadata linked_release_families
+  mut canonical_aliases = canonical_platform_aliases canonical?
+  mut platform_statement = discovery.prepare "SELECT p.name, count(g.id)\n         FROM platforms p\n         LEFT JOIN games g ON g.platform_id = p.id\n         GROUP BY p.id, p.name\n         HAVING count(g.id) > 0\n         ORDER BY p.name COLLATE NOCASE"?
+  mut platform_rows = platform_statement.query_map [] fn (row)
+    mut name = row.get 0?
+    mut aliases = (canonical_aliases.get (normalize_platform_key name)) |> map String_as_str
+    Ok (Platform { search_key: (platform_search_key name aliases), name: name, game_count: (row.get 1?) })?
+  mut platforms = platform_rows?
+  for local_game in installed.local_only_games
+    mut name = canonical_platform_name local_game.platform
+    _if12 = platforms.iter_mut.rs_compat.str_find (fn (platform) = platform.name == name)
+    if _if12.is_some
+      mut platform = _if12.unwrap
+      platform.game_count = platform.game_count.rs_compat.saturating_add 1
+    else
+      platforms.push (Platform { name: name, game_count: 1, search_key: (platform_search_key name None) })
+  platforms.sort_by (fn (left, right) = (left.name.to_lower.cmp right.name.to_lower).then_with (fn () = left.name.cmp right.name))
+  apply_grouped_platform_counts games platforms
+  validate_unique_media_ids games?
+  Ok (Catalog
+    games: games
+    platforms: platforms
+    list_metadata: list_metadata
+    local_file_count: installed.file_count
+    offer_count: minerva.offer_count
+    emulator_count: (count canonical "emulators" "1"?)
+    source_label: "Discovery catalog: ${discovery_path.display}")
+
+# rs:catalog.rs:865
+def validate_unique_media_ids games:Array[Game] -> Result[i64]
+  mut identities = HashMap_with_capacity games.length
+  for game in games
+    if game.media_id <= 0
+      bail_macro "catalog game {} has no usable media identity" game.id
+    _if13 = identities.insert game.media_id game.id and (existing != game.id)
+    if _if13.is_some
+      mut existing = _if13.unwrap
+      bail_macro "catalog media identity collision between {existing} and {}" game.id
+  Ok 
+
+# rs:catalog.rs:883
+def canonical_platform_aliases connection:Connection -> Result[Map[String, String]]
+  mut aliases = Dict {}
+  if not (table_exists connection "platforms"?) or not (table_exists connection "platform_aliases"?)
+    return Ok aliases
+  mut statement = connection.prepare "SELECT p.canonical_name, coalesce(group_concat(a.alias, ','), '')\n         FROM platforms p\n         LEFT JOIN platform_aliases a ON a.platform_id = p.id\n         WHERE p.status <> 'deprecated'\n         GROUP BY p.id, p.canonical_name"?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+  for row in rows
+    _tup14 = row?
+    mut name = _tup14[0]
+    mut values = _tup14[1]
+    aliases.insert (normalize_platform_key name) values
+  Ok aliases
+
+# rs:catalog.rs:905
+def platform_search_key name:String database_aliases:Option[String] -> String
+  mut key = name.to_lower
+  _if15 = database_aliases |> filter (fn (aliases) = not aliases.trim.is_empty)
+  if _if15.is_some
+    mut aliases = _if15.unwrap
+    key.push "\n"
+    key += aliases.to_lower
+  _if16 = legacy_platform_search_aliases name
+  if _if16.is_some
+    mut aliases = _if16.unwrap
+    key.push "\n"
+    key += aliases.to_lower
+  key
+
+# rs:catalog.rs:918
+def PLATFORM_SEARCH_ALIASES -> Array[Array[String]]
+  [["Nintendo Entertainment System", "NES,Famicom,FC"], ["Super Nintendo Entertainment System", "SNES,Super Famicom,SFC,snesna"], ["Nintendo 64", "N64"], ["Nintendo GameCube", "GC,NGC,GameCube"], ["Nintendo Game Boy", "GB,Game Boy"], ["Nintendo Game Boy Color", "GBC,Game Boy Color"], ["Nintendo Game Boy Advance", "GBA,Game Boy Advance"], ["Nintendo DS", "NDS,DS"], ["Nintendo 3DS", "3DS,N3DS"], ["Nintendo Wii U", "Wii U,WiiU"], ["Nintendo Switch", "Switch,NS"], ["Nintendo Virtual Boy", "VB,Virtual Boy,virtualboy"], ["Sega Master System", "SMS,Master System,mastersystem"], ["Sega Genesis", "MD,Mega Drive,Genesis,megadrive"], ["Sega CD", "SCD,Mega CD,Sega CD,segacd,megacd"], ["Sega 32X", "32X,sega32x"], ["Sega Saturn", "SS,Saturn"], ["Sega Dreamcast", "DC,Dreamcast"], ["Sega Game Gear", "GG,Game Gear,gamegear"], ["Sony Playstation", "PS1,PSX,PS,PlayStation"], ["Sony Playstation 2", "PS2,PlayStation 2"], ["Sony Playstation 3", "PS3,PlayStation 3"], ["Sony PSP", "PSP,PlayStation Portable"], ["Sony Playstation Vita", "PSV,Vita,PS Vita,psvita"], ["NEC TurboGrafx-16", "PCE,PC Engine,TG16,TurboGrafx-16,pcengine"], ["NEC TurboGrafx-CD", "PCECD,PC Engine CD,TG-CD,TurboGrafx-CD,pcenginecd"], ["NEC PC-98", "PC98,PC-98"], ["SNK Neo Geo Pocket", "NGP,Neo Geo Pocket"], ["SNK Neo Geo Pocket Color", "NGPC,Neo Geo Pocket Color"], ["SNK Neo Geo AES", "AES,MVS,Neo Geo,neogeo"], ["SNK Neo Geo CD", "Neo Geo CD,neogeocd,neogeocdjp"], ["Atari 2600", "2600,VCS,atari2600"], ["Atari 5200", "5200,atari5200"], ["Atari 7800", "7800,atari7800"], ["Atari Jaguar", "Jaguar,Jag,atarijaguar"], ["Atari Jaguar CD", "Jaguar CD,atarijaguarcd"], ["Commodore 64", "C64"], ["Commodore VIC-20", "VIC-20,VIC20"], ["Commodore 16", "C16"], ["MS-DOS", "DOS"], ["Microsoft Xbox 360", "X360,360,Xbox 360,xbox360"], ["Sinclair ZX Spectrum", "ZX,ZX Spectrum,zxspectrum"], ["Amstrad CPC", "CPC,amstradcpc"], ["Arcade", "MAME,arcade,fbneo"], ["Arcade Laserdisc", "Laserdisc,Daphne,Singe,arcade laserdisc"], ["Arcade Pinball", "Pinball,arcade pinball,MAME pinball"], ["Panasonic 3DO", "3DO"], ["Philips CD-i", "CD-i,CDi,cdimono1"], ["Bandai WonderSwan", "WS,WonderSwan"], ["Bandai WonderSwan Color", "WSC,WonderSwan Color,wonderswancolor"], ["Coleco ColecoVision", "Coleco,ColecoVision"], ["GCE Vectrex", "Vectrex"], ["Sharp X68000", "X68000"], ["ScummVM", "ScummVM"], ["Nintendo Famicom Disk System", "FDS,Famicom Disk System"], ["Nintendo Wii", "Wii"], ["Microsoft Xbox", "Xbox"], ["Windows", "PC,Windows PC"], ["Linux", "Linux"], ["Apple Mac OS", "Mac,macOS,Mac OS"], ["Commodore Amiga", "Amiga"], ["Atari 800", "Atari 8-bit"], ["Atari ST", "Atari ST"]]
+# rs:catalog.rs:984
+def legacy_platform_search_aliases name:String -> Option[String]
+  (PLATFORM_SEARCH_ALIASES.rs_compat.str_find (fn (platform, _) = platform == name)) |> map (fn (_, aliases) = aliases)
+
+## Recognize qualifiers without splitting titles such as Need for Speed.
+## Ignore spacing so speech transcriptions such as "n es" still mean NES.
+# rs:catalog.rs:990
+def is_platform_query query:String -> bool
+  (canonical_platform_query query).is_some
+
+# rs:catalog.rs:994
+def canonical_platform_query query:String -> Option[String]
+  mut key = fn (value) = (normalize_platform_key value).replace ["-", ""]
+  mut query = key query
+  if query.is_empty
+    return None
+  (PLATFORM_SEARCH_ALIASES.rs_compat.str_find (fn (name, aliases) = (key name == query) or (aliases.split ",").any (fn (alias) = key alias == query))) |> map (fn (name, _) = name)
+
+# rs:catalog.rs:1003
+def validate_discovery_schema connection:Connection -> Result[i64]
+  for _for17 in [["games", "launchbox_db_id"], ["games", "platform_id"], ["platforms", "name"]]
+    mut table = _for17[0]
+    mut column = _for17[1]
+    if not (column_exists connection table column?)
+      bail_macro "discovery database is missing required column {table}.{column}"
+  Ok 
+
+# rs:catalog.rs:1016
+def optional_game_column connection:Connection column:String -> Result[String]
+  if column_exists connection "games" column?
+    Ok (match_expr column)
+  else
+    Ok "NULL"
+
+# rs:catalog.rs:1044
+struct LinkedReleaseFamilies
+  aliases: Map[String, i64]
+  canonical_titles: Map[i64, String]
+
+# --- impl LinkedReleaseFamilies (rs:catalog.rs:1051) ---
+# rs:catalog.rs:1052
+def LinkedReleaseFamilies_record_alias inout self:LinkedReleaseFamilies platform:String alternate_title:String database_id:i64 canonical_title:String -> i64
+  if database_id <= 0
+    return 0
+  (self.canonical_titles.entry database_id).or_insert_with (fn () = canonical_title.trim)
+  mut key = release_family_title_key platform alternate_title
+  if key.ends_with "\0"
+    return 0
+  ((self.aliases.entry key).and_modify fn (existing)
+    if existing != database_id
+      existing = 0).or_insert database_id
+
+# rs:catalog.rs:1079
+def LinkedReleaseFamilies_linked_id_for_key self:LinkedReleaseFamilies key:String -> Option[i64]
+  (self.aliases.get key) |> filter (fn (database_id) = database_id > 0)
+
+## Loads only explicit LaunchBox alternate-name relationships. Ambiguous
+## aliases on the same platform are retained as a fail-closed marker rather
+## than guessed from title similarity.
+# rs:catalog.rs:1090
+def load_linked_release_families connection:Connection platform:Option[String] -> Result[LinkedReleaseFamilies]
+  if (not (table_exists connection "game_alternate_names"?) or not (column_exists connection "game_alternate_names" "launchbox_db_id"?)) or not (column_exists connection "game_alternate_names" "alternate_name"?)
+    return Ok LinkedReleaseFamilies_default
+  mut families = LinkedReleaseFamilies_default
+  mut query = rs_compat.if_else platform.is_some "SELECT a.launchbox_db_id, g.title, p.name, a.alternate_name\n         FROM platforms p\n         JOIN games g ON g.platform_id = p.id\n         JOIN game_alternate_names a ON a.launchbox_db_id = g.launchbox_db_id\n         WHERE p.name = ?1\n           AND a.launchbox_db_id > 0\n           AND trim(coalesce(a.alternate_name, '')) <> ''" "SELECT a.launchbox_db_id, g.title, p.name, a.alternate_name\n         FROM game_alternate_names a\n         JOIN games g ON g.launchbox_db_id = a.launchbox_db_id\n         JOIN platforms p ON p.id = g.platform_id\n         WHERE a.launchbox_db_id > 0\n           AND trim(coalesce(a.alternate_name, '')) <> ''"
+  mut statement = connection.prepare query?
+  mut rows = rs_compat.if_else platform.is_some (statement.query [(platform.unwrap)]?) (statement.query []?)
+  while true
+    _wl18 = rows.next?
+    if _wl18.is_none
+      break
+    mut row = _wl18.unwrap
+    mut database_id = row.get 0?
+    mut canonical_title = (text_column row 1).unwrap_or_default
+    mut platform = (text_column row 2).unwrap_or_default
+    mut alternate_title = (text_column row 3).unwrap_or_default
+    families.record_alias platform alternate_title database_id canonical_title
+  Ok families
+
+# rs:catalog.rs:1134
+def release_family_title_key platform:String title:String -> String
+  "${platform.trim.to_lower}\0${crate_tags_normalize_title_for_matching title}"
+
+# rs:catalog.rs:1142
+def record_unique_family_owner inout owners:Map[String, i64] key:String database_id:i64 -> i64
+  ((owners.entry key).and_modify fn (existing)
+    if existing != database_id
+      existing = 0).or_insert database_id
+
+## Groups release families (same game across regions/versions) in a single
+## pass, records each family's distinct-title variant count on its
+## representative row, and collapses the family to that representative.
+## 
+## Rows that share a platform and a byte-identical title (modulo trimming
+## and case) are the same game even when the provider attached distinct
+## LaunchBox IDs, so they collapse into one card too. Near-matches that
+## only agree after tag stripping ("3-D Maze" vs "3D Maze") stay separate:
+## those can be genuinely different games, and guessing would invent
+## identity links.
+# rs:catalog.rs:1163
+def apply_release_families inout games:Array[Game] inout metadata:ListMetadata linked_families:LinkedReleaseFamilies -> i64
+  mut title_keys = games |> map (fn (game) = release_family_title_key game.platform game.title)
+  mut strict_keys = games |> map (fn (game) = "${game.platform.trim.to_lower}\0${game.title.trim.to_lower}")
+  mut canonical_title_owners = Dict {}
+  mut strict_title_owners = Dict {}
+  mut lbid_strict_keys = Dict {}
+  for _for19 in games.enumerate
+    mut index = _for19[0]
+    mut game = _for19[1]
+    if game.launchbox_db_id <= 0
+      continue
+    record_unique_family_owner canonical_title_owners title_keys[index] game.launchbox_db_id
+    record_unique_family_owner strict_title_owners strict_keys[index] game.launchbox_db_id
+    ((lbid_strict_keys.entry game.launchbox_db_id).and_modify fn (existing)
+      if existing.as_deref != Some strict_keys[index]
+        existing = None).or_insert_with (fn () = Some strict_keys[index])
+  mut family_ids = games.enumerate |> map fn (index, game)
+    if game.launchbox_db_id > 0
+      return game.launchbox_db_id
+    mut title_key = title_keys[index]
+    if linked_families.aliases.contains_key title_key
+      return (linked_families.linked_id_for_key title_key).unwrap_or_default
+    ((canonical_title_owners.get title_key) |> filter (fn (database_id) = database_id > 0)).unwrap_or_default
+  mut family_order = []
+  mut family_members = Dict {}
+  for _for20 in title_keys.enumerate
+    mut index = _for20[0]
+    mut title_key = _for20[1]
+    mut contested_key = rs_compat.if_else (games[index].launchbox_db_id > 0) (((strict_title_owners.get strict_keys[index]).unwrap_or_default == 0).then (fn () = strict_keys[index])) (rs_compat.if_else (family_ids[index] > 0) (((lbid_strict_keys.get family_ids[index]).and_then (fn (key) = key)) |> filter (fn (key) = (strict_title_owners.get key).unwrap_or_default == 0)) None)
+    mut key = rs_compat.if_else contested_key.is_some "strict:$(contested_key.unwrap)" (rs_compat.if_else (family_ids[index] > 0) "linked:${family_ids[index]}" title_key)
+    if not (family_members.contains_key key)
+      family_order.push key
+    (family_members.entry key).or_default.push index
+  mut retained = []
+  mut full_titles = []
+  for key in family_order
+    _opt21 = family_members.get key
+    if _opt21.is_none
+      continue
+    mut members = _opt21.unwrap
+    if members.length == 1
+      mut representative = members[0]
+      mut family_id = family_ids[representative]
+      mut preferred_title = ((linked_families.canonical_titles.get family_id) |> map String_as_str) ?? games[representative].title
+      mut display_title = crate_game_details_catalog_display_title preferred_title
+      if not (games[representative].search_key.contains display_title.to_lower)
+        games[representative].search_key.push "\n"
+        games[representative].search_key += display_title.to_lower
+      full_titles.push games[representative].title
+      games[representative].title = display_title
+      retained.push representative
+      continue
+    mut representative = (members.min_by (fn (left, right) = (representative_rank games[left]).cmp (representative_rank games[right]))) ?? members[0]
+    mut local = members.any (fn (index) = games[index].local)
+    mut downloadable = members.any (fn (index) = games[index].downloadable)
+    mut non_retail = members.all (fn (index) = games[index].non_retail)
+    mut has_non_retail_release = members.any (fn (index) = games[index].has_non_retail_release)
+    mut adult = members.any (fn (index) = games[index].adult)
+    mut release_regions = members.fold 0 (fn (mask, index) = mask | games[index].release_regions)
+    mut cooperative = rs_compat.if_else (members.any (fn (index) = games[index].cooperative == "yes")) (Some "yes") None
+    mut distinct_titles = HashSet_with_capacity members.length
+    for index in members
+      distinct_titles.insert games[index].title.trim.to_lower
+    mut family_id = family_ids[representative]
+    mut preferred_title = (((members.rs_compat.str_find (fn (index) = (family_id > 0) and (games[index].launchbox_db_id == family_id))) |> map (fn (index) = games[index].title)).or_else (fn () = (linked_families.canonical_titles.get family_id) |> map String_as_str)) ?? games[representative].title
+    mut display_title = crate_game_details_catalog_display_title preferred_title
+    mut search_additions = distinct_titles |> filter (fn (title) = not (games[representative].search_key.contains title))
+    mut variant_count = distinct_titles.length
+    full_titles.push games[representative].title
+    mut representative_game = games[representative]
+    representative_game.local = local
+    representative_game.downloadable = downloadable
+    representative_game.non_retail = non_retail
+    representative_game.has_non_retail_release = has_non_retail_release
+    representative_game.adult = adult
+    representative_game.release_regions = release_regions
+    representative_game.title = display_title
+    _if22 = cooperative
+    if _if22.is_some
+      mut cooperative = _if22.unwrap
+      representative_game.cooperative = cooperative
+    for title in search_additions
+      representative_game.search_key.push "\n"
+      representative_game.search_key += title
+    mut display_search = representative_game.title.to_lower
+    if not (representative_game.search_key.contains display_search)
+      representative_game.search_key.push "\n"
+      representative_game.search_key += display_search
+    metadata.set_variant_count representative variant_count
+    retained.push representative
+  mut collapsed = []
+  for index in retained
+    collapsed.push (take games[index])
+  metadata.retain_rows retained
+  disambiguate_display_titles collapsed full_titles
+  games = collapsed
+
+## Region stripping can render two different releases identically (a base
+## game and its "(USA)" regional row). Two cards on one platform must never
+## share a display title, so colliding cards fall back to their full source
+## titles. Nothing is invented: the qualifier was always in the row.
+# rs:catalog.rs:1387
+def disambiguate_display_titles inout games:Array[Game] full_titles:Array[String] -> i64
+  mut groups = Dict {}
+  for _for23 in games.enumerate
+    mut position = _for23[0]
+    mut game = _for23[1]
+    (groups.entry [game.platform.trim.to_lower, game.title.trim.to_lower]).or_default.push position
+  for positions in groups.into_values |> filter (fn (group) = group.length > 1)
+    for position in positions
+      mut full = ((full_titles.get position) |> map String_as_str).unwrap_or_default.trim
+      if full.is_empty or full.eq_ignore_ascii_case games[position].title.trim
+        continue
+      games[position].title = full
+      if not (games[position].search_key.contains full.to_lower)
+        games[position].search_key.push "\n"
+        games[position].search_key += full.to_lower
+
+# rs:catalog.rs:1417
+def representative_rank game:Game -> Tuple[i64, i64, i64, String, String]
+  mut base = (crate_game_details_catalog_release_base game.title).unwrap_or_else (fn () = game.title.trim)
+  [u8_from (not game.local), u8_from (not (game.title.trim.eq_ignore_ascii_case base.trim)), u8_from (game.launchbox_db_id <= 0), game.title.to_lower, game.id]
+
+## Platform names that describe the same system are one shelf. The launch
+## database regions its Atari 400/800/XL/XE 8-bit line as `Atari 800`, while
+## the Libretro database names the same hardware `Atari - 8-bit Family`; both
+## cover the same machines (and the same `.atr`/`.xex`/`.xfd` software), so
+## games declared under a variant must group and count under the canonical
+## name instead of creating a second platform entry. The remaining entries
+## are the same Libretro `Manufacturer - Model` convention duplicating a
+## shelf the launch database already provides under its common name. Only
+## source-declared equivalences belong here, and the canonical name must be
+## the base system users see in the platform list.
+# rs:catalog.rs:1439
+def PLATFORM_EQUIVALENTS -> Array[Array[String]]
+  [["Atari - 8-bit Family", "Atari 800"], ["Commodore - CD32", "Commodore Amiga CD32"], ["Commodore - CDTV", "Commodore CDTV"], ["Commodore - Plus-4", "Commodore Plus 4"], ["Magnavox - Odyssey2", "Magnavox Odyssey 2"], ["NEC - PC Engine SuperGrafx", "PC Engine SuperGrafx"], ["Nintendo - Family Computer Disk System", "Nintendo Famicom Disk System"], ["Philips - Videopac+", "Philips Videopac+"], ["Sega - Mega-CD - Sega CD", "Sega CD"], ["Sega - Naomi", "Sega Naomi"], ["Sega - Naomi 2", "Sega Naomi 2"], ["The 3DO Company - 3DO", "3DO Interactive Multiplayer"]]
+# rs:catalog.rs:1457
+def canonical_platform_name name:String -> String
+  (PLATFORM_EQUIVALENTS.rs_compat.str_find (fn (variant, _) = variant.eq_ignore_ascii_case name)).map_or name (fn (_, canonical) = canonical)
+
+# rs:catalog.rs:1464
+def apply_grouped_platform_counts games:Array[Game] inout platforms:Array[Platform] -> i64
+  mut counts = Dict {}
+  for game in games
+    (counts.entry (canonical_platform_name game.platform).to_lower).or_default += 1
+  platforms.retain (fn (platform) = (canonical_platform_name platform.name).eq_ignore_ascii_case platform.name)
+  for platform in platforms
+    platform.game_count = (counts.get platform.name.to_lower).unwrap_or_default
+
+## The preview's grouping pass: the same alias folding as
+## `apply_grouped_platform_counts`, but the counts stay the database's own
+## per-platform totals (summed across folded rows). The preview loads only a
+## row-limited game slice, so recounting from those games would zero every
+## platform outside the slice; the full load corrects the authoritative
+## recount when it replaces the preview.
+# rs:catalog.rs:1491
+def apply_grouped_platform_counts_from_sql inout platforms:Array[Platform] -> i64
+  mut totals = Dict {}
+  for platform in platforms
+    (totals.entry (canonical_platform_name platform.name).to_lower).or_default += platform.game_count
+  platforms.retain (fn (platform) = (canonical_platform_name platform.name).eq_ignore_ascii_case platform.name)
+  for _platform in platforms.iter_mut
+    mut platform = _platform
+    platform.game_count = (totals.get platform.name.to_lower).unwrap_or_default
+
+# rs:catalog.rs:1509
+def cooperative_status value:Option[i64] -> String
+  _m24 = value
+  match _m24
+    Some -> "yes"
+    Some -> "no"
+    _ -> "unknown"
+
+# rs:catalog.rs:1517
+def load_installed_games path:Option[Path] -> Result[InstalledGames]
+  mut native_state_path = crate_settings_state_database_path?
+  load_installed_games_with_native_state path (native_state_path.is_file.then_some native_state_path.as_path)
+
+# rs:catalog.rs:1527
+def load_installed_games_with_native_state path:Option[Path] native_state_path:Option[Path] -> Result[InstalledGames]
+  mut installed = InstalledGames_default
+  _if25 = path
+  if _if25.is_some
+    mut path = _if25.unwrap
+    mut connection = open_read_only path "Lunchpail user database"?
+    if table_exists connection "game_files"?
+      mut has_game_uid = column_exists connection "game_files" "game_uid"?
+      mut query = rs_compat.if_else has_game_uid "SELECT launchbox_db_id, game_uid FROM game_files" "SELECT launchbox_db_id, NULL FROM game_files"
+      mut statement = connection.prepare query?
+      mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+      for row in rows
+        add_installed_identity installed row?
+  _if26 = native_state_path
+  if _if26.is_some
+    mut native_state_path = _if26.unwrap
+    load_native_installed_games_at installed native_state_path?
+  Ok installed
+
+# rs:catalog.rs:1556
+def installed_game_flags identities:Array[Tuple[String, i64]] -> Result[Array[bool]]
+  mut installed = load_installed_games requested_user_database_path.as_deref?
+  Ok (identities |> map (fn (game_uid, launchbox_db_id) = installed.game_uids.contains game_uid or ((launchbox_db_id > 0) and installed.database_ids.contains launchbox_db_id)))
+
+# rs:catalog.rs:1567
+def game_availability_flags identities:Array[Tuple[String, i64, String]] -> Result[Array[Array[bool]]]
+  mut installed = load_installed_games requested_user_database_path.as_deref?
+  mut state_path = crate_settings_state_database_path.ok
+  mut state_path = state_path |> filter (fn (path) = path.is_file)
+  mut minerva = load_download_coverage requested_minerva_database_path.as_deref requested_pleasuredome_database_path.as_deref state_path.as_deref?
+  Ok (identities |> map fn (game_uid, launchbox_db_id, platform)
+    mut local = installed.game_uids.contains game_uid or ((launchbox_db_id > 0) and installed.database_ids.contains launchbox_db_id)
+    mut downloadable = not local and minerva.platform_names.contains (normalize_platform_key platform)
+    [local, downloadable])
+
+# rs:catalog.rs:1592
+def load_native_installed_games_at inout installed:InstalledGames path:Path -> Result[i64]
+  mut connection = open_read_only path "Lunchpail state database"?
+  if not (table_exists connection "installed_games"?)
+    return Ok 
+  mut has_title = column_exists connection "installed_games" "title"?
+  mut has_platform = column_exists connection "installed_games" "platform"?
+  mut title_select = rs_compat.if_else has_title "title" "NULL"
+  mut platform_select = rs_compat.if_else has_platform "platform" "NULL"
+  mut query = "SELECT launchbox_db_id, game_uid, file_path, import_source, $title_select, $platform_select \\n         FROM installed_games"
+  mut statement = connection.prepare query?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?, row.get 5?])?
+  for row in rows
+    _tup27 = row?
+    mut database_id = _tup27[0]
+    mut game_uid = _tup27[1]
+    mut file_path = _tup27[2]
+    mut import_source = _tup27[3]
+    mut title = _tup27[4]
+    mut platform = _tup27[5]
+    mut file_path = Path file_path
+    if ((import_source != "local") and file_path.is_file) and installed.native_file_paths.insert file_path
+      installed.add_state_identity database_id game_uid title.as_deref.unwrap_or_default platform.as_deref.unwrap_or_default
+  drop statement
+  if not (table_exists connection "local_rom_files"?)
+    return Ok 
+  mut statement = connection.prepare "SELECT id, path_display, path_bytes, path_encoding, game_uid,\n                launchbox_db_id, display_title, platform\n         FROM local_rom_files\n         WHERE included=1 AND availability='present'\n         ORDER BY display_title COLLATE NOCASE, id"?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?, row.get 5?, row.get 6?, row.get 7?])?
+  for row in rows
+    _tup28 = row?
+    mut id = _tup28[0]
+    mut display = _tup28[1]
+    mut bytes = _tup28[2]
+    mut encoding = _tup28[3]
+    mut game_uid = _tup28[4]
+    mut database_id = _tup28[5]
+    mut title = _tup28[6]
+    mut platform = _tup28[7]
+    mut path = crate_local_import_decode_path bytes encoding display
+    if not path.is_file or not (installed.native_file_paths.insert path)
+      continue
+    installed.file_count = installed.file_count.rs_compat.saturating_add 1
+    if database_id > 0
+      (installed.state_database_platforms.entry database_id).or_default.insert (installed_platform_key platform)
+    _if29 = game_uid |> filter (fn (value) = not value.is_empty)
+    if _if29.is_some
+      mut game_uid = _if29.unwrap
+      installed.game_uids.insert game_uid
+    else
+      mut non_retail = is_non_retail_game_on_platform title platform None None
+      mut adult = is_adult_game_on_platform title platform None None
+      mut release_regions = release_region_membership title None
+      mut game_uid = "local-file:$id"
+      installed.local_only_games.push (Game
+        media_id: (stable_media_id 0 game_uid)
+        id: game_uid
+        launchbox_db_id: 0
+        search_key: "${title.to_lower}\n${platform.to_lower}"
+        title: title
+        platform: platform
+        status: "local-only"
+        local: true
+        downloadable: false
+        non_retail: non_retail
+        has_non_retail_release: non_retail
+        adult: adult
+        release_regions: release_regions
+        cooperative: "unknown")
+  Ok 
+
+# rs:catalog.rs:1701
+def add_installed_identity inout installed:InstalledGames _p0:Tuple[i64, Option[String]] -> i64
+  mut database_id = _p0[0]
+  mut game_uid = _p0[1]
+  installed.file_count = installed.file_count.rs_compat.saturating_add 1
+  if database_id > 0
+    installed.database_ids.insert database_id
+  _if30 = game_uid |> filter (fn (value) = not value.is_empty)
+  if _if30.is_some
+    mut game_uid = _if30.unwrap
+    installed.game_uids.insert game_uid
+
+# rs:catalog.rs:1714
+def load_minerva_coverage path:Option[Path] -> Result[MinervaCoverage]
+  load_torrent_catalog_coverage path "Minerva catalog" "minerva_torrents" "minerva_torrent_platforms" "minerva_platform"
+
+## Every platform a download source can provide, from the pinned Minerva
+## catalog, the user's PleasureDome catalog, and any registered local torrent
+## catalog. Platform identity is an exact normalized key in all three.
+# rs:catalog.rs:1727
+def load_download_coverage minerva_path:Option[Path] pleasuredome_path:Option[Path] native_state_path:Option[Path] -> Result[MinervaCoverage]
+  mut coverage = load_minerva_coverage minerva_path?
+  mut pleasuredome = load_pleasuredome_coverage pleasuredome_path?
+  coverage.offer_count = coverage.offer_count.rs_compat.saturating_add pleasuredome.offer_count
+  coverage.platform_names.extend pleasuredome.platform_names
+  coverage.platform_names.extend (load_registered_torrent_platforms native_state_path?)
+  Ok coverage
+
+## Platform coverage from the PleasureDome pinball catalog, if the user supplied
+## one. Same table shape as Minerva, so the reader is shared.
+# rs:catalog.rs:1746
+def load_pleasuredome_coverage path:Option[Path] -> Result[MinervaCoverage]
+  load_torrent_catalog_coverage path "PleasureDome catalog" "pleasuredome_torrents" "pleasuredome_torrent_platforms" "pleasuredome_platform"
+
+# rs:catalog.rs:1756
+def load_torrent_catalog_coverage path:Option[Path] label:String torrents_table:String platforms_table:String provider_platform_column:String -> Result[MinervaCoverage]
+  _opt31 = path
+  if _opt31.is_none
+    return Ok MinervaCoverage_default
+  mut path = _opt31.unwrap
+  mut connection = open_read_only path label?
+  for table in [torrents_table, platforms_table]
+    if not (table_exists connection table?)
+      bail_macro "{label} is missing required table {table}"
+  mut coverage = MinervaCoverage { offer_count: (count connection torrents_table "1"?) }
+  mut statement = connection.prepare "SELECT tp.lunchbox_platform_name, tp.$provider_platform_column,\n                coalesce(t.collection, '')\n         FROM $platforms_table tp\n         JOIN $torrents_table t ON t.id=tp.torrent_id"?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?])?
+  mut atari_800_fallback = false
+  mut arcade_fallback = false
+  for row in rows
+    _tup32 = row?
+    mut mapped_name = _tup32[0]
+    mut provider_name = _tup32[1]
+    mut collection = _tup32[2]
+    if is_hidden_mame_rom_source collection provider_name
+      continue
+    _if33 = mapped_name |> filter (fn (name) = not name.trim.is_empty)
+    if _if33.is_some
+      mut name = _if33.unwrap
+      coverage.platform_names.insert (normalize_platform_key name)
+    mut provider_key = normalize_platform_key provider_name
+    coverage.platform_names.insert provider_key
+    atari_800_fallback = atari_800_fallback | ((provider_key == "atari") and (collection == "TOSEC"))
+    arcade_fallback = arcade_fallback | (collection.trim.eq_ignore_ascii_case "MAME" and (provider_key == "roms-non-merged"))
+  if atari_800_fallback
+    coverage.platform_names.insert "atari-800"
+  if arcade_fallback
+    coverage.platform_names.insert "arcade"
+  Ok coverage
+
+## Only non-merged MAME ROM sets are offered for download: merged archives
+## combine games, and split archives need ROMs from a separate parent set.
+## Hide those provider categories, not CHDs, similarly named games, or local
+## installations the user already owns.
+# rs:catalog.rs:1825
+def is_hidden_mame_rom_source collection:String provider_platform:String -> bool
+  collection.trim.eq_ignore_ascii_case "MAME" and rs_compat.matches_pat (normalize_platform_key provider_platform)
+
+## Normalized platform keys covered by a user-registered local torrent catalog,
+## whether it came from a provider manifest (for example PleasureDome) or a
+## single manual torrent. Registration is always an explicit user action with
+## an exact platform key, so an ad-hoc torrent cannot silently make an
+## unrelated platform look downloadable.
+# rs:catalog.rs:1838
+def load_registered_torrent_platforms state_path:Option[Path] -> Result[Array[String]]
+  _opt34 = state_path |> filter (fn (path) = path.is_file)
+  if _opt34.is_none
+    return Ok (Set {})
+  mut state_path = _opt34.unwrap
+  mut connection = open_read_only state_path "Lunchpail state database"?
+  if not (table_exists connection "registered_torrent_catalogs"?)
+    return Ok (Set {})
+  mut statement = connection.prepare "SELECT DISTINCT platform_key FROM registered_torrent_catalogs\n         WHERE platform_key IS NOT NULL AND platform_key <> ''"?
+  mut rows = statement.query_map [] (fn (row) = row.get 0)?
+  Ok rows?
+
+# rs:catalog.rs:1854
+def normalize_platform_key value:String -> String
+  mut normalized = String_with_capacity value.length
+  mut separator = false
+  for character in value.rs_compat.str_chars.flat_map char_to_lowercase
+    if character.is_alphanumeric
+      if separator and not normalized.is_empty
+        normalized.push "-"
+      normalized.push character
+      separator = false
+    else
+      separator = true
+  normalized
+
+# rs:catalog.rs:1871
+def table_exists connection:Connection table:String -> Result[bool]
+  mut count = connection.query_row "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1" [table] (fn (row) = row.get 0)?
+  Ok (count == 1)
+
+# rs:catalog.rs:1880
+def column_exists connection:Connection table:String column:String -> Result[bool]
+  mut query = "SELECT count(*) FROM pragma_table_info('" + (table.replace ["'", "''"]) + "') WHERE name=?1"
+  mut count = connection.query_row query [column] (fn (row) = row.get 0)?
+  Ok (count == 1)
+
+# rs:catalog.rs:1889
+def count connection:Connection table:String predicate:String -> Result[i64]
+  mut query = "SELECT count(*) FROM $table WHERE $predicate"
+  mut value = connection.query_row query [] (fn (row) = row.get 0)?
+  (usize_try_from value).context "database count exceeded addressable memory"
+
+# rs:catalog.rs:1895
+def release_region_membership title:String metadata_region:Option[String] -> i64
+  mut mask = 0
+  _if35 = metadata_region |> filter (fn (region) = not region.trim.is_empty)
+  if _if35.is_some
+    mut region = _if35.unwrap
+    mask = mask | (crate_region_priority_regions_mask region)
+  _tup36 = crate_tags_parse_title_tags title
+  mut tags = _tup36[1]
+  for tag in tags |> filter (fn (tag) = tag.category == crate_tags_TagCategory_Region)
+    mask = mask | (crate_region_priority_regions_mask tag.text)
+  if title.rs_compat.str_chars.any is_japanese_kana
+    mask = mask | (crate_region_priority_region_bit "Japan").unwrap_or_default
+  mask
+
+# rs:catalog.rs:1917
+def is_japanese_kana character:String -> bool
+  rs_compat.matches_pat character
+
+## Adds region evidence from alternate titles that are exactly linked through
+## LaunchBox's positive database ID. This recovers localized and romanized
+## names without inferring identity or guessing a language from Latin text.
+# rs:catalog.rs:1930
+def apply_alternate_release_regions connection:Connection inout games:Array[Game] -> Result[i64]
+  if (not (table_exists connection "game_alternate_names"?) or not (column_exists connection "game_alternate_names" "launchbox_db_id"?)) or not (column_exists connection "game_alternate_names" "region"?)
+    return Ok 
+  mut regions_by_id = Dict {}
+  mut statement = connection.prepare "SELECT launchbox_db_id, trim(region)\n         FROM game_alternate_names\n         WHERE launchbox_db_id > 0 AND trim(coalesce(region, '')) <> ''"?
+  mut rows = statement.query []?
+  while true
+    _wl37 = rows.next?
+    if _wl37.is_none
+      break
+    mut row = _wl37.unwrap
+    mut database_id = row.get 0?
+    mut region = (text_column row 1).unwrap_or_default
+    mut mask = release_region_membership "" (Some region)
+    ((regions_by_id.entry database_id).and_modify (fn (regions) = regions = regions | mask)).or_insert mask
+  for game in games
+    if game.launchbox_db_id <= 0
+      continue
+    game.release_regions = game.release_regions | (regions_by_id.get game.launchbox_db_id).unwrap_or_default
+  Ok 
+
+# rs:catalog.rs:1967
+def is_non_retail_game title:String release_type:Option[String] -> bool
+  crate_release_content_explicit title release_type None
+
+# rs:catalog.rs:1971
+def is_non_retail_game_on_platform title:String platform:String release_type:Option[String] version:Option[String] -> bool
+  crate_release_content_is_non_retail title platform release_type version
+
+# rs:catalog.rs:1980
+def contains_ascii_phrase text:String phrase:String -> bool
+  (text.windows phrase.length).any (fn (window) = window.eq_ignore_ascii_case phrase)
+
+# rs:catalog.rs:1986
+def contains_adult_token text:String -> bool
+  (text.split (fn (character) = not character.is_alphanumeric)).any (fn (part) = ["adult", "hentai", "erotic", "porn", "sex"].any (fn (token) = part.eq_ignore_ascii_case token))
+
+# rs:catalog.rs:1995
+def is_adult_game_on_platform title:String platform:String esrb:Option[String] genre:Option[String] -> bool
+  is_adult_game title esrb genre or crate_arcade_content_is_adult title platform
+
+# rs:catalog.rs:2004
+def is_adult_game title:String esrb:Option[String] genre:Option[String] -> bool
+  if esrb.is_some_and fn (value)
+    mut value = value.trim
+    (value.get (0..2)).is_some_and (fn (prefix) = prefix.eq_ignore_ascii_case "ao") or contains_ascii_phrase value "adults only"
+    return true
+  if contains_ascii_phrase title "adults only" or genre.is_some_and (fn (value) = contains_ascii_phrase value "adults only")
+    return true
+  contains_adult_token title or genre.is_some_and contains_adult_token
+
+# rs:catalog.rs:2024
+def filter_indices catalog:Catalog filter:Filter -> Array[i64]
+  mut search = filter.search.trim.to_lower
+  mut search_alias = spoken_search_alias search
+  mut selected_tag = filter.tag.trim.to_lower
+  mut indices = (catalog.games.enumerate |> filter (fn (index, _) = game_matches_filter catalog filter index None search search_alias.as_deref selected_tag)) |> map (fn (index, _) = index)
+  mut recent = filter.availability == "recent"
+  mut column = ListColumn_parse filter.sort_field
+  mut keyed = indices |> map fn (index)
+    mut game = catalog.games[index]
+    mut title = (catalog.list_metadata.title_order_text index game filter.metadata_overrides ((filter.display_titles.get game.id) |> map String_as_str)).to_lower
+    mut primary = (column |> filter (fn (column) = not recent and (column != ListColumn.Title))) |> map (fn (column) = catalog.list_metadata.sort_key index game column filter.metadata_overrides)
+    [index, title, primary]
+  keyed.sort_by fn (left, left_title, left_key, right, right_title, right_key)
+    mut left_game = catalog.games[left]
+    mut right_game = catalog.games[right]
+    mut primary = rs_compat.if_else recent ((filter.recent_game_order.get right_game.id).cmp (filter.recent_game_order.get left_game.id)) (rs_compat.if_else [left_key, right_key].is_some (left_key.compare right_key) (rs_compat.if_else (column.is_none and filter.availability.starts_with "collection:") ((filter.collection_game_order.get left_game.id).cmp (filter.collection_game_order.get right_game.id)) 0))
+    mut ordering = (primary.then_with (fn () = left_title.cmp right_title)).then_with (fn () = left_game.id.cmp right_game.id)
+    if filter.sort_descending and not recent
+      ordering.reverse
+    else
+      ordering
+  keyed |> map (fn (index, _, _) = index)
+
+# rs:catalog.rs:2096
+def list_facet_values catalog:Catalog filter:Filter column:ListColumn query:String limit:i64 -> ListFacetResult
+  mut query = query.trim.to_lower
+  mut search = filter.search.trim.to_lower
+  mut search_alias = spoken_search_alias search
+  mut selected_tag = filter.tag.trim.to_lower
+  mut counts = Dict {}
+  for index in 0..catalog.games.length
+    if not (game_matches_filter catalog filter index (Some column) search search_alias.as_deref selected_tag)
+      continue
+    mut value = catalog.list_metadata.filter_value index catalog.games[index] column filter.metadata_overrides
+    if not query.is_empty and not (value.to_lower.contains query)
+      continue
+    mut count = (counts.entry value).or_default
+    count = count.rs_compat.saturating_add 1
+  mut total_distinct = counts.length
+  mut values = counts |> map (fn (value, game_count) = ListFacetValue { value: value, game_count: game_count })
+  values.sort_by (fn (left, right) = (left.value.to_lower.cmp right.value.to_lower).then_with (fn () = left.value.cmp right.value))
+  values.truncate limit
+  ListFacetResult { values: values, total_distinct: total_distinct }
+
+# rs:catalog.rs:2144
+def spoken_search_alias search:String -> Option[String]
+  mut changed = false
+  mut words = search.split_whitespace |> map fn (word)
+    _m38 = word.trim_end_matches "."
+    match _m38
+      "brothers" ->
+        changed = true
+        "bros"
+      "bros" ->
+        changed = true
+        "brothers"
+      _ -> word
+  changed.then (fn () = words.join " ")
+
+# rs:catalog.rs:2156
+def game_matches_filter catalog:Catalog filter:Filter index:i64 ignored_list_column:Option[ListColumn] search:String search_alias:Option[String] selected_tag:String -> bool
+  _opt39 = catalog.games.get index
+  if _opt39.is_none
+    return false
+  mut game = _opt39.unwrap
+  mut release_region_matches = (filter.release_region_mask == 0) or ((filter.release_region_mask & game.release_regions) != 0)
+  mut release_category_matches = (((not filter.include_adult_releases or game.adult) and (not filter.include_non_retail_releases or game.has_non_retail_release)) and (not filter.hide_non_retail or not game.non_retail)) and (not filter.hide_adult or not game.adult)
+  (((((((((((search.is_empty or game.search_key.contains search) or search_alias.is_some_and (fn (alias) = game.search_key.contains alias)) or (filter.display_titles.get game.id).is_some_and (fn (title) = title.to_lower.contains search)) or catalog.list_metadata.matches_search index game filter.metadata_overrides search) or (filter.game_tags.get game.id).is_some_and (fn (tags) = tags.any (fn (tag) = tag.to_lower.contains search))) or (filter.game_custom_fields.get game.id).is_some_and (fn (fields) = fields.any (fn (field) = field.to_lower.contains search))) and (filter.platform.is_empty or (canonical_platform_name game.platform == filter.platform))) and (selected_tag.is_empty or (filter.game_tags.get game.id).is_some_and (fn (tags) = tags.any (fn (tag) = tag.to_lower == selected_tag)))) and release_region_matches) and release_category_matches) and match_expr filter.availability) and filter.list_column_filters.all (fn (column, selection) = (ignored_list_column == Some column) or selection.matches (catalog.list_metadata.filter_value index game column filter.metadata_overrides))
+
+# --- mod tests (rs:catalog.rs:2230) ---
+# use super::*
+# use crate::list_view::MetadataInput
+# rs:catalog.rs:2235
+def spoken_brothers_search_keeps_literal_matches_and_platform_scope -> i64
+  mut catalog = Catalog { games: [Game
+    id: "mario"
+    title: "Super Mario Bros."
+    search_key: "super mario bros."
+    platform: "Nintendo Entertainment System", Game
+    id: "brothers"
+    title: "Two Brothers"
+    search_key: "two brothers"
+    platform: "Windows"] }
+  mut filter = Filter { search: "SUPER MARIO BROTHERS" }
+  assert_eq_macro (filter_indices catalog filter) [0]
+  filter.search = "brothers"
+  assert_eq_macro (filter_indices catalog filter) [0, 1]
+  filter.platform = "Windows"
+  assert_eq_macro (filter_indices catalog filter) [1]
+  filter.search = "two bros."
+  assert_eq_macro (filter_indices catalog filter) [1]
+  assert_eq_macro (spoken_search_alias "brotherhood") None
+  assert_eq_macro (spoken_search_alias "brosnan") None
+
+# rs:catalog.rs:2257
+def fixture_catalog -> Catalog
+  Catalog { games: [Game
+    id: "metroid"
+    launchbox_db_id: 1
+    media_id: 1
+    title: "Metroid"
+    platform: "Nintendo Entertainment System"
+    status: "canonical"
+    local: true
+    downloadable: false
+    non_retail: false
+    has_non_retail_release: false
+    adult: false
+    release_regions: 0
+    cooperative: "no"
+    search_key: "metroid\nnintendo entertainment system", Game
+    id: "outrun"
+    launchbox_db_id: 2
+    media_id: 2
+    title: "OutRun"
+    platform: "Arcade"
+    status: "canonical"
+    local: false
+    downloadable: true
+    non_retail: false
+    has_non_retail_release: false
+    adult: false
+    release_regions: 0
+    cooperative: "unknown"
+    search_key: "outrun\narcade"] }
+
+# rs:catalog.rs:2298
+def platform_search_combines_catalog_aliases_and_legacy_abbreviations -> i64
+  mut key = platform_search_key "Nintendo Entertainment System" (Some "Nintendo Family Computer,Famicom")
+  for query in ["nintendo entertainment", "family computer", "famicom", "nes"]
+    assert_macro (key.contains query) "missing platform query {query:?}"
+  assert_macro ((platform_search_key "Unknown Console" None).contains "unknown console")
+
+# rs:catalog.rs:2315
+def media_ids_cover_unlinked_catalog_rows_without_impersonating_provider_ids -> i64
+  assert_eq_macro (stable_media_id 511 "ignored") 511
+  mut first = stable_media_id 0 "stable-game-uid"
+  assert_eq_macro first (stable_media_id 0 "stable-game-uid")
+  assert_ne_macro first (stable_media_id 0 "another-game-uid")
+  assert_macro (((1 << 51)..1 << 52).contains first)
+
+# rs:catalog.rs:2324
+def combines_search_platform_and_availability_without_fuzzy_identity_logic -> i64
+  mut catalog = fixture_catalog
+  assert_eq_macro (filter_indices catalog (Filter { search: "nintendo", platform: "Nintendo Entertainment System", availability: "local" })) [0]
+  assert_macro (filter_indices catalog (Filter { search: "metrooid" })).is_empty
+  assert_eq_macro (filter_indices catalog (Filter { availability: "recent", recent_game_order: (Arc_new (r_from [["metroid", 10], ["outrun", 20]])) })) [1, 0]
+
+# rs:catalog.rs:2365
+def recent_collection_is_always_newest_first_without_changing_other_sorts -> i64
+  mut catalog = fixture_catalog
+  for field in ["default", "title", "platform", "publisher"]
+    for descending in [false, true]
+      mut filter = Filter
+        availability: "recent"
+        recent_game_order: (Arc_new (HashMap_from [["metroid", 10], ["outrun", 20]]))
+        sort_field: field
+        sort_descending: descending
+      assert_eq_macro (filter_indices catalog filter) [1, 0] "{field}, {descending}"
+      (Arc_make_mut filter.recent_game_order).insert "metroid" 30
+      assert_eq_macro (filter_indices catalog filter) [0, 1]
+      (Arc_make_mut filter.recent_game_order).insert "outrun" 30
+      assert_eq_macro (filter_indices catalog filter) [0, 1]
+      filter.search = "outrun"
+      assert_eq_macro (filter_indices catalog filter) [1]
+      filter.search.clear
+      filter.platform = "Nintendo Entertainment System"
+      assert_eq_macro (filter_indices catalog filter) [0]
+      filter.platform.clear
+      filter.recent_game_order = Arc_new (Dict {})
+      assert_macro (filter_indices catalog filter).is_empty
+  mut filter = Filter { sort_field: "title", sort_descending: true }
+  assert_eq_macro (filter_indices catalog filter) [1, 0]
+  filter.availability = "favorites"
+  filter.favorite_game_ids = Arc_new (HashSet_from ["metroid"])
+  assert_eq_macro (filter_indices catalog filter) [0]
+  (Arc_make_mut filter.favorite_game_ids).clear
+  assert_macro (filter_indices catalog filter).is_empty
+
+# rs:catalog.rs:2414
+def exact_column_filters_compose_and_facets_ignore_their_own_selection -> i64
+  mut catalog = fixture_catalog
+  mut platform_filter = ListColumnFilter { mode: crate_list_view_ListColumnFilterMode_Include, values: (HashSet_from ["Arcade"]) }
+  mut filter = Filter { list_column_filters: (Arc_new (HashMap_from [[ListColumn.Platform, platform_filter]])) }
+  assert_eq_macro (filter_indices catalog filter) [1]
+  mut facets = list_facet_values catalog filter ListColumn.Platform "" 10
+  assert_eq_macro facets.total_distinct 2
+  assert_eq_macro (facets.values |> map (fn (facet) = [facet.value, facet.game_count])) [["Arcade", 1], ["Nintendo Entertainment System", 1]]
+  mut filtered_facets = list_facet_values catalog filter ListColumn.Platform "nintendo" 10
+  assert_eq_macro filtered_facets.total_distinct 1
+  assert_eq_macro filtered_facets.values[0].game_count 1
+
+# rs:catalog.rs:2444
+def select_none_is_an_explicit_empty_result -> i64
+  mut catalog = fixture_catalog
+  mut filter = Filter { list_column_filters: (Arc_new (HashMap_from [[ListColumn.Availability, ListColumnFilter_none]])) }
+  assert_macro (filter_indices catalog filter).is_empty
+
+# rs:catalog.rs:2457
+def display_title_overrides_are_searchable_and_sortable_without_replacing_identity -> i64
+  mut catalog = fixture_catalog
+  mut display_titles = Arc_new (r_from [["metroid", "Zebes Adventure"], ["outrun", "Arcade Racer"]])
+  assert_eq_macro (filter_indices catalog (Filter { search: "zebes", display_titles: (Arc_clone display_titles) })) [0]
+  assert_eq_macro (filter_indices catalog (Filter { display_titles: display_titles })) [1, 0]
+  assert_eq_macro catalog.games[0].title "Metroid"
+  assert_eq_macro catalog.games[0].id "metroid"
+
+# rs:catalog.rs:2489
+def title_sorting_ignores_articles_in_default_title_and_column_tie_breaks -> i64
+  mut titles = ["The Simpsons", "Sonic", "Theme Park", "An American Tail", "A Boy and His Blob", "The 7th Guest"]
+  mut catalog = Catalog { games: (titles.enumerate |> map fn (index, title)
+    Game
+      id: index
+      title: title
+      platform: "Shared platform"
+      search_key: title.to_lower) }
+  for sort_field in ["default", "title", "platform"]
+    for sort_descending in [false, true]
+      mut expected = [5, 3, 4, 0, 1, 2]
+      if sort_descending
+        expected.reverse
+      assert_eq_macro (filter_indices catalog (Filter { sort_field: sort_field, sort_descending: sort_descending })) expected "{sort_field}, descending={sort_descending}"
+  assert_eq_macro catalog.games[0].title "The Simpsons"
+  assert_eq_macro (filter_indices catalog (Filter { search: "the simpsons" })) [0]
+
+# rs:catalog.rs:2546
+def explicit_library_sorting_is_deterministic_and_composes_with_filters -> i64
+  mut catalog = fixture_catalog
+  assert_eq_macro (filter_indices catalog (Filter { sort_field: "platform" })) [1, 0]
+  assert_eq_macro (filter_indices catalog (Filter { sort_field: "availability" })) [0, 1]
+  assert_eq_macro (filter_indices catalog (Filter { sort_field: "availability", sort_descending: true })) [1, 0]
+  catalog.games[0].id = "z-metroid"
+  catalog.games[0].platform = "Shared Platform"
+  catalog.games[0].search_key = "metroid\nshared platform"
+  catalog.games[1].id = "a-outrun"
+  catalog.games[1].platform = "Shared Platform"
+  catalog.games[1].search_key = "outrun\nshared platform"
+  mut metadata = ListMetadataBuilder_with_capacity 2
+  (metadata.push (MetadataInput { publisher: (Some "Zeta") })).unwrap
+  (metadata.push (MetadataInput { publisher: (Some "Alpha") })).unwrap
+  catalog.list_metadata = metadata.finish
+  assert_eq_macro (filter_indices catalog (Filter { sort_field: "platform" })) [0, 1] "equal primary keys retain human title order before stable identity"
+  assert_eq_macro (filter_indices catalog (Filter { sort_field: "publisher" })) [1, 0]
+
+# rs:catalog.rs:2624
+def user_tags_are_searchable_and_filter_by_exact_membership -> i64
+  mut catalog = fixture_catalog
+  mut game_tags = Arc_new (HashMap_from [["metroid", ["Couch Co-op", "Family"]], ["outrun", ["Arcade Night"]]])
+  assert_eq_macro (filter_indices catalog (Filter { search: "couch", game_tags: (Arc_clone game_tags) })) [0]
+  assert_eq_macro (filter_indices catalog (Filter { tag: "family", platform: "Nintendo Entertainment System", game_tags: (Arc_clone game_tags) })) [0]
+  assert_macro (filter_indices catalog (Filter { tag: "Arcade", game_tags: game_tags })).is_empty
+
+# rs:catalog.rs:2670
+def custom_field_names_and_values_are_searchable_without_changing_identity -> i64
+  mut catalog = fixture_catalog
+  mut game_custom_fields = Arc_new (HashMap_from [["metroid", ["Cabinet", "Living room CRT"]]])
+  for search in ["cabinet", "living room", "crt"]
+    assert_eq_macro (filter_indices catalog (Filter { search: search, game_custom_fields: (Arc_clone game_custom_fields) })) [0]
+  assert_eq_macro catalog.games[0].id "metroid"
+  assert_eq_macro catalog.games[0].title "Metroid"
+
+# rs:catalog.rs:2694
+def availability_filters_are_explicit -> i64
+  mut catalog = fixture_catalog
+  assert_eq_macro (filter_indices catalog (Filter { availability: "downloadable" })) [1]
+  assert_eq_macro (filter_indices catalog (Filter { availability: "favorites", favorite_game_ids: (Arc_new (HashSet_from ["metroid"])) })) [0]
+  assert_eq_macro (filter_indices catalog (Filter
+    search: "arcade"
+    platform: "Arcade"
+    availability: "collection:co-op"
+    collection_game_ids: (Arc_new (HashSet_from ["outrun"])))) [1]
+
+# rs:catalog.rs:2733
+def collection_filter_preserves_explicit_manual_order -> i64
+  mut catalog = fixture_catalog
+  mut game_ids = HashSet_from ["metroid", "outrun"]
+  mut order = r_from [["outrun", 0], ["metroid", 1]]
+  assert_eq_macro (filter_indices catalog (Filter { availability: "collection:arcade-first", collection_game_ids: (Arc_new game_ids), collection_game_order: (Arc_new order) })) [1, 0]
+
+# rs:catalog.rs:2753
+def legacy_content_classification_is_bounded_and_composable -> i64
+  assert_macro (is_non_retail_game "Game" (Some "Homebrew"))
+  assert_macro (is_non_retail_game "Game (USA) (Unl)" None)
+  assert_macro (not (is_non_retail_game "Hack and Slash" None))
+  assert_macro (is_adult_game "Game" (Some "AO - Adults Only") None)
+  assert_macro (is_adult_game "Late Night" None (Some "Adult; Puzzle"))
+  assert_macro (not (is_adult_game "Sexxion" None (Some "Action")))
+  mut catalog = fixture_catalog
+  catalog.games[0].non_retail = true
+  catalog.games[1].adult = true
+  assert_eq_macro (filter_indices catalog (Filter { hide_non_retail: true })) [1]
+  assert_eq_macro (filter_indices catalog (Filter { availability: "downloadable", hide_adult: true })) []
+
+# rs:catalog.rs:2788
+def release_filters_use_exact_region_and_category_facets -> i64
+  mut usa = (crate_region_priority_region_bit "USA").unwrap
+  mut japan = (crate_region_priority_region_bit "Japan").unwrap
+  mut europe = (crate_region_priority_region_bit "Europe").unwrap
+  assert_eq_macro (release_region_membership "Game (USA, Europe)" None) (usa | europe)
+  assert_eq_macro (release_region_membership "Game (Japan)" None) japan
+  assert_eq_macro (release_region_membership "Game" (Some "North America")) usa
+  assert_eq_macro (release_region_membership "Japan Grand Prix" None) 0
+  assert_eq_macro (release_region_membership "ゼルダの伝説" None) japan
+  assert_eq_macro (release_region_membership "Zelda no Densetsu" None) 0 "Latin text must not be guessed as romanized Japanese"
+  mut catalog = fixture_catalog
+  catalog.games[0].release_regions = usa
+  catalog.games[0].adult = true
+  catalog.games[1].release_regions = japan | europe
+  catalog.games[1].non_retail = true
+  catalog.games[1].has_non_retail_release = true
+  assert_eq_macro (filter_indices catalog (Filter { release_region_mask: usa })) [0]
+  assert_eq_macro (filter_indices catalog (Filter { release_region_mask: (usa | japan) })) [0, 1]
+  assert_eq_macro (filter_indices catalog (Filter { include_adult_releases: true })) [0]
+  assert_eq_macro (filter_indices catalog (Filter { release_region_mask: japan, include_adult_releases: true })) []
+
+# rs:catalog.rs:2860
+def exact_alternate_title_regions_recover_romanized_release_evidence -> i64
+  mut connection = Connection_open_in_memory.unwrap
+  (connection.execute_batch "CREATE TABLE game_alternate_names (\n                   launchbox_db_id INTEGER NOT NULL,\n                   alternate_name TEXT NOT NULL,\n                   region TEXT\n                 );\n                 INSERT INTO game_alternate_names VALUES\n                   (41, 'Zelda no Densetsu', 'Japan'),\n                   (42, 'A North American Name', 'North America'),\n                   (43, 'Unscoped Name', NULL);").unwrap
+  mut games = [Game { launchbox_db_id: 41 }, Game { launchbox_db_id: 42 }, Game { launchbox_db_id: 43 }]
+  (apply_alternate_release_regions connection games).unwrap
+  mut usa = (crate_region_priority_region_bit "USA").unwrap
+  mut japan = (crate_region_priority_region_bit "Japan").unwrap
+  assert_eq_macro games[0].release_regions japan
+  assert_eq_macro games[1].release_regions usa
+  assert_eq_macro games[2].release_regions 0
+
+# rs:catalog.rs:2900
+def loads_schema_six_catalog_with_linked_local_and_downloadable_state -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut path = directory.path.join "catalog.db"
+  mut connection = (Connection_open path).unwrap
+  (connection.execute_batch "CREATE TABLE schema_migrations (version INTEGER);\n\\n                 INSERT INTO schema_migrations VALUES (6);\n\\n                 CREATE TABLE games (\n\\n                     id TEXT PRIMARY KEY, canonical_title TEXT, sort_title TEXT, status TEXT\n\\n                 );\n\\n                 CREATE TABLE platforms (id TEXT PRIMARY KEY, canonical_name TEXT, status TEXT);\n\\n                 CREATE TABLE releases (\n\\n                     id TEXT PRIMARY KEY, game_id TEXT, platform_id TEXT, status TEXT\n\\n                 );\n\\n                 CREATE TABLE release_artifacts (release_id TEXT, artifact_id TEXT);\n\\n                 CREATE TABLE local_files (artifact_id TEXT, availability TEXT);\n\\n                 CREATE TABLE acquisition_offers (artifact_id TEXT, availability TEXT);\n\\n                 CREATE TABLE emulators (id TEXT PRIMARY KEY);\n\\n                 INSERT INTO games VALUES ('game-1', 'Metroid', 'Metroid', 'canonical');\n\\n                 INSERT INTO platforms VALUES ('nes', 'Nintendo Entertainment System', 'canonical');\n\\n                 INSERT INTO releases VALUES ('release-1', 'game-1', 'nes', 'canonical');\n\\n                 INSERT INTO release_artifacts VALUES ('release-1', 'artifact-1');\n\\n                 INSERT INTO local_files VALUES ('artifact-1', 'present');\n\\n                 INSERT INTO acquisition_offers VALUES ('artifact-1', 'available');\n\\n                 INSERT INTO emulators VALUES ('emulator-1');").unwrap
+  drop connection
+  mut connection = (open_read_only path "test catalog").unwrap
+  (validate_canonical_schema connection).unwrap
+  mut catalog = (load_canonical_catalog connection).unwrap
+  assert_eq_macro catalog.games.length 1
+  assert_eq_macro catalog.games[0].title "Metroid"
+  assert_eq_macro catalog.games[0].platform "Nintendo Entertainment System"
+  assert_macro catalog.games[0].local
+  assert_macro catalog.games[0].downloadable
+  assert_eq_macro catalog.platforms[0].game_count 1
+  assert_eq_macro catalog.local_file_count 1
+  assert_eq_macro catalog.offer_count 1
+  assert_eq_macro catalog.emulator_count 1
+  drop connection
+  mut connection = (Connection_open path).unwrap
+  (connection.execute_batch "ALTER TABLE games ADD COLUMN game_type TEXT;\n            UPDATE games SET canonical_title='Independent Creation', game_type='homebrew';").unwrap
+  mut catalog = (load_canonical_catalog connection).unwrap
+  assert_macro catalog.games[0].non_retail
+  assert_macro (filter_indices catalog (Filter { hide_non_retail: true })).is_empty
+
+# rs:catalog.rs:2949
+def discovery_catalog_distinguishes_installed_and_minerva_downloadable_games -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut discovery_path = directory.path.join "games.db"
+  mut minerva_path = directory.path.join "minerva.db"
+  mut user_path = directory.path.join "user.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (1, 'Nintendo Game Boy');\n                 INSERT INTO platforms VALUES (2, 'Uncovered System');\n                 INSERT INTO games VALUES\n                   ('installed-id', 'Installed Game', NULL, 'Released', 11, 1),\n                   ('download-id', 'Download Game', NULL, 'Released', 12, 1),\n                   ('uncovered-id', 'Uncovered Game', NULL, 'Released', 13, 2),\n                   ('installed-uid', 'ID-less Installed Game', NULL, 'Released', NULL, 1);").unwrap
+  drop discovery
+  mut minerva = (Connection_open minerva_path).unwrap
+  (minerva.execute_batch "CREATE TABLE minerva_torrents (\n                   id INTEGER PRIMARY KEY, collection TEXT\n                 );\n                 CREATE TABLE minerva_torrent_platforms (\n                   torrent_id INTEGER NOT NULL,\n                   lunchbox_platform_id INTEGER, lunchbox_platform_name TEXT,\n                   minerva_platform TEXT NOT NULL\n                 );\n                 INSERT INTO minerva_torrents VALUES (1, 'No-Intro');\n                 INSERT INTO minerva_torrent_platforms\n                   VALUES (1, 2, 'Nintendo Game Boy', 'Nintendo - Game Boy');").unwrap
+  drop minerva
+  mut user = (Connection_open user_path).unwrap
+  (user.execute_batch "CREATE TABLE game_files (launchbox_db_id INTEGER NOT NULL, game_uid TEXT);\n             INSERT INTO game_files VALUES (11, NULL);\n             INSERT INTO game_files VALUES (0, 'installed-uid');").unwrap
+  drop user
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path (Some minerva_path) None (Some user_path) None).unwrap
+  assert_eq_macro catalog.games.length 4
+  assert_eq_macro catalog.local_file_count 2
+  assert_eq_macro catalog.offer_count 1
+  assert_eq_macro catalog.emulator_count 1
+  assert_eq_macro (filter_indices catalog (Filter { availability: "local" })).length 2
+  mut downloadable = filter_indices catalog (Filter { availability: "downloadable" })
+  assert_eq_macro downloadable.length 1
+  assert_eq_macro catalog.games[downloadable[0]].title "Download Game"
+
+# rs:catalog.rs:3046
+def hidden_mame_rom_sources_do_not_advertise_download_coverage -> i64
+  mut database = tempfile_NamedTempFile_new.unwrap
+  mut connection = (Connection_open database.path).unwrap
+  (connection.execute_batch "CREATE TABLE minerva_torrents (id INTEGER PRIMARY KEY, collection TEXT);\n             CREATE TABLE minerva_torrent_platforms (\n                 torrent_id INTEGER, lunchbox_platform_name TEXT, minerva_platform TEXT);\n             INSERT INTO minerva_torrents VALUES (1, 'MAME'), (2, 'mame'),\n                 (4, 'MAME'), (5, 'mame'), (6, 'MAME');\n             INSERT INTO minerva_torrent_platforms VALUES\n                 (1, 'Arcade', 'ROMs (merged)'),\n                 (2, NULL, 'ROMs - merged'),\n                 (4, 'Arcade', 'ROMs (split)'),\n                 (5, NULL, 'ROMs - split'),\n                 (6, 'Arcade', 'Software List ROMs (split)');").unwrap
+  mut coverage = (load_minerva_coverage (Some database.path)).unwrap
+  assert_macro coverage.platform_names.is_empty
+  (connection.execute_batch "INSERT INTO minerva_torrents VALUES (3, 'MAME');\n             INSERT INTO minerva_torrent_platforms VALUES (3, NULL, 'ROMs (non-merged)');").unwrap
+  mut coverage = (load_minerva_coverage (Some database.path)).unwrap
+  assert_macro (coverage.platform_names.contains "arcade")
+  assert_macro (coverage.platform_names.contains "roms-non-merged")
+  assert_macro (not (coverage.platform_names.contains "roms-merged"))
+  assert_macro (not (coverage.platform_names.contains "roms-split"))
+
+# rs:catalog.rs:3081
+def hidden_mame_rom_source_rule_is_exact_and_keeps_other_categories -> i64
+  for platform in ["ROMs (merged)", "ROMS-MERGED", "ROMs (split)", "ROMS-SPLIT", "Software List ROMs (merged)", "Software List ROMs (split)"]
+    for collection in [" MAME ", "mame"]
+      assert_macro (is_hidden_mame_rom_source collection platform) "{collection}: {platform}"
+  for platform in ["ROMs (non-merged)", "Software List ROMs (non-merged)", "CHDs (merged)", "CHDs (split)", "MAME"]
+    assert_macro (not (is_hidden_mame_rom_source "MAME" platform)) "{platform}"
+  for collection in ["No-Intro", "HBMAME"]
+    for platform in ["ROMs (merged)", "ROMs (split)"]
+      assert_macro (not (is_hidden_mame_rom_source collection platform))
+
+# rs:catalog.rs:3114
+def platform_variants_group_under_their_canonical_system -> i64
+  for _for40 in PLATFORM_EQUIVALENTS
+    mut variant = _for40[0]
+    mut canonical = _for40[1]
+    assert_eq_macro (canonical_platform_name variant) canonical
+    assert_ne_macro variant canonical
+  assert_eq_macro (canonical_platform_name "Atari - 8-bit Family") "Atari 800"
+  assert_eq_macro (canonical_platform_name "atari - 8-bit family") "Atari 800"
+  assert_eq_macro (canonical_platform_name "Atari 2600") "Atari 2600"
+  assert_eq_macro (canonical_platform_name "Atari XEGS") "Atari XEGS"
+
+# rs:catalog.rs:3132
+def pleasuredome_catalog_lights_pinball_without_a_manifest -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut discovery_path = directory.path.join "games.db"
+  mut pleasuredome_path = directory.path.join "pleasuredome.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (1, 'Pinball');\n                 INSERT INTO platforms VALUES (2, 'Nintendo Game Boy');\n                 INSERT INTO games VALUES\n                   ('pinball-id', 'Medieval Madness', NULL, 'Released', 1, 1),\n                   ('gb-id', 'Tetris', NULL, 'Released', 2, 2);").unwrap
+  drop discovery
+  mut pleasuredome = (Connection_open pleasuredome_path).unwrap
+  (pleasuredome.execute_batch "CREATE TABLE pleasuredome_torrents (\n                   id INTEGER PRIMARY KEY, torrent_file TEXT NOT NULL UNIQUE,\n                   torrent_url TEXT NOT NULL, collection TEXT,\n                   rom_count INTEGER DEFAULT 0, total_size INTEGER DEFAULT 0\n                 );\n                 CREATE TABLE pleasuredome_torrent_platforms (\n                   torrent_id INTEGER NOT NULL, pleasuredome_platform TEXT NOT NULL,\n                   lunchbox_platform_id INTEGER, lunchbox_platform_name TEXT,\n                   rom_count INTEGER DEFAULT 0,\n                   PRIMARY KEY (torrent_id, pleasuredome_platform)\n                 );\n                 INSERT INTO pleasuredome_torrents VALUES\n                   (1, 'Pinball/Visual Pinball (2026-07-15).torrent',\n                    'https://example.test/visual.torrent', 'Pinball', 0, 10);\n                 INSERT INTO pleasuredome_torrent_platforms VALUES\n                   (1, 'Visual Pinball', NULL, 'Pinball', 0);").unwrap
+  drop pleasuredome
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None (Some pleasuredome_path) None None).unwrap
+  mut downloadable = (filter_indices catalog (Filter { availability: "downloadable" })) |> map (fn (index) = catalog.games[index].title)
+  assert_eq_macro downloadable ["Medieval Madness"]
+
+# rs:catalog.rs:3212
+def declared_local_provider_platforms_light_downloadable_cards -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut discovery_path = directory.path.join "games.db"
+  mut state_path = directory.path.join "state.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (1, 'Pinball');\n                 INSERT INTO platforms VALUES (2, 'OpenBOR');\n                 INSERT INTO platforms VALUES (3, 'Uncovered System');\n                 INSERT INTO games VALUES\n                   ('pinball-id', 'Medieval Madness', NULL, 'Released', 1, 1),\n                   ('openbor-id', 'Beats of Rage', NULL, 'Released', 2, 2),\n                   ('uncovered-id', 'Uncovered Game', NULL, 'Released', 3, 3);").unwrap
+  drop discovery
+  mut state = (Connection_open state_path).unwrap
+  (state.execute_batch "CREATE TABLE installed_games (\n                   launchbox_db_id INTEGER NOT NULL, game_uid TEXT,\n                   file_path TEXT NOT NULL, import_source TEXT NOT NULL,\n                   title TEXT, platform TEXT\n                 );\n                 CREATE TABLE registered_torrent_catalogs (\n                   id TEXT PRIMARY KEY, platform TEXT NOT NULL,\n                   platform_key TEXT NOT NULL, managed_by_provider_id TEXT\n                 );\n                 INSERT INTO registered_torrent_catalogs VALUES\n                   ('a', 'Pinball', 'pinball', 'pleasuredome'),\n                   ('b', 'OpenBOR', 'openbor', 'pleasuredome');").unwrap
+  drop state
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None (Some state_path)).unwrap
+  mut downloadable = (filter_indices catalog (Filter { availability: "downloadable" })) |> map (fn (index) = catalog.games[index].title)
+  assert_eq_macro downloadable ["Beats of Rage", "Medieval Madness"]
+
+# rs:catalog.rs:3289
+def mario_state_fixture directory:TempDir -> Tuple[Connection, Path, Path]
+  mut canonical_path = directory.path.join "canonical.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery_path = directory.path.join "games.db"
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (90, 'Nintendo 64');\n                 INSERT INTO platforms VALUES (91, 'Nintendo 64DD');\n                 INSERT INTO games VALUES\n                   ('n64-id', 'Super Mario 64', NULL, 'Released', 216, 90),\n                   ('n64dd-id', 'Super Mario 64', NULL, 'Unreleased', 126650, 91);").unwrap
+  drop discovery
+  [canonical, discovery_path, canonical_path]
+
+# rs:catalog.rs:3321
+def write_state_install directory:TempDir game_uid:String launchbox_db_id:i64 title:String platform:String -> Path
+  mut rom_path = directory.path.join "Super Mario 64 (USA).zip"
+  (write rom_path "mario-bytes").unwrap
+  mut state_path = directory.path.join "state.db"
+  mut state = (Connection_open state_path).unwrap
+  (state.execute_batch "CREATE TABLE installed_games (\n                   game_uid TEXT PRIMARY KEY, launchbox_db_id INTEGER NOT NULL,\n                   title TEXT NOT NULL, platform TEXT NOT NULL,\n                   file_path TEXT NOT NULL, file_size INTEGER,\n                   import_source TEXT NOT NULL, installed_at INTEGER NOT NULL\n                 );").unwrap
+  (state.execute "INSERT INTO installed_games VALUES (?1, ?2, ?3, ?4, ?5, 11, 'minerva', 1)" (params_macro game_uid launchbox_db_id title platform rom_path.to_string_lossy)).unwrap
+  drop state
+  state_path
+
+# rs:catalog.rs:3359
+def state_install_never_lights_a_foreign_platform_card -> i64
+  mut directory = tempfile_tempdir.unwrap
+  _tup41 = mario_state_fixture directory
+  mut canonical = _tup41[0]
+  mut discovery_path = _tup41[1]
+  mut state_path = write_state_install directory "snapshot-uid" 126650 "Super Mario 64" "Nintendo 64"
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None (Some state_path)).unwrap
+  assert_eq_macro catalog.games.length 2
+  mut n64 = (catalog.games.rs_compat.str_find (fn (game) = game.platform == "Nintendo 64")).unwrap
+  mut n64dd = (catalog.games.rs_compat.str_find (fn (game) = game.platform == "Nintendo 64DD")).unwrap
+  assert_macro n64.local
+  assert_macro (not n64dd.local)
+
+# rs:catalog.rs:3400
+def state_exact_pair_requires_the_same_platform -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery_path = directory.path.join "games.db"
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (91, 'Nintendo 64DD');\n                 INSERT INTO games VALUES\n                   ('n64dd-id', 'Super Mario 64', NULL, 'Unreleased', 126650, 91);").unwrap
+  drop discovery
+  mut state_path = write_state_install directory "snapshot-uid" 126650 "Super Mario 64" "Nintendo 64"
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None (Some state_path)).unwrap
+  assert_eq_macro catalog.games.length 1
+  assert_macro (not catalog.games[0].local)
+
+# rs:catalog.rs:3449
+def strict_dupe_discovery directory:TempDir -> Tuple[Connection, Path]
+  mut canonical_path = directory.path.join "canonical.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery_path = directory.path.join "games.db"
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (90, 'Nintendo 64');\n                 INSERT INTO games VALUES\n                   ('released-id', 'Super Mario 64', NULL, 'Released', 216, 90),\n                   ('installed-id', 'Super Mario 64', NULL, 'Unreleased', 126650, 90);").unwrap
+  drop discovery
+  [canonical, discovery_path]
+
+# rs:catalog.rs:3478
+def strict_same_system_duplicates_collapse_to_the_installed_card -> i64
+  mut directory = tempfile_tempdir.unwrap
+  _tup42 = strict_dupe_discovery directory
+  mut canonical = _tup42[0]
+  mut discovery_path = _tup42[1]
+  mut state_path = write_state_install directory "installed-id" 126650 "Super Mario 64" "Nintendo 64"
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None (Some state_path)).unwrap
+  assert_eq_macro catalog.games.length 1
+  assert_eq_macro catalog.games[0].id "installed-id"
+  assert_macro catalog.games[0].local
+
+# rs:catalog.rs:3507
+def near_match_titles_with_distinct_ids_stay_split -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery_path = directory.path.join "games.db"
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (20, 'Atari 2600');\n                 INSERT INTO games VALUES\n                   ('maze-a', '3-D Maze', NULL, 'Released', 127492, 20),\n                   ('maze-b', '3D Maze', NULL, 'Released', 456144, 20);").unwrap
+  drop discovery
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None None).unwrap
+  assert_eq_macro catalog.games.length 2
+
+# rs:catalog.rs:3549
+def alias_linked_row_follows_its_id_into_the_strict_family -> i64
+  mut directory = tempfile_tempdir.unwrap
+  _tup43 = strict_dupe_discovery directory
+  mut canonical = _tup43[0]
+  mut discovery_path = _tup43[1]
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE game_alternate_names (\n                   launchbox_db_id INTEGER NOT NULL, alternate_name TEXT NOT NULL\n                 );\n                 INSERT INTO game_alternate_names VALUES\n                   (126650, 'Super Mario 64 Disk Version');\n                 INSERT INTO games VALUES\n                   ('disk-id', 'Super Mario 64 - Disk Version (Japan) (Proto)',\n                    NULL, 'Unreleased', NULL, 90);").unwrap
+  drop discovery
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None None).unwrap
+  assert_eq_macro catalog.games.length 1
+  assert_eq_macro catalog.games[0].title "Super Mario 64"
+
+# rs:catalog.rs:3584
+def regional_row_keeps_its_qualifier_when_the_base_title_collides -> i64
+  mut directory = tempfile_tempdir.unwrap
+  _tup44 = strict_dupe_discovery directory
+  mut canonical = _tup44[0]
+  mut discovery_path = _tup44[1]
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "INSERT INTO games VALUES\n                   ('usa-id', 'Super Mario 64 (USA)', NULL, 'Released', NULL, 90);").unwrap
+  drop discovery
+  mut catalog = (load_discovery_catalog_with_native_state canonical discovery_path None None None None).unwrap
+  assert_eq_macro catalog.games.length 2
+  mut titles = catalog.games |> map (fn (game) = game.title)
+  titles.sort
+  assert_eq_macro titles ["Super Mario 64", "Super Mario 64 (USA)"]
+
+# rs:catalog.rs:3618
+def focused_preview_starts_with_the_exact_saved_game_and_platform -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut canonical_path = directory.path.join "canonical.db"
+  mut discovery_path = directory.path.join "games.db"
+  mut canonical = (Connection_open canonical_path).unwrap
+  (canonical.execute_batch "CREATE TABLE emulators (id TEXT PRIMARY KEY);\n                 INSERT INTO emulators VALUES ('emu-1');").unwrap
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE games (\n                   id TEXT PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT,\n                   status TEXT, launchbox_db_id INTEGER, platform_id INTEGER NOT NULL\n                 );\n                 INSERT INTO platforms VALUES (1, 'Other System');\n                 INSERT INTO platforms VALUES (2, 'Saved System');\n                 INSERT INTO games VALUES\n                   ('other-game', 'Aardvark', NULL, 'Released', 1, 1);").unwrap
+  mut transaction = discovery.transaction.unwrap
+  for index in 0..300
+    (transaction.execute "INSERT INTO games VALUES (?1, ?2, NULL, 'Released', ?3, 2)" (params_macro "saved-$index" "Saved Game $index" (i64_from index + 10))).unwrap
+  transaction.commit.unwrap
+  drop discovery
+  mut preview = (load_preview_from_sources canonical discovery_path None None None None (CatalogPreviewFocus { platform: "Saved System", game_uid: "saved-299" })).unwrap
+  assert_eq_macro preview.total_game_count 301
+  assert_eq_macro preview.catalog.games.length 240
+  assert_eq_macro preview.catalog.games[0].id "saved-299"
+  assert_macro (preview.catalog.games.all (fn (game) = game.platform == "Saved System"))
+  mut discovery = (Connection_open discovery_path).unwrap
+  (discovery.execute_batch "ALTER TABLE games ADD COLUMN release_type TEXT;\n            ALTER TABLE games ADD COLUMN version TEXT;\n            UPDATE games SET release_type='Homebrew' WHERE id='saved-299';\n            UPDATE games SET version='ROM Hack' WHERE id='saved-000';").unwrap
+  mut preview = (load_preview_from_sources canonical discovery_path None None None None (CatalogPreviewFocus { platform: "Saved System", game_uid: "saved-299" })).unwrap
+  for id in ["saved-299", "saved-000"]
+    assert_macro (preview.catalog.games.rs_compat.str_find (fn (game) = game.id == id)).unwrap.non_retail
+  mut visible = filter_indices preview.catalog (Filter { hide_non_retail: true })
+  assert_macro (visible.all (fn (index) = not preview.catalog.games[index].non_retail))
+
+# rs:catalog.rs:3734
+def native_local_inventory_keeps_exact_and_unmatched_files_distinct -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut state_path = directory.path.join "state.db"
+  mut exact_path = directory.path.join "Exact.nes"
+  mut unmatched_path = directory.path.join "Unknown.nes"
+  (write exact_path "exact").unwrap
+  (write unmatched_path "unknown").unwrap
+  mut exact = crate_local_import_encode_path exact_path
+  mut unmatched = crate_local_import_encode_path unmatched_path
+  mut connection = (Connection_open state_path).unwrap
+  (connection.execute_batch "CREATE TABLE installed_games (\n                     launchbox_db_id INTEGER, game_uid TEXT, file_path TEXT, import_source TEXT\n                 );\n                 CREATE TABLE local_rom_files (\n                     id TEXT, path_display TEXT, path_bytes BLOB, path_encoding TEXT,\n                     game_uid TEXT, launchbox_db_id INTEGER, display_title TEXT,\n                     platform TEXT, included INTEGER, availability TEXT\n                 );").unwrap
+  (connection.execute "INSERT INTO local_rom_files VALUES (\n                     'exact-file', ?1, ?2, ?3, 'catalog-game', 42,\n                     'Exact', 'System', 1, 'present'\n                 )" (params_macro exact.display exact.bytes exact.encoding)).unwrap
+  (connection.execute "INSERT INTO local_rom_files VALUES (\n                     'overlapping-root-copy', ?1, ?2, ?3, NULL, 0,\n                     'Unknown', 'Unassigned', 1, 'present'\n                 )" (params_macro unmatched.display unmatched.bytes unmatched.encoding)).unwrap
+  (connection.execute "INSERT INTO local_rom_files VALUES (\n                     'unknown-file', ?1, ?2, ?3, NULL, 0,\n                     'Unknown', 'Unassigned', 1, 'present'\n                 )" (params_macro unmatched.display unmatched.bytes unmatched.encoding)).unwrap
+  drop connection
+  mut installed = InstalledGames_default
+  (load_native_installed_games_at installed state_path).unwrap
+  assert_eq_macro installed.file_count 2
+  assert_macro ((installed.state_database_platforms.get 42).is_some_and (fn (platforms) = platforms.contains "system"))
+  assert_macro (installed.is_local "other-id" "Exact" "System" 42)
+  assert_macro (not (installed.is_local "other-id" "Exact" "Foreign System" 42))
+  assert_macro (installed.game_uids.contains "catalog-game")
+  assert_eq_macro installed.local_only_games.length 1
+  assert_eq_macro installed.local_only_games[0].title "Unknown"
+  assert_eq_macro installed.local_only_games[0].status "local-only"
+
+# rs:catalog.rs:3805
+def regional_and_revision_records_collapse_to_one_exact_release_family_card -> i64
+  # rs:catalog.rs:3806
+  def game id:String title:String platform:String database_id:i64 local:bool -> Game
+    mut non_retail = is_non_retail_game title None
+    mut adult = is_adult_game title None None
+    mut release_regions = release_region_membership title None
+    Game
+      id: id
+      launchbox_db_id: database_id
+      media_id: (stable_media_id database_id id)
+      title: title
+      platform: platform
+      status: "Released"
+      local: local
+      downloadable: (not local)
+      non_retail: non_retail
+      has_non_retail_release: non_retail
+      adult: adult
+      release_regions: release_regions
+      cooperative: "unknown"
+      search_key: "${title.to_lower}\n${platform.to_lower}"
+
+  mut games = [game "canonical" "Faxanadu" "Nintendo Entertainment System" 1283 false, game "europe-a" "Faxanadu (Europe)" "Nintendo Entertainment System" 0 false, game "europe-b" "Faxanadu (Europe)" "Nintendo Entertainment System" 0 false, game "usa-rev" "Faxanadu (USA) (Rev 1)" "Nintendo Entertainment System" 0 false, game "japan" "Faxanadu (Japan)" "Nintendo Entertainment System" 0 false, game "different" "Faxanadu: Revisioned" "Nintendo Entertainment System" 462550 false, game "wii" "Faxanadu (Europe) (NES) (Virtual Console)" "Nintendo Wii" 0 false]
+  mut builder = ListMetadataBuilder_with_capacity games.length
+  for _ in games
+    builder.push_empty
+  mut metadata = builder.finish
+  apply_release_families games metadata LinkedReleaseFamilies_default
+  assert_eq_macro games.length 3
+  mut faxanadu = (games.position (fn (game) = game.title == "Faxanadu")).expect "canonical Faxanadu family card"
+  assert_eq_macro games[faxanadu].launchbox_db_id 1283
+  assert_macro (games[faxanadu].search_key.contains "faxanadu (europe)")
+  assert_ne_macro (games[faxanadu].release_regions & (crate_region_priority_region_bit "USA").unwrap) 0
+  assert_ne_macro (games[faxanadu].release_regions & (crate_region_priority_region_bit "Japan").unwrap) 0
+  assert_eq_macro (metadata.display_value faxanadu games[faxanadu] ListColumn.Variants (Dict {})) "4"
+  assert_macro (games.any (fn (game) = game.title == "Faxanadu: Revisioned"))
+  assert_macro (games.any (fn (game) = game.platform == "Nintendo Wii"))
+
+# rs:catalog.rs:3919
+def regional_family_grouping_ignores_separator_punctuation -> i64
+  mut platform = "Sony Playstation"
+  mut games = [["canonical", "Castlevania: Symphony of the Night", 511], ["asia", "Castlevania - Symphony of the Night (Asia)", 0], ["europe", "Castlevania - Symphony of the Night (Europe)", 0]] |> map fn (id, title, launchbox_db_id)
+    Game
+      id: id
+      launchbox_db_id: launchbox_db_id
+      title: title
+      platform: platform
+      status: "Released"
+      release_regions: (release_region_membership title None)
+      search_key: "${title.to_lower}\n${platform.to_lower}"
+  mut metadata = ListMetadataBuilder_with_capacity games.length
+  for _ in games
+    metadata.push_empty
+  mut metadata = metadata.finish
+  apply_release_families games metadata LinkedReleaseFamilies_default
+  assert_eq_macro games.length 1
+  assert_eq_macro games[0].launchbox_db_id 511
+  assert_ne_macro (games[0].release_regions & (crate_region_priority_region_bit "Asia").unwrap) 0
+  assert_ne_macro (games[0].release_regions & (crate_region_priority_region_bit "Europe").unwrap) 0
+
+# rs:catalog.rs:3959
+def regional_qualifiers_are_not_card_titles_even_for_singletons -> i64
+  mut games = [Game
+    id: "regional"
+    title: "Example Game (USA, Europe) (Rev 2)"
+    platform: "Example Platform"
+    search_key: "example game (usa, europe) (rev 2)"]
+  mut metadata = ListMetadataBuilder_with_capacity 1
+  metadata.push_empty
+  mut metadata = metadata.finish
+  apply_release_families games metadata LinkedReleaseFamilies_default
+  assert_eq_macro games[0].title "Example Game (Rev 2)"
+  assert_macro (games[0].search_key.contains "usa, europe")
+
+# rs:catalog.rs:3978
+def explicit_translated_titles_collapse_into_the_canonical_family -> i64
+  mut platform = "Sony Playstation"
+  mut linked = LinkedReleaseFamilies_default
+  linked.record_alias platform "Akumajou Dracula X" 511 "Castlevania X"
+  linked.record_alias platform "悪魔城ドラキュラX" 511 "Castlevania X"
+  mut games = [["canonical", "Castlevania X", 511], ["romanized", "Akumajou Dracula X (Japan)", 0], ["japanese", "悪魔城ドラキュラX (Japan)", 0]] |> map fn (id, title, launchbox_db_id)
+    Game
+      id: id
+      launchbox_db_id: launchbox_db_id
+      title: title
+      platform: platform
+      search_key: "${title.to_lower}\n${platform.to_lower}"
+  mut metadata = ListMetadataBuilder_with_capacity games.length
+  for _ in games
+    metadata.push_empty
+  mut metadata = metadata.finish
+  apply_release_families games metadata linked
+  assert_eq_macro games.length 1
+  assert_eq_macro games[0].title "Castlevania X"
+  assert_macro (games[0].search_key.contains "akumajou dracula x")
+  assert_macro (games[0].search_key.contains "悪魔城ドラキュラx")
+
+# rs:catalog.rs:4013
+def ambiguous_translated_titles_are_never_accepted_as_identity_links -> i64
+  mut platform = "Example Platform"
+  mut linked = LinkedReleaseFamilies_default
+  linked.record_alias platform "Shared Local Name" 10 "First Game"
+  linked.record_alias platform "Shared Local Name" 20 "Second Game"
+  mut games = [["first", "First Game", 10], ["second", "Second Game", 20], ["translated", "Shared Local Name (Japan)", 0]] |> map fn (id, title, launchbox_db_id)
+    Game
+      id: id
+      launchbox_db_id: launchbox_db_id
+      title: title
+      platform: platform
+      search_key: title.to_lower
+  mut metadata = ListMetadataBuilder_with_capacity games.length
+  for _ in games
+    metadata.push_empty
+  mut metadata = metadata.finish
+  apply_release_families games metadata linked
+  assert_eq_macro games.length 3
+  assert_macro (games.any (fn (game) = game.title == "First Game"))
+  assert_macro (games.any (fn (game) = game.title == "Second Game"))
+  assert_macro (games.any (fn (game) = game.title == "Shared Local Name"))
+

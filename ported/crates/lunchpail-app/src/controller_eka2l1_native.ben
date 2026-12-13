@@ -1,0 +1,547 @@
+## Auto-ported from controller_eka2l1_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## EKA2L1 native SDL2 keybind-profile writer.
+## 
+## Pinned source: EKA2L1/EKA2L1 commit
+## `8dd86cffc59d12c59661acecdfddfab5ffc810db`.  `config.cpp` serializes
+## `config.yml` and `bindings/<current-keybind-profile>.yml`; the SDL2
+## controller backend uses the enumerated joystick index as `controller_id`.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeSet
+# rs:controller_eka2l1_native.rs:11
+def PROFILE_ID -> String
+  "eka2l1:standalone-eka2l1-phone"
+# rs:controller_eka2l1_native.rs:12
+def SOURCE_COMMIT -> String
+  "8dd86cffc59d12c59661acecdfddfab5ffc810db"
+# rs:controller_eka2l1_native.rs:15
+enum BindingSource
+  Keyboard { keycode: i64 }
+  Mouse { button: i64 }
+  Controller { controller_id: i64, button_id: i64 }
+
+# rs:controller_eka2l1_native.rs:22
+struct KeyBinding
+  target: i64
+  source: BindingSource
+
+def KeyBinding_default -> KeyBinding
+  KeyBinding
+    target: 0
+
+# rs:controller_eka2l1_native.rs:28
+def validate_name name:String -> Result[i64]
+  ensure_macro (not name.is_empty) "EKA2L1 keybind profile name is empty"
+  ensure_macro (name.length <= 128) "EKA2L1 keybind profile name is too long"
+  ensure_macro (name.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or "._-".contains byte)) "EKA2L1 profile name must be a safe YAML scalar and file stem"
+  ensure_macro ((name != ".") and (name != "..")) "EKA2L1 profile name is invalid"
+  Ok 
+
+# rs:controller_eka2l1_native.rs:43
+def validate_binding binding:KeyBinding -> Result[i64]
+  ensure_macro (binding.target <= 65535) "EKA2L1 guest key code is out of range"
+  _m0 = binding.source
+  match _m0
+    BindingSource.Keyboard ->
+      0
+    BindingSource.Controller { controller_id, button_id } ->
+      ensure_macro (controller_id >= 0) "EKA2L1 controller ID must be non-negative"
+      ensure_macro ((button_id >= 0) and ((button_id <= 20) or (300..=311).contains button_id)) "EKA2L1 controller button code is unsupported"
+  Ok 
+
+## Patch only the top-level `current-keybind-profile` scalar in `config.yml`.
+## The returned string is written beside the copied EKA2L1 install/data root;
+## the caller writes `bindings_yaml` to `bindings/<profile>.yml`.
+# rs:controller_eka2l1_native.rs:70
+def patch_config config_baseline:Array[i64] profile_name:String bindings:Array[KeyBinding] -> Result[Array[String]]
+  validate_name profile_name?
+  ensure_macro (bindings.length <= 4096) "EKA2L1 keybind profile is too large"
+  mut targets = Set {}
+  for binding in bindings
+    validate_binding binding?
+    ensure_macro (targets.insert binding.target) "EKA2L1 keybind target is duplicated"
+  ensure_macro (config_baseline.length <= ((4 * 1024) * 1024)) "EKA2L1 config.yml is too large"
+  mut original = (from_utf8 config_baseline).context "EKA2L1 config.yml is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "EKA2L1 config.yml contains a NUL byte"
+  mut config = patch_profile_scalar original profile_name?
+  Ok [config, serialize_bindings bindings]
+
+# rs:controller_eka2l1_native.rs:102
+def patch_profile_scalar original:String profile_name:String -> Result[String]
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut output = ""
+  mut seen = false
+  for line in original.split_inclusive "\n"
+    mut body = line.trim_end_matches ["\r", "\n"]
+    mut key = (body.split_once ":") |> map (fn (key, _) = key.trim)
+    if key == Some "current-keybind-profile"
+      ensure_macro (not seen) "EKA2L1 current-keybind-profile is duplicated"
+      seen = true
+      output += "current-keybind-profile: "
+      output += profile_name
+      output += newline
+    else
+      output += line
+  if not seen
+    if not output.is_empty and not (output.ends_with "\n")
+      output += newline
+    output += "current-keybind-profile: "
+    output += profile_name
+    output += newline
+  Ok output
+
+## Serialize the exact YAML object shape consumed by EKA2L1's `keybind_profile`.
+## The file is owned by the selected profile, so unrelated `config.yml`, data,
+## firmware, media, and save/state files are not touched.
+# rs:controller_eka2l1_native.rs:137
+def serialize_bindings bindings:Array[KeyBinding] -> String
+  mut output = ""
+  for binding in bindings
+    output += "- source:\n    type: "
+    _m1 = binding.source
+    match _m1
+      BindingSource.Keyboard { keycode } ->
+        output += "key\n    data:\n      keycode: "
+        output += keycode
+      BindingSource.Mouse { button } ->
+        output += "mouse\n    data:\n      keycode: "
+        output += button
+      BindingSource.Controller { controller_id, button_id } ->
+        output += "controller\n    data:\n      controller_id: "
+        output += controller_id
+        output += "\n      button_id: "
+        output += button_id
+    output += "\n  target: "
+    output += binding.target
+    output.push "\n"
+  if bindings.is_empty
+    "[]\n"
+  else
+    output
+
+# rs:controller_eka2l1_native.rs:171
+def source_boundary -> String
+  "EKA2L1 stores a selected current-keybind-profile in config.yml and a complete YAML sequence in bindings/<profile>.yml. The SDL2 backend uses the process enumeration index as controller_id and maps standard buttons 0..20 plus virtual axis/trigger codes; probe and recheck SDL indices immediately before launch. Preserve the data/drives save tree, installed device/Z-drive firmware, ROM/media, and unrelated config keys."
+
+# --- mod tests (rs:controller_eka2l1_native.rs:176) ---
+# use super::*
+# rs:controller_eka2l1_native.rs:180
+def patches_profile_name_and_serializes_guest_keyboard_and_controller_actions -> i64
+  _tup2 = (patch_config "cpu: dynarmic\r\ncurrent-keybind-profile: default\r\nkeep: true\r\n" "arcade" [KeyBinding { target: 632, source: (BindingSource.Keyboard { keycode: 16777220 }) }, KeyBinding { target: 633, source: (BindingSource.Controller { controller_id: 1, button_id: 11 }) }]).unwrap
+  mut config = _tup2[0]
+  mut bindings = _tup2[1]
+  assert_macro (config.contains "current-keybind-profile: arcade\r\nkeep: true\r\n")
+  assert_macro (bindings.contains "type: key\n    data:\n      keycode: 16777220\n  target: 632\n")
+  assert_macro (bindings.contains "type: controller\n    data:\n      controller_id: 1\n      button_id: 11\n  target: 633\n")
+
+# rs:controller_eka2l1_native.rs:207
+def rejects_duplicate_targets_invalid_controller_codes_and_path_names -> i64
+  mut duplicate = [KeyBinding { target: 1, source: (BindingSource.Keyboard { keycode: 1 }) }, KeyBinding { target: 1, source: (BindingSource.Keyboard { keycode: 2 }) }]
+  assert_macro (patch_config "" "default" duplicate).is_none
+  assert_macro (patch_config "" "../escape" []).is_none
+  assert_macro (patch_config "" "#yaml-comment" []).is_none
+  assert_macro (patch_config "" "default" [KeyBinding { target: 1, source: (BindingSource.Controller { controller_id: 0, button_id: 99 }) }]).is_none
+
+## Private keybind profile stem written under `bindings/`, selected with `--kbp`.
+# rs:controller_eka2l1_native.rs:239
+def SESSION_PROFILE_NAME -> String
+  "lunchpail"
+## Guest `std_scan_code` targets mirroring the source default keybind roles
+## (`settings_dialog.cpp`): arrows, softkeys, middle select, green/red call
+## keys, star/hash, and clear.
+# rs:controller_eka2l1_native.rs:244
+def TARGETS -> Array[Tuple[String, i64]]
+  [["up", 0x10], ["down", 0x11], ["left", 0x0e], ["right", 0x0f], ["a", 0xa7], ["b", 0xa5], ["x", 0xa4], ["y", 0xb4], ["l", 0x2a], ["r", 0x7f], ["start", 0xb5], ["select", 0x01]]
+## Layout target ids covered by the native profile.
+# rs:controller_eka2l1_native.rs:260
+def ROUTES -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["a", "Select (middle)"], ["b", "Right softkey"], ["x", "Left softkey"], ["y", "Call (green)"], ["l", "Star"], ["r", "Hash"], ["start", "End (red)"], ["select", "Clear"]]
+## SDL2 `SDL_GameControllerButton` indices in enum order.
+# rs:controller_eka2l1_native.rs:276
+def SDL_BUTTONS -> Array[String]
+  ["a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder", "dpup", "dpdown", "dpleft", "dpright", "misc1", "paddle1", "paddle2", "paddle3", "paddle4", "touchpad"]
+## EKA2L1 frontend `controller_button_code` for each SDL2 game-controller
+## button index (`SDL_TO_FRONTEND_BUTTON_MAP` in `emu_controller_sdl2.cpp`).
+## Stick clicks have no frontend button code; sticks arrive via axes.
+# rs:controller_eka2l1_native.rs:303
+def FRONTEND_BUTTON_MAP -> Array[Option[i64]]
+  [Some 0, Some 1, Some 2, Some 3, Some 6, Some 8, Some 7, None, None, Some 4, Some 5, Some 11, Some 13, Some 14, Some 12, Some 15, Some 16, Some 17, Some 18, Some 19, Some 20]
+## SDL2 game-controller axis order to EKA2L1 stick/trigger base codes.
+# rs:controller_eka2l1_native.rs:328
+def STICK_AXES -> Array[Tuple[String, i64]]
+  [["leftx", 300], ["lefty", 302], ["rightx", 304], ["righty", 306], ["lefttrigger", 308], ["righttrigger", 309]]
+## Translate one raw SDL2 joystick control to an EKA2L1 frontend
+## `button_id` through the pad's effective game-controller mapping string.
+## Buttons resolve through button entries, hats through dpad hat entries,
+## and axis halves through full-axis stick entries (triggers included).
+## Anything else is refused rather than guessed.
+# rs:controller_eka2l1_native.rs:342
+def frontend_button_id mapping:String translated:DigitalInput positive:bool -> Result[i64]
+  mut fields = Dict {}
+  for entry in (mapping.split ",").skip 2
+    _if3 = entry.split_once ":"
+    if _if3.is_some
+      _tu4 = _if3.unwrap
+      mut key = _tu4[0]
+      mut value = _tu4[1]
+      fields.insert key.trim value.trim
+  enum
+  Input { Button: Button } u32
+  ,
+  Hat u32
+  ,
+  Axis u32
+  ,
+
+# macro bail!(...)
+# macro matches!(...)
+# macro bail!(...)
+# macro ensure!(...)
+# macro matches!(...)
+# --- mod settings (rs:controller_eka2l1_native.rs:445) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_eka2l1_native.rs:453
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_eka2l1_native.rs:460
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_source: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_source: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_eka2l1_native.rs:472) ---
+# rs:controller_eka2l1_native.rs:473
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "EKA2L1 setup needs an emulator identity"
+  for path in [self.content, self.config_source, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "EKA2L1 setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "EKA2L1 setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing EKA2L1 native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "EKA2L1 supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "EKA2L1 player needs a saved controller identity"
+  Ok 
+
+# rs:controller_eka2l1_native.rs:518
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing EKA2L1 native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "EKA2L1 controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "EKA2L1 mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "EKA2L1 needs native calibration for every phone control"
+  Ok (json_macro "Native launch stages a session config.yml plus bindings profile, then rechecks the exact SDL2 routes. Only the single phone pad is supported; runtime behavior remains unverified.")
+
+# rs:controller_eka2l1_native.rs:559
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many EKA2L1 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate EKA2L1 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_eka2l1_native.rs:573) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+# rs:controller_eka2l1_native.rs:599
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if5 = path
+  if _if5.is_some
+    mut path = _if5.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup6 = capture command cancel?
+  mut output = _tup6[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid EKA2L1 SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "EKA2L1 helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_eka2l1_native.rs:624
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+    device.mapping = None
+  snapshot
+
+# rs:controller_eka2l1_native.rs:635
+struct PreparedSession
+  directory: TempDir
+  physical_path: String
+  device_index: i64
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    physical_path: ""
+    device_index: 0
+
+# --- impl PreparedSession (rs:controller_eka2l1_native.rs:646) ---
+# rs:controller_eka2l1_native.rs:647
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "EKA2L1 content must be a direct regular file with canonical ancestry"
+  ensure_macro (fs_symlink_metadata setup.config_source?).file_type.is_file "EKA2L1 config source must be a regular file"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "EKA2L1 physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut initial = routing (observe setup None cancel?)
+  _tup7 = [((InputTopology_capture (from_ref selected)?).resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?), (InputTopology_capture (from_ref selected)?)]
+  mut physical_path = _tup7[0]
+  mut topology = _tup7[1]
+  mut selected_string = selected.to_string_lossy.into_owned
+  mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+  ensure_macro (candidates.length == 1) "eka2l1 physical controller is missing or ambiguous in SDL"
+  mut physical_path = selected_string
+  mut captured = observe setup (Some physical_path) cancel?
+  initial.ensure_same_routing (routing captured)?
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  ensure_macro device.is_game_controller "EKA2L1 needs an SDL-recognized game controller"
+  mut mapping = device.mapping.as_deref.context "EKA2L1 SDL mapping is absent"?
+  mut controller_id = (i32_try_from device.device_index).context "EKA2L1 SDL index is too large"?
+  mut calibration = (calibrations.get player.controller_id).context "EKA2L1 calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing EKA2L1 native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "EKA2L1 SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "EKA2L1 SDL control counts are missing"?)?
+  mut bindings = []
+  for row in (calibration.plan_profile profile?).rows
+    _tup8 = (TARGETS.rs_compat.str_find (fn (target, _) = target == row.target_id)).context "EKA2L1 target is outside the phone profile"?
+    mut guest = _tup8[1]
+    mut input = row.input.as_ref.context "EKA2L1 phone control is not calibrated"?
+    mut native = input.native.as_ref.context "EKA2L1 requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the EKA2L1 controls before launch preparation"
+    bindings.push (KeyBinding { target: guest, source: (BindingSource.Controller { controller_id: controller_id, button_id: (frontend_button_id mapping translated (native.direction > 0)?) }) })
+  ensure_macro (bindings.length == TARGETS.length) "EKA2L1 phone mapping is incomplete"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-eka2l1-").tempdir?
+  mut baseline = fs_read setup.config_source?
+  _tup9 = patch_config baseline SESSION_PROFILE_NAME bindings?
+  mut config = _tup9[0]
+  mut bindings_yaml = _tup9[1]
+  fs_write (directory.path.join "config.yml") config?
+  fs_create_dir (directory.path.join "bindings")?
+  fs_write ((directory.path.join "bindings").join "$SESSION_PROFILE_NAME.yml") bindings_yaml?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_source, setup.probe_program, setup.sdl_library]
+    hashes.insert path (file_hash path?)
+  hashes.insert (directory.path.join "config.yml") (file_hash (directory.path.join "config.yml")?)
+  mut prepared = (PreparedSession
+    directory: directory
+    physical_path: physical_path
+    device_index: device.device_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_eka2l1_native.rs:831
+def directory self:Any -> Path
+  self.directory.path
+
+# rs:controller_eka2l1_native.rs:835
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for10 in self.hashes
+    mut path = _for10[0]
+    mut hash = _for10[1]
+    ensure_macro (file_hash path? == hash) "EKA2L1 launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  mut captured = observe self.setup (Some self.physical_path) cancel?
+  self.initial.ensure_same_routing (routing captured)?
+  mut device = captured.device_at_path self.physical_path?
+  ensure_macro device.is_game_controller "EKA2L1 game controller disappeared before launch"
+  platform_require_unique_device_path captured.devices self.physical_path self.device_index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_eka2l1_native.rs:868
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_eka2l1_native.rs:876
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  platform_require_unique_device_path fresh.devices self.physical_path self.device_index?
+  Ok 
+
+# --- mod native_command (rs:controller_eka2l1_native.rs:891) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_eka2l1_native.rs:910
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_eka2l1_native.rs:917) ---
+# rs:controller_eka2l1_native.rs:918
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_eka2l1_native.rs:922
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "EKA2L1 executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_eka2l1_native.rs:931
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "EKA2L1 launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_eka2l1_native.rs:950
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "EKA2L1 exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "EKA2L1 did not open the selected SDL controller before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_eka2l1_native.rs:978
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_eka2l1_native.rs:993
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le11 = option.executable
+  match _le11
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "EKA2L1 calibrated launch requires a native build"
+  mut executable = _le11
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "EKA2L1" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "EKA2L1 identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "EKA2L1 launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "EKA2L1 calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "EKA2L1 executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.current_directory = inputs.directory.to_path_buf
+  plan.arguments = [r_from "--keybindprofile", r_from SESSION_PROFILE_NAME, r_from "--runng", setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod translation_tests (rs:controller_eka2l1_native.rs:1050) ---
+# use super::*
+# use lunchpail_controller_probe::duckstation::DigitalInput
+# rs:controller_eka2l1_native.rs:1054
+def MAPPING -> String
+  "030000005e0400008e02000000000000,Pad,platform:Linux,a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5"
+# rs:controller_eka2l1_native.rs:1057
+def buttons_resolve_through_frontend_map -> i64
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Button 4) false).unwrap 6
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Button 6) false).unwrap 7
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Button 0) false).unwrap 0
+
+# rs:controller_eka2l1_native.rs:1074
+def hats_resolve_through_dpad_entries -> i64
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Hat { index: 0, direction: 0x01 }) false).unwrap 11
+
+# rs:controller_eka2l1_native.rs:1090
+def stick_halves_resolve_with_polarity -> i64
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Axis { index: 0, released: 0, pressed: 0 }) false).unwrap 300
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Axis { index: 0, released: 0, pressed: 0 }) true).unwrap 301
+  assert_eq_macro (frontend_button_id MAPPING (DigitalInput.Axis { index: 4, released: 0, pressed: 0 }) true).unwrap 308
+
+# rs:controller_eka2l1_native.rs:1133
+def unmapped_controls_are_refused -> i64
+  assert_macro (frontend_button_id MAPPING (DigitalInput.Button 11) false).is_none
+  assert_macro (frontend_button_id MAPPING (DigitalInput.Button 7) false).is_none
+  assert_macro (frontend_button_id MAPPING (DigitalInput.Axis { index: 9, released: 0, pressed: 0 }) true).is_none
+

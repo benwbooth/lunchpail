@@ -1,0 +1,156 @@
+## Auto-ported from relative_buttons.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Explicit native mouse-button planning only. This does not authorize capture
+## or establish isolation from MAME UI defaults and pointer events.
+# use super::{ActiveField,ActiveFieldSnapshot,AnalogAssignment,DigitalAssignment,DigitalFieldPlan,RelativeAssignment,}
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:relative_buttons.rs:12
+struct RelativeButtonAssignment
+  field: ActiveField
+  source_player: i64
+  output_button: i64
+
+def RelativeButtonAssignment_default -> RelativeButtonAssignment
+  RelativeButtonAssignment
+    source_player: 0
+    output_button: 0
+
+## Pinned RetroArch udev input: BTN_LEFT/RIGHT/MIDDLE/SIDE/EXTRA feed
+## libretro mouse left/right/middle/4/5, registered as MAME BUTTON1–BUTTON5.
+# rs:relative_buttons.rs:21
+def output_evdev_code button:i64 -> Result[i64]
+  ensure_macro ((1..=5).contains button) "Only ordinary native mouse buttons 1–5 are supported"
+  Ok ((0x110 + button) - 1)
+
+## Settings preparation only; callers still need explicit native UI isolation
+## and a launch contract before opening devices with these button permissions.
+# rs:relative_buttons.rs:31
+def prepare_sources axes:Array[RelativeAssignment] buttons:Array[RelativeButtonAssignment] sources:Array[RelativeSource] -> Result[Map[i64, RelativeDeviceSettings]]
+  relative.prepare_relative_sources_with_buttons axes buttons sources
+
+# rs:relative_buttons.rs:39
+def identity field:ActiveField -> Tuple[String, i64, String, i64]
+  [field.tag, field.mask, field.input_type, field.defvalue]
+
+## Derived profile input only. Preserve the original snapshot as native
+## evidence, and use the full combined planner to validate route ownership.
+# rs:relative_buttons.rs:45
+def gamepad_snapshot snapshot:ActiveFieldSnapshot buttons:Array[RelativeButtonAssignment] -> Result[ActiveFieldSnapshot]
+  ensure_macro (buttons.length <= 32768) "Too many mouse-button profile fields"
+  mut inspected = snapshot.fields |> map (fn (field) = [identity field, field])
+  ensure_macro (inspected.length == snapshot.fields.length) "Duplicate inspected field identity"
+  mut owned = Set {}
+  for button in buttons
+    ensure_macro ((inspected.get (identity button.field)).is_some_and (fn (known) = known == button.field)) "Mouse-owned profile field does not exactly match inspection"
+    ensure_macro (owned.insert (identity button.field)) "Duplicate mouse-owned profile field"
+  mut keep = fn (field) = not (owned.contains (identity field))
+  mut derived = snapshot
+  derived.fields.retain keep
+  derived.field_labels.retain (fn (entry) = keep entry.field)
+  derived.analog_states.retain (fn (entry) = keep entry.field)
+  _if0 = derived.keyboard_state
+  if _if0.is_some
+    mut keyboard = _if0.unwrap
+    keyboard.field_owners.retain (fn (entry) = keep entry.field)
+  Ok derived
+
+## Reject mouse sequences on saved UI ports without changing user bindings.
+## Check every system block conservatively: controller profiles can apply via
+## native inheritance, not only the selected short machine name. Callers must
+## provide every effective configuration file; absence is not runtime evidence.
+# rs:relative_buttons.rs:90
+def validate_saved_ui_mouse_bindings xml:String -> Result[i64]
+  preserve_controller_configuration (Some xml) "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\">\n</mameconfig>\n"?
+  mut reader = Reader_from_str xml
+  mut stack: Array[String] = []
+  mut ui_port: Option[Tuple[i64, String]] = None
+  mut sequence: Option[String] = None
+  while true
+    _m1 = reader.read_event?
+    match _m1
+      Event.Start(element) ->
+        ensure_macro sequence.is_none "Nested elements in saved UI sequence"
+        mut name = from_utf8 element.name.as_ref?
+        if name == "port"
+          ensure_macro ui_port.is_none "Nested saved UI port"
+          for attribute in element.attributes
+            mut attribute = attribute?
+            if attribute.key.as_ref == "type"
+              mut kind = attribute.unescape_value?.into_owned
+              if kind.starts_with "UI_"
+                ui_port = Some [stack.length, kind]
+        elif (name == "newseq") and ui_port.is_some
+          ensure_macro (stack.last.is_some_and (fn (parent) = parent == "port")) "Unexpected saved UI sequence location"
+          sequence = Some ""
+        stack.push name
+      Event.Empty(_) -> ensure_macro sequence.is_none "Nested elements in saved UI sequence"
+      Event.Text(text) ->
+        _if2 = sequence
+        if _if2.is_some
+          mut sequence = _if2.unwrap
+          sequence += text.unescape?
+      Event.CData(text) ->
+        _if3 = sequence
+        if _if3.is_some
+          mut sequence = _if3.unwrap
+          sequence += from_utf8 text.as_ref?
+      Event.End(element) ->
+        if element.name.as_ref == "newseq"
+          _if4 = sequence.take
+          if _if4.is_some
+            mut sequence = _if4.unwrap
+            ensure_macro (not (sequence.to_upper.contains "MOUSECODE_")) "Saved MAME UI action {} uses mouse input; resolve that binding before enabling game mouse buttons" ((ui_port.as_ref |> map (fn (_, kind) = kind)) ?? "unknown")
+        stack.pop
+        if ui_port.as_ref.is_some_and (fn (depth, _) = depth == stack.length)
+          ui_port = None
+      Event.Eof -> break
+      _ ->
+        0
+  Ok 
+
+## Compose exact switch ownership with relative axes and gamepad assignments.
+## A successful plan is not permission to forward physical mouse buttons.
+# rs:relative_buttons.rs:168
+def plan_relative_button_fields snapshot:ActiveFieldSnapshot original_controller:Option[String] original_game:Option[String] players:Array[i64] analog:Array[AnalogAssignment] digital:Array[DigitalAssignment] relative:Array[RelativeAssignment] buttons:Array[RelativeButtonAssignment] -> Result[DigitalFieldPlan]
+  if buttons.is_empty
+    return plan_relative_fields snapshot original_controller original_game players analog digital relative
+  ensure_macro (buttons.length <= 32768) "Too many relative button assignments"
+  for original in [original_controller, original_game].flatten
+    validate_saved_ui_mouse_bindings original?
+  snapshot.validate snapshot.machine?
+  mut routes = snapshot.mouse_routes?
+  mut inspected = snapshot.fields |> map (fn (field) = [identity field, field])
+  ensure_macro (inspected.length == snapshot.fields.length) "Duplicate inspected field identity"
+  mut occupied = (((analog |> map (fn (entry) = entry.field)).chain (digital |> map (fn (entry) = entry.field))).chain (relative |> map (fn (entry) = entry.field))) |> map identity
+  mut ordered: Array[_] = buttons
+  ordered.sort_by_key (fn (entry) = identity entry.field)
+  mut seen = Set {}
+  mut xml = "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\">\n<system name=\"${snapshot.machine}\">\n<input>\n"
+  for entry in ordered
+    mut field = entry.field
+    ensure_macro ((1..=8).contains entry.source_player and players.contains entry.source_player) "Mouse-button source player is not selected"
+    ensure_macro ((1..=5).contains entry.output_button) "Only ordinary native mouse buttons 1–5 are supported"
+    ensure_macro ((inspected.get (identity field)).is_some_and (fn (known) = known == field)) "Mouse-button field does not exactly match inspection"
+    ensure_macro (not field.analog and rs_compat.matches_pat field.class) "Mouse buttons require an inspected controller or auxiliary switch field"
+    ensure_macro (seen.insert (identity field)) "Duplicate mouse-button field assignment"
+    ensure_macro (not (occupied.contains (identity field))) "Mouse-button field already has another assignment"
+    mut mouse = routes[entry.source_player - 1]
+    ensure_macro ((1..=255).contains mouse) "Invalid inspected native mouse index"
+    mut tag = quick_xml_escape_escape field.tag
+    xml += "<port tag=\"$tag\" type=\"${field.input_type}\" mask=\"${field.mask}\" defvalue=\"${field.defvalue}\"><newseq type=\"standard\">MOUSECODE_${mouse}_BUTTON${entry.output_button}</newseq></port>\n"
+  xml += "</input>\n</system>\n</mameconfig>\n"
+  mut defaults = gamepad_snapshot snapshot buttons?
+  mut plan = plan_relative_fields defaults original_controller original_game players analog digital relative?
+  plan.controller_xml = preserve_controller_configuration (Some plan.controller_xml) xml?
+  mut fields = ordered |> map (fn (entry) = entry.field)
+  plan.game_config_xml = analog.remove_saved_field_sequences plan.game_config_xml snapshot.machine fields?
+  plan.mapped_fields += buttons.length
+  Ok plan
+

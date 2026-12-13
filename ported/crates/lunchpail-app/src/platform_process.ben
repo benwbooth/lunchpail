@@ -1,0 +1,39 @@
+## Auto-ported from platform_process.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::ffi::OsStr
+# use std::path::Path
+# use std::process::Command
+# rs:platform_process.rs:5
+def is_flatpak -> bool
+  cfg_macro (target_os = "linux") and ((var_os "FLATPAK_ID").is_some or (Path_new "/.flatpak-info").is_file)
+
+# rs:platform_process.rs:10
+def host_command program:String -> Command
+  if is_flatpak
+    mut command = Command_new "flatpak-spawn"
+    (command.arg "--host").arg program
+    command
+  else
+    Command_new program
+
+# rs:platform_process.rs:20
+def host_program_available program:String -> bool
+  if not is_flatpak
+    return false
+  ((host_command program).arg "--version").output.is_ok_and (fn (output) = output.status.success)
+
+# --- mod tests (rs:platform_process.rs:31) ---
+# use super::*
+# rs:platform_process.rs:35
+def native_processes_are_not_rewritten -> i64
+  if is_flatpak
+    return 0
+  mut command = host_command "lunchpail-test-command"
+  assert_eq_macro command.get_program "lunchpail-test-command"
+  assert_eq_macro command.get_args.count 0
+

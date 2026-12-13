@@ -1,0 +1,110 @@
+## Auto-ported from layers.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Read-only capture of native main and auxiliary configuration layers.
+# use super::configuration::{Selection,assignments,render}
+# use anyhow::{Result,ensure}
+# use std::{collections::BTreeMap,io::Read,path::{Path,PathBuf},}
+# rs:layers.rs:10
+struct Document
+  path: Path
+  canonical: Path
+  text: String
+
+def Document_default -> Document
+  Document
+    path: ""
+    canonical: ""
+    text: ""
+
+# rs:layers.rs:16
+def read path:Path -> Result[Document]
+  mut canonical = path.canonicalize?
+  mut file = open path?
+  ensure_macro file.metadata?.is_file "FCEUX config layer must be a regular file"
+  mut bytes = []
+  (file.take (((2 * 1024) * 1024) + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= ((2 * 1024) * 1024)) "FCEUX config layer exceeds size limit"
+  mut text = String_from_utf8 bytes?
+  assignments text?
+  ensure_macro (path.canonicalize? == canonical) "FCEUX layer changed while reading"
+  Ok (Document { path: path, canonical: canonical, text: text })
+
+# rs:layers.rs:42
+def auxiliary root:Path -> Result[Option[Tuple[Path, Array[Path]]]]
+  mut directory = root.join "cfg.d"
+  mut entries = match_expr (read_dir directory)
+  mut canonical = directory.canonicalize?
+  mut paths = []
+  for entry in entries
+    ensure_macro (paths.length < 128) "FCEUX auxiliary configuration exceeds limit"
+    paths.push entry?.path
+  Ok (Some [canonical, paths])
+
+# rs:layers.rs:62
+struct Snapshot
+  root: Path
+  canonical_root: Path
+  auxiliary: Option[Tuple[Path, Array[Path]]]
+  documents: Array[Document]
+
+def Snapshot_default -> Snapshot
+  Snapshot
+    root: ""
+    canonical_root: ""
+    auxiliary: None
+    documents: []
+
+# --- impl Snapshot (rs:layers.rs:69) ---
+# rs:layers.rs:70
+def Snapshot_capture root:Path -> Result[Snapshot]
+  ensure_macro root.is_absolute "FCEUX base directory must be absolute"
+  mut canonical_root = root.canonicalize?
+  mut auxiliary = auxiliary root?
+  mut documents = [read (root.join "fceux.cfg")?]
+  mut size = documents[0].text.length
+  _if0 = auxiliary
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut paths = _tu1[1]
+    for path in paths
+      mut document = read path?
+      size += document.text.length
+      ensure_macro (size <= ((32 * 1024) * 1024)) "FCEUX combined configuration exceeds limit"
+      documents.push document
+  mut snapshot = Snapshot
+    root: root
+    canonical_root: canonical_root
+    auxiliary: auxiliary
+    documents: documents
+  snapshot.verify?
+  Ok snapshot
+
+# rs:layers.rs:97
+def Snapshot_effective self:Snapshot -> Result[Map[String, String]]
+  mut values = Dict {}
+  for document in self.documents
+    values.extend (assignments document.text?)
+  Ok values
+
+# rs:layers.rs:105
+def Snapshot_canonical_targets self:Snapshot -> Array[Path]
+  self.documents |> map (fn (document) = document.canonical)
+
+# rs:layers.rs:114
+def Snapshot_replacements self:Snapshot selections:Array[Selection] -> Result[Array[Tuple[Path, String]]]
+  self.verify?
+  self.documents |> map (fn (document) = Ok [document.path, render document.text selections?])
+
+# rs:layers.rs:122
+def Snapshot_verify self:Snapshot -> Result[i64]
+  ensure_macro ((self.root.canonicalize? == self.canonical_root) and (auxiliary self.root? == self.auxiliary)) "FCEUX configuration root or auxiliary layer order changed"
+  for expected in self.documents
+    mut actual = read expected.path?
+    ensure_macro ((actual.canonical == expected.canonical) and (actual.text == expected.text)) "FCEUX configuration layer changed during preparation"
+  Ok 
+

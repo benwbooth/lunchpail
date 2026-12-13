@@ -1,0 +1,46 @@
+## Auto-ported from CouchThemeRequest.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml:CouchThemeRequest.qml:4 (Item)
+ui.Box
+  id = controller
+  mut library: Any = None
+  mut active: bool = false
+  mut gameId: String = ""
+  mut platform: String = ""
+  mut themeVideoUrl: String = ""
+  mut gameplayVideoUrl: String = ""
+  mut delay: i64 = 320
+  mut fallbackRequestedKey: String = ""
+  selectionKey: String = !active ? "" : platform ? "platform:" + platform : gameId ? "game:" +
+  gameId = ""
+  result: Any = JSON.parse(library.couch_theme_status_json or "{}")
+  status: String = result.key == = selectionKey ? result.status or "" : ""
+  phase: String = result.key == = selectionKey ? result.phase or "" : ""
+  progress: i64 = result.key == = selectionKey and result.progress != = undefined ? result.progress : - 1
+  pending: bool = request.running
+  gameSelection: bool = active and !!gameId and !platform
+  themeAvailable: bool = themeVideoUrl.toString().length > 0
+  gameplayFallbackAllowed: bool = gameSelection and !themeAvailable and !pending and["unavailable", "setup-required", "error"].indexOf(phase) >= 0
+  previewVideoUrl: String = !gameSelection ? "" : themeAvailable ?
+  themeVideoUrl = gameplayFallbackAllowed ? gameplayVideoUrl : ""
+  videoKind: String = previewVideoUrl.toString().length == = 0 ? "" : themeAvailable ?
+  theme = "gameplay"
+  # qml:CouchThemeRequest.qml:30
+  def requestGameplayFallback -> Any
+    { if(!gameplayFallbackAllowed or gameplayVideoUrl.toString().length > 0 or fallbackRequestedKey == = selectionKey) return fallbackRequestedKey = selectionKey library.request_game_video(gameId) }
+  # qml:CouchThemeRequest.qml:38
+  def reconcile -> Any
+    { request.stop() fallbackRequestedKey = "" library.cancel_couch_theme() if(selectionKey and(platform or !themeAvailable)) request.restart() }
+  onSelectionKeyChanged = reconcile()
+  onPhaseChanged = Qt.callLater(requestGameplayFallback)
+  onPendingChanged = Qt.callLater(requestGameplayFallback)
+  onGameplayVideoUrlChanged = Qt.callLater(requestGameplayFallback)
+  onThemeVideoUrlChanged = { if(gameSelection and themeAvailable) { request.stop() library.cancel_couch_theme() } }
+  Component.onCompleted = reconcile()
+  # qml:CouchThemeRequest.qml:55 (Timer)
+  ui.Timer
+    id = request
+    interval = controller.delay
+    onTriggered = if(controller.selectionKey) { controller.library.request_couch_theme(controller.platform ? "" : controller.gameId, controller.platform) }

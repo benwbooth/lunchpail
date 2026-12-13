@@ -1,0 +1,554 @@
+## Auto-ported from controller_nestopia_ue_flatpak.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Production controller launch path for the exact audited Nestopia UE Flatpak.
+## 
+## Source contract: `0ldsk00l/nestopia` 1.53.2 at
+## `4470a2e99199d8010322eef4bf680fb3760f6eda`. The target application,
+## Freedesktop runtime, SDL2 library and loader are pinned separately in
+## `flatpak.rs`; package metadata alone is not accepted as runtime identity.
+# mod configuration
+# mod flatpak
+# mod guided
+# mod isolation
+# mod physical
+# mod session
+# mod settings
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Result,ensure}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_nestopia_ue_flatpak.rs:31
+def SOURCE_COMMIT -> String
+  "4470a2e99199d8010322eef4bf680fb3760f6eda"
+# rs:controller_nestopia_ue_flatpak.rs:33
+struct PreparedLaunch
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+  files: Map[Path, String]
+
+def PreparedLaunch_default -> PreparedLaunch
+  PreparedLaunch
+    executable: ""
+
+# --- impl PreparedLaunch (rs:controller_nestopia_ue_flatpak.rs:41) ---
+# rs:controller_nestopia_ue_flatpak.rs:42
+def PreparedLaunch_check_health self:PreparedLaunch -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_nestopia_ue_flatpak.rs:46
+def PreparedLaunch_verify self:PreparedLaunch cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  for _for0 in self.files
+    mut path = _for0[0]
+    mut expected = _for0[1]
+    ensure_macro (file_hash path? == expected) "Nestopia launch input changed"
+  self.inputs.verify cancel
+
+# rs:controller_nestopia_ue_flatpak.rs:57
+def PreparedLaunch_spawn inout self:PreparedLaunch plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Nestopia launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  mut result = fn ()
+    mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+    while true
+      cancelled cancel?
+      ensure_macro child.try_wait?.is_none "Nestopia Flatpak supervisor exited before controller handoff"
+      if self.inputs.receipt_ready?
+        self.verify cancel?
+        return Ok 
+      ensure_macro (rs_compat.now < deadline) "Nestopia Flatpak supervisor did not prove controller routing before timeout"
+      sleep (rs_compat.Duration_from_millis 25)
+  match result
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_nestopia_ue_flatpak.rs:96
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[PreparedLaunch]
+  cancelled cancel?
+  setup.validate?
+  ensure_macro ((setup.emulator_id == option.emulator_id) and original.environment.is_empty) "Nestopia identity differs or custom environment needs resolution"
+  _le1 = option.executable
+  match _le1
+    EmulatorExecutable.Flatpak { command, app_id } -> 0
+    _ ->
+      bail_macro "Nestopia production adapter supports only its audited Flatpak"
+  mut runtime = flatpak_PreparedFlatpak_prepare setup option original command app_id cancel?
+  mut executable = runtime.executable.to_path_buf
+  mut files = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, original.program, executable]
+    files.insert path (file_hash path?)
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory runtime cancel?
+  mut plan = original
+  plan.arguments = inputs.stage_launch original?
+  mut prepared = PreparedLaunch
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+    files: files
+  prepared.verify cancel?
+  Ok prepared
+
+# --- mod tests (rs:controller_nestopia_ue_flatpak.rs:142) ---
+# use super::*
+# use crate::{controller_catalog::{Calibration,InputBinding,NativeInput,catalog},controllers::ControllerDevice,emulator::EmulatorExecutable,platform_locations::{LocationBases,load_records,save_route_roots_for_platform},save_cloud::{CloudProfile,CloudStore},save_sync::{ArtifactKey,SavePurpose,SaveRoute,SyncAction,SyncActionKind,SyncScope},save_sync_service::{AppliedSync,prepare_sync},}
+# use anyhow::Context
+# use serde::Serialize
+# use std::{collections::BTreeMap,fs::{FileTimes,OpenOptions},io::{BufRead,BufReader,Write},os::unix::fs::{FileTypeExt,OpenOptionsExt},path::Path,process::{Child,Command,Stdio},time::SystemTime,}
+# rs:controller_nestopia_ue_flatpak.rs:165
+struct ChildGuard
+  child: Child
+
+# --- impl ChildGuard (rs:controller_nestopia_ue_flatpak.rs:169) ---
+# rs:controller_nestopia_ue_flatpak.rs:170
+def ChildGuard_new child:Child -> ChildGuard
+  ChildGuard { child: child }
+
+# --- impl ChildGuard (rs:controller_nestopia_ue_flatpak.rs:175) ---
+# rs:controller_nestopia_ue_flatpak.rs:176
+def ChildGuard_drop inout self:ChildGuard -> i64
+  if self.child.try_wait.ok.flatten.is_none
+    self.child.kill
+    self.child.wait
+
+# rs:controller_nestopia_ue_flatpak.rs:184
+struct OracleOutputs
+  save: Path
+  state: Path
+  created_directories: Array[Path]
+
+def OracleOutputs_default -> OracleOutputs
+  OracleOutputs
+    save: ""
+    state: ""
+    created_directories: []
+
+# --- impl OracleOutputs (rs:controller_nestopia_ue_flatpak.rs:190) ---
+# rs:controller_nestopia_ue_flatpak.rs:191
+def OracleOutputs_drop inout self:OracleOutputs -> i64
+  for path in [self.save, self.state]
+    if path.symlink_metadata.is_some
+      remove_file path
+  for path in self.created_directories.rev
+    remove_dir path
+
+# rs:controller_nestopia_ue_flatpak.rs:204
+struct TreeSnapshot
+  existed: bool
+  entries: Map[String, TreeEntry]
+
+def TreeSnapshot_default -> TreeSnapshot
+  TreeSnapshot
+    existed: false
+
+# rs:controller_nestopia_ue_flatpak.rs:210
+struct TreeEntry
+  kind: String
+  size: Option[i64]
+  sha256: Option[String]
+  symlink_target: Option[String]
+
+def TreeEntry_default -> TreeEntry
+  TreeEntry
+    kind: ""
+    size: None
+    sha256: None
+    symlink_target: None
+
+# rs:controller_nestopia_ue_flatpak.rs:217
+def snapshot_tree root:Path -> Result[TreeSnapshot]
+  mut existed = root.try_exists?
+  mut entries = Dict {}
+  if not existed
+    return Ok (TreeSnapshot { existed: existed, entries: entries })
+  ensure_macro root.symlink_metadata?.file_type.is_dir "Nestopia sync root is not a directory"
+  mut pending = [root.to_path_buf]
+  while true
+    _wl2 = pending.pop
+    if _wl2.is_none
+      break
+    mut directory = _wl2.unwrap
+    mut children = (read_dir directory?)?
+    children.sort_by_key (fn (entry) = entry.file_name)
+    for child in children
+      mut path = child.path
+      mut relative = ((path.rs_compat.str_strip_prefix root?).to_str.context "Nestopia sync path is not UTF-8"?).replace [MAIN_SEPARATOR, "/"]
+      mut metadata = path.symlink_metadata?
+      mut file_type = metadata.file_type
+      mut entry = rs_compat.if_else file_type.is_dir (TreeEntry
+        kind: "directory"
+        size: None
+        sha256: None
+        symlink_target: None) (rs_compat.if_else file_type.is_file (TreeEntry
+        kind: "file"
+        size: (Some metadata.length)
+        sha256: (Some (file_hash path?))
+        symlink_target: None) (rs_compat.if_else file_type.is_symlink (TreeEntry
+        kind: "symlink"
+        size: None
+        sha256: None
+        symlink_target: (Some ((read_link path?).to_str.context "Nestopia sync symlink target is not UTF-8"?))) (TreeEntry
+        kind: "other"
+        size: None
+        sha256: None
+        symlink_target: None)))
+      entries.insert relative entry
+  Ok (TreeSnapshot { existed: existed, entries: entries })
+
+# rs:controller_nestopia_ue_flatpak.rs:282
+def snapshot_roots roots:Array[RouteRoot] -> Result[Array[TreeSnapshot]]
+  roots |> map (fn (root) = snapshot_tree root.path)
+
+# rs:controller_nestopia_ue_flatpak.rs:286
+def ensure_stopped inout child:ChildGuard -> Result[i64]
+  ensure_macro child.child.try_wait?.is_some "Refusing to synchronize while Nestopia is running"
+  Ok 
+
+# rs:controller_nestopia_ue_flatpak.rs:294
+def unique_actions actions:Array[SyncAction] title:String -> Array[SyncAction]
+  mut save = "saves/0/$title.sav"
+  mut state = "states/0/${title}_0.nst"
+  actions |> filter fn (action)
+    mut key = action.key
+    (key == save) or (key == state)
+
+# rs:controller_nestopia_ue_flatpak.rs:306
+def restore_file path:Path bytes:Array[i64] modified:SystemTime -> Result[i64]
+  write path bytes?
+  ((OpenOptions_new.write true).open path?).set_times (FileTimes_new.set_modified modified)?
+  Ok 
+
+# rs:controller_nestopia_ue_flatpak.rs:315
+def applied_evidence applied:AppliedSync -> Value
+  json_macro ,
+
+# rs:controller_nestopia_ue_flatpak.rs:324
+def source_identity_is_a_full_commit -> i64
+  assert_eq_macro SOURCE_COMMIT.length 40
+  assert_macro (SOURCE_COMMIT.bytes.all (fn (byte) = byte.is_ascii_hexdigit))
+
+# rs:controller_nestopia_ue_flatpak.rs:329
+def oracle_calibration -> Calibration
+  mut button_for = BTreeMap_from [["b", 0], ["a", 1], ["select", 2], ["start", 3], ["up", 4], ["down", 5], ["left", 6], ["right", 7]]
+  mut layout = (catalog.layout "nes").unwrap
+  Calibration
+    target_mappings: (Dict {})
+    layout: "nes"
+    os: "linux"
+    backend: "gilrs-0.11"
+    bindings: (layout.controls |> map fn (control)
+    mut button = button_for[control.id]
+    [control.id, InputBinding
+      code: button
+      kind: "button"
+      direction: 0
+      logical: control.label
+      native: (Some (NativeInput { code: (0x10000 | (0x130 + button)), direction: 0 }))
+      axis: None])
+
+# rs:controller_nestopia_ue_flatpak.rs:370
+def flatpak_location flatpak:Path target:String -> Result[Path]
+  mut output = ((Command_new flatpak).args ["info", "--show-location", target]).output?
+  ensure_macro output.status.success "Could not locate {target}"
+  mut location = Path (from_utf8 output.stdout?).trim
+  ensure_macro location.is_absolute "Flatpak location is not absolute"
+  Ok location
+
+# rs:controller_nestopia_ue_flatpak.rs:380
+def exact_window window_tool:Path title:String x11:bool deadline:Instant -> Result[String]
+  while true
+    mut output = rs_compat.if_else x11 ((Command_new window_tool).args ["search", "--all", "--limit", "2", "--name", title]).output? ((Command_new window_tool).args ["search", "--all", "--case-sensitive", "--title", title, "--limit", "2", "getwindowid", "%@", "getwindowname", "%@"]).output?
+    ensure_macro (output.status.success or (((x11 and (output.status.code == Some 1)) and output.stdout.is_empty) and output.stderr.is_empty)) "Could not inspect the exact Nestopia oracle window: {}" (String_from_utf8_lossy output.stderr)
+    mut fields = (from_utf8 output.stdout?).lines |> filter (fn (line) = not line.is_empty)
+    ensure_macro (fields.length <= rs_compat.if_else x11 1 2) "Found multiple exact Nestopia oracle windows"
+    _if3 = fields.first and (x11 or (fields.get 1 == Some ((title.trim_matches "^").trim_matches "\$")))
+    if _if3.is_some
+      mut window = _if3.unwrap
+      return Ok window
+    ensure_macro (rs_compat.now < deadline) "The exact Nestopia oracle window did not become ready"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_nestopia_ue_flatpak.rs:438
+def activate_window window_tool:Path window:String title:String x11:bool -> Result[i64]
+  mut command = Command_new window_tool
+  command.arg (rs_compat.if_else x11 "windowfocus" "windowactivate")
+  if x11
+    command.arg "--sync"
+  ensure_macro (command.arg window).status?.success "Could not activate the exact Nestopia oracle window"
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 5
+  while true
+    mut output = rs_compat.if_else x11 "${(from_utf8 focus.stdout?).trim}\n${(from_utf8 name.stdout?).trim}" (from_utf8 (((Command_new window_tool).args ["getactivewindow", "getwindowid", "%@", "getwindowname", "%@"]).output?).stdout?).trim
+    if output.lines.eq [window, title]
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "The exact Nestopia oracle window did not become active"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_nestopia_ue_flatpak.rs:488
+def send_function_key window_tool:Path input_tool:Path input_socket:Option[Path] window:String title:String x11:bool key:String evdev_code:i64 -> Result[i64]
+  activate_window window_tool window title x11?
+  mut command = Command_new input_tool
+  if x11
+    command.args ["key", "--clearmodifiers", key]
+  else
+    (command.env "YDOTOOL_SOCKET" (input_socket.context "Missing ydotool socket"?)).args ["key", "-d", "100", "$evdev_code:1", "$evdev_code:0"]
+  ensure_macro command.status?.success "Could not send Nestopia {key}"
+  Ok 
+
+# rs:controller_nestopia_ue_flatpak.rs:523
+def pulse inout driver:ChildGuard inout lines:Iterator[Result[String]] player:i64 button:i64 -> Result[i64]
+  driver.child.stdin.as_mut.context "Pad stdin disappeared"? += "pulse $player $button" + "\n"?
+  mut response = lines.next.context "Pad driver exited during pulse"??
+  ensure_macro (response == "PULSED $player $button") "Unexpected pad-driver pulse response"
+  Ok 
+
+# rs:controller_nestopia_ue_flatpak.rs:545
+def close_and_wait window_tool:Path window:String x11:bool inout emulator:ChildGuard -> Result[i64]
+  mut status = ((Command_new window_tool).args ["windowclose", window]).status?
+  ensure_macro status.success "Could not close exact Nestopia window"
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    _if4 = emulator.child.try_wait?
+    if _if4.is_some
+      mut status = _if4.unwrap
+      ensure_macro status.success "Nestopia oracle failed: {status}"
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Nestopia oracle did not exit cleanly"
+    sleep (rs_compat.Duration_from_millis (rs_compat.if_else x11 25 50))
+
+# rs:controller_nestopia_ue_flatpak.rs:569
+def assert_sram bytes:Array[i64] generation:i64 expected:Array[Array[i64]] -> Result[i64]
+  ensure_macro (bytes.length == 8192) "Nestopia oracle SRAM size differs"
+  ensure_macro (((bytes[0:4] == "LBNP") and (bytes[4] == generation)) and (usize_from bytes[5] == expected.length)) "Nestopia oracle SRAM header differs"
+  mut observed = (bytes[0x10:0x10 + (expected.length * 2)].chunks_exact 2) |> map (fn (pair) = [pair[0], pair[1]])
+  ensure_macro (observed == expected) "Nestopia oracle input log differs"
+  Ok 
+
+## Opt-in installed-runtime proof. It exercises the ordinary production
+## prepare/spawn path across four fresh processes, uses the exact new
+## compositor window for save/load/close actions, and removes only its
+## unique save/state files.
+# rs:controller_nestopia_ue_flatpak.rs:591
+def production_two_pad_sram_and_state_oracle -> Result[i64]
+  mut rom = (Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_ROM").context "Missing Nestopia oracle ROM"?)).canonicalize?
+  mut probe = (Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_PROBE").context "Missing Nestopia oracle probe"?)).canonicalize?
+  mut pad_driver = (Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_PAD_DRIVER").context "Missing Nestopia oracle pad driver"?)).canonicalize?
+  mut window_tool = (Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_WINDOW_TOOL").context "Missing exact-window tool"?)).canonicalize?
+  mut input_tool = (Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_INPUT_TOOL").context "Missing exact-window input tool"?)).canonicalize?
+  mut report_path = Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_SYNC_REPORT").context "Missing retained Nestopia sync report path"?)
+  ensure_macro (report_path.is_absolute and not report_path.try_exists?) "Nestopia sync report must be a new absolute path"
+  ensure_macro (report_path.parent.is_some_and (fn (parent) = parent.is_dir)) "Nestopia sync report parent does not exist"
+  mut x11 = (window_tool == input_tool) and window_tool.file_name.is_some_and (fn (name) = name == "xdotool")
+  mut input_socket = rs_compat.if_else x11 None (Some ((Path ((var_os "LUNCHPAIL_NESTOPIA_FLATPAK_ORACLE_INPUT_SOCKET").context "Missing ydotool socket"?)).canonicalize?))
+  mut title = (rom.file_stem.and_then (fn (value) = value.to_str)).context "Nestopia oracle ROM has no UTF-8 stem"?
+  ensure_macro (not title.is_empty and title.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or (byte == "-"))) "Nestopia oracle stem must be a nonempty ASCII word"
+  mut title_pattern = "^$title\$"
+  mut flatpak = (Path "/run/current-system/sw/bin/flatpak").canonicalize?
+  mut cancel = rs_compat.atomic_new false
+  mut running = ((Command_new flatpak).arg "ps").output?
+  ensure_macro (running.status.success and not ((String_from_utf8_lossy running.stdout).contains flatpak.APP_ID)) "Refusing to mix the oracle with an existing Nestopia process"
+  mut home = directories_BaseDirs_new.context "Finding user home"?
+  mut profile = (home.home_dir.join ".var/app").join flatpak.APP_ID
+  mut source_main_config = profile.join "config/nestopia/nestopia.conf"
+  mut source_input_config = profile.join "config/nestopia/input.conf"
+  mut source_hashes = [file_hash source_main_config?, file_hash source_input_config?]
+  mut roots = save_route_roots_for_platform load_records? "nestopia-ue" "linux-flatpak" LocationBases_detect?
+  ensure_macro (roots.length == 2) "Nestopia must expose exactly two sync routes"
+  mut save_root = profile.join "data/nestopia/save"
+  mut state_root = profile.join "data/nestopia/state"
+  ensure_macro ((((((roots[0].route == (SaveRoute { purpose: SavePurpose.Saves, root_index: 0 })) and (roots[0].path == save_root)) and (roots[1].route == (SaveRoute { purpose: SavePurpose.States, root_index: 0 }))) and (roots[1].path == state_root)) and not (save_root.starts_with state_root)) and not (state_root.starts_with save_root)) "Nestopia sync routes differ from the exact disjoint sandbox contract"
+  mut baseline_before = snapshot_roots roots?
+  mut created_directories = ((roots.zip baseline_before) |> filter (fn (_, snapshot) = not snapshot.existed)) |> map (fn (root, _) = root.path)
+  mut outputs = OracleOutputs { save: (save_root.join "$title.sav"), state: (state_root.join "${title}_0.nst"), created_directories: created_directories }
+  ensure_macro (not outputs.save.try_exists? and not outputs.state.try_exists?) "Nestopia oracle needs a unique ROM stem without existing outputs"
+  mut driver = ChildGuard_new (((Command_new pad_driver).stdin Stdio_piped).stdout Stdio_piped).spawn?
+  mut lines = (BufReader_new (driver.child.stdout.take.context "Pad stdout disappeared"?)).lines
+  mut pads = []
+  for number in 1..=2
+    mut line = lines.next.context "Pad driver exited early"??
+    mut fields = line.split "\t"
+    ensure_macro ((fields.length == 3) and (fields[0] == "P$number")) "Unexpected pad-driver identity"
+    pads.push [fields[1], fields[2]]
+  ensure_macro (lines.next.context "Pad driver omitted readiness"?? == "READY") "Pad driver did not become ready"
+  mut runtime_files = (flatpak_location flatpak flatpak.RUNTIME_REF?).canonicalize?.join "files"
+  mut sdl_library = (runtime_files.join flatpak.SDL_RELATIVE).canonicalize?
+  mut setup = settings.SavedSetup
+    emulator_id: "nestopia"
+    content: rom
+    source_main_config: source_main_config
+    source_input_config: source_input_config
+    probe_program: probe
+    sdl_library: sdl_library
+    executable_sha256: flatpak.APP_EXECUTABLE_SHA256
+    players: [settings.Player { player: 1, controller_id: "nestopia-flatpak-oracle-p1" }, settings.Player { player: 2, controller_id: "nestopia-flatpak-oracle-p2" }]
+  mut calibration = oracle_calibration
+  mut calibrations = HashMap_from [[setup.players[0].controller_id, calibration], [setup.players[1].controller_id, calibration]]
+  mut inventory = (pads.zip setup.players) |> map fn (path, name, player)
+    ControllerDevice
+      stable_id: player.controller_id
+      name: name
+      device_path: path
+      event_paths: []
+      vendor_id: (Some "1209")
+      product_id: None
+      version: None
+      bus_type: (Some "0006")
+      physical_path: None
+      unique_id: None
+      is_virtual: false
+  mut option = RomEmulatorOption_standalone "nestopia" "Nestopia UE" (EmulatorExecutable.Flatpak { command: flatpak, app_id: flatpak.APP_ID })
+  mut directory = (rom.parent.context "Oracle ROM has no parent"?).to_path_buf
+  mut plan = LaunchPlan
+    emulator_name: "Nestopia UE"
+    program: flatpak
+    arguments: ["run", "--filesystem=${directory.display}", flatpak.APP_ID, rom.as_os_str]
+    current_directory: directory
+    environment: []
+    cleanup_paths: []
+    retroarch_content: None
+  mut scope = SyncScope_new "nestopia-ue" "linux-flatpak"?
+  mut provider_root = tempfile_tempdir?
+  mut provider_profile = CloudProfile_new_local_folder provider_root.path "device-a" true?
+  mut store = CloudStore_connect provider_profile.provider provider_profile.root provider_profile.auth?
+  store.probe?
+  mut recovery = tempfile_tempdir?
+  mut save_key = ArtifactKey_new (SaveRoute { purpose: SavePurpose.Saves, root_index: 0 }) "$title.sav"?
+  mut state_key = ArtifactKey_new (SaveRoute { purpose: SavePurpose.States, root_index: 0 }) "${title}_0.nst"?
+  mut first = prepare setup calibrations inventory option plan cancel?
+  mut deployed_executable_hash = file_hash first.executable?
+  mut launch = first.plan
+  mut first_emulator = ChildGuard_new (first.spawn launch cancel?)
+  mut first_window = exact_window window_tool title_pattern x11 (rs_compat.now + rs_compat.Duration_from_secs 20)?
+  sleep (rs_compat.Duration_from_secs 2)
+  pulse driver lines 1 0?
+  send_function_key window_tool input_tool input_socket.as_deref first_window title x11 "F5" 63?
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 10
+  while not outputs.state.is_file
+    ensure_macro (rs_compat.now < deadline) "Nestopia quick-save state did not appear"
+    sleep (rs_compat.Duration_from_millis 25)
+  mut state_hash = file_hash outputs.state?
+  pulse driver lines 2 0?
+  send_function_key window_tool input_tool input_socket.as_deref first_window title x11 "F7" 65?
+  sleep (rs_compat.Duration_from_millis 500)
+  pulse driver lines 1 1?
+  close_and_wait window_tool first_window x11 first_emulator?
+  ensure_stopped first_emulator?
+  drop first
+  mut first_sram = read outputs.save?
+  assert_sram first_sram 1 [[0x02, 0], [0x01, 0]]?
+  mut first_sram_hash = file_hash outputs.save?
+  mut first_sram_modified = outputs.save.metadata?.modified?
+  mut first_state = read outputs.state?
+  mut first_state_modified = outputs.state.metadata?.modified?
+  mut prepared_a = prepare_sync store scope "device-a" roots None?
+  ensure_macro ((not prepared_a.plan.requires_user_choice and ((unique_actions prepared_a.plan.actions title).length == 2)) and (unique_actions prepared_a.plan.actions title).all (fn (action) = action.kind == SyncActionKind.Upload)) "Device A did not plan both unique Nestopia uploads"
+  mut applied_a = prepared_a.apply store (Dict {}) recovery.path 1000?
+  mut manifest_a = store.get_manifest scope applied_a.manifest_id?
+  ensure_macro (manifest_a.files.contains_key save_key and manifest_a.files.contains_key state_key) "Device A manifest omitted a Nestopia route"
+  remove_file outputs.save?
+  remove_file outputs.state?
+  ensure_macro (not outputs.save.try_exists? and not outputs.state.try_exists?) "Simulated device B did not start without the oracle outputs"
+  mut prepared_b_pull = prepare_sync store scope "device-b" roots None?
+  ensure_macro (((not prepared_b_pull.plan.requires_user_choice and (prepared_b_pull.plan.actions.length == 2)) and ((unique_actions prepared_b_pull.plan.actions title).length == 2)) and prepared_b_pull.plan.actions.all (fn (action) = action.kind == SyncActionKind.Download)) "Device B did not plan exactly the two unique Nestopia downloads"
+  mut applied_b_pull = prepared_b_pull.apply store (Dict {}) recovery.path 2000?
+  ensure_macro ((read outputs.save? == first_sram) and (read outputs.state? == first_state)) "Device B did not restore Device A's exact Nestopia artifacts"
+  mut second = prepare setup calibrations inventory option plan cancel?
+  mut launch = second.plan
+  mut second_emulator = ChildGuard_new (second.spawn launch cancel?)
+  mut second_window = exact_window window_tool title_pattern x11 (rs_compat.now + rs_compat.Duration_from_secs 20)?
+  sleep (rs_compat.Duration_from_secs 2)
+  (driver.child.stdin.as_mut.context "Pad stdin disappeared"?).write_all "pulse-all\n"?
+  while true
+    if lines.next.context "Pad driver exited during pulse-all"?? == "PULSE-ALL-DONE"
+      break
+  close_and_wait window_tool second_window x11 second_emulator?
+  ensure_stopped second_emulator?
+  drop second
+  mut expected_buttons = [0x02, 0x01, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
+  mut expected = [[0x02, 0], [0x01, 0]]
+  expected.extend (expected_buttons |> map (fn (button) = [button, 0]))
+  expected.extend (expected_buttons |> map (fn (button) = [0, button]))
+  mut second_sram = read outputs.save?
+  assert_sram second_sram 2 expected?
+  mut second_sram_hash = file_hash outputs.save?
+  mut second_sram_modified = outputs.save.metadata?.modified?
+  ensure_macro (file_hash outputs.state? == state_hash) "Nestopia state changed without another save-state action"
+  mut third = prepare setup calibrations inventory option plan cancel?
+  mut launch = third.plan
+  mut third_emulator = ChildGuard_new (third.spawn launch cancel?)
+  mut third_window = exact_window window_tool title_pattern x11 (rs_compat.now + rs_compat.Duration_from_secs 20)?
+  sleep (rs_compat.Duration_from_secs 2)
+  send_function_key window_tool input_tool input_socket.as_deref third_window title x11 "F7" 65?
+  sleep (rs_compat.Duration_from_millis 500)
+  pulse driver lines 2 1?
+  close_and_wait window_tool third_window x11 third_emulator?
+  ensure_stopped third_emulator?
+  drop third
+  mut state_loaded_sram = read outputs.save?
+  assert_sram state_loaded_sram 1 [[0x02, 0], [0, 0x01]]?
+  mut state_loaded_sram_hash = file_hash outputs.save?
+  ensure_macro (file_hash outputs.state? == state_hash) "Behavioral state load unexpectedly rewrote the pulled state"
+  restore_file outputs.save second_sram second_sram_modified?
+  mut prepared_b_upload = prepare_sync store scope "device-b" roots None?
+  ensure_macro (((not prepared_b_upload.plan.requires_user_choice and (prepared_b_upload.plan.actions.length == 1)) and (prepared_b_upload.plan.actions[0].key == save_key)) and (prepared_b_upload.plan.actions[0].kind == SyncActionKind.Upload)) "Device B did not plan exactly its newer stopped-runtime save upload"
+  mut applied_b_upload = prepared_b_upload.apply store (Dict {}) recovery.path 3000?
+  restore_file outputs.save first_sram first_sram_modified?
+  restore_file outputs.state first_state first_state_modified?
+  mut prepared_a_pull = prepare_sync store scope "device-a" roots (Some "device-b")?
+  ensure_macro (((not prepared_a_pull.plan.requires_user_choice and (prepared_a_pull.plan.actions.length == 1)) and (prepared_a_pull.plan.actions[0].key == save_key)) and (prepared_a_pull.plan.actions[0].kind == SyncActionKind.Download)) "Device A did not plan exactly B's newer save download"
+  mut applied_a_pull = prepared_a_pull.apply store (Dict {}) recovery.path 4000?
+  ensure_macro ((read outputs.save? == second_sram) and (read outputs.state? == first_state)) "Device A did not receive B's newer save while retaining the state"
+  mut fourth = prepare setup calibrations inventory option plan cancel?
+  mut launch = fourth.plan
+  mut fourth_emulator = ChildGuard_new (fourth.spawn launch cancel?)
+  mut fourth_window = exact_window window_tool title_pattern x11 (rs_compat.now + rs_compat.Duration_from_secs 20)?
+  sleep (rs_compat.Duration_from_secs 2)
+  pulse driver lines 1 2?
+  close_and_wait window_tool fourth_window x11 fourth_emulator?
+  ensure_stopped fourth_emulator?
+  drop fourth
+  mut final_expected = expected
+  final_expected.push [0x04, 0]
+  mut final_sram = read outputs.save?
+  assert_sram final_sram 3 final_expected?
+  mut final_sram_hash = file_hash outputs.save?
+  ensure_macro (file_hash outputs.state? == state_hash) "Final fresh launch unexpectedly rewrote the pulled state"
+  (driver.child.stdin.as_mut.context "Pad stdin disappeared"?).write_all "quit\n"?
+  ensure_macro driver.child.wait?.success "Pad driver failed"
+  mut running_after = ((Command_new flatpak).arg "ps").output?
+  ensure_macro (running_after.status.success and not ((String_from_utf8_lossy running_after.stdout).contains flatpak.APP_ID)) "Nestopia remained running after the sync oracle"
+  ensure_macro ([file_hash setup.source_main_config?, file_hash setup.source_input_config?] == source_hashes) "Nestopia source configuration changed during oracle"
+  remove_file outputs.save?
+  remove_file outputs.state?
+  for directory in outputs.created_directories.rev
+    remove_dir directory?
+  outputs.created_directories.clear
+  mut baseline_after = snapshot_roots roots?
+  ensure_macro (baseline_after == baseline_before) "Nestopia user save/state baseline changed during the oracle"
+  mut heads = store.device_heads scope?
+  ensure_macro (((heads.length == 2) and heads.any (fn (head) = (head.device_id == "device-a") and (head.manifest_id == applied_a_pull.manifest_id))) and heads.any (fn (head) = (head.device_id == "device-b") and (head.manifest_id == applied_b_upload.manifest_id))) "Simulated device heads do not retain the expected merged history"
+  mut provider_snapshot = snapshot_tree provider_root.path?
+  mut provider_prefix = "lunchpail/saves/v1/nestopia-ue/linux-flatpak"
+  for expected in ["$provider_prefix/devices/device-a.json", "$provider_prefix/devices/device-b.json", "$provider_prefix/manifests/${applied_a_pull.manifest_id}.json", "$provider_prefix/manifests/${applied_b_upload.manifest_id}.json"]
+    ensure_macro ((provider_snapshot.entries.get expected).is_some_and (fn (entry) = entry.kind == "file")) "Local-folder provider omitted {expected}"
+  ensure_macro (provider_snapshot.entries.values.all (fn (entry) = rs_compat.matches_pat entry.kind)) "Local-folder provider tree contains a non-file entry"
+  mut recovery_directories = (read_dir recovery.path?).count
+  mut report = json_macro ,
+  mut report_file = (((OpenOptions_new.write true).create_new true).mode 0o600).open report_path?
+  serde_json_to_writer_pretty report_file report?
+  report_file.write_all "\n"?
+  report_file.sync_all?
+  print "Nestopia sync oracle passed: final_save_sha256=$final_sram_hash state_sha256=$state_hash generations=1,2,3 events=${final_expected.length} report=${report_path.display}"
+  Ok 
+

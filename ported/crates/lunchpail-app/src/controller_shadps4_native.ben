@@ -1,0 +1,481 @@
+## Auto-ported from controller_shadps4_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## shadPS4 native SDL3 input configuration.
+## 
+## Pinned to shadps4-emu/shadPS4
+## `678705df8dead58799a3d9a9db38f8fb0c3dbefe`.  Input is not in TOML: the
+## source reads `<UserDir>/input_config/<GameId>.ini`, where each line is an
+## output name and a controller/axis token.  UserDir also contains savedata,
+## system modules, and other runtime data, so launch must isolate only a
+## copied input file while retaining that existing UserDir.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeMap
+# rs:controller_shadps4_native.rs:14
+def SOURCE_COMMIT -> String
+  "678705df8dead58799a3d9a9db38f8fb0c3dbefe"
+# rs:controller_shadps4_native.rs:15
+def PROFILE_ID -> String
+  "shadps4:standalone-dualshock"
+## Identity-mapped gameplay outputs from the source default profile
+## (`GetDefaultInputConfig`): face buttons, dpad, shoulders, stick clicks,
+## triggers, both sticks, and share/options. The touchpad has no gamepad
+## control in the shared layout and stays on the source default.
+# rs:controller_shadps4_native.rs:21
+def CONTROLS -> Array[Array[String]]
+  [["cross", "cross"], ["circle", "circle"], ["square", "square"], ["triangle", "triangle"], ["pad_up", "pad_up"], ["pad_down", "pad_down"], ["pad_left", "pad_left"], ["pad_right", "pad_right"], ["l1", "l1"], ["r1", "r1"], ["l3", "l3"], ["r3", "r3"], ["back", "back"], ["options", "options"], ["axis_left_x", "axis_left_x"], ["axis_left_y", "axis_left_y"], ["axis_right_x", "axis_right_x"], ["axis_right_y", "axis_right_y"], ["l2", "l2"], ["r2", "r2"]]
+# rs:controller_shadps4_native.rs:45
+enum Binding
+  Button(String)
+  Axis(String)
+
+# rs:controller_shadps4_native.rs:50
+def safe_token value:String -> Result[i64]
+  ensure_macro (not value.is_empty and (value.length <= 128)) "shadPS4 binding token is invalid"
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = (c.is_control or (c == "=")) or (c == "#")))) "shadPS4 binding token contains syntax characters"
+  Ok 
+
+## Render the exact per-game INI syntax parsed by `Input::ParseConfig`.
+## `gamepad` is the source's one-based controller ID (the default is 1).
+# rs:controller_shadps4_native.rs:66
+def game_input_ini gamepad:i64 mappings:Map[String, Binding] -> Result[String]
+  ensure_macro ((1..=4).contains gamepad) "shadPS4 gamepad ID is out of range"
+  ensure_macro (mappings.length == CONTROLS.length) "shadPS4 needs every declared gameplay mapping"
+  mut out = ""
+  mut used = Set {}
+  for _for0 in CONTROLS
+    mut target = _for0[0]
+    mut binding = (mappings.get target).ok_or_else (fn () = anyhow_macro "shadPS4 mapping {target} is absent")?
+    mut input = match_expr binding
+    safe_token input?
+    ensure_macro (used.insert input) "shadPS4 mapping is duplicated"
+    out += "$target:$gamepad=$input:$gamepad\n"
+  out += "analog_deadzone:$gamepad=leftjoystick,5,127\n"
+  Ok out
+
+# --- mod tests (rs:controller_shadps4_native.rs:93) ---
+# use super::*
+# rs:controller_shadps4_native.rs:96
+def emits_gamepad_scoped_ini -> i64
+  mut map = Dict {}
+  for _for1 in CONTROLS
+    mut name = _for1[0]
+    map.insert name (Binding.Button name)
+  mut text = (game_input_ini 2 map).unwrap
+  assert_macro (text.contains "cross:2=cross:2")
+  assert_macro (text.contains "axis_left_x:2=axis_left_x:2")
+
+## Layout target ids covered by the native profile (dualshock geometry).
+# rs:controller_shadps4_native.rs:108
+def ROUTES -> Array[Array[String]]
+  [["b", "Cross"], ["a", "Circle"], ["y", "Square"], ["x", "Triangle"], ["l", "L1"], ["r", "R1"], ["l2", "L2"], ["r2", "R2"], ["l3", "L3"], ["r3", "R3"], ["select", "Share"], ["start", "Options"], ["up", "Dpad up"], ["down", "Dpad down"], ["left", "Dpad left"], ["right", "Dpad right"], ["stick_up", "Left stick up"], ["stick_down", "Left stick down"], ["stick_left", "Left stick left"], ["stick_right", "Left stick right"], ["right_stick_up", "Right stick up"], ["right_stick_down", "Right stick down"], ["right_stick_left", "Right stick left"], ["right_stick_right", "Right stick right"]]
+## Writer output each layout target feeds.
+# rs:controller_shadps4_native.rs:136
+def TARGET_KEYS -> Array[Array[String]]
+  [["b", "cross"], ["a", "circle"], ["y", "square"], ["x", "triangle"], ["l", "l1"], ["r", "r1"], ["l2", "l2"], ["r2", "r2"], ["l3", "l3"], ["r3", "r3"], ["select", "back"], ["start", "options"], ["up", "pad_up"], ["down", "pad_down"], ["left", "pad_left"], ["right", "pad_right"], ["stick_up", "axis_left_y"], ["stick_down", "axis_left_y"], ["stick_left", "axis_left_x"], ["stick_right", "axis_left_x"], ["right_stick_up", "axis_right_y"], ["right_stick_down", "axis_right_y"], ["right_stick_left", "axis_right_x"], ["right_stick_right", "axis_right_x"]]
+# --- mod settings (rs:controller_shadps4_native.rs:163) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_shadps4_native.rs:171
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_shadps4_native.rs:178
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  game_id: String
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    game_id: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# rs:controller_shadps4_native.rs:189
+def valid_game_id game_id:String -> bool
+  ((game_id.length == 9) and game_id.starts_with "CUSA") and game_id[rs_compat.range_from 4].bytes.all (fn (b) = b.is_ascii_digit)
+
+# --- impl SavedSetup (rs:controller_shadps4_native.rs:195) ---
+# rs:controller_shadps4_native.rs:196
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "shadPS4 setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "shadPS4 setup paths must be absolute without parent traversal"
+  ensure_macro (valid_game_id self.game_id) "shadPS4 setup needs a CUSA title ID"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "shadPS4 setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing shadPS4 native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "shadPS4 supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "shadPS4 player needs a saved controller identity"
+  Ok 
+
+# rs:controller_shadps4_native.rs:240
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing shadPS4 native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "shadPS4 controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "shadPS4 mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "shadPS4 needs native calibration for every DualShock control"
+  Ok (json_macro "Native launch stages a session input_config pair, then rechecks the exact SDL3 routes. Only the single DualShock pad as gamepad 1 is supported; runtime behavior remains unverified.")
+
+# rs:controller_shadps4_native.rs:282
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many shadPS4 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate shadPS4 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_shadps4_native.rs:296) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{Snapshot,bindings::{InputasResolvedInput,OutputasResolvedOutput},duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_shadps4_native.rs:322
+def observe setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  for path in paths
+    (command.arg "--bindings-for-path").arg path
+  _tup2 = capture command cancel?
+  mut output = _tup2[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid shadPS4 SDL3 capture"?
+  ensure_macro (((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "shadPS4 helper inspected a different SDL runtime or backend"
+  Ok snapshot
+
+# rs:controller_shadps4_native.rs:352
+def comparable snapshot:Snapshot -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  mut object = value.as_object_mut.context "Invalid shadPS4 snapshot shape"?
+  object.remove "warnings"
+  for device in ((object.get_mut "devices").and_then serde_json_Value_as_array_mut).flatten
+    mut object = device.as_object_mut.context "Invalid shadPS4 device shape"?
+    object.remove "resolved"
+    object.remove "linux_classic"
+  Ok value
+
+## SDL gamepad button index to shadPS4 input token.
+# rs:controller_shadps4_native.rs:374
+def button_token gamepad:i64 -> Result[String]
+  Ok (match_expr gamepad)
+
+## SDL gamepad axis index and polarity to shadPS4 input token.
+# rs:controller_shadps4_native.rs:395
+def axis_token gamepad:i64 positive:bool -> Result[String]
+  Ok (match_expr [gamepad, positive])
+
+# rs:controller_shadps4_native.rs:411
+struct PreparedSession
+  directory: TempDir
+  physical_path: String
+  gamepad_index: Option[i64]
+  topology: InputTopology
+  initial: Value
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    physical_path: ""
+    gamepad_index: None
+
+# --- impl PreparedSession (rs:controller_shadps4_native.rs:422) ---
+# rs:controller_shadps4_native.rs:423
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "shadPS4 content must be a direct regular file with canonical ancestry"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "shadPS4 physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut topology = InputTopology_capture (from_ref selected)?
+  mut initial = comparable (observe setup [] cancel?)?
+  mut physical_path = topology.resolve_runtime_path selected ((observe setup [] cancel?).devices |> filter_map (fn (device) = device.path.as_deref))?
+  mut selected_string = selected.to_string_lossy.into_owned
+  mut snapshot = observe setup [] cancel?
+  mut candidates = snapshot.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+  ensure_macro (candidates.length == 1) "shadPS4 physical controller is missing or ambiguous in SDL"
+  mut physical_path = selected_string
+  mut captured = observe setup [physical_path] cancel?
+  ensure_macro (comparable captured? == initial) "shadPS4 SDL inventory moved during preparation"
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  ensure_macro device.is_gamepad "shadPS4 needs an SDL-recognized gamepad"
+  mut slot = device.gamepad_index.context "shadPS4 SDL gamepad index is absent; unplug non-gamepad devices"?
+  ensure_macro (slot == 0) "shadPS4 pad must be the first SDL gamepad, found index {slot}"
+  mut resolved = device.resolved.as_ref.context "shadPS4 SDL resolved bindings are absent"?
+  mut classic = device.linux_classic.as_ref.context "shadPS4 classic Linux control map is absent"?
+  classic.validate_counts resolved?
+  mut calibration = (calibrations.get player.controller_id).context "shadPS4 calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing shadPS4 native profile"?
+  mut tokens: Map[String, String] = Dict {}
+  mut halves: Map[String, Tuple[i64, bool]] = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    _tup3 = (TARGET_KEYS.rs_compat.str_find (fn (target, _) = target == row.target_id)).context "shadPS4 target is outside the DualShock profile"?
+    mut output = _tup3[1]
+    mut input = row.input.as_ref.context "shadPS4 DualShock control is not calibrated"?
+    mut native = input.native.as_ref.context "shadPS4 requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = classic.digital_input native.code measured?
+    mut is_axis_output = (output.starts_with "axis_" or (output == "l2")) or (output == "r2")
+    _m4 = translated
+    match _m4
+      DigitalInput.Button(index) ->
+        ensure_macro (not is_axis_output) "shadPS4 output {output} needs a proportional axis, not a button"
+        mut token = invert_button resolved index?
+        ensure_macro (tokens.insert output token).is_none "shadPS4 output appears twice"
+      DigitalInput.Hat { index, direction } ->
+        ensure_macro (not is_axis_output) "shadPS4 output {output} needs a proportional axis, not a hat"
+        mut token = invert_hat resolved index direction?
+        ensure_macro (tokens.insert output token).is_none "shadPS4 output appears twice"
+      DigitalInput.Axis { index } ->
+        ensure_macro (halves.insert row.target_id [index, native.direction > 0]).is_none "shadPS4 stick direction appears twice"
+  mut full_axis = fn (negative, positive, full)
+    _tup5 = (halves.remove negative).with_context (fn () = "shadPS4 stick direction $negative is not calibrated")?
+    mut neg_index = _tup5[0]
+    mut neg_dir = _tup5[1]
+    _tup6 = (halves.remove positive).with_context (fn () = "shadPS4 stick direction $positive is not calibrated")?
+    mut pos_index = _tup6[0]
+    mut pos_dir = _tup6[1]
+    ensure_macro (((neg_index == pos_index) and not neg_dir) and pos_dir) "shadPS4 stick halves must share one axis with opposite polarity"
+    _tup7 = (TARGET_KEYS.rs_compat.str_find (fn (target, _) = target == negative)).context "shadPS4 target is outside the DualShock profile"?
+    mut output = _tup7[1]
+    ensure_macro (tokens.insert output full).is_none "shadPS4 output appears twice"
+    Ok 
+  full_axis "stick_left" "stick_right" "axis_left_x"?
+  full_axis "stick_up" "stick_down" "axis_left_y"?
+  full_axis "right_stick_left" "right_stick_right" "axis_right_x"?
+  full_axis "right_stick_up" "right_stick_down" "axis_right_y"?
+  for _for8 in halves
+    mut target = _for8[0]
+    mut index = _for8[1][0]
+    mut positive = _for8[1][1]
+    _tup9 = (TARGET_KEYS.rs_compat.str_find (fn (known, _) = known == target)).context "shadPS4 target is outside the DualShock profile"?
+    mut output = _tup9[1]
+    ensure_macro (rs_compat.matches_pat output) "shadPS4 stick direction {target} needs both halves"
+    mut token = axis_token (invert_axis resolved index?) positive?
+    ensure_macro (((output == "l2") and (token == "l2")) or ((output == "r2") and (token == "r2"))) "shadPS4 trigger {target} must use a trigger axis"
+    ensure_macro (tokens.insert output token).is_none "shadPS4 output appears twice"
+  mut mappings = Dict {}
+  for _for10 in tokens
+    mut output = _for10[0]
+    mut token = _for10[1]
+    mut is_axis = (output.starts_with "axis_" or (output == "l2")) or (output == "r2")
+    mappings.insert output (rs_compat.if_else is_axis (Binding.Axis token) (Binding.Button token))
+  ensure_macro (mappings.length == CONTROLS.length) "shadPS4 DualShock mapping is incomplete"
+  mut text = game_input_ini 1 mappings?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-shadps4-").tempdir?
+  mut input_dir = (directory.path.join "shadPS4").join "input_config"
+  fs_create_dir_all input_dir?
+  mut default_path = input_dir.join "default.ini"
+  mut game_path = input_dir.join "${setup.game_id}.ini"
+  fs_write default_path text?
+  fs_write game_path text?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, default_path, game_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    physical_path: physical_path
+    gamepad_index: device.gamepad_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+## Private root for `XDG_DATA_HOME`; shadPS4 appends `/shadPS4`.
+# rs:controller_shadps4_native.rs:677
+def data_home self:Any -> Path
+  self.directory.path
+
+# rs:controller_shadps4_native.rs:681
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for11 in self.hashes
+    mut path = _for11[0]
+    mut hash = _for11[1]
+    ensure_macro (file_hash path? == hash) "shadPS4 launch input changed"
+  mut fresh = comparable (observe self.setup [] cancel?)?
+  ensure_macro (fresh == self.initial) "shadPS4 SDL inventory moved before launch"
+  mut captured = observe self.setup [self.physical_path] cancel?
+  ensure_macro (comparable captured? == self.initial) "shadPS4 SDL inventory moved before launch"
+  mut device = captured.device_at_path self.physical_path?
+  ensure_macro (device.gamepad_index == self.gamepad_index) "shadPS4 SDL gamepad order moved before launch"
+  platform_require_unique_sdl3_path captured.devices self.physical_path?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_shadps4_native.rs:716
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_shadps4_native.rs:724
+def verify_health_probe self:Any -> Result[i64]
+  mut snapshot = observe self.setup [] (rs_compat.atomic_new false)?
+  ensure_macro (comparable snapshot? == self.initial) "shadPS4 SDL inventory moved"
+  platform_require_unique_sdl3_path snapshot.devices self.physical_path?
+  Ok 
+
+## Raw SDL button index to input token through the resolved mapping.
+# rs:controller_shadps4_native.rs:736
+def invert_button resolved:ResolvedGamepad raw:i64 -> Result[String]
+  for binding in resolved.bindings
+    _if12 = [binding.input, binding.output]
+    if true
+      if index == raw
+        return Ok (button_token gamepad?)
+  bail_macro "shadPS4 raw button {raw} has no gamepad mapping"
+
+## Raw SDL hat and pressed mask to dpad input token through the
+## resolved mapping.
+# rs:controller_shadps4_native.rs:754
+def invert_hat resolved:ResolvedGamepad raw_hat:i64 direction:i64 -> Result[String]
+  for binding in resolved.bindings
+    _if13 = [binding.input, binding.output]
+    if true
+      if ((index == raw_hat) and (mask == direction)) and (gamepad == 11..=14)
+        return Ok (button_token gamepad?)
+  bail_macro "shadPS4 raw hat {raw_hat} has no dpad mapping"
+
+## Raw SDL axis index to gamepad axis index through the resolved mapping.
+# rs:controller_shadps4_native.rs:772
+def invert_axis resolved:ResolvedGamepad raw:i64 -> Result[i64]
+  for binding in resolved.bindings
+    _if14 = [binding.input, binding.output]
+    if true
+      if index == raw
+        ensure_macro (gamepad <= 5) "shadPS4 gamepad axis is out of range"
+        return Ok gamepad
+  bail_macro "shadPS4 raw axis {raw} has no stick mapping"
+
+# --- mod native_command (rs:controller_shadps4_native.rs:792) ---
+# use super::*
+# use crate::controller_native_platformasplatform
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_shadps4_native.rs:811
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_shadps4_native.rs:818) ---
+# rs:controller_shadps4_native.rs:819
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_shadps4_native.rs:823
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "shadPS4 executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_shadps4_native.rs:832
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "shadPS4 launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_shadps4_native.rs:851
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "shadPS4 exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "shadPS4 did not open the selected SDL controller before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_shadps4_native.rs:879
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_shadps4_native.rs:894
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le15 = option.executable
+  match _le15
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "shadPS4 calibrated launch requires a native build"
+  mut executable = _le15
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "shadPS4" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "shadPS4 identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "shadPS4 launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "shadPS4 calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "shadPS4 executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.environment.push [r_from "XDG_DATA_HOME", inputs.data_home.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

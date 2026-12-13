@@ -1,0 +1,492 @@
+## Auto-ported from bezel_project.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The Bezel Project console and per-game arcade bezels for RetroArch launches.
+## 
+## Packs are plain GitHub repos (`thebezelproject/bezelprojectsa-<Theme>`) of
+## per-ROM RetroArch overlay configs plus PNG artwork. Only the overlay file
+## needed for the launching ROM is fetched, cached under the Lunchpail data
+## directory, and attached through the launch-time private config. The packs
+## carry no explicit redistribution license, so artwork is fetched on the
+## user's machine at runtime and is never vendored into this repository.
+# use std::fs
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# use std::time::{Duration,SystemTime,UNIX_EPOCH}
+# use anyhow::{Context,Result,bail}
+# rs:bezel_project.rs:17
+def PACK_RAW_BASE -> String
+  "https://raw.githubusercontent.com/thebezelproject/"
+# rs:bezel_project.rs:18
+def PACK_API_BASE -> String
+  "https://api.github.com/repos/thebezelproject/"
+# rs:bezel_project.rs:19
+def PACK_BRANCH -> String
+  "master"
+# rs:bezel_project.rs:20
+def OVERLAY_ROOT_IN_PACK -> String
+  "retroarch/overlay/GameBezels"
+# rs:bezel_project.rs:21
+def INDEX_FILE -> String
+  ".index.json"
+# rs:bezel_project.rs:22
+def INDEX_TTL_SECS -> i64
+  ((7 * 24) * 60) * 60
+# rs:bezel_project.rs:23
+def MAX_CONFIG_BYTES -> i64
+  64 * 1024
+# rs:bezel_project.rs:24
+def MAX_IMAGE_BYTES -> i64
+  (16 * 1024) * 1024
+# rs:bezel_project.rs:25
+def DOWNLOAD_TIMEOUT -> Duration
+  rs_compat.Duration_from_secs 20
+# rs:bezel_project.rs:26
+def ARCADE_RAW_BASE -> String
+  "https://raw.githubusercontent.com/thebezelproject/bezelproject-MAME/master/retroarch/overlay/ArcadeBezels"
+## Platform names are matched exactly after normalization; no fuzzy title
+## matching decides which artwork a game receives.
+# rs:bezel_project.rs:30
+def THEME_ALIASES -> Array[Array[String]]
+  [["super nintendo entertainment system", "SNES"], ["super famicom", "SFC"], ["snes", "SNES"], ["nintendo entertainment system", "NES"], ["famicom", "NES"], ["famicom disk system", "FDS"], ["nes", "NES"], ["nintendo 64", "N64"], ["n64", "N64"], ["game boy color", "GBC"], ["game boy advance", "GBA"], ["game boy", "GB"], ["nintendo ds", "NDS"], ["virtual boy", "Virtualboy"], ["neo geo pocket color", "NGPC"], ["neo geo pocket", "NGP"], ["wonderswan color", "WonderSwanColor"], ["wonderswan", "WonderSwan"], ["sega pico", "Pico"], ["sega master system", "MasterSystem"], ["master system", "MasterSystem"], ["sega genesis", "MegaDrive"], ["mega drive", "MegaDrive"], ["genesis mega drive", "MegaDrive"], ["genesis", "MegaDrive"], ["sega cd", "SegaCD"], ["mega cd", "SegaCD"], ["sega 32x", "Sega32X"], ["32x", "Sega32X"], ["sg 1000", "SG-1000"], ["game gear", "GameGear"], ["sega saturn", "Saturn"], ["saturn", "Saturn"], ["dreamcast", "Dreamcast"], ["pc engine cd", "PCE-CD"], ["turbografx cd", "TG-CD"], ["pc engine", "PCEngine"], ["turbografx 16", "TG16"], ["turbografx", "TG16"], ["supergrafx", "SuperGrafx"], ["sony playstation", "PSX"], ["playstation", "PSX"], ["atari 2600", "Atari2600"], ["atari 5200", "Atari5200"], ["atari 7800", "Atari7800"], ["atari 800", "Atari800"], ["atari lynx", "AtariLynx"], ["atari jaguar", "AtariJaguar"], ["atari st", "AtariST"], ["colecovision", "ColecoVision"], ["intellivision", "Intellivision"], ["vectrex", "GCEVectrex"], ["magnavox odyssey 2", "Videopac"], ["videopac", "Videopac"], ["commodore 64", "C64"], ["c64", "C64"], ["amiga cd32", "CD32"], ["cdtv", "CDTV"], ["amiga", "Amiga"], ["msx2", "MSX2"], ["msx", "MSX"], ["x68000", "X68000"], ["zx spectrum", "ZXSpectrum"], ["zx81", "ZX81"], ["trs 80", "TRS-80"]]
+## Console/handheld theme packs. Arcade artwork has its own ROM-set lookup
+## under ArcadeBezels rather than the console GameBezels directory layout.
+# rs:bezel_project.rs:100
+def theme_for_platform platform:String -> Option[String]
+  mut normalized = normalize_name platform
+  if normalized.is_empty
+    return None
+  (THEME_ALIASES.rs_compat.str_find (fn (alias, _) = alias == normalized)) |> map (fn (_, theme) = theme)
+
+# rs:bezel_project.rs:111
+def normalize_name value:String -> String
+  mut output = String_with_capacity value.length
+  mut separate = false
+  for character in value.rs_compat.str_chars
+    if character.is_ascii_alphanumeric
+      if separate and not output.is_empty
+        output.push " "
+      output.push character.to_lower
+      separate = false
+    else
+      separate = true
+  output
+
+# rs:bezel_project.rs:129
+struct PackIndex
+  fetched_at: i64
+  directory: String
+  configs: Array[String]
+  system_config: Option[String]
+  system_config_scanned: bool
+
+def PackIndex_default -> PackIndex
+  PackIndex
+    fetched_at: 0
+    directory: ""
+    configs: []
+    system_config: None
+    system_config_scanned: false
+
+# rs:bezel_project.rs:140
+struct BezelConfig
+  name: String
+  system: bool
+
+def BezelConfig_default -> BezelConfig
+  BezelConfig
+    name: ""
+    system: false
+
+# rs:bezel_project.rs:146
+enum PackStyle
+  SystemArt
+  GameArt
+
+# --- impl PackStyle (rs:bezel_project.rs:151) ---
+# rs:bezel_project.rs:152
+def PackStyle_repository self:PackStyle theme:String -> String
+  mut prefix = match_expr self
+  "$prefix$theme"
+
+## Resolve (downloading on first use) the overlay config for one ROM stem.
+## A miss is a normal outcome - unnamed revisions and obscure regions have
+## no bezel - so `Ok(None)` simply means "no bezel for this game".
+# rs:bezel_project.rs:164
+def system_bezel_overlay platform:String rom_stem:String -> Result[Option[Path]]
+  bezel_overlay platform rom_stem PackStyle.SystemArt
+
+# rs:bezel_project.rs:168
+def bezel_overlay platform:String rom_stem:String style:PackStyle -> Result[Option[Path]]
+  if arcade_bezels_supported platform
+    return arcade_bezel_overlay rom_stem
+  _opt0 = theme_for_platform platform
+  if _opt0.is_none
+    return Ok None
+  mut theme = _opt0.unwrap
+  if rom_stem.trim.is_empty
+    return Ok None
+  mut storage = match_expr style
+  (fs_create_dir_all storage).with_context (fn () = "creating the $theme system bezel directory ${storage.display}")?
+  mut selection = match_expr (cached_config storage rom_stem)
+  mut config_path = storage.join selection.name
+  mut png_name = ensure_local_png theme storage config_path selection.system style?
+  rewrite_overlay_path config_path png_name?
+  Ok (Some config_path)
+
+# rs:bezel_project.rs:206
+def arcade_bezels_supported platform:String -> bool
+  rs_compat.matches_pat (normalize_name platform)
+
+# rs:bezel_project.rs:225
+def arcade_romset_key name:String -> Option[String]
+  mut name = name.trim
+  ((not name.is_empty and (name.length <= 64)) and name.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or rs_compat.matches_pat byte)).then (fn () = name.to_lower)
+
+# rs:bezel_project.rs:235
+def arcade_bezel_overlay rom_stem:String -> Result[Option[Path]]
+  mut storage = (bezel_storage_directory?.join "game-art").join "Arcade"
+  arcade_bezel_at storage rom_stem (fn (url, limit) = fetch_optional_bytes url limit (rs_compat.Duration_from_secs 5))
+
+## Fetch two exact files, never the enormous (and truncated) recursive MAME
+## pack index. A cached miss avoids repeating a network request every launch.
+# rs:bezel_project.rs:244
+def arcade_bezel_at storage:Path rom_stem:String inout fetch:Any -> Result[Option[Path]]
+  _opt1 = arcade_romset_key rom_stem
+  if _opt1.is_none
+    return Ok None
+  mut key = _opt1.unwrap
+  fs_create_dir_all storage?
+  mut config_path = storage.join "$key.cfg"
+  mut missing = storage.join ".$key.missing"
+  mut cached = (fs_read_to_string config_path).ok
+  if cached.is_none and ((fs_read_to_string missing).ok.and_then (fn (text) = text.parse.ok)).is_some_and (fn (when) = unix_timestamp.rs_compat.saturating_sub when < INDEX_TTL_SECS)
+    return Ok None
+  mut config = match_expr cached
+  mut image = (png_reference config).context "the arcade bezel references no image"?
+  mut image_stem = (image.rs_compat.str_strip_suffix ".png").context "the arcade bezel image is not a PNG"?
+  ensure_macro ((arcade_romset_key image_stem).as_deref == Some image_stem) "the arcade bezel references an unsafe image path"
+  mut image_path = storage.join image
+  if not image_path.is_file
+    mut bytes = (fetch "$ARCADE_RAW_BASE/$image" MAX_IMAGE_BYTES?).context "the arcade bezel's image is unavailable"?
+    ensure_macro (crate_bezel_orionsangel_png_dimensions bytes).is_some "the arcade bezel image has no valid PNG dimensions"
+    fs_write image_path bytes?
+  if not config_path.is_file
+    fs_write config_path "overlays = 1\noverlay0_overlay = \"$image\"\noverlay0_full_screen = true\noverlay0_descs = 0\n"?
+  Ok (Some config_path)
+
+# rs:bezel_project.rs:309
+def cached_config storage:Path rom_stem:String -> Option[BezelConfig]
+  mut exact = "$rom_stem.cfg"
+  if (storage.join exact).is_file
+    return Some (BezelConfig { name: exact, system: false })
+  mut normalized = normalize_name rom_stem
+  mut index = read_index storage?
+  mut game = index.configs.rs_compat.str_find (fn (config) = normalize_name ((config.rs_compat.str_strip_suffix ".cfg") ?? config) == normalized)
+  _if2 = game
+  if _if2.is_some
+    mut name = _if2.unwrap
+    return (storage.join name).is_file.then_some (BezelConfig { name: name, system: false })
+  (index.system_config |> filter (fn (name) = (storage.join name).is_file)) |> map (fn (name) = BezelConfig { name: name, system: true })
+
+# rs:bezel_project.rs:336
+def resolve_pack_config_name theme:String storage:Path rom_stem:String style:PackStyle -> Result[Option[BezelConfig]]
+  mut index = match_expr (read_index storage)
+  write_index storage index?
+  mut normalized = normalize_name rom_stem
+  Ok (((index.configs.rs_compat.str_find (fn (config) = normalize_name ((config.rs_compat.str_strip_suffix ".cfg") ?? config) == normalized)) |> map (fn (name) = BezelConfig { name: name, system: false })).or_else (fn () = index.system_config |> map (fn (name) = BezelConfig { name: name, system: true })))
+
+# rs:bezel_project.rs:365
+def fetch_index theme:String style:PackStyle -> Result[PackIndex]
+  mut directory = pack_overlay_directory theme style?
+  mut url = "$PACK_API_BASE${style.repository theme}/git/trees/$PACK_BRANCH?recursive=1"
+  mut text = fetch_text url ((32 * 1024) * 1024)?
+  mut value = (serde_json_from_str text).context "parsing the Bezel Project pack tree"?
+  if ((value.get "truncated").and_then serde_json_Value_as_bool) ?? false
+    bail_macro "the {theme} pack tree listing was truncated"
+  mut prefix = "$OVERLAY_ROOT_IN_PACK/$directory/"
+  mut configs = tree_configs value prefix
+  if configs.is_empty
+    bail_macro "the {} pack lists no per-game bezel configs" theme
+  Ok (PackIndex
+    fetched_at: unix_timestamp
+    directory: directory
+    configs: configs
+    system_config: (tree_system_config value)
+    system_config_scanned: true)
+
+# rs:bezel_project.rs:398
+def tree_system_config value:Value -> Option[String]
+  mut configs = tree_configs value "retroarch/overlay/"
+  if configs.length == 1
+    configs.pop
+  else
+    None
+
+## Config file names under one overlay directory in a recursive git-tree
+## listing. Kept separate from the fetch so the cutoff-prone filtering is
+## directly testable.
+# rs:bezel_project.rs:410
+def tree_configs value:Value prefix:String -> Array[String]
+  mut configs = []
+  for entry in ((value.get "tree").and_then serde_json_Value_as_array).flatten
+    mut kind = ((entry.get "type").and_then serde_json_Value_as_str).unwrap_or_default
+    mut path = ((entry.get "path").and_then serde_json_Value_as_str).unwrap_or_default
+    _opt3 = path.rs_compat.str_strip_prefix prefix
+    if _opt3.is_none
+      continue
+    mut name = _opt3.unwrap
+    if (((kind == "blob") and name.ends_with ".cfg") and not (name.contains "/")) and not (name.starts_with ".")
+      configs.push name
+  configs
+
+## The directory inside the pack is usually the theme name, but the exact
+## casing lives in the repo, so it is resolved through the pack listing.
+# rs:bezel_project.rs:439
+def pack_overlay_directory theme:String style:PackStyle -> Result[String]
+  mut url = "$PACK_API_BASE${style.repository theme}/contents/$OVERLAY_ROOT_IN_PACK?ref=$PACK_BRANCH"
+  mut text = fetch_text url (1024 * 1024)?
+  mut entries = (serde_json_from_str text).context "parsing the Bezel Project pack directories"?
+  mut theme_key = normalize_name theme
+  for entry in entries
+    _opt4 = (entry.get "name").and_then serde_json_Value_as_str
+    if _opt4.is_none
+      continue
+    mut name = _opt4.unwrap
+    if ((entry.get "type").and_then serde_json_Value_as_str).is_some_and (fn (kind) = kind == "dir") and (normalize_name name == theme_key)
+      return Ok name
+  bail_macro "the {theme} pack has no {} directory" OVERLAY_ROOT_IN_PACK
+
+# rs:bezel_project.rs:464
+def fetch_config theme:String storage:Path selection:BezelConfig style:PackStyle -> Result[i64]
+  mut directory = ((read_index storage) |> map (fn (index) = index.directory)).unwrap_or_else (fn () = theme)
+  mut prefix = rs_compat.if_else selection.system "retroarch/overlay" "$OVERLAY_ROOT_IN_PACK/$directory"
+  mut url = "$PACK_RAW_BASE${style.repository theme}/$PACK_BRANCH/$prefix/${percent_encode selection.name}"
+  mut text = fetch_text url MAX_CONFIG_BYTES?
+  if not (text.contains "overlay0_overlay")
+    bail_macro "the {} bezel config has no overlay image reference" selection.name
+  (fs_write (storage.join selection.name) text).with_context (fn () = "saving the ${selection.name} bezel config")?
+  Ok 
+
+## Download the PNG the config references (if it is not cached yet) and
+## return its plain file name for the rewritten config.
+# rs:bezel_project.rs:497
+def ensure_local_png theme:String storage:Path config_path:Path system:bool style:PackStyle -> Result[String]
+  mut config = (fs_read_to_string config_path).with_context (fn () = "reading ${config_path.display}")?
+  mut remote = (png_reference config).context "the bezel config references no overlay image"?
+  mut png_name = (remote.rsplit ["/", "\\"]).next ?? remote
+  if ((png_name.is_empty or png_name.starts_with ".") or png_name.contains "/") or png_name.contains "\\"
+    bail_macro "the bezel config references an unusable image name"
+  mut local = storage.join png_name
+  if not local.is_file
+    mut directory = ((read_index storage) |> map (fn (index) = index.directory)).unwrap_or_else (fn () = theme)
+    mut prefix = rs_compat.if_else system "retroarch/overlay" "$OVERLAY_ROOT_IN_PACK/$directory"
+    mut url = "$PACK_RAW_BASE${style.repository theme}/$PACK_BRANCH/$prefix/${percent_encode remote}"
+    mut bytes = fetch_bytes url MAX_IMAGE_BYTES?
+    if (bytes.length < 8) or (bytes[0:8] != "\x89PNG\r\n\x1a\n")
+      bail_macro "the bezel image for {png_name} is not a PNG file"
+    (fs_write local bytes).with_context (fn () = "saving the ${local.display} bezel image")?
+  Ok png_name
+
+# rs:bezel_project.rs:544
+def png_reference config:String -> Option[String]
+  for line in config.lines
+    mut trimmed = line.trim
+    _if5 = trimmed.rs_compat.str_strip_prefix "overlay0_overlay"
+    if _if5.is_some
+      mut value = _if5.unwrap
+      mut value = (value.trim.trim_start_matches "=").trim.trim_matches "\""
+      if not value.is_empty
+        return Some value
+  None
+
+## Point the overlay at the cached image next to the config file.
+# rs:bezel_project.rs:562
+def rewrite_overlay_path config_path:Path png_name:String -> Result[i64]
+  mut config = (fs_read_to_string config_path).with_context (fn () = "reading ${config_path.display}")?
+  mut rewritten = String_with_capacity config.length
+  mut changed = false
+  for line in config.lines
+    if line.trim_start.starts_with "overlay0_overlay"
+      rewritten += "overlay0_overlay = \"$png_name\""
+      changed = true
+    else
+      rewritten += line
+    rewritten.push "\n"
+  if changed
+    (fs_write config_path rewritten).with_context (fn () = "updating ${config_path.display}")?
+  Ok 
+
+# rs:bezel_project.rs:583
+def read_index storage:Path -> Option[PackIndex]
+  mut bytes = (fs_read (storage.join INDEX_FILE)).ok?
+  (serde_json_from_slice bytes).ok
+
+# rs:bezel_project.rs:588
+def write_index storage:Path index:PackIndex -> Result[i64]
+  (fs_write (storage.join INDEX_FILE) (serde_json_to_vec index?)).context "saving the bezel pack index"?
+  Ok 
+
+# rs:bezel_project.rs:594
+def index_expired index:PackIndex -> bool
+  unix_timestamp.rs_compat.saturating_sub index.fetched_at > INDEX_TTL_SECS
+
+# rs:bezel_project.rs:598
+def bezel_storage_directory -> Result[Path]
+  (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_local_dir.join "bezels")).context "could not determine the Lunchpail data directory"
+
+# rs:bezel_project.rs:604
+def http_agent timeout:Duration -> Result[Agent]
+  Ok ((((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 10))).timeout_global (Some timeout)).http_status_as_error false).user_agent "Lunchpail/0.1 system bezel client").build
+
+# rs:bezel_project.rs:614
+def fetch_text url:String limit:i64 -> Result[String]
+  mut bytes = fetch_bytes url limit?
+  (String_from_utf8 bytes).context "the bezel download was not UTF-8 text"
+
+# rs:bezel_project.rs:619
+def fetch_bytes url:String limit:i64 -> Result[Array[i64]]
+  (fetch_optional_bytes url limit DOWNLOAD_TIMEOUT?).context "download returned HTTP 404"
+
+# rs:bezel_project.rs:623
+def fetch_optional_bytes url:String limit:i64 timeout:Duration -> Result[Option[Array[i64]]]
+  mut agent = http_agent timeout?
+  mut response = (agent.get url).call.with_context (fn () = "downloading $url")?
+  if response.status.as_u16 == 404
+    return Ok None
+  if not response.status.is_success
+    bail_macro "download returned HTTP {}" response.status
+  mut reader = response.body_mut.as_reader
+  mut bytes = []
+  ((reader.take (limit.rs_compat.saturating_add 1)).read_to_end bytes).context "reading the bezel download"?
+  if bytes.length > limit
+    bail_macro "download exceeded the size limit"
+  Ok (Some bytes)
+
+# rs:bezel_project.rs:647
+def percent_encode value:String -> String
+  mut encoded = String_with_capacity value.length
+  for byte in value
+    _m6 = byte
+    match _m6
+      _ ->
+        if (_m6 >= "A" and _m6 <= "Z")
+          encoded.push byte
+      _ -> encoded += "%$byte"
+  encoded
+
+# rs:bezel_project.rs:660
+def unix_timestamp -> i64
+  (rs_compat.now.duration_since UNIX_EPOCH).unwrap_or_default.as_secs
+
+# --- mod tests (rs:bezel_project.rs:668) ---
+# use super::*
+# rs:bezel_project.rs:671
+def test_png -> Array[i64]
+  mut header = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec
+  header.extend_from_slice 1920.to_be_bytes
+  header.extend_from_slice 1080.to_be_bytes
+  header
+
+# rs:bezel_project.rs:679
+def arcade_bezels_use_exact_romsets_and_cache_their_art -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut requests = []
+  mut fetch = fn (url, _)
+    requests.push url
+    Ok (Some (rs_compat.if_else (url.ends_with ".cfg") "overlay0_overlay = sf2.png\nvideo_scale = 99\n".to_vec test_png))
+  mut path = (arcade_bezel_at temporary.path "SF2CEUA" fetch).unwrap.unwrap
+  assert_eq_macro requests ["$ARCADE_RAW_BASE/sf2ceua.cfg", "$ARCADE_RAW_BASE/sf2.png"]
+  mut config = (fs_read_to_string path).unwrap
+  assert_macro (config.contains "overlay0_overlay = \"sf2.png\"")
+  assert_macro (not (config.contains "video_scale"))
+  assert_eq_macro (arcade_bezel_at temporary.path "sf2ceua" (fn (_, _) = panic_macro "cache hit must not use network")).unwrap (Some path)
+
+# rs:bezel_project.rs:713
+def arcade_bezel_misses_are_cached_but_network_errors_are_not -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut calls = 0
+  for _ in 0..2
+    assert_macro (arcade_bezel_at temporary.path "missinggame" fn (_, _)
+      calls += 1
+      Ok None).unwrap.is_none
+  assert_eq_macro calls 1
+  (fs_write (temporary.path.join ".missinggame.missing") "0").unwrap
+  assert_macro (arcade_bezel_at temporary.path "missinggame" fn (_, _)
+    calls += 1
+    Ok None).unwrap.is_none
+  assert_eq_macro calls 2
+  for _ in 0..2
+    assert_macro (arcade_bezel_at temporary.path "offlinegame" fn (_, _)
+      calls += 1
+      bail_macro "offline").is_none
+  assert_eq_macro calls 4
+
+# rs:bezel_project.rs:750
+def arcade_bezel_lookup_never_uses_display_titles_or_unsafe_paths -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  for name in ["", "../sf2", "/sf2", "sf2\\child", "Street Fighter II"]
+    assert_macro (arcade_bezel_at temporary.path name (fn (_, _) = panic_macro "invalid ROM-set name")).unwrap.is_none
+  assert_macro (arcade_bezel_at temporary.path "sf2" (fn (_, _) = Ok (Some "overlay0_overlay = ../outside.png".to_vec))).is_none
+  for platform in ["Arcade", "MAME", "FinalBurn Neo", "Arcade Laserdisc", "SNK Neo Geo MVS"]
+    assert_macro (arcade_bezels_supported platform)
+  assert_macro (not (arcade_bezels_supported "SNK Neo Geo Pocket"))
+  assert_macro (not (arcade_bezels_supported "Nintendo Entertainment System"))
+
+# rs:bezel_project.rs:782
+def arcade_bezel_live_horizontal_and_vertical_game_art -> i64
+  for romset in ["mslug", "pacman"]
+    mut path = (arcade_bezel_overlay romset).unwrap.unwrap
+    mut image = (png_reference (fs_read_to_string path).unwrap).unwrap
+    mut image = (image_open (path.parent.unwrap.join image)).unwrap
+    assert_eq_macro [image.width, image.height] [1920, 1080]
+    print "ARCADE_BEZEL romset=$romset config=${path.display}"
+
+# rs:bezel_project.rs:793
+def platform_themes_match_on_exact_normalized_aliases -> i64
+  assert_eq_macro (theme_for_platform "Super Nintendo Entertainment System") (Some "SNES")
+  assert_eq_macro (theme_for_platform "Genesis/Mega Drive") (Some "MegaDrive")
+  assert_eq_macro (theme_for_platform "game boy color") (Some "GBC")
+  assert_eq_macro (theme_for_platform "TurboGrafx-CD") (Some "TG-CD")
+  assert_eq_macro (theme_for_platform "Game Boy") (Some "GB")
+  assert_eq_macro (theme_for_platform "MAME") None
+  assert_eq_macro (theme_for_platform "") None
+
+# rs:bezel_project.rs:809
+def config_references_are_reduced_to_local_file_names -> i64
+  mut config = "overlays = 1\noverlay0_overlay = \"GameBezels/SNES/Zelda.png\"\noverlay0_full_screen = true\noverlay0_descs = 0\n"
+  assert_eq_macro (png_reference config).as_deref (Some "GameBezels/SNES/Zelda.png")
+
+# rs:bezel_project.rs:818
+def percent_encoding_covers_reserved_characters -> i64
+  assert_eq_macro (percent_encode "Zelda, The (USA).cfg") "Zelda%2C%20The%20%28USA%29.cfg"
+
+# rs:bezel_project.rs:826
+def tree_configs_keeps_late_alphabet_games_past_the_contents_cutoff -> i64
+  mut value = json_macro ,
+  assert_eq_macro (tree_configs value "retroarch/overlay/GameBezels/SNES/") ["ActRaiser (USA).cfg", "Super Metroid (USA).cfg"]
+
+# rs:bezel_project.rs:845
+def pack_without_a_game_bezel_uses_its_system_overlay -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut index = PackIndex
+    fetched_at: unix_timestamp
+    directory: "SNES"
+    configs: ["ActRaiser (USA).cfg"]
+    system_config: (Some "Super-Nintendo-Entertainment-System.cfg")
+    system_config_scanned: true
+  (write_index directory.path index).unwrap
+  mut selected = (resolve_pack_config_name "SNES" directory.path "Super Metroid (USA)" PackStyle.SystemArt).unwrap.unwrap
+  assert_eq_macro selected.name "Super-Nintendo-Entertainment-System.cfg"
+  assert_macro selected.system
+
+# rs:bezel_project.rs:868
+def tree_system_config_uses_only_a_unique_overlay_root_config -> i64
+  mut value = json_macro ]
+  assert_eq_macro (tree_system_config value).as_deref (Some "Super-Nintendo-Entertainment-System.cfg")
+

@@ -1,0 +1,689 @@
+## Auto-ported from controller_native_targets.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Guided targets backed by the existing standalone writers, never RetroPad
+## aliases. Keep native vocabulary in the writer's single route table.
+# use crate::controller_catalog::{Catalog,EmulatorProfile}
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+# rs:controller_native_targets.rs:7
+def add_profiles inout db:Catalog -> Result[i64]
+  mut ds = (db.layout "nds-stylus-controls").context "Missing DS geometry"?
+  ds.id = "nds-native-buttons"
+  ds.name = "Nintendo DS — buttons (touchscreen uses mouse)"
+  ds.notes = "Native melonDS button controls. Touchscreen, microphone and lid are not mapped by this contract."
+  mut routes = crate_controller_melonds_visual_routes
+  ds.controls.retain (fn (control) = routes.contains_key control.id)
+  db.layouts.push ds
+  mut skyemu = (db.layout "nds-stylus-controls").context "Missing DS geometry"?
+  skyemu.id = "skyemu-ds-buttons"
+  skyemu.name = "Nintendo DS — buttons (SkyEmu native)"
+  skyemu.source = "https://github.com/skylersaleh/SkyEmu/tree/01516d6798e3652b583e6a366085bb51c43b528d"
+  skyemu.notes = "Native SkyEmu button controls. Touchscreen, microphone and lid are not mapped by this contract."
+  skyemu.controls.retain (fn (control) = rs_compat.matches_pat control.id)
+  for control in skyemu.controls
+    control.optional = false
+  db.layouts.push skyemu
+  mut caprice32 = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  caprice32.id = "caprice32-cpc"
+  caprice32.name = "Amstrad CPC — Caprice32 joystick"
+  caprice32.family = "two-button"
+  caprice32.source = "https://github.com/ColinPitrat/caprice32/tree/6c12c4c92360065cdc229ac9ada7551f941436b8"
+  caprice32.notes = "Caprice32 fixed CPC joystick ports. Directions and fire buttons are source-fixed; start/select supply the two global menu buttons."
+  caprice32.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Fire 1", 70.0, 50.0, "face", true], ["b", "Fire 2", 80.0, 35.0, "face", true], ["start", "Menu", 30.0, 90.0, "menu", true], ["select", "Virtual keyboard", 70.0, 90.0, "menu", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push caprice32
+  mut dosbox = (db.layout "caprice32-cpc").context "Missing two-button stick reference layout"?
+  dosbox.id = "dosbox-joystick"
+  dosbox.name = "MS-DOS — standard PC joystick"
+  dosbox.family = "two-button"
+  dosbox.source = "https://github.com/joncampbell123/dosbox-x/blob/532909c4e84160a5ac2185fbf9c4c97dbe07f85d/src/gui/mapper.cpp"
+  dosbox.notes = "The standard emulated PC joystick (X/Y axes, buttons 1-4). DOSBox's own default mapper binds the first physical stick to this device; this target rebinds the measured controller to the selected emulated joystick. Games that read the keyboard or mouse only are not redirected."
+  dosbox.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Button 1", 70.0, 60.0, "face", true], ["b", "Button 2", 80.0, 45.0, "face", true], ["x", "Button 3", 60.0, 75.0, "face", false], ["y", "Button 4", 90.0, 30.0, "face", false]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push dosbox
+  mut vita3k = (db.layout "vita").context "Missing Vita reference layout"?
+  vita3k.id = "vita3k-vita"
+  vita3k.name = "PlayStation Vita — Vita3K gamepad"
+  vita3k.family = "diamond"
+  vita3k.source = "https://github.com/Vita3K/Vita3K/tree/84184a363aa99c7f331a7e75bdd75f43ff63db08/vita3k/gui-qt/src/controls_dialog.cpp"
+  vita3k.notes = "Vita3K native SDL gamepad. Buttons use vita_button-order binds; sticks pair into four axes with identity triggers."
+  for control in vita3k.controls
+    control.optional = false
+  db.layouts.push vita3k
+  mut gbe_plus = (db.layout "gba").context "Missing Game Boy Advance reference layout"?
+  gbe_plus.id = "gbe-plus-gamepad"
+  gbe_plus.name = "Game Boy Advance — GBE+ gamepad"
+  gbe_plus.source = "https://github.com/shonumi/gbe-plus/tree/05a05e931b3993ff3e6316b0d841a1fb4d3ac7a7"
+  gbe_plus.notes = "GBE+ twelve-control gamepad. X/Y extend the GBA set; directions may be axes, hats, or buttons."
+  gbe_plus.controls.push (crate_controller_catalog_Control
+    id: "x"
+    label: "X"
+    x: 66.0
+    y: 36.0
+    group: "face"
+    optional: false
+    analog: false
+    pressure: false
+    repeat_of: None)
+  gbe_plus.controls.push (crate_controller_catalog_Control
+    id: "y"
+    label: "Y"
+    x: 54.0
+    y: 48.0
+    group: "face"
+    optional: false
+    analog: false
+    pressure: false
+    repeat_of: None)
+  for control in gbe_plus.controls
+    control.optional = false
+  db.layouts.push gbe_plus
+  mut eka2l1 = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  eka2l1.id = "eka2l1-phone"
+  eka2l1.name = "Symbian phone — EKA2L1 gamepad"
+  eka2l1.family = "two-button"
+  eka2l1.source = "https://github.com/EKA2L1/EKA2L1/tree/8dd86cffc59d12c59661acecdfddfab5ffc810db/src/emu/qt/src/settings_dialog.cpp"
+  eka2l1.notes = "EKA2L1 phone gamepad. Directions drive arrows; face buttons drive softkeys, middle select, and call keys."
+  eka2l1.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Select (middle)", 70.0, 50.0, "face", true], ["b", "Right softkey", 80.0, 35.0, "face", true], ["x", "Left softkey", 60.0, 35.0, "face", true], ["y", "Call (green)", 90.0, 50.0, "face", true], ["l", "Star", 5.0, 35.0, "shoulder", true], ["r", "Hash", 95.0, 35.0, "shoulder", true], ["start", "End (red)", 30.0, 90.0, "menu", true], ["select", "Clear", 70.0, 90.0, "menu", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push eka2l1
+  mut cemu = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  cemu.id = "cemu-vpad"
+  cemu.name = "Wii U GamePad — Cemu VPAD"
+  cemu.family = "two-button"
+  cemu.source = "https://github.com/cemu-project/Cemu/tree/3310f3b8b184d64a62b89fd59088c799432badf5/src/input"
+  cemu.notes = "Cemu Wii U GamePad. Face buttons, triggers, plus/minus, dpad, and the left stick."
+  cemu.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "A", 90.0, 48.0, "face", true], ["b", "B", 78.0, 60.0, "face", true], ["x", "X", 78.0, 36.0, "face", true], ["y", "Y", 66.0, 48.0, "face", true], ["l", "L", 20.0, 12.0, "shoulder", true], ["r", "R", 80.0, 12.0, "shoulder", true], ["zl", "ZL", 20.0, 24.0, "shoulder", true], ["zr", "ZR", 80.0, 24.0, "shoulder", true], ["plus", "Plus", 60.0, 88.0, "menu", true], ["minus", "Minus", 47.0, 88.0, "menu", true], ["stick_up", "Left stick up", 20.0, 70.0, "stick", true], ["stick_down", "Left stick down", 20.0, 90.0, "stick", true], ["stick_left", "Left stick left", 10.0, 80.0, "stick", true], ["stick_right", "Left stick right", 30.0, 80.0, "stick", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push cemu
+  mut azahar = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  azahar.id = "azahar-3ds"
+  azahar.name = "Nintendo 3DS — Azahar gamepad"
+  azahar.family = "diamond"
+  azahar.source = "https://github.com/azahar-emu/azahar/tree/ec8201d42cd3d8e2ec1d69d5832be0389490ea47/src/common/settings.h"
+  azahar.notes = "Azahar 3DS gamepad with triggers, console buttons, and both analog pads."
+  azahar.controls = [["up", "Up", 20.0, 36.0, "dpad", true], ["down", "Down", 20.0, 60.0, "dpad", true], ["left", "Left", 8.0, 48.0, "dpad", true], ["right", "Right", 32.0, 48.0, "dpad", true], ["a", "A", 90.0, 48.0, "face", true], ["b", "B", 78.0, 60.0, "face", true], ["x", "X", 78.0, 36.0, "face", true], ["y", "Y", 66.0, 48.0, "face", true], ["l", "L", 20.0, 12.0, "shoulder", true], ["r", "R", 80.0, 12.0, "shoulder", true], ["zl", "ZL", 8.0, 12.0, "shoulder", true], ["zr", "ZR", 92.0, 12.0, "shoulder", true], ["start", "Start", 60.0, 88.0, "menu", true], ["select", "Select", 47.0, 88.0, "menu", true], ["home", "Home", 60.0, 70.0, "menu", true], ["power", "Power", 47.0, 70.0, "menu", true], ["debug", "Debug", 5.0, 88.0, "auxiliary", true], ["gpio14", "GPIO14", 95.0, 88.0, "auxiliary", true], ["stick_up", "Circle pad up", 20.0, 70.0, "stick", true], ["stick_down", "Circle pad down", 20.0, 90.0, "stick", true], ["stick_left", "Circle pad left", 10.0, 80.0, "stick", true], ["stick_right", "Circle pad right", 30.0, 80.0, "stick", true], ["right_stick_up", "C-stick up", 80.0, 70.0, "stick", true], ["right_stick_down", "C-stick down", 80.0, 90.0, "stick", true], ["right_stick_left", "C-stick left", 70.0, 80.0, "stick", true], ["right_stick_right", "C-stick right", 90.0, 80.0, "stick", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push azahar
+  mut dreampotato = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  dreampotato.id = "dreampotato-vmu"
+  dreampotato.name = "Dreamcast VMU — DreamPotato gamepad"
+  dreampotato.family = "two-button"
+  dreampotato.source = "https://github.com/RikkiGibson/DreamPotato/tree/ba03ef47622ee105f127d47bc359f9c47bb431c2"
+  dreampotato.notes = "DreamPotato VMU gameplay buttons. Menu and system buttons stay on the user's own configuration."
+  dreampotato.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "A", 70.0, 50.0, "face", true], ["b", "B", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push dreampotato
+  mut panda3ds = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  panda3ds.id = "panda3ds-3ds"
+  panda3ds.name = "Nintendo 3DS — Panda3DS gamepad"
+  panda3ds.family = "diamond"
+  panda3ds.source = "https://github.com/wheremyfoodat/Panda3DS/tree/5aaa1d26565c834a6f1999026260e559f54aacf1/src/panda_sdl/frontend_sdl.cpp"
+  panda3ds.notes = "Panda3DS hard-wired standard gamepad mapping. Face buttons are swapped A/B and X/Y by the source."
+  panda3ds.controls = [["up", "Up", 20.0, 36.0, "dpad", true], ["down", "Down", 20.0, 60.0, "dpad", true], ["left", "Left", 8.0, 48.0, "dpad", true], ["right", "Right", 32.0, 48.0, "dpad", true], ["a", "A", 90.0, 48.0, "face", true], ["b", "B", 78.0, 60.0, "face", true], ["x", "X", 78.0, 36.0, "face", true], ["y", "Y", 66.0, 48.0, "face", true], ["l", "L", 20.0, 12.0, "shoulder", true], ["r", "R", 80.0, 12.0, "shoulder", true], ["zl", "ZL", 8.0, 12.0, "shoulder", true], ["zr", "ZR", 92.0, 12.0, "shoulder", true], ["start", "Start", 60.0, 88.0, "menu", true], ["select", "Select", 47.0, 88.0, "menu", true], ["stick_up", "Circle pad up", 20.0, 70.0, "stick", true], ["stick_down", "Circle pad down", 20.0, 90.0, "stick", true], ["stick_left", "Circle pad left", 10.0, 80.0, "stick", true], ["stick_right", "Circle pad right", 30.0, 80.0, "stick", true], ["right_stick_up", "C-stick up", 80.0, 70.0, "stick", true], ["right_stick_down", "C-stick down", 80.0, 90.0, "stick", true], ["right_stick_left", "C-stick left", 70.0, 80.0, "stick", true], ["right_stick_right", "C-stick right", 90.0, 80.0, "stick", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push panda3ds
+  mut supermodel = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  supermodel.id = "supermodel-fighting"
+  supermodel.name = "Model 3 fighting — Supermodel P1 deck"
+  supermodel.family = "two-button"
+  supermodel.source = "https://github.com/trzy/Supermodel/tree/24d2ffcfc7f14229337f05f4920fe26b56633d9d/Src/Inputs/Inputs.cpp"
+  supermodel.notes = "Supermodel P1 fighting deck. Punch/kick/guard/escape on four buttons; extra arcade buttons are not mapped by this contract."
+  supermodel.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["button1", "Punch", 70.0, 50.0, "face", true], ["button2", "Kick", 80.0, 35.0, "face", true], ["button3", "Guard", 80.0, 65.0, "face", true], ["button4", "Escape", 90.0, 50.0, "face", true], ["start", "P1 Start", 30.0, 90.0, "menu", true], ["select", "P1 Coin", 70.0, 90.0, "menu", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push supermodel
+  mut touchhle = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  touchhle.id = "touchhle-touch"
+  touchhle.name = "iPhone touch — touchHLE gamepad"
+  touchhle.family = "diamond"
+  touchhle.source = "https://github.com/touchHLE/touchHLE/tree/9052ea399c63e733be41262309ace2ff6dcc7f94/src/window.rs"
+  touchhle.notes = "touchHLE simulated-touch gamepad. Fixed SDL2 buttons drive staged touch points; sticks have no touch mapping."
+  touchhle.controls = [["left", "D-Pad Left", 8.0, 48.0, "dpad", true], ["up", "D-Pad Up", 20.0, 36.0, "dpad", true], ["right", "Right", 32.0, 48.0, "dpad", true], ["down", "Down", 20.0, 60.0, "dpad", true], ["start", "Start", 60.0, 88.0, "menu", true], ["a", "A", 90.0, 48.0, "face", true], ["b", "B", 78.0, 60.0, "face", true], ["x", "X", 78.0, 36.0, "face", true], ["y", "Y", 66.0, 48.0, "face", true], ["l", "Left Shoulder", 20.0, 12.0, "shoulder", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push touchhle
+  mut tsugaru = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  tsugaru.id = "tsugaru-towns"
+  tsugaru.name = "FM Towns pad — Tsugaru game port"
+  tsugaru.family = "two-button"
+  tsugaru.source = "https://github.com/captainys/TOWNSEMU/tree/e27adde120fe06150f3d57a6dc7cba66b5f43a32/src/externals/connect_fssimplewindow/fssimplewindow_connection.cpp"
+  tsugaru.notes = "Tsugaru FM Towns game port. Two run buttons and four directions; no start/select exists on the guest port."
+  tsugaru.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Run A", 70.0, 50.0, "face", true], ["b", "Run B", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push tsugaru
+  mut pcem = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  pcem.id = "pcem-gameport"
+  pcem.name = "PC gameport — PCem joystick"
+  pcem.family = "two-button"
+  pcem.source = "https://github.com/sarah-walker-pcem/pcem/tree/a5a54ab5981902fc227b0afd1756ebe4660178d0/src/joystick"
+  pcem.notes = "PCem standard 2-button gameport joystick. Two axes and two buttons; POV hats have no gameport slot."
+  pcem.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Button 1", 70.0, 50.0, "face", true], ["b", "Button 2", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push pcem
+  mut ep128emu = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  ep128emu.id = "ep128emu-joystick"
+  ep128emu.name = "Enterprise joystick — ep128emu"
+  ep128emu.family = "two-button"
+  ep128emu.source = "https://github.com/istvan-v/ep128emu/tree/9054a7bcb7defb27e23390196c07152f387b3a37/src/joystick.hpp"
+  ep128emu.notes = "ep128emu Enterprise joystick. Directions, fire, and two extra buttons; matrix rows come from the user's own keyboard map."
+  ep128emu.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true], ["fire2", "Fire 2", 80.0, 35.0, "face", true], ["fire3", "Fire 3", 80.0, 65.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push ep128emu
+  mut simcoupe = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  simcoupe.id = "simcoupe-sam"
+  simcoupe.name = "SAM Coupé — SimCoupe joystick"
+  simcoupe.family = "two-button"
+  simcoupe.source = "https://github.com/simonowen/simcoupe/tree/1f966036543991c05022ce4f95cfbfbb0014b187/SDL/Input.cpp"
+  simcoupe.notes = "SimCoupe SAM joystick 1. Directions on axes or hats; any button is fire."
+  simcoupe.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push simcoupe
+  mut vector06sdl = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  vector06sdl.id = "vector06sdl-stick"
+  vector06sdl.name = "Vector-06C stick — vector06sdl"
+  vector06sdl.family = "two-button"
+  vector06sdl.source = "https://github.com/svofski/vector06sdl/tree/5cbd54023df430446e283cb874cac36d71359d73/src/emulator.cpp"
+  vector06sdl.notes = "vector06sdl Vector-06C stick 0. Four dpad directions and two fire buttons; sticks have no mapping."
+  vector06sdl.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Fire A", 70.0, 50.0, "face", true], ["b", "Fire B", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push vector06sdl
+  mut adamem = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  adamem.id = "adamem-coleco"
+  adamem.name = "ColecoVision stick — ADAMEm SDL"
+  adamem.family = "two-button"
+  adamem.source = "https://github.com/geoffdaddy/adamem_sdl/tree/e7553218b2367ce431ad8e1bafc504f9bdf5df96/AdamemSDL.c"
+  adamem.notes = "ADAMEm SDL ColecoVision stick 0. Directions on axes; fire and aim on raw buttons."
+  adamem.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Fire", 70.0, 50.0, "face", true], ["b", "Aim", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push adamem
+  mut amiberry = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  amiberry.id = "amiberry-amiga"
+  amiberry.name = "Commodore Amiga — Amiberry joystick"
+  amiberry.family = "two-button"
+  amiberry.source = "https://github.com/BlitterStudio/amiberry/tree/06ff25093b620deef734a395189a1c564ed8beac"
+  amiberry.notes = "Amiberry fixed-dpad directions with raw-button fire on SDL gamepads; the gamecontrollerdb line translates physical controls."
+  amiberry.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true], ["fire2", "Fire 2", 80.0, 35.0, "face", true], ["fire3", "Fire 3", 80.0, 65.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push amiberry
+  mut fuse = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  fuse.id = "fuse-spectrum"
+  fuse.name = "ZX Spectrum — Fuse joystick"
+  fuse.family = "two-button"
+  fuse.source = "https://github.com/fuse-emulator/fuse/tree/5ba7804a44483466d7403a6e646a228da562ed5d"
+  fuse.notes = "Fuse fixed-slot Spectrum joystick. Directions are source-fixed; fire lands on its own raw button index."
+  fuse.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push fuse
+  mut linapple = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  linapple.id = "linapple-joystick"
+  linapple.name = "Apple II — LinApple joystick"
+  linapple.family = "two-button"
+  linapple.source = "https://github.com/linappleii/linapple/tree/fa31e11b579edec32dd431c8b400a04e60a21dab"
+  linapple.notes = "LinApple native SDL joystick. Directions require one shared analog axis per pair with opposite polarity; two raw buttons; hats cannot drive the analog Axis fields."
+  linapple.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Button 1", 70.0, 50.0, "face", true], ["fire2", "Button 2", 80.0, 35.0, "face", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push linapple
+  mut pointer = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  pointer.id = "scummvm-default-actions"
+  pointer.name = "ScummVM — default actions"
+  pointer.family = "two-button"
+  pointer.source = "https://scummvm.org/"
+  pointer.notes = "Native ScummVM engine-default game keymap actions driven through the SDL standard gamepad."
+  pointer.controls = [["a", "Left click (LCLK)", 70.0, 50.0, "face", true], ["b", "Right click (RCLK)", 60.0, 65.0, "face", true], ["x", "Skip line (SKLI)", 80.0, 35.0, "face", true], ["y", "Skip (SKIP)", 90.0, 50.0, "face", true], ["l", "Game menu (MENU)", 5.0, 35.0, "shoulder", true], ["start", "Confirm (RETURN)", 30.0, 90.0, "menu", true], ["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push pointer
+  mut msx = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  msx.id = "openmsx-native-joystick"
+  msx.name = "MSX — digital joystick"
+  msx.family = "two-button"
+  msx.source = "https://openmsx.org/"
+  msx.notes = "Native openMSX control-port joystick with two triggers mapped through the msxjoystickN_config dicts."
+  msx.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["a", "Trigger A", 70.0, 50.0, "face", true], ["b", "Trigger B", 80.0, 35.0, "face", false]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push msx
+  mut st = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  st.id = "hatari-native-joystick"
+  st.name = "Atari ST — digital joystick"
+  st.family = "two-button"
+  st.source = "https://hatari-emu.org/"
+  st.notes = "Native Hatari control-port joystick. Directions are pinned to SDL axes 0/1 with hat 0 override; fire 2/3 are joyport expansions."
+  st.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true], ["fire2", "Fire 2", 80.0, 35.0, "face", false], ["fire3", "Fire 3", 80.0, 65.0, "face", false]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push st
+  mut atari_plus_plus = (db.layout "hatari-native-joystick").context "Missing digital joystick reference layout"?
+  atari_plus_plus.id = "atari-plus-plus-native-joystick"
+  atari_plus_plus.name = "Atari 8-bit — Atari++ AnalogJoystick"
+  atari_plus_plus.source = "https://sources.debian.org/src/atari++/1.85-1/"
+  atari_plus_plus.notes = "Atari++ native Linux AnalogJoystick input. Directions require two joydev axes among 0..3; four source-defined abstract buttons are mapped explicitly. SDL, keyboard, paddle and 5200 analog modes are separate contracts."
+  atari_plus_plus.controls.push (crate_controller_catalog_Control
+    id: "fire4"
+    label: "Fire 4"
+    x: 90.0
+    y: 50.0
+    group: "face"
+    optional: false
+    analog: false
+    pressure: false
+    repeat_of: None)
+  for control in atari_plus_plus.controls
+    control.optional = false
+  db.layouts.push atari_plus_plus
+  mut aranym = (db.layout "hatari-native-joystick").context "Missing digital joystick reference layout"?
+  aranym.id = "aranym-ikbd-joystick"
+  aranym.name = "Atari ST — ARAnyM IKBD joystick"
+  aranym.source = "https://github.com/aranym/aranym"
+  aranym.notes = "ARAnyM native IKBD joystick. The pinned source accepts only SDL axes 0/1 or a cardinal hat for directions and treats every physical button as Fire; Jaguar joypads are a separate contract."
+  aranym.controls.retain (fn (control) = rs_compat.matches_pat control.id)
+  for control in aranym.controls
+    control.optional = false
+  db.layouts.push aranym
+  mut atari800 = (db.layout "aranym-ikbd-joystick").context "Missing five-control joystick reference layout"?
+  atari800.id = "atari800-native-joystick"
+  atari800.name = "Atari 8-bit — Atari800 digital joystick"
+  atari800.source = "https://github.com/atari800/atari800"
+  atari800.notes = "Atari800 native SDL2 host joystick. Directions must resolve to source-supported axes 0/1 or 2/3, or cardinal hat 0; Fire must be raw button 0..14. The runtime selects a physical device by exact SDL name plus duplicate-name slot."
+  db.layouts.push atari800
+  mut nanoboyadvance = (db.layout "gba").context "Missing Game Boy Advance reference layout"?
+  nanoboyadvance.id = "gba-controller"
+  nanoboyadvance.name = "Game Boy Advance — NanoBoyAdvance controller"
+  nanoboyadvance.source = "https://github.com/nba-emu/NanoBoyAdvance/tree/$crate_controller_nanoboyadvance_native_SOURCE_COMMIT"
+  nanoboyadvance.notes = "NanoBoyAdvance native SDL3 joystick input. One uniquely matched SDL GUID selects the device; every GBA control is written as a raw button, axis half, or cardinal hat while keyboard bindings remain intact."
+  db.layouts.push nanoboyadvance
+  mut vba_m = (db.layout "gba").context "Missing Game Boy Advance reference layout"?
+  vba_m.id = "vba-m-gba-controller"
+  vba_m.name = "Game Boy Advance — VBA-M controller"
+  vba_m.source = "https://github.com/visualboyadvance-m/visualboyadvance-m/tree/$crate_controller_vba_m_native_SOURCE_COMMIT"
+  vba_m.notes = "VBA-M native Qt/wx SDL joystick input. The private configuration disables GameController translation and maps all ten ordinary GBA controls through exact raw SDL2 or SDL3 joystick numbering."
+  db.layouts.push vba_m
+  mut eighty_six_box = (db.layout "atari7800").context "Missing two-button joystick reference layout"?
+  eighty_six_box.id = "86box-2axis-2button"
+  eighty_six_box.name = "PC gameport — 2-axis, 2-button joystick"
+  eighty_six_box.family = "two-button"
+  eighty_six_box.source = "https://github.com/86Box/86Box/tree/$crate_controller_86box_native_SOURCE_COMMIT"
+  eighty_six_box.notes = "86Box native SDL2 gameport input. The selected machine config is overlaid at its original path and forced to the source-defined 2axis_2button topology; directions require two raw SDL axes or cardinal hats and buttons remain raw."
+  eighty_six_box.controls.retain (fn (control) = rs_compat.matches_pat control.id)
+  for control in eighty_six_box.controls
+    control.optional = false
+  db.layouts.push eighty_six_box
+  mut a7800 = (db.layout "atari7800").context "Missing Atari 7800 controller reference layout"?
+  a7800.id = "a7800-proline"
+  a7800.name = "Atari 7800 — A7800 Pro-Line joystick"
+  a7800.family = "two-button"
+  a7800.source = "https://github.com/7800-devtools/a7800/tree/$crate_controller_a7800_native_SOURCE_COMMIT"
+  a7800.notes = "A7800 5.2 raw SDL2 provider. Native mapdevice identity is the SDL joystick name with whitespace removed; ambiguous names are refused. Only the base NTSC/PAL machines and two-button Pro-Line ports are covered."
+  a7800.controls.retain (fn (control) = rs_compat.matches_pat control.id)
+  for control in a7800.controls
+    control.optional = false
+  db.layouts.push a7800
+  mut joystick = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  joystick.id = "vice-joystick-panel"
+  joystick.name = "Commodore — digital joystick"
+  joystick.family = "two-button"
+  joystick.source = "https://sourceforge.net/p/vice-emu/"
+  joystick.notes = "Native VICE control-port joystick pins. Fire2/fire3 serve the extra buttons of joyport expansions; keysets, paddles and potentiometer axes are separate contracts."
+  joystick.controls = [["up", "Up", 30.0, 30.0, "dpad", true], ["down", "Down", 30.0, 70.0, "dpad", true], ["left", "Left", 10.0, 50.0, "dpad", true], ["right", "Right", 50.0, 50.0, "dpad", true], ["fire", "Fire", 70.0, 50.0, "face", true], ["fire2", "Fire 2", 80.0, 35.0, "face", false], ["fire3", "Fire 3", 80.0, 65.0, "face", false]] |> map fn (id, label, x, y, group, required)
+    crate_controller_catalog_Control
+      id: id
+      label: label
+      x: x
+      y: y
+      group: group
+      optional: (not required)
+      analog: false
+      pressure: false
+      repeat_of: None
+  db.layouts.push joystick
+  mut xroar = (db.layout "atari7800").context "Missing two-button stick reference layout"?
+  xroar.id = "xroar-analog-joystick"
+  xroar.name = "Dragon/CoCo — analog joystick"
+  xroar.family = "two-button"
+  xroar.source = "https://www.6809.org.uk/git/xroar.git/commit/?id=0229f97a636c3c80d51fd27e7d145d792f0a8932"
+  xroar.notes = "XRoar native right/left joystick ports. Guided directions must resolve to opposite halves of two SDL gamepad axes; button-backed D-pads cannot be represented by this physical-axis grammar."
+  xroar.controls.retain (fn (control) = rs_compat.matches_pat control.id)
+  for control in xroar.controls
+    _m0 = control.id
+    match _m0
+      "b" -> control.label = "Fire 1"
+      "a" -> control.label = "Fire 2"
+      _ ->
+        0
+  db.layouts.push xroar
+  for _for1 in [["scummvm", "scummvm-default-actions", 1, ["ScummVM"], "https://github.com/scummvm/scummvm/blob/3f6428df202e2c044ef53208acba0f665ea92096/engines/metaengine.cpp"], ["jgenesis", "genesis-6", 2, ["Sega Genesis", "Sega CD", "Sega 32X", "Sega Master System", "Sega Game Gear", "Nintendo Entertainment System", "Super Nintendo Entertainment System", "Nintendo Game Boy", "Nintendo Game Boy Color", "Nintendo Game Boy Advance", "NEC TurboGrafx-16"], "https://github.com/jsgroth/jgenesis/blob/cbe7f129e3f5c805a2a2e4318981834192116e90/frontend/jgenesis-native-config/src/input/mappings.rs"], ["gopher64", "n64", 4, ["Nintendo 64"], "https://github.com/gopher64/gopher64/blob/0bb9fbba638f5cebe3b8a3c1c245abcfec8b0132/src/ui/input.rs"], ["gearsystem", "gamegear", 1, ["Sega Game Gear"], "https://github.com/drhelius/Gearsystem/blob/253752954d5237a30b60c40789117ded345bcd48/platforms/shared/desktop/events.cpp"], ["gearsystem", "master-system", 2, ["Sega Master System", "Sega SG-1000", "Othello Multivision"], "https://github.com/drhelius/Gearsystem/blob/253752954d5237a30b60c40789117ded345bcd48/platforms/shared/desktop/events.cpp"], ["gearcoleco", "colecovision", 2, ["ColecoVision", "Coleco ColecoVision"], "https://github.com/drhelius/Gearcoleco/blob/8ad5f92c45e7ca616535a057495557c2352a9115/platforms/shared/desktop/events.cpp"], ["rmg", "n64", 4, ["Nintendo 64", "Nintendo 64DD"], "https://github.com/Rosalie241/RMG/blob/3e8b366be91ea96329db0567b038a31785f33468/Source/RMG-Input/main.cpp"], ["simple64", "n64", 4, ["Nintendo 64"], "https://github.com/simple64/simple64/blob/d8c969c7b932e3d76e6a25549d76348839dbaefd/simple64-input-qt/main.cpp"], ["xemu", "xbox", 4, ["Microsoft Xbox"], "https://github.com/mborgerson/xemu/blob/fd0ae0c0a189d56e87f8e46073b15b287e4a1e1a/ui/xemu-input.c"], ["blastem", "genesis-6", 2, ["Sega Genesis", "Sega CD", "Sega 32X"], "https://github.com/libretro/blastem/blob/b4d75247ebad8852fd9bc385b423df704c6c5af5/bindings.c"], ["mesen2", "nes", 1, ["Nintendo Entertainment System", "Nintendo Famicom Disk System"], "https://github.com/SourMesen/Mesen2/blob/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Linux/LinuxGameController.cpp"], ["mesen2", "pce-2", 1, ["NEC TurboGrafx-16", "TurboGrafx-16", "NEC TurboGrafx-CD", "TurboGrafx-CD", "NEC TurboGrafx-16 CD", "NEC PC Engine", "PC Engine", "PC Engine SuperGrafx", "NEC PC Engine SuperGrafx", "NEC SuperGrafx", "NEC PC Engine CD", "PC Engine CD"], "https://github.com/SourMesen/Mesen2/blob/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Linux/LinuxGameController.cpp"], ["openmsx", "openmsx-native-joystick", 2, ["Microsoft MSX", "Microsoft MSX2", "Microsoft MSX2+", "Spectravideo"], "https://github.com/openMSX/openMSX/blob/25179d6b8d5ec69ad68252f3854721c9a02594eb/src/input/MSXJoystick.cc"], ["desmume", "nds-native-buttons", 1, ["Nintendo DS"], "https://github.com/TASEmulators/desmume/blob/b3915949700be824253a35affa7f7b8248e84e46/desmume/src/frontend/posix/shared/ctrlssdl.cpp"], ["hatari", "hatari-native-joystick", 2, ["Atari ST"], "https://github.com/hatari/hatari/blob/11964da62914bf232ca84eacf0cedf1d25223e08/src/sdl/joy_ui.c"], ["vice", "vice-joystick-panel", 2, ["Commodore 64", "Commodore 128", "Commodore Plus 4", "Commodore VIC-20", "Commodore PET", "Commodore MAX Machine"], "https://sourceforge.net/p/vice-emu/code/HEAD/tree/trunk/vice/src/joyport/joystick.c"], ["stella", "atari2600-stella-panel", 2, ["Atari 2600"], "https://github.com/stella-emu/stella/blob/c65c845c8686c81698ffbd2fc9dfc5ccea5b32a1/src/common/PJoystickHandler.cxx"], ["bsnes", "snes", 2, ["Super Nintendo Entertainment System"], "https://github.com/bsnes-emu/bsnes/blob/7d5aa1e656b9171524d01b1b22917197d8121cb4/bsnes/target-bsnes/input/input.cpp"], ["pcsx2", "dualshock", 8, ["Sony Playstation 2"], "https://github.com/PCSX2/pcsx2/tree/98697735f1bb1a1452d975251269abd1019876d1/pcsx2/SIO/Pad"], ["rpcs3", "dualshock", 7, ["Sony Playstation 3"], "https://github.com/RPCS3/rpcs3/tree/54014a7de4b2ccec98c9c0cb7dbebec0606c5cd6/rpcs3/Input"], ["melonds", "nds-native-buttons", 1, ["Nintendo DS"], "https://github.com/melonDS-emu/melonDS/tree/906e9ebb27da8c6a715cd7abab4abfe8a8d29427/src/frontend/qt_sdl"], ["yaba-sanshiro", "saturn-digital", 2, ["Sega Saturn"], "https://d1t36rsydvwkyk.cloudfront.net/yabasanshiro-src-1.20.37.tar.gz"], ["kronos", "saturn-digital", 4, ["Sega Saturn", "Sega ST-V"], "https://github.com/FCare/Kronos/tree/d451a55253e2e75bcef704ec8ade2085d298212c"], ["xroar", "xroar-analog-joystick", 2, ["Dragon 32/64", "TRS-80 Color Computer"], "https://www.6809.org.uk/git/xroar.git/commit/?id=0229f97a636c3c80d51fd27e7d145d792f0a8932"], ["zesarux", "spectrum-joystick", 1, ["Sinclair ZX Spectrum", "Sinclair ZX80", "Sinclair ZX81", "Jupiter Ace"], "https://github.com/chernandezba/zesarux/tree/2e529034957cb61dec35d52d0008f03dcd35c019"], ["oricutron", "spectrum-joystick", 2, ["Oric Atmos"], "https://github.com/pete-gordon/oricutron/tree/002279fce9fa756d1d63cdc40ae97939eb7de7ed"], ["atari-plus-plus", "atari-plus-plus-native-joystick", 4, ["Atari 800", "Atari XEGS"], "https://sources.debian.org/src/atari++/1.85-1/"], ["aranym", "aranym-ikbd-joystick", 2, ["Atari ST"], "https://github.com/aranym/aranym/tree/5f4ebed6b039ddf42eef1122a315ad9608d20f6e"], ["atari800", "atari800-native-joystick", 4, ["Atari 800", "Atari XEGS"], "https://github.com/atari800/atari800/tree/fe1d2890d9f05fcecb2fd033d09a5c43f534bebf"], ["nanoboyadvance", "gba-controller", 1, ["Nintendo Game Boy Advance", "Nintendo - Game Boy Advance", "Game Boy Advance", "GBA"], "https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354"], ["vba-m", "vba-m-gba-controller", 1, ["Nintendo e-Reader", "Nintendo - e-Reader"], "https://github.com/visualboyadvance-m/visualboyadvance-m/tree/fd13034143c128c8b68133a7a18bc785178ec4e4"], ["86box", "86box-2axis-2button", 2, ["MS-DOS", "Windows", "Windows 3.X"], "https://github.com/86Box/86Box/tree/189d9d003ad9670853cec6edac8db7d6ff63550f"], ["a7800", "a7800-proline", 2, ["Atari 7800"], "https://github.com/7800-devtools/a7800/tree/7a2afdc1ea08fc331b16b750d8c1f02d4ef62fc8"], ["picodrive", "genesis-6", 2, ["Sega Genesis", "Sega CD", "Sega 32X"], "https://github.com/notaz/picodrive/tree/26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee"], ["nestopia-ue", "nes", 2, ["Nintendo Entertainment System", "Nintendo Famicom Disk System"], "https://github.com/0ldsk00l/nestopia/tree/1.53.2"], ["gambatte", "gameboy", 1, ["Nintendo Game Boy", "Nintendo Game Boy Color"], "https://github.com/EclipseEmu/gambatte/tree/04e7ddf85ff23032cb7132f155c42c7d1857f474"], ["skyemu", "skyemu-ds-buttons", 1, ["Nintendo DS"], "https://github.com/skylersaleh/SkyEmu/tree/01516d6798e3652b583e6a366085bb51c43b528d"], ["linapple", "linapple-joystick", 2, ["Apple II"], "https://github.com/linappleii/linapple/tree/fa31e11b579edec32dd431c8b400a04e60a21dab"], ["caprice32", "caprice32-cpc", 2, ["Amstrad CPC"], "https://github.com/ColinPitrat/caprice32/tree/6c12c4c92360065cdc229ac9ada7551f941436b8"], ["fuse", "fuse-spectrum", 2, ["ZX Spectrum"], "https://github.com/fuse-emulator/fuse/tree/5ba7804a44483466d7403a6e646a228da562ed5d"], ["amiberry", "amiberry-amiga", 2, ["Commodore Amiga"], "https://github.com/BlitterStudio/amiberry/tree/06ff25093b620deef734a395189a1c564ed8beac"], ["vita3k", "vita3k-vita", 1, ["PlayStation Vita"], "https://github.com/Vita3K/Vita3K/tree/84184a363aa99c7f331a7e75bdd75f43ff63db08"], ["gbe-plus", "gbe-plus-gamepad", 1, ["Nintendo Game Boy Advance"], "https://github.com/shonumi/gbe-plus/tree/05a05e931b3993ff3e6316b0d841a1fb4d3ac7a7"], ["pokemini", "pokemini", 1, ["Nintendo Pokemon Mini"], "https://sourceforge.net/p/pokemini/code/ci/15cc97ff70d6d9d749287ac55cb68198708564f3/tree/"], ["uzem", "snes", 2, ["Uzebox"], "https://github.com/Uzebox/uzebox/tree/abf5125847e68a6b7c4432f7849cd5baf717bba5/tools/uzem"], ["eka2l1", "eka2l1-phone", 1, ["Symbian"], "https://github.com/EKA2L1/EKA2L1/tree/8dd86cffc59d12c59661acecdfddfab5ffc810db"], ["cemu", "cemu-vpad", 1, ["Nintendo Wii U"], "https://github.com/cemu-project/Cemu/tree/3310f3b8b184d64a62b89fd59088c799432badf5"], ["azahar", "azahar-3ds", 1, ["Nintendo 3DS"], "https://github.com/azahar-emu/azahar/tree/ec8201d42cd3d8e2ec1d69d5832be0389490ea47"], ["shadps4", "dualshock", 1, ["PlayStation 4"], "https://github.com/shadps4-emu/shadPS4/tree/678705df8dead58799a3d9a9db38f8fb0c3dbefe"], ["ymir", "saturn-digital", 1, ["Sega Saturn"], "https://github.com/ymir-emu/Ymir/tree/8a8e8402dff5abcfaa3794ba0ae756c416650f52"], ["dreampotato", "dreampotato-vmu", 1, ["Sega Dreamcast"], "https://github.com/RikkiGibson/DreamPotato/tree/ba03ef47622ee105f127d47bc359f9c47bb431c2"], ["panda3ds", "panda3ds-3ds", 1, ["Nintendo 3DS"], "https://github.com/wheremyfoodat/Panda3DS/tree/5aaa1d26565c834a6f1999026260e559f54aacf1"], ["supermodel", "supermodel-fighting", 1, ["Sega Model 3"], "https://github.com/trzy/Supermodel/tree/24d2ffcfc7f14229337f05f4920fe26b56633d9d"], ["openbor", "arcade-six-button", 1, ["OpenBOR"], "https://github.com/DCurrent/openbor/tree/9d81480f8481fbb9e76b0b5f2a5dfa408376761a"], ["touchhle", "touchhle-touch", 1, ["iPhone"], "https://github.com/touchHLE/touchHLE/tree/9052ea399c63e733be41262309ace2ff6dcc7f94"], ["tsugaru", "tsugaru-towns", 1, ["FM Towns"], "https://github.com/captainys/TOWNSEMU/tree/e27adde120fe06150f3d57a6dc7cba66b5f43a32"], ["pcem", "pcem-gameport", 1, ["DOS", "Windows 3.X", "Windows 95"], "https://github.com/sarah-walker-pcem/pcem/tree/a5a54ab5981902fc227b0afd1756ebe4660178d0"], ["simcoupe", "simcoupe-sam", 1, ["SAM Coupé"], "https://github.com/simonowen/simcoupe/tree/1f966036543991c05022ce4f95cfbfbb0014b187"], ["vector06sdl", "vector06sdl-stick", 1, ["Vector-06C"], "https://github.com/svofski/vector06sdl/tree/5cbd54023df430446e283cb874cac36d71359d73"], ["adamem", "adamem-coleco", 1, ["ColecoVision", "ADAM"], "https://github.com/geoffdaddy/adamem_sdl/tree/e7553218b2367ce431ad8e1bafc504f9bdf5df96"], ["ep128emu", "ep128emu-joystick", 1, ["Enterprise 128"], "https://github.com/istvan-v/ep128emu/tree/9054a7bcb7defb27e23390196c07152f387b3a37"], ["play", "dualshock", 1, ["Sony Playstation 2"], "https://github.com/jpd002/Play-/tree/83700b2c31e593bc94e845b4b31b797be84dda59"], ["dosbox-x", "dosbox-joystick", 2, ["MS-DOS", "Windows", "Windows 3.X", "NEC PC-9801"], "https://github.com/joncampbell123/dosbox-x/blob/532909c4e84160a5ac2185fbf9c4c97dbe07f85d/src/gui/mapper.cpp"], ["dosbox-staging", "dosbox-joystick", 2, ["MS-DOS", "Windows 3.X"], "https://github.com/dosbox-staging/dosbox-staging/blob/d9135010ea56c2faa0bb8062aaf30a8541bf22f3/src/gui/mapper.cpp"]]
+    mut core = _for1[0]
+    mut layout = _for1[1]
+    mut players = _for1[2]
+    mut platforms = _for1[3]
+    mut source = _for1[4]
+    add db core layout players platforms source?
+  for layout in ["arcade-six-button", "arcade-eight-button"]
+    add db "flycast" layout 4 ["Arcade", "Sega Naomi", "Sega Naomi 2", "Sammy Atomiswave"] "https://github.com/flyinghead/flycast/tree/fb286f777ce690ef8acf3359a75ab84b61566ad9/core/input"?
+    add db "mame" layout 8 ["Arcade"] "https://github.com/mamedev/mame/blob/ec9abd86c6c9029f67e9cf4908ef5426b78d3eab/docs/source/advanced/ctrlr_config.rst"?
+  crate_controller_bizhawk_guided_add_profiles db?
+  Ok 
+
+# rs:controller_native_targets.rs:1626
+def add inout db:Catalog core:String layout:String players:i64 platforms:Array[String] source:String -> Result[i64]
+  mut bindings = (routes core layout).context "Unknown native target contract"?
+  mut name = ((db.layout layout).context "Missing native target layout"?).name
+  db.emulator_profiles.push (serde_json_from_value (json_macro bindings)?)
+  Ok 
+
+## Preview labels for the ScummVM engine-default actions.
+# rs:controller_native_targets.rs:1652
+def SCUMMVM_ACTION_ROUTES -> Array[Array[String]]
+  [["a", "LCLK (Left click)"], ["b", "RCLK (Right click)"], ["x", "SKLI (Skip line)"], ["y", "SKIP"], ["l", "MENU (Game menu)"], ["start", "RETURN (Confirm)"], ["up", "UP"], ["down", "DOWN"], ["left", "LEFT"], ["right", "RIGHT"]]
+## Preview labels for the xemu controller_mapping fields.
+# rs:controller_native_targets.rs:1666
+def XEMU_FIELD_ROUTES -> Array[Array[String]]
+  [["a", "a"], ["b", "b"], ["x", "x"], ["y", "y"], ["select", "back"], ["start", "start"], ["l", "lshoulder"], ["r", "rshoulder"], ["l3", "lstick_btn"], ["r3", "rstick_btn"], ["up", "dpad_up"], ["down", "dpad_down"], ["left", "dpad_left"], ["right", "dpad_right"], ["l2", "axis_trigger_left"], ["r2", "axis_trigger_right"], ["stick_left", "axis_left_x (negative half)"], ["stick_right", "axis_left_x (positive half)"], ["stick_up", "axis_left_y (negative half)"], ["stick_down", "axis_left_y (positive half)"], ["right_stick_left", "axis_right_x (negative half)"], ["right_stick_right", "axis_right_x (positive half)"], ["right_stick_up", "axis_right_y (negative half)"], ["right_stick_down", "axis_right_y (positive half)"]]
+## Preview labels for the VICE joystick pins, kept as static strings so the
+## route table stays one type across adapters.
+# rs:controller_native_targets.rs:1695
+def VICE_PIN_ROUTES -> Array[Array[String]]
+  [["up", "pin 1 Up"], ["down", "pin 2 Down"], ["left", "pin 4 Left"], ["right", "pin 8 Right"], ["fire", "pin 16 Fire"], ["fire2", "pin 32 Fire 2"], ["fire3", "pin 64 Fire 3"]]
+# rs:controller_native_targets.rs:1705
+def routes core:String layout:String -> Option[Map[String, String]]
+  if core == "bizhawk"
+    return crate_controller_bizhawk_guided_routes layout
+  if core == "mame"
+    mut panel = match_expr layout
+    return Some ((panel.routes 1) |> map (fn (target, output) = [rs_compat.if_else (target == "coin") "select" target, output]))
+  if core == "flycast"
+    mut panel = match_expr layout
+    return Some (panel.routes |> map (fn (target, output) = [rs_compat.if_else (target == "coin") "select" target, output]))
+  if [core, layout] == ["gopher64", "n64"]
+    return Some (crate_controller_gopher64_native_CONTROLS |> map (fn (target, index) = [target, "input_profiles[].inputs[$index]"]))
+  if [core, layout] == ["rmg", "n64"]
+    return Some (crate_controller_rmg_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["simple64", "n64"]
+    return Some (crate_controller_simple64_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["gearsystem", "gamegear"]
+    return Some (crate_controller_gearsystem_standalone_GAME_GEAR_ROUTES |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["gearsystem", "master-system"]
+    return Some (crate_controller_gearsystem_standalone_MASTER_SYSTEM_ROUTES |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["gearcoleco", "colecovision"]
+    return Some (crate_controller_gearcoleco_standalone_STANDARD_ROUTES |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["xroar", "xroar-analog-joystick"]
+    return Some (crate_controller_xroar_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["zesarux", "spectrum-joystick"]
+    return Some (crate_controller_zesarux_native_CONTROLS |> map (fn (target) = [target, "--joystickevent $target"]))
+  if [core, layout] == ["oricutron", "spectrum-joystick"]
+    return Some (crate_controller_oricutron_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["atari-plus-plus", "atari-plus-plus-native-joystick"]
+    return Some (crate_controller_atari_plus_plus_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["aranym", "aranym-ikbd-joystick"]
+    return Some (crate_controller_aranym_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["atari800", "atari800-native-joystick"]
+    return Some (crate_controller_atari800_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["nanoboyadvance", "gba-controller"]
+    return Some (crate_controller_nanoboyadvance_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["vba-m", "vba-m-gba-controller"]
+    return Some (crate_controller_vba_m_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["86box", "86box-2axis-2button"]
+    return Some (crate_controller_86box_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["gambatte", "gameboy"]
+    return Some (crate_controller_gambatte_standalone_CONTROLS |> map (fn (target, field) = [target, field]))
+  if [core, layout] == ["caprice32", "caprice32-cpc"]
+    return Some (crate_controller_caprice32_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["vita3k", "vita3k-vita"]
+    return Some (crate_controller_vita3k_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["play", "dualshock"]
+    return Some (crate_controller_play_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["ep128emu", "ep128emu-joystick"]
+    return Some (crate_controller_ep128emu_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["adamem", "adamem-coleco"]
+    return Some (crate_controller_adamem_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["vector06sdl", "vector06sdl-stick"]
+    return Some (crate_controller_vector06sdl_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["simcoupe", "simcoupe-sam"]
+    return Some (crate_controller_simcoupe_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["pcem", "pcem-gameport"]
+    return Some (crate_controller_pcem_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["tsugaru", "tsugaru-towns"]
+    return Some (crate_controller_tsugaru_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["touchhle", "touchhle-touch"]
+    return Some (crate_controller_touchhle_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["openbor", "arcade-six-button"]
+    return Some (crate_controller_openbor_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["supermodel", "supermodel-fighting"]
+    return Some (crate_controller_supermodel_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["panda3ds", "panda3ds-3ds"]
+    return Some (crate_controller_panda3ds_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["dreampotato", "dreampotato-vmu"]
+    return Some (crate_controller_dreampotato_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["ymir", "saturn-digital"]
+    return Some (crate_controller_ymir_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["shadps4", "dualshock"]
+    return Some (crate_controller_shadps4_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["azahar", "azahar-3ds"]
+    return Some (crate_controller_azahar_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["cemu", "cemu-vpad"]
+    return Some (crate_controller_cemu_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["eka2l1", "eka2l1-phone"]
+    return Some (crate_controller_eka2l1_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["uzem", "snes"]
+    return Some (crate_controller_uzem_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["pokemini", "pokemini"]
+    return Some (crate_controller_pokemini_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["gbe-plus", "gbe-plus-gamepad"]
+    return Some (crate_controller_gbe_plus_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["amiberry", "amiberry-amiga"]
+    return Some (crate_controller_amiberry_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["fuse", "fuse-spectrum"]
+    return Some (crate_controller_fuse_standalone_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["linapple", "linapple-joystick"]
+    return Some (crate_controller_linapple_native_ROUTES |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["skyemu", "skyemu-ds-buttons"]
+    return Some (crate_controller_skyemu_native_PROFILE_CONTROLS |> map (fn (target) = [target, target]))
+  if [core, layout] == ["nestopia-ue", "nes"]
+    return Some ((crate_controller_nestopia_ue_native_CONTROLS |> filter (fn (target, _) = crate_controller_nestopia_ue_native_STANDARD_CONTROLS.contains target)) |> map (fn (target, label) = [target, label]))
+  if [core, layout] == ["picodrive", "genesis-6"]
+    return Some (crate_controller_picodrive_native_ROUTES |> map (fn (target, action) = [target, action]))
+  if [core, layout] == ["a7800", "a7800-proline"]
+    return Some (crate_controller_a7800_native_CONTROLS |> map (fn (target, field) = [target, field]))
+  mut routes = match_expr [core, layout]
+  Some (routes |> map (fn (key, value) = [key, value]))
+
+# rs:controller_native_targets.rs:2199
+def validate profile:EmulatorProfile -> Result[i64]
+  ensure_macro (((profile.transport == "${profile.core}-native-settings") and profile.native_launch.is_some) and profile.retroarch_launch.is_none) "Native target has the wrong transport"
+  ensure_macro ((routes profile.core profile.target_layout).as_ref == Some profile.bindings) "Native target must exactly match its writer's control routes"
+  Ok 
+
+# rs:controller_native_targets.rs:2213
+def valid_output profile:EmulatorProfile target:String output:String -> bool
+  ((routes profile.core profile.target_layout).and_then (fn (routes) = routes.get target)).as_deref == Some output
+

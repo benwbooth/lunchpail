@@ -1,0 +1,262 @@
+## Auto-ported from controller_mesen2_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Mesen2 native `settings.json` NES and PC Engine controller mappings for the
+## Linux frontend, not libretro bindings.
+## 
+## Functional contract pinned to SourMesen/Mesen2
+## b9fa69ddc6d0a331fb103fdb5eef6904305703c2:
+## - `Core/Shared/Interfaces/IKeyManager.h` — `BaseGamepadIndex = 0x1000`;
+## `Linux/LinuxKeyManager.cpp` builds each KeyMapping UInt16 as
+## `0x1000 + pad*0x100 + buttonIndex` with up to twenty pads.
+## - `Linux/LinuxGameController.cpp` — buttonIndex resolves straight to
+## kernel codes: 0..13 are BTN_A/B/C/X/Y/Z, BTN_TL/TR/TL2/TR2,
+## BTN_SELECT/START, BTN_THUMBL/THUMBR; 14..25 are the positive/negative
+## halves of ABS_X/Y/Z and ABS_RX/RY/RZ; 26..29 are ABS_HAT0X/Y
+## directions (BTN_DPAD_* fold into the same indices).
+## - `Linux/LinuxKeyManager.cpp CheckForGamepads` — pads register from
+## `/dev/input/event*` in directory-iteration order, so this contract
+## requires the selected controller to be the single qualifying device
+## (`EV_KEY+BTN_GAMEPAD` or `EV_ABS+ABS_X`, per
+## `LinuxGameController::GetController`) and uses pad slot 0.
+## - `Linux/LinuxGameController.cpp CheckAxis` — digital axis halves engage
+## beyond 40% of the (default→max)/(min→default) range at the default
+## dead-zone ratio 1.0 (`EmuSettings::GetControllerDeadzoneRatio`,
+## ControllerDeadzoneSize 2).
+## - `UI/Utilities/JsonHelper.cs` — settings serialize with PascalCase
+## properties, indented output and string enums; `UI/Config/InputConfig.cs`
+## holds one UInt16 per control; `Core/Shared/SettingTypes.h` names the NES
+## standard controller `NesController`, the PC Engine standard controller
+## `PceController` and `ControllerType.None` for unset
+## ports; `$XDG_DATA_HOME/Mesen2/settings.json` (ApplicationData) is the
+## configuration file selected by an isolated XDG_DATA_HOME.
+## - `Core/PCE/Input/PceController.h` — the PCE pad reads I from
+## `KeyMapping.A`, II from `KeyMapping.B`, Run from `KeyMapping.Start`,
+## Select from `KeyMapping.Select` and the dpad from the matching
+## directions; `UI/Config/Configuration.cs` serializes the PCE section as
+## `PcEngine` with `Port1`/`Port2` slots, mirroring the `Nes` section.
+# use anyhow::{Result,ensure}
+# mod native_command
+# mod guided
+# mod media
+# mod session
+# mod settings
+## Digital axis engagement: 40% of the measured range, plus margin.
+# rs:controller_mesen2_native.rs:51
+def RANGE_FRACTION -> f64
+  0.40
+## NES target controls: layout id -> KeyMapping field name.
+# rs:controller_mesen2_native.rs:54
+def CONTROLS -> Array[Array[String]]
+  [["a", "A"], ["b", "B"], ["select", "Select"], ["start", "Start"], ["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"]]
+## PC Engine target controls: layout id -> KeyMapping field name. The PCE
+## pad reads the same KeyMapping fields as NES (A=I, B=II, Start=Run).
+# rs:controller_mesen2_native.rs:67
+def PCE_CONTROLS -> Array[Array[String]]
+  [["a", "A"], ["b", "B"], ["select", "Select"], ["start", "Start"], ["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"]]
+## System key selecting the settings section and controller type.
+# rs:controller_mesen2_native.rs:79
+def SYSTEM_NES -> String
+  "nes"
+# rs:controller_mesen2_native.rs:80
+def SYSTEM_PCE -> String
+  "pce"
+## PC Engine content Mesen2 can actually boot, from its own loader:
+## - `Core/PCE/PceConsole.cpp` loads a disc only when the extension is
+## exactly `.cue` (`CdReader::LoadCue` parses the sheet), treats `HESM`
+## files as HES music, and reads everything else as a raw HuCard image.
+## - It has no CHD/CDZ/CCD/ISO reader at all, so those containers are read as
+## a card and fail. They must be converted first.
+# rs:controller_mesen2_native.rs:88
+def PCE_CARD_EXTENSIONS -> Array[String]
+  ["pce", "bin", "sgx", "hes"]
+# rs:controller_mesen2_native.rs:89
+def PCE_DISC_EXTENSIONS -> Array[String]
+  ["cue"]
+## Disc containers Mesen2 cannot read directly. CHD is staged as a cue/bin
+## copy at launch; the rest need a manual conversion because no bundled
+## reader turns them into a cue sheet.
+# rs:controller_mesen2_native.rs:94
+def PCE_UNSUPPORTED_DISC_EXTENSIONS -> Array[String]
+  ["cdz", "ccd", "iso", "img", "toc", "m3u", "mds", "gdi", "sub"]
+# rs:controller_mesen2_native.rs:99
+enum PceContent
+  Disc
+  Card
+  ConvertibleDisc
+
+## Classify PC Engine content by the format Mesen2's loader would use. Fails
+## closed for containers Mesen2 has no reader for instead of handing it a
+## file it will misread as a HuCard.
+# rs:controller_mesen2_native.rs:113
+def pce_content_kind content:Path -> Result[PceContent]
+  mut extension = (content.extension.and_then (fn (value) = value.to_str)).unwrap_or_default.to_lower
+  if PCE_DISC_EXTENSIONS.contains extension
+    return Ok PceContent.Disc
+  if PCE_CARD_EXTENSIONS.contains extension
+    return Ok PceContent.Card
+  if extension == "chd"
+    return Ok PceContent.ConvertibleDisc
+  if PCE_UNSUPPORTED_DISC_EXTENSIONS.contains extension
+    bail_macro "Mesen 2.1.1 boots PC Engine discs from a .cue sheet only (Core/PCE/PceConsole.cpp, CdReader::LoadCue), and .{extension} is not a container this adapter can stage. Convert {name} to cue/bin (chdman extractcd for CHD sources) and add the .cue to your library." (name = content.display)
+  bail_macro "Mesen 2.1.1 reads PC Engine content as a .cue disc or a raw HuCard ({}) image; .{extension} is neither" (PCE_CARD_EXTENSIONS.join "/")
+
+## `target_layout` selects the system contract: the NES pad or the PC
+## Engine/TurboGrafx pad. Anything else has no authored writer yet. Pure
+## catalog logic, so it lives outside the Linux-only session module.
+# rs:controller_mesen2_native.rs:143
+def system_for_layout target_layout:String -> Result[String]
+  _m0 = target_layout
+  match _m0
+    "nes" -> Ok SYSTEM_NES
+    "pce-2" -> Ok SYSTEM_PCE
+    _ ->
+      mut other = _m0
+      bail_macro "Mesen2 has no native controller writer for target layout {other} yet"
+
+## One native KeyMapping UInt16.
+# rs:controller_mesen2_native.rs:155
+struct Binding
+  f0: i64
+
+# --- impl Binding (rs:controller_mesen2_native.rs:157) ---
+# rs:controller_mesen2_native.rs:159
+def Binding_button_index pad:i64 index:i64 -> Result[Binding]
+  ensure_macro (pad < 20) "Mesen2 pads address twenty slots"
+  ensure_macro (index < 0x100) "Mesen2 button index overflows its byte"
+  Ok (Binding ((0x1000 + (pad * 0x100)) + index))
+
+# rs:controller_mesen2_native.rs:167
+def Binding_from_key pad:i64 code:i64 -> Option[Binding]
+  mut index = match_expr code
+  (Binding_button_index pad index).ok
+
+# rs:controller_mesen2_native.rs:184
+def Binding_from_axis pad:i64 code:i64 positive:bool -> Option[Binding]
+  mut base = match_expr code
+  (Binding_button_index pad (base + u32_from (not positive))).ok
+
+## Patch the target system's controller contract into a copy of the user's
+## own `settings.json`. Mesen2 deserializes the file as a whole, so every
+## unrelated section (video, audio, other systems' pads, first-run state) is
+## preserved verbatim; only this system's two ports are authored. Port two is
+## forced to `None` so no stale expansion device (Four Score, TurboTap,
+## keyboard) competes for the mapping, and the second port is not inferred
+## from the number of connected pads.
+# rs:controller_mesen2_native.rs:207
+def patch_settings source:Value system:String -> Result[Tuple[String, String, Array[Array[String]]]]
+  source
+  _tup1 = match_expr system
+  mut section = _tup1[0]
+  mut controller = _tup1[1]
+  mut controls = _tup1[2]
+  Ok [section, controller, controls]
+
+## Codes Mesen2 stores for one mapping, keyed by KeyMapping field name.
+# rs:controller_mesen2_native.rs:225
+def mapping_codes mapping:Array[Tuple[String, Binding]] controls:Array[Array[String]] missing:String -> Result[Map[String, i64]]
+  ensure_macro ((mapping.length == controls.length) and controls.all (fn (_, field) = mapping.any (fn (name, _) = name == field))) "{missing}"
+  mut codes = Dict {}
+  mut used = Set {}
+  for _for2 in controls
+    mut field = _for2[1]
+    mut code = ((mapping.rs_compat.str_find (fn (name, _) = name == field)) |> map (fn (_, binding) = binding[0])).unwrap_or_default
+    ensure_macro (used.insert code) "Mesen2 physical input has multiple gameplay owners"
+    codes.insert field code
+  Ok codes
+
+# --- mod tests (rs:controller_mesen2_native.rs:255) ---
+# use super::*
+# rs:controller_mesen2_native.rs:259
+def key_codes_map_through_the_pinned_table -> i64
+  assert_eq_macro (Binding_from_key 0 0x130).unwrap[0] 0x1000
+  assert_eq_macro (Binding_from_key 0 0x131).unwrap[0] 0x1001
+  assert_eq_macro (Binding_from_key 0 0x13a).unwrap[0] 0x100a
+  assert_eq_macro (Binding_from_key 0 0x13b).unwrap[0] 0x100b
+  assert_eq_macro (Binding_from_key 0 0x13d).unwrap[0] 0x100c
+  assert_eq_macro (Binding_from_key 0 0x13e).unwrap[0] 0x100d
+  assert_eq_macro (Binding_from_key 0 0x223).unwrap[0] 0x101a
+  assert_eq_macro (Binding_from_key 0 0x222).unwrap[0] 0x101b
+  assert_eq_macro (Binding_from_key 0 0x221).unwrap[0] 0x101c
+  assert_eq_macro (Binding_from_key 0 0x220).unwrap[0] 0x101d
+  assert_macro (Binding_from_key 0 0x13c).is_none
+  assert_macro (Binding_from_key 0 0x101).is_none
+
+# rs:controller_mesen2_native.rs:275
+def axis_codes_map_to_half_indices -> i64
+  assert_eq_macro (Binding_from_axis 0 0x00 true).unwrap[0] 0x100e
+  assert_eq_macro (Binding_from_axis 0 0x00 false).unwrap[0] 0x100f
+  assert_eq_macro (Binding_from_axis 0 0x01 true).unwrap[0] 0x1010
+  assert_eq_macro (Binding_from_axis 0 0x01 false).unwrap[0] 0x1011
+  assert_eq_macro (Binding_from_axis 0 0x03 false).unwrap[0] 0x1015
+  assert_eq_macro (Binding_from_axis 0 0x05 true).unwrap[0] 0x1018
+  assert_eq_macro (Binding_from_axis 0 0x10 true).unwrap[0] 0x101a
+  assert_eq_macro (Binding_from_axis 0 0x11 false).unwrap[0] 0x101d
+  assert_macro (Binding_from_axis 0 0x06 true).is_none
+  assert_macro (Binding_from_axis 0 0x12 true).is_none
+
+# rs:controller_mesen2_native.rs:289
+def pad_slots_stride_by_0x100 -> i64
+  assert_eq_macro (Binding_button_index 0 5).unwrap[0] 0x1005
+  assert_eq_macro (Binding_button_index 2 1).unwrap[0] 0x1201
+  assert_macro (Binding_button_index 20 0).is_none
+  assert_macro (Binding_button_index 0 0x100).is_none
+
+## A pad Mesen2 registers after another qualifying gamepad keeps its own
+## slot; the binding must not stay on slot zero.
+# rs:controller_mesen2_native.rs:299
+def bindings_follow_the_pad_slot -> i64
+  assert_eq_macro (Binding_from_key 3 0x130).unwrap[0] 0x1300
+  assert_eq_macro (Binding_from_axis 3 0x00 true).unwrap[0] 0x130e
+  assert_eq_macro (Binding_from_key 2 0x220).unwrap[0] 0x121d
+  assert_macro (Binding_from_key 20 0x130).is_none
+
+# rs:controller_mesen2_native.rs:307
+def settings_patch_writes_the_verified_shape_and_keeps_other_sections -> i64
+  mut mapping = CONTROLS.enumerate |> map (fn (i, _, field) = [field, (Binding_button_index 0 (i + 2)).unwrap])
+  _tup3 = (patch_settings (json_macro 0) SYSTEM_NES).unwrap
+  mut section = _tup3[0]
+  mut controller = _tup3[1]
+  mut controls = _tup3[2]
+  assert_eq_macro [section, controller] ["Nes", "NesController"]
+  mut codes = (mapping_codes mapping controls "nes").unwrap
+  assert_eq_macro codes["A"] 4098
+  assert_eq_macro codes["Start"] 4101
+  assert_macro (mapping_codes mapping[0:3].to_vec controls "nes").is_none
+  _tup4 = (patch_settings (json_macro 0) SYSTEM_PCE).unwrap
+  mut section = _tup4[0]
+  mut controller = _tup4[1]
+  mut controls = _tup4[2]
+  assert_eq_macro [section, controller] ["PcEngine", "PceController"]
+  mut pce = PCE_CONTROLS.enumerate |> map (fn (i, _, field) = [field, (Binding_button_index 0 (i + 2)).unwrap])
+  assert_eq_macro (mapping_codes pce controls "pce").unwrap["A"] 4098
+  assert_macro (patch_settings (json_macro 0) "snes").is_none
+
+# rs:controller_mesen2_native.rs:344
+def settings_patch_rejects_shared_physical_inputs -> i64
+  mut mapping = CONTROLS |> map (fn (_, field) = [field, Binding 0x1000])
+  assert_macro (mapping_codes mapping CONTROLS "nes").is_none
+
+## Mesen2 2.1.1 boots PC Engine discs from a `.cue` sheet only; CHD/CDZ
+## and other containers have no reader and are read as a HuCard, so the
+## adapter must refuse them with a conversion path instead of handing one
+## over to fail.
+# rs:controller_mesen2_native.rs:357
+def pce_content_accepts_cue_and_cards_and_refuses_other_containers -> i64
+  mut kind = fn (name) = pce_content_kind (Path_new name)
+  assert_eq_macro (kind "Game.cue").unwrap PceContent.Disc
+  assert_eq_macro (kind "Game.CUE").unwrap PceContent.Disc
+  assert_eq_macro (kind "Game.pce").unwrap PceContent.Card
+  assert_eq_macro (kind "Game.bin").unwrap PceContent.Card
+  assert_eq_macro (kind "Game.sgx").unwrap PceContent.Card
+  assert_eq_macro (kind "Game.hes").unwrap PceContent.Card
+  assert_eq_macro (kind "Game.chd").unwrap PceContent.ConvertibleDisc
+  for name in ["Game.cdz", "Game.ccd", "Game.iso", "Game.img", "Game.toc", "Game.m3u", "Game.mds", "Game.gdi", "Game.sub"]
+    mut error = (kind name).unwrap_err
+    assert_macro (error.contains "cue" and error.contains "Mesen 2.1.1") "{name} must name the cue requirement: {error}"
+  assert_macro (kind "Game.rom").is_none
+

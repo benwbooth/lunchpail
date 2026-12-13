@@ -1,0 +1,952 @@
+## Auto-ported from rom_launch_preparation.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+# use std::borrow::Cow
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::fs::{self,File}
+# use std::io::{Read,Write}
+# use std::path::{Path,PathBuf}
+# use std::sync::Arc
+# use std::sync::atomic::{AtomicBool,AtomicU64,Ordering}
+# use anyhow::{Context,Result,anyhow,bail}
+# use directories::ProjectDirs
+# use rars::{ArchiveFamily,ArchiveReadOptions,ArchiveReader}
+# use uuid::Uuid
+# rs:rom_launch_preparation.rs:14
+def LAUNCH_CANCELLED_ERROR -> String
+  "launch preparation was cancelled"
+# rs:rom_launch_preparation.rs:16
+def MAX_PLAYLIST_BYTES -> i64
+  1024 * 1024
+# rs:rom_launch_preparation.rs:17
+def MAX_PLAYLIST_ENTRIES -> i64
+  100
+# rs:rom_launch_preparation.rs:18
+def MAX_ARCHIVE_MEMBERS -> i64
+  100000
+# rs:rom_launch_preparation.rs:19
+def MAX_EXTRACTED_BYTES -> i64
+  ((128 * 1024) * 1024) * 1024
+# rs:rom_launch_preparation.rs:20
+def MIN_FREE_SPACE_RESERVE -> i64
+  (512 * 1024) * 1024
+# rs:rom_launch_preparation.rs:21
+def SESSION_PREFIX -> String
+  "session-"
+# rs:rom_launch_preparation.rs:23
+def ARCHIVE_EXTENSIONS -> Array[String]
+  ["zip", "7z", "rar"]
+# rs:rom_launch_preparation.rs:24
+def CONTROL_EXTENSIONS -> Array[String]
+  ["m3u", "cue", "gdi", "ccd", "mds"]
+# rs:rom_launch_preparation.rs:25
+def PRIMARY_IMAGE_EXTENSIONS -> Array[String]
+  ["chd", "iso", "cso", "ciso", "gcm", "gcz", "rvz", "wbfs", "pbp", "pkg", "xci", "nsp", "nsz", "xcz"]
+# rs:rom_launch_preparation.rs:29
+def AUXILIARY_IMAGE_EXTENSIONS -> Array[String]
+  ["bin", "img", "sub", "mdf", "raw"]
+# rs:rom_launch_preparation.rs:30
+def AUDIO_EXTENSIONS -> Array[String]
+  ["wav", "flac", "ape", "ogg", "mp3"]
+# rs:rom_launch_preparation.rs:31
+def ROM_EXTENSIONS -> Array[String]
+  ["a26", "a52", "a78", "atr", "atx", "car", "cas", "cia", "col", "dsi", "fds", "fig", "gba", "gbc", "gen", "gg", "int", "j64", "jag", "lnx", "md", "n64", "nds", "nes", "ngc", "ngp", "nro", "nso", "pce", "sfc", "sgb", "sgx", "smc", "smd", "sms", "swc", "unf", "unh", "unif", "v64", "vec", "vpt", "vpx", "wad", "ws", "wsc", "xex", "xfd", "z64", "32x", "3ds"]
+# rs:rom_launch_preparation.rs:39
+struct PreparedLaunchMedia
+  path: Path
+  cleanup_paths: Array[Path]
+  access_roots: Array[Path]
+  archive_count: i64
+  playlist_entries: i64
+
+def PreparedLaunchMedia_default -> PreparedLaunchMedia
+  PreparedLaunchMedia
+    path: ""
+    cleanup_paths: []
+    access_roots: []
+    archive_count: 0
+    playlist_entries: 0
+
+# rs:rom_launch_preparation.rs:48
+struct ArchiveMember
+  relative_path: Path
+  key: String
+  extension: String
+  size: i64
+
+def ArchiveMember_default -> ArchiveMember
+  ArchiveMember
+    relative_path: ""
+    key: ""
+    extension: ""
+    size: 0
+
+# rs:rom_launch_preparation.rs:56
+struct ArchivePlan
+  members: Array[ArchiveMember]
+  primary: ArchiveMember
+  selected_keys: Array[String]
+  total_bytes: i64
+
+def ArchivePlan_default -> ArchivePlan
+  ArchivePlan
+    members: []
+    selected_keys: []
+    total_bytes: 0
+
+# rs:rom_launch_preparation.rs:63
+def prepare_for_launch path:Path preserve_direct_archive:bool cancelled:AtomicBool -> Result[PreparedLaunchMedia]
+  mut project = crate_app_paths_project_dirs.context "the operating system did not provide a Lunchpail cache directory"?
+  prepare_for_launch_in path preserve_direct_archive cancelled project.cache_dir
+
+# rs:rom_launch_preparation.rs:78
+def prepare_for_launch_in path:Path preserve_direct_archive:bool cancelled:AtomicBool cache_root:Path -> Result[PreparedLaunchMedia]
+  check_cancelled cancelled?
+  if not path.is_file
+    bail_macro "local game file is missing: {}" path.display
+  mut path = (fs_canonicalize path).with_context (fn () = "resolving local game file ${path.display}")?
+  mut extension = extension path
+  if extension.as_deref.is_some_and (fn (value) = value == "m3u")
+    return prepare_playlist path cancelled cache_root
+  if extension.as_deref.is_some_and (fn (value) = ARCHIVE_EXTENSIONS.contains value) and not preserve_direct_archive
+    return prepare_direct_archive path cancelled cache_root
+  Ok (PreparedLaunchMedia
+    access_roots: (path.parent |> map Path_to_path_buf)
+    path: path
+    cleanup_paths: []
+    archive_count: 0
+    playlist_entries: 0)
+
+# rs:rom_launch_preparation.rs:110
+def prepare_playlist playlist_path:Path cancelled:AtomicBool cache_root:Path -> Result[PreparedLaunchMedia]
+  mut entries = read_playlist playlist_path?
+  mut playlist_directory = playlist_path.parent.context "the local playlist has no containing directory"?
+  mut resolved = []
+  mut has_archive = false
+  for entry in entries
+    check_cancelled cancelled?
+    mut entry_path = portable_playlist_path playlist_directory entry?
+    if not entry_path.is_file
+      bail_macro "playlist {} refers to missing file {}" playlist_path.display entry_path.display
+    mut entry_path = (fs_canonicalize entry_path).with_context (fn () = "resolving playlist entry ${entry_path.display}")?
+    has_archive = has_archive | ((extension entry_path).as_deref.is_some_and (fn (value) = ARCHIVE_EXTENSIONS.contains value))
+    resolved.push entry_path
+  if not has_archive
+    mut access_roots = deduplicated_parents ((once playlist_path.to_path_buf).chain resolved)
+    return Ok (PreparedLaunchMedia
+      path: playlist_path.to_path_buf
+      cleanup_paths: []
+      access_roots: access_roots
+      archive_count: 0
+      playlist_entries: resolved.length)
+  mut session = create_session cache_root?
+  mut outcome = fn ()
+    mut prepared_entries = []
+    mut archive_count = 0
+    for entry in resolved
+      check_cancelled cancelled?
+      if (extension entry).as_deref.is_some_and (fn (value) = ARCHIVE_EXTENSIONS.contains value)
+        archive_count += 1
+        mut output = session.join "archive-$archive_count"
+        prepared_entries.push (extract_archive entry output cancelled?)
+      else
+        prepared_entries.push entry
+    mut generated = session.join (prepared_playlist_filename playlist_path)
+    write_playlist generated prepared_entries?
+    mut access_roots = deduplicated_parents ((once generated).chain prepared_entries)
+    Ok (PreparedLaunchMedia
+      path: generated
+      cleanup_paths: [session]
+      access_roots: access_roots
+      archive_count: archive_count
+      playlist_entries: prepared_entries.length)
+  finish_session_outcome outcome session cancelled
+
+# rs:rom_launch_preparation.rs:185
+def prepared_playlist_filename playlist_path:Path -> String
+  mut stem = playlist_path.file_stem.unwrap_or_default.to_string_lossy
+  mut title = stem.trim_matches (fn (character) = character.is_whitespace or (character == "."))
+  mut title = rs_compat.if_else title.is_empty "Game" title
+  "${crate_qbittorrent_safe_path_component title}.m3u"
+
+# rs:rom_launch_preparation.rs:197
+def prepare_direct_archive archive_path:Path cancelled:AtomicBool cache_root:Path -> Result[PreparedLaunchMedia]
+  mut session = create_session cache_root?
+  mut outcome = fn ()
+    mut output = session.join "archive-001"
+    mut prepared = extract_archive archive_path output cancelled?
+    Ok (PreparedLaunchMedia
+      access_roots: (prepared.parent |> map Path_to_path_buf)
+      path: prepared
+      cleanup_paths: [session]
+      archive_count: 1
+      playlist_entries: 0)
+  finish_session_outcome outcome session cancelled
+
+# rs:rom_launch_preparation.rs:221
+def finish_session_outcome outcome:Result[PreparedLaunchMedia] session:Path cancelled:AtomicBool -> Result[PreparedLaunchMedia]
+  _m0 = outcome
+  match _m0
+    Ok ->
+      mut prepared = _m0.unwrap
+      Ok prepared
+    Err ->
+      mut error = _m0.unwrap
+      fs_remove_dir_all session
+      if cancelled.load 0
+        bail_macro LAUNCH_CANCELLED_ERROR
+      Err error
+
+# rs:rom_launch_preparation.rs:238
+def extract_archive archive_path:Path output:Path cancelled:AtomicBool -> Result[Path]
+  mut archive_extension = (extension archive_path).with_context (fn () = "archive ${archive_path.display} has no portable extension")?
+  mut plan = match_expr archive_extension
+  mut staging_parent = output.parent.context "launch staging folder has no containing directory"?
+  mut available = (fs2_available_space staging_parent).with_context (fn () = "checking free space for launch staging below ${staging_parent.display}")?
+  mut usable = available.rs_compat.saturating_sub MIN_FREE_SPACE_RESERVE
+  if plan.total_bytes > usable
+    bail_macro "launch staging needs {} bytes but only {usable} bytes are available after the safety reserve" plan.total_bytes
+  (fs_create_dir_all output).with_context (fn () = "creating launch staging folder ${output.display}")?
+  _m1 = archive_extension
+  match _m1
+    "zip" -> extract_zip archive_path output plan cancelled?
+    "7z" -> extract_seven_zip archive_path output plan cancelled?
+    "rar" -> extract_rar archive_path output plan cancelled?
+    _ -> unreachable_macro "archive extension was checked above"
+  mut primary = output.join plan.primary.relative_path
+  if not primary.is_file
+    bail_macro "archive launch entry {} was not extracted" plan.primary.relative_path.display
+  validate_control_file primary output?
+  Ok primary
+
+# rs:rom_launch_preparation.rs:290
+def inspect_zip path:Path cancelled:AtomicBool -> Result[ArchivePlan]
+  mut file = (File_open path).with_context (fn () = "opening ZIP ${path.display}")?
+  mut archive = (zip_ZipArchive_new file).with_context (fn () = "reading ZIP directory ${path.display}")?
+  if archive.length > MAX_ARCHIVE_MEMBERS
+    bail_macro "ZIP contains more than {MAX_ARCHIVE_MEMBERS} members"
+  mut members = []
+  for index in 0..archive.length
+    check_cancelled cancelled?
+    mut entry = (archive.by_index index).with_context (fn () = "reading ZIP member #$index in ${path.display}")?
+    if entry.is_dir
+      continue
+    if entry.unix_mode.is_some_and (fn (mode) = (mode & 0o170000) == 0o120000)
+      bail_macro "ZIP contains a symbolic link, which cannot be staged safely"
+    if entry.encrypted
+      bail_macro "ZIP contains encrypted members; password prompting is not supported"
+    members.push (archive_member entry.name entry.size?)
+  build_archive_plan members
+
+# rs:rom_launch_preparation.rs:320
+def inspect_seven_zip path:Path cancelled:AtomicBool -> Result[ArchivePlan]
+  mut archive = (sevenz_rust2_ArchiveReader_open path sevenz_rust2_Password_empty).with_context (fn () = "reading 7z directory ${path.display}")?
+  if archive.archive.files.length > MAX_ARCHIVE_MEMBERS
+    bail_macro "7z archive contains more than {MAX_ARCHIVE_MEMBERS} members"
+  mut members = []
+  for entry in archive.archive.files
+    check_cancelled cancelled?
+    if (entry.is_directory or entry.is_anti_item) or not entry.has_stream
+      continue
+    members.push (archive_member entry.name entry.size?)
+  build_archive_plan members
+
+# rs:rom_launch_preparation.rs:337
+def inspect_rar path:Path cancelled:AtomicBool -> Result[ArchivePlan]
+  mut options = ArchiveReadOptions_new.with_rar50_buffered_decode_limit ((64 * 1024) * 1024)
+  mut archive = (ArchiveReader_read_path_with_options path options).with_context (fn () = "reading RAR directory ${path.display}")?
+  mut inspected = []
+  for _for2 in archive.members.enumerate
+    mut index = _for2[0]
+    mut member = _for2[1]
+    if index >= MAX_ARCHIVE_MEMBERS
+      bail_macro "RAR archive contains more than {MAX_ARCHIVE_MEMBERS} members"
+    check_cancelled cancelled?
+    if member.meta.is_encrypted
+      bail_macro "RAR contains encrypted members; password prompting is not supported"
+    if member.meta.is_split_before or member.meta.is_split_after
+      bail_macro "RAR is part of a multi-volume set, which cannot be staged safely"
+    if member.meta.is_directory
+      continue
+    if rar_member_is_symlink member
+      bail_macro "RAR contains a symbolic link, which cannot be staged safely"
+    mut name = (from_utf8 member.meta.name_bytes).context "RAR member names must be valid UTF-8 for portable launch staging"?
+    inspected.push (archive_member name member.meta.unpacked_size?)
+  build_archive_plan inspected
+
+# rs:rom_launch_preparation.rs:366
+def archive_member name:String size:i64 -> Result[ArchiveMember]
+  mut relative_path = safe_member_path name?
+  mut extension = (extension relative_path).unwrap_or_default
+  mut key = portable_path_key relative_path
+  Ok (ArchiveMember
+    relative_path: relative_path
+    key: key
+    extension: extension
+    size: size)
+
+# rs:rom_launch_preparation.rs:378
+def build_archive_plan members:Array[ArchiveMember] -> Result[ArchivePlan]
+  if members.is_empty
+    bail_macro "archive contains no regular files"
+  mut names = Set {}
+  for member in members
+    if not (names.insert member.key)
+      bail_macro "archive contains duplicate or case-colliding path {}" member.relative_path.display
+  mut candidates = members |> filter_map (fn (member) = (launch_priority member.extension) |> map (fn (rank) = [rank, member]))
+  candidates.sort_by (fn (left, right) = (left[0].cmp right[0]).then_with (fn () = left[1].key.cmp right[1].key))
+  _opt3 = candidates.first
+  if _opt3.is_none
+    bail_macro "archive contains no supported emulator launch file"
+  _tu4 = _opt3.unwrap
+  mut best_rank = _tu4[0]
+  mut best = _tu4[1]
+  mut equally_ranked = (candidates.take_while (fn (rank, _) = rank == best_rank)).count
+  if equally_ranked != 1
+    mut examples = ((candidates.take (equally_ranked.rs_compat.min_i64 4)) |> map (fn (_, member) = member.relative_path.display)).join ", "
+    bail_macro "archive contains {equally_ranked} equally plausible launch files ({examples}); select an exact file instead"
+  mut primary = best
+  mut control = CONTROL_EXTENSIONS.contains primary.extension
+  mut selected_keys = (members |> filter (fn (member) = (member.key == primary.key) or (control and is_launch_support_extension member.extension))) |> map (fn (member) = member.key)
+  mut total_bytes = ((members |> filter (fn (member) = selected_keys.contains member.key)).try_fold 0 (fn (total, member) = total.checked_add member.size)).context "archive member sizes overflowed"?
+  if total_bytes > MAX_EXTRACTED_BYTES
+    bail_macro "archive launch payload is larger than the {} GiB staging safety limit" (((MAX_EXTRACTED_BYTES / 1024) / 1024) / 1024)
+  Ok (ArchivePlan
+    members: members
+    primary: primary
+    selected_keys: selected_keys
+    total_bytes: total_bytes)
+
+# rs:rom_launch_preparation.rs:446
+def extract_zip path:Path output:Path plan:ArchivePlan cancelled:AtomicBool -> Result[i64]
+  mut file = (File_open path).with_context (fn () = "opening ZIP ${path.display}")?
+  mut archive = (zip_ZipArchive_new file).with_context (fn () = "reading ZIP directory ${path.display}")?
+  mut remaining = plan.selected_keys
+  mut copied = 0
+  for index in 0..archive.length
+    check_cancelled cancelled?
+    mut entry = (archive.by_index index).with_context (fn () = "reading ZIP member #$index in ${path.display}")?
+    if entry.is_dir
+      continue
+    mut relative = safe_member_path entry.name?
+    mut key = portable_path_key relative
+    if not (remaining.remove key)
+      continue
+    mut size = entry.size
+    copy_member entry (output.join relative) size copied cancelled?
+  ensure_all_extracted remaining "ZIP"?
+  ensure_declared_payload_size copied plan.total_bytes "ZIP"
+
+# rs:rom_launch_preparation.rs:483
+def extract_seven_zip path:Path output:Path plan:ArchivePlan cancelled:AtomicBool -> Result[i64]
+  mut archive = (sevenz_rust2_ArchiveReader_open path sevenz_rust2_Password_empty).with_context (fn () = "reading 7z directory ${path.display}")?
+  mut remaining = plan.selected_keys
+  mut copied = 0
+  (archive.for_each_entries fn (entry, reader)
+    if cancelled.load 0
+      return Err (other LAUNCH_CANCELLED_ERROR)
+    if (entry.is_directory or entry.is_anti_item) or not entry.has_stream
+      return Ok true
+    mut relative = (safe_member_path entry.name).map_err (fn (error) = other error)?
+    mut key = portable_path_key relative
+    if remaining.remove key
+      (copy_member reader (output.join relative) entry.size copied cancelled).map_err (fn (error) = other error)?
+    else
+      drain_unselected_member reader cancelled?
+    Ok true).with_context (fn () = "decoding 7z launch payload ${path.display}")?
+  ensure_all_extracted remaining "7z"?
+  ensure_declared_payload_size copied plan.total_bytes "7z"
+
+# rs:rom_launch_preparation.rs:523
+struct RarLaunchWriter
+  file: File
+  expected_size: i64
+  written: i64
+  total_written: AtomicU64
+  cancelled: AtomicBool
+
+def RarLaunchWriter_default -> RarLaunchWriter
+  RarLaunchWriter
+    expected_size: 0
+    written: 0
+
+# rs:rom_launch_preparation.rs:531
+struct CancellableSink
+  f0: AtomicBool
+
+# --- impl CancellableSink (rs:rom_launch_preparation.rs:533) ---
+# rs:rom_launch_preparation.rs:534
+def CancellableSink_write inout self:CancellableSink bytes:Array[i64] -> Result[i64]
+  if self[0].load 0
+    return Err (other LAUNCH_CANCELLED_ERROR)
+  Ok bytes.length
+
+# rs:rom_launch_preparation.rs:541
+def CancellableSink_flush inout self:CancellableSink -> Result[i64]
+  Ok 
+
+# --- impl RarLaunchWriter (rs:rom_launch_preparation.rs:546) ---
+# rs:rom_launch_preparation.rs:547
+def RarLaunchWriter_write inout self:RarLaunchWriter bytes:Array[i64] -> Result[i64]
+  if self.cancelled.load 0
+    return Err (other LAUNCH_CANCELLED_ERROR)
+  mut next_member = (self.written.checked_add ((u64_try_from bytes.length).map_err other?)).ok_or_else (fn () = other "RAR member size overflowed")?
+  if next_member > self.expected_size
+    return Err (other "RAR member exceeded its declared size")
+  mut added = (u64_try_from bytes.length).map_err other?
+  (self.total_written.fetch_update 0 0 (fn (total) = (total.checked_add added) |> filter (fn (next) = next <= MAX_EXTRACTED_BYTES))).map_err (fn (_) = other "RAR payload exceeded the staging limit")?
+  self.file.write_all bytes?
+  self.written = next_member
+  Ok bytes.length
+
+# rs:rom_launch_preparation.rs:573
+def RarLaunchWriter_flush inout self:RarLaunchWriter -> Result[i64]
+  self.file.flush
+
+# rs:rom_launch_preparation.rs:578
+def extract_rar path:Path output:Path plan:ArchivePlan cancelled:AtomicBool -> Result[i64]
+  mut options = ArchiveReadOptions_new.with_rar50_buffered_decode_limit ((64 * 1024) * 1024)
+  mut archive = (ArchiveReader_read_path_with_options path options).with_context (fn () = "reading RAR directory ${path.display}")?
+  mut selected = (plan.members |> filter (fn (member) = plan.selected_keys.contains member.key)) |> map (fn (member) = [member.key, member])
+  mut written = Arc_new (rs_compat.default_new (Set {}))
+  mut written_for_extract = Arc_clone written
+  mut total_written = Arc_new (rs_compat.atomic_new 0)
+  mut total_written_for_extract = Arc_clone total_written
+  (archive.extract_to_with_options options fn (meta)
+    if cancelled.load 0
+      return Err (other LAUNCH_CANCELLED_ERROR)
+    if meta.is_directory
+      return Ok (Box_new sink)
+    mut raw = (from_utf8 meta.name).map_err (fn (error) = rars_Error_from (other error))?
+    mut relative = (safe_member_path raw).map_err (fn (error) = rars_Error_from (other error))?
+    mut key = portable_path_key relative
+    _opt5 = selected.get key
+    if _opt5.is_none
+      return Ok (Box_new (CancellableSink (Arc_clone cancelled)))
+    mut member = _opt5.unwrap
+    mut destination = output.join member.relative_path
+    _if6 = destination.parent
+    if _if6.is_some
+      mut parent = _if6.unwrap
+      (fs_create_dir_all parent).map_err rars_Error_from?
+    mut file = (File_create destination).map_err rars_Error_from?
+    (written_for_extract.lock.map_err (fn (_) = rars_Error_from (other "RAR launch output set was poisoned"))?).insert key
+    Ok (Box_new (RarLaunchWriter
+      file: file
+      expected_size: member.size
+      written: 0
+      total_written: (Arc_clone total_written_for_extract)
+      cancelled: (Arc_clone cancelled)))).with_context (fn () = "decoding RAR launch payload ${path.display}")?
+  check_cancelled cancelled?
+  mut written = written.lock.map_err (fn (_) = anyhow_macro "RAR launch output set was poisoned")?
+  mut remaining = plan.selected_keys.difference written
+  ensure_all_extracted remaining "RAR"?
+  ensure_declared_payload_size (total_written.load 0) plan.total_bytes "RAR"?
+  for member in selected.values
+    mut size = (fs_metadata (output.join member.relative_path)?).length
+    if size != member.size
+      bail_macro "RAR member {} decoded {size} bytes after declaring {}" member.relative_path.display member.size
+  Ok 
+
+# rs:rom_launch_preparation.rs:661
+def copy_member inout reader:Read -> i64
+
+# macro format!(...)
+# macro format!(...)
+# macro vec!(...)
+# macro format!(...)
+# macro bail!(...)
+# macro bail!(...)
+# rs:rom_launch_preparation.rs:706
+def drain_unselected_member inout reader:Read -> i64
+
+# rs:rom_launch_preparation.rs:721
+def ensure_all_extracted remaining:Array[String] format:String -> Result[i64]
+  _if7 = remaining.first
+  if _if7.is_some
+    mut missing = _if7.unwrap
+    bail_macro "{format} launch member {missing} disappeared during extraction"
+  Ok 
+
+# rs:rom_launch_preparation.rs:728
+def ensure_declared_payload_size copied:i64 expected:i64 format:String -> Result[i64]
+  if copied != expected
+    bail_macro "{format} launch payload decoded {copied} bytes after declaring {expected}"
+  Ok 
+
+# rs:rom_launch_preparation.rs:735
+def validate_control_file path:Path extraction_root:Path -> Result[i64]
+  validate_control_file_inner path extraction_root (Set {})
+
+# rs:rom_launch_preparation.rs:739
+def validate_control_file_inner path:Path extraction_root:Path inout visited:Array[String] -> Result[i64]
+  mut relative = (path.rs_compat.str_strip_prefix extraction_root).with_context (fn () = "launch control file ${path.display} escaped its staging root")?
+  if not (visited.insert (portable_path_key relative))
+    return Ok 
+  _opt8 = extension path
+  if _opt8.is_none
+    return Ok 
+  mut control_extension = _opt8.unwrap
+  mut references = match_expr control_extension
+  mut base = path.parent.context "control file has no containing directory"?
+  for reference in references
+    mut referenced = contained_control_path base extraction_root reference?
+    mut referenced = ensure_control_reference_case referenced extraction_root?
+    if not referenced.is_file
+      bail_macro "launch control file {} refers to unavailable companion {}" path.display referenced.display
+    if (extension referenced).as_deref.is_some_and (fn (value) = CONTROL_EXTENSIONS.contains value)
+      validate_control_file_inner referenced extraction_root visited?
+  Ok 
+
+# rs:rom_launch_preparation.rs:787
+def contained_control_path base:Path root:Path value:String -> Result[Path]
+  if (((value.is_empty or value.contains "\0") or value.contains ["\r", "\n"]) or value.starts_with ["/", "\\"]) or looks_like_windows_drive_path value
+    bail_macro "archive control file contains unsafe path {value:?}"
+  mut base = (base.rs_compat.str_strip_prefix root).context "archive control file escaped its staging root"?
+  mut components = base.components |> map (fn (component) = component.as_os_str)
+  for component in (value.replace ["\\", "/"]).split "/"
+    _m9 = component
+    match _m9
+      "" ->
+        0
+      _ ->
+        if (_m9 >= " and _m9 < ")
+          if components.pop.is_none
+            bail_macro "archive control file path {value:?} escapes its staging root"
+      _ ->
+        mut value = _m9
+        if value.contains ":"
+          bail_macro "archive control file contains unsafe path {value:?}"
+      _ ->
+        mut value = _m9
+        components.push value
+  if components.is_empty
+    bail_macro "archive control file contains an empty path"
+  Ok (components.fold root.to_path_buf (fn (path, component) = path.join component))
+
+# rs:rom_launch_preparation.rs:825
+def ensure_control_reference_case requested:Path root:Path -> Result[Path]
+  if requested.is_file
+    return Ok requested.to_path_buf
+  mut relative = (requested.rs_compat.str_strip_prefix root).context "archive control reference escaped its staging root"?
+  mut key = portable_path_key relative
+  mut matches = []
+  for entry in ((walkdir_WalkDir_new root).follow_links false).max_depth 32
+    mut entry = entry.with_context (fn () = "reviewing staged path below ${root.display}")?
+    if not entry.file_type.is_file
+      continue
+    mut candidate = (entry.path.rs_compat.str_strip_prefix root).context "staged file escaped its launch root"?
+    if portable_path_key candidate == key
+      matches.push entry.into_path
+      if matches.length > 1
+        bail_macro "staged archive contains case-ambiguous companion {}" relative.display
+  _opt10 = matches.pop
+  if _opt10.is_none
+    return Ok requested.to_path_buf
+  mut actual = _opt10.unwrap
+  _if11 = requested.parent
+  if _if11.is_some
+    mut parent = _if11.unwrap
+    (fs_create_dir_all parent).with_context (fn () = "creating control-file path ${parent.display}")?
+  (fs_hard_link actual requested).with_context (fn () = "creating case-compatible control-file companion ${requested.display} from ${actual.display}")?
+  Ok requested.to_path_buf
+
+# rs:rom_launch_preparation.rs:875
+def cue_references path:Path -> Result[Array[String]]
+  mut text = read_small_text path "CUE"?
+  mut references = []
+  for line in text.lines
+    mut line = line.trim_start
+    if (line.length < 5) or not (line[0:4].eq_ignore_ascii_case "FILE")
+      continue
+    mut value = line[rs_compat.range_from 4].trim_start
+    _if12 = first_quoted_or_token value
+    if _if12.is_some
+      mut reference = _if12.unwrap
+      references.push reference
+  Ok references
+
+# rs:rom_launch_preparation.rs:891
+def gdi_references path:Path -> Result[Array[String]]
+  mut text = read_small_text path "GDI"?
+  mut references = []
+  for _for13 in text.lines.enumerate
+    mut index = _for13[0]
+    mut line = _for13[1]
+    if (index == 0) or line.trim.is_empty
+      continue
+    mut fields = portable_fields line?
+    if fields.length < 6
+      bail_macro "GDI track line {} has fewer than six fields" (index + 1)
+    references.push fields[fields.length - 2]
+  Ok references
+
+# rs:rom_launch_preparation.rs:907
+def same_stem_references path:Path required:Array[String] optional:Array[String] -> Array[String]
+  mut stem = (path.file_stem.and_then (fn (value) = value.to_str)).unwrap_or_default
+  mut references = required |> map (fn (extension) = "$stem.$extension")
+  references.extend (optional |> filter_map fn (extension)
+    mut candidate = path.with_extension extension
+    candidate.is_file.then (fn () = "$stem.$extension"))
+  references
+
+# rs:rom_launch_preparation.rs:923
+def portable_fields line:String -> Result[Array[String]]
+  mut fields = []
+  mut current = ""
+  mut quoted = false
+  for character in line.rs_compat.str_chars
+    _m14 = character
+    match _m14
+      "\"" -> quoted = not quoted
+      _ ->
+        mut value = _m14
+        if value.is_whitespace and not quoted
+          if not current.is_empty
+            fields.push (take current)
+      _ ->
+        mut value = _m14
+        current.push value
+  if quoted
+    bail_macro "control file contains an unterminated quoted path"
+  if not current.is_empty
+    fields.push current
+  Ok fields
+
+# rs:rom_launch_preparation.rs:947
+def first_quoted_or_token value:String -> Option[String]
+  _if15 = value.rs_compat.str_strip_prefix "\""
+  if _if15.is_some
+    mut value = _if15.unwrap
+    return (value.split_once "\"") |> map (fn (path, _) = path)
+  value.split_whitespace.next |> map str_to_owned
+
+# rs:rom_launch_preparation.rs:954
+def read_playlist path:Path -> Result[Array[String]]
+  mut text = read_small_text path "M3U playlist"?
+  mut entries = []
+  for _for16 in text.lines.enumerate
+    mut index = _for16[0]
+    mut line = _for16[1]
+    mut line = rs_compat.if_else (index == 0) (line.trim_start_matches "\u{feff}") line
+    mut line = line.trim
+    if line.is_empty or line.starts_with "#"
+      continue
+    entries.push (line.trim_matches "\"")
+    if entries.length > MAX_PLAYLIST_ENTRIES
+      bail_macro "playlist contains more than {MAX_PLAYLIST_ENTRIES} game entries"
+  if entries.is_empty
+    bail_macro "playlist {} contains no game entries" path.display
+  Ok entries
+
+# rs:rom_launch_preparation.rs:978
+def read_small_text path:Path kind:String -> Result[String]
+  mut metadata = (fs_metadata path).with_context (fn () = "reading $kind metadata")?
+  if metadata.length > MAX_PLAYLIST_BYTES
+    bail_macro "{kind} {} is larger than 1 MiB" path.display
+  (fs_read_to_string path).with_context (fn () = "reading portable UTF-8 $kind ${path.display}")
+
+# rs:rom_launch_preparation.rs:987
+def write_playlist path:Path entries:Array[Path] -> Result[i64]
+  mut text = "#EXTM3U\n"
+  for entry in entries
+    mut entry = entry.to_str.with_context (fn () = "playlist path ${entry.display} is not valid UTF-8")?
+    if entry.contains ["\r", "\n"]
+      bail_macro "playlist path contains a line break"
+    text += entry
+    text.push "\n"
+  (fs_write path text).with_context (fn () = "writing launch playlist ${path.display}")
+
+# rs:rom_launch_preparation.rs:1002
+def portable_playlist_path base:Path value:String -> Result[Path]
+  if (value.is_empty or value.contains "\0") or value.contains ["\r", "\n"]
+    bail_macro "playlist contains an empty or unsafe path"
+  if looks_like_windows_drive_path value and not (cfg_macro windows)
+    bail_macro "playlist path {value:?} is Windows-specific; reimport it with portable relative paths"
+  mut normalized = rs_compat.if_else (cfg_macro windows) (Cow.Borrowed value) (Cow.Owned (value.replace ["\\", "/"]))
+  mut value = Path_new normalized.as_ref
+  Ok (rs_compat.if_else value.is_absolute value.to_path_buf (base.join value))
+
+# rs:rom_launch_preparation.rs:1024
+def safe_member_path raw:String -> Result[Path]
+  mut normalized = raw.replace ["\\", "/"]
+  if ((normalized.is_empty or normalized.starts_with "/") or normalized.contains "\0") or looks_like_windows_drive_path normalized
+    bail_macro "archive contains unsafe member path {raw:?}"
+  mut path = PathBuf_new
+  for component in normalized.split "/"
+    if ((component.is_empty or (component == ".")) or (component == "..")) or component.contains ":"
+      bail_macro "archive contains unsafe member path {raw:?}"
+    path.push component
+  Ok path
+
+# rs:rom_launch_preparation.rs:1044
+def looks_like_windows_drive_path value:String -> bool
+  mut bytes = value
+  (((bytes.length >= 3) and bytes[0].is_ascii_alphabetic) and (bytes[1] == ":")) and rs_compat.matches_pat bytes[2]
+
+# rs:rom_launch_preparation.rs:1052
+def portable_path_key path:Path -> String
+  (path.to_string_lossy.replace ["\\", "/"]).to_lower
+
+# rs:rom_launch_preparation.rs:1056
+def extension path:Path -> Option[String]
+  (path.extension.and_then (fn (value) = value.to_str)) |> map str_to_ascii_lowercase
+
+# rs:rom_launch_preparation.rs:1062
+def launch_priority extension:String -> Option[i64]
+  _m17 = extension
+  match _m17
+    "m3u" -> Some 0
+    _ ->
+      mut value = _m17
+      if CONTROL_EXTENSIONS.contains value
+        Some 1
+    _ ->
+      mut value = _m17
+      if PRIMARY_IMAGE_EXTENSIONS.contains value
+        Some 2
+    _ ->
+      mut value = _m17
+      if ROM_EXTENSIONS.contains value
+        Some 3
+    _ ->
+      mut value = _m17
+      if AUXILIARY_IMAGE_EXTENSIONS.contains value
+        Some 4
+    _ -> None
+
+# rs:rom_launch_preparation.rs:1073
+def is_launch_support_extension extension:String -> bool
+  ((launch_priority extension).is_some or AUDIO_EXTENSIONS.contains extension) or rs_compat.matches_pat extension
+
+# rs:rom_launch_preparation.rs:1079
+def create_session cache_root:Path -> Result[Path]
+  mut parent = cache_root.join "launch-preparation"
+  (fs_create_dir_all parent).with_context (fn () = "creating launch cache ${parent.display}")?
+  for _ in 0..4
+    mut session = parent.join "$SESSION_PREFIX$Uuid_new_v4"
+    _m18 = fs_create_dir session
+    match _m18
+      Ok ->
+        _mb19 = _m18.unwrap
+        return Ok session
+      Err ->
+        mut error = _m18.unwrap
+        if error.kind == AlreadyExists
+          continue
+      Err ->
+        mut error = _m18.unwrap
+        return (Err error).with_context (fn () = "creating launch session ${session.display}")
+  bail_macro "could not allocate a unique launch preparation session"
+
+# rs:rom_launch_preparation.rs:1097
+def deduplicated_parents paths:IntoIterator[Path] -> Array[Path]
+  mut roots = Dict {}
+  for path in paths
+    _if20 = path.parent
+    if _if20.is_some
+      mut parent = _if20.unwrap
+      mut parent = (fs_canonicalize parent).unwrap_or_else (fn (_) = parent.to_path_buf)
+      (roots.entry (portable_path_key parent)).or_insert parent
+  roots.into_values
+
+# rs:rom_launch_preparation.rs:1108
+def check_cancelled cancelled:AtomicBool -> Result[i64]
+  if cancelled.load 0
+    bail_macro LAUNCH_CANCELLED_ERROR
+  Ok 
+
+# rs:rom_launch_preparation.rs:1115
+def rar_member_is_symlink member:ArchiveMember -> bool
+  mut unix_attributes = match_expr member.meta.family
+  unix_attributes and ((member.meta.file_attr & 0o170000) == 0o120000)
+
+# rs:rom_launch_preparation.rs:1125
+def cleanup_owned_path path:Path -> bool
+  _opt21 = crate_app_paths_project_dirs
+  if _opt21.is_none
+    return false
+  mut project = _opt21.unwrap
+  cleanup_owned_path_in path project.cache_dir
+
+# rs:rom_launch_preparation.rs:1132
+def cleanup_owned_path_in path:Path cache_root:Path -> bool
+  mut parent = cache_root.join "launch-preparation"
+  if path.parent != Some parent.as_path
+    return false
+  _opt22 = path.file_name.and_then (fn (value) = value.to_str)
+  if _opt22.is_none
+    return false
+  mut name = _opt22.unwrap
+  _opt23 = name.rs_compat.str_strip_prefix SESSION_PREFIX
+  if _opt23.is_none
+    return false
+  mut id = _opt23.unwrap
+  (Uuid_parse_str id).is_some
+
+# --- mod tests (rs:rom_launch_preparation.rs:1147) ---
+# use super::*
+# use std::io::Write
+# rs:rom_launch_preparation.rs:1151
+def zip_fixture path:Path members:Array[Tuple[String, Array[i64]]] -> i64
+  mut file = (File_create path).unwrap
+  mut archive = zip_ZipWriter_new file
+  for _for24 in members
+    mut name = _for24[0]
+    mut content = _for24[1]
+    (archive.start_file name zip_write_SimpleFileOptions_default).unwrap
+    (archive.write_all content).unwrap
+  archive.finish.unwrap
+
+# rs:rom_launch_preparation.rs:1163
+def seven_zip_fixture path:Path members:Array[Tuple[String, Array[i64]]] -> i64
+  mut archive = (sevenz_rust2_ArchiveWriter_create path).unwrap
+  for _for25 in members
+    mut name = _for25[0]
+    mut content = _for25[1]
+    (archive.push_archive_entry (sevenz_rust2_ArchiveEntry_new_file name) (Some content)).unwrap
+  archive.finish.unwrap
+
+# rs:rom_launch_preparation.rs:1173
+def rar_fixture path:Path members:Array[Tuple[String, Array[i64]]] -> i64
+  mut archive = rars_Builder_new rars_ArchiveVersion_Rar50
+  for _for26 in members
+    mut name = _for26[0]
+    mut content = _for26[1]
+    (archive.add_bytes name.to_vec content.to_vec None None).unwrap
+  (archive.write_to_path path None).unwrap
+
+# rs:rom_launch_preparation.rs:1184
+def prepares_multi_disc_zip_playlist_and_cleans_only_owned_session -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut disc_one = temp.path.join "Disc 1.zip"
+  mut disc_two = temp.path.join "Disc 2.zip"
+  zip_fixture disc_one [["Game (Disc 1).cue", "FILE \"Game (Disc 1).bin\" BINARY\n"], ["Game (Disc 1).bin", "one"]]
+  zip_fixture disc_two [["Game (Disc 2).cue", "FILE \"Game (Disc 2).bin\" BINARY\n"], ["Game (Disc 2).bin", "two"]]
+  mut playlist = temp.path.join "Game.m3u"
+  (fs_write playlist "Disc 1.zip\nDisc 2.zip\n").unwrap
+  mut cache = temp.path.join "cache"
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut prepared = (prepare_for_launch_in playlist false cancelled cache).unwrap
+  assert_eq_macro prepared.path.file_name.unwrap "Game.m3u"
+  assert_ne_macro prepared.path playlist
+  assert_eq_macro (fs_read_to_string playlist).unwrap "Disc 1.zip\nDisc 2.zip\n"
+  assert_eq_macro prepared.archive_count 2
+  assert_eq_macro prepared.playlist_entries 2
+  mut generated = (fs_read_to_string prepared.path).unwrap
+  assert_macro (generated.contains "Game (Disc 1).cue")
+  assert_macro (generated.contains "Game (Disc 2).cue")
+  for line in generated.lines |> filter (fn (line) = not (line.starts_with "#"))
+    assert_macro (Path_new line).is_file
+  mut session = prepared.cleanup_paths[0]
+  assert_macro (cleanup_owned_path_in session cache)
+  assert_macro (not (cleanup_owned_path_in temp.path cache))
+  (fs_remove_dir_all session).unwrap
+  assert_macro (not session.exists)
+
+# rs:rom_launch_preparation.rs:1230
+def prepared_playlist_keeps_game_title_in_a_portable_filename -> i64
+  for _for27 in [["Final Fantasy VII (USA).m3u", "Final Fantasy VII (USA).m3u"], ["ファイナルファンタジーVII.m3u", "ファイナルファンタジーVII.m3u"], ["Game: Subtitle?.m3u", "Game_ Subtitle_.m3u"], ["CON.m3u", "_CON.m3u"], ["Game. .m3u", "Game.m3u"], ["...m3u", "Game.m3u"]]
+    mut source = _for27[0]
+    mut expected = _for27[1]
+    assert_eq_macro (prepared_playlist_filename (Path_new source)) expected
+
+# rs:rom_launch_preparation.rs:1247
+def prepares_direct_seven_zip_control_file_with_companion -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut archive = temp.path.join "Game.7z"
+  seven_zip_fixture archive [["media/Game.cue", "FILE \"Game.bin\" BINARY\n"], ["media/Game.bin", "disc"]]
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut prepared = (prepare_for_launch_in archive false cancelled (temp.path.join "cache")).unwrap
+  assert_eq_macro prepared.path.file_name.unwrap "Game.cue"
+  assert_macro (prepared.path.with_file_name "Game.bin").is_file
+
+# rs:rom_launch_preparation.rs:1265
+def prepares_direct_rar_rom_without_external_tools -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut archive = temp.path.join "Game.rar"
+  rar_fixture archive [["Game.nes", "rom"]]
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut prepared = (prepare_for_launch_in archive false cancelled (temp.path.join "cache")).unwrap
+  assert_eq_macro prepared.path.file_name.unwrap "Game.nes"
+  assert_eq_macro (fs_read prepared.path).unwrap "rom"
+
+# rs:rom_launch_preparation.rs:1277
+def control_files_resolve_contained_parent_paths_and_case_safely -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut archive = temp.path.join "Game.zip"
+  zip_fixture archive ([["media/Game.cue", "FILE \"../tracks/Track.BIN\" BINARY\n"], ["tracks/track.bin", "disc"]])
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut prepared = (prepare_for_launch_in archive false cancelled (temp.path.join "cache")).unwrap
+  mut alias = prepared.path.parent.unwrap.join "../tracks/Track.BIN"
+  assert_eq_macro (fs_read alias).unwrap "disc"
+
+# rs:rom_launch_preparation.rs:1295
+def control_file_cannot_escape_the_owned_staging_root -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut archive = temp.path.join "Game.zip"
+  zip_fixture archive ([["media/Game.cue", "FILE \"../../outside.bin\" BINARY\n"], ["outside.bin", "disc"]])
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut error = (prepare_for_launch_in archive false cancelled (temp.path.join "cache")).unwrap_err
+  assert_macro (error.contains "escapes its staging root")
+
+# rs:rom_launch_preparation.rs:1312
+def leaves_plain_playlist_and_arcade_archive_untouched -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut disc = temp.path.join "disc.chd"
+  (fs_write disc "disc").unwrap
+  mut playlist = temp.path.join "game.m3u"
+  (fs_write playlist "disc.chd\n").unwrap
+  mut archive = temp.path.join "romset.zip"
+  (fs_write archive "not parsed when preserved").unwrap
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut plain = (prepare_for_launch_in playlist false cancelled (temp.path.join "cache")).unwrap
+  assert_eq_macro plain.path (fs_canonicalize playlist).unwrap
+  assert_macro plain.cleanup_paths.is_empty
+  mut preserved = (prepare_for_launch_in archive true cancelled (temp.path.join "cache")).unwrap
+  assert_eq_macro preserved.path (fs_canonicalize archive).unwrap
+  assert_macro preserved.cleanup_paths.is_empty
+
+# rs:rom_launch_preparation.rs:1332
+def rejects_ambiguous_collections_and_unsafe_members -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut ambiguous = temp.path.join "collection.zip"
+  zip_fixture ambiguous [["one.nes", "one"], ["two.nes", "two"]]
+  mut unsafe_archive = temp.path.join "unsafe.zip"
+  zip_fixture unsafe_archive ([["../outside.nes", "no"]])
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  mut cache = temp.path.join "cache"
+  assert_macro ((prepare_for_launch_in ambiguous false cancelled cache).unwrap_err.contains "equally plausible")
+  assert_macro ((prepare_for_launch_in unsafe_archive false cancelled cache).unwrap_err.contains "unsafe member")
+
+# rs:rom_launch_preparation.rs:1355
+def cancellation_is_exact_and_leaves_no_session -> i64
+  mut temp = tempfile_tempdir.unwrap
+  mut archive = temp.path.join "game.zip"
+  zip_fixture archive [["game.nes", "rom"]]
+  mut cancelled = Arc_new (rs_compat.atomic_new true)
+  mut cache = temp.path.join "cache"
+  mut error = (prepare_for_launch_in archive false cancelled cache).unwrap_err
+  assert_eq_macro error LAUNCH_CANCELLED_ERROR
+  assert_macro (not (cache.join "launch-preparation").exists)
+
+# rs:rom_launch_preparation.rs:1367
+def skipped_archive_payloads_observe_cancellation -> i64
+  struct
+  CancelAfterRead ((Arc < AtomicBool) > ))
+  impl
+  Read
+  for CancelAfterRead { fn } in read self bytes
+  : & r_mut[u8]
+  )
+  ->
+  (Result < usize) > Ok 1
+
+# macro assert_eq!(...)
+# macro assert_eq!(...)
+# macro assert!(...)

@@ -1,0 +1,232 @@
+## Auto-ported from controller_emulicious_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Emulicious standalone-native controller profile writer.
+## 
+## Pinned release: the official `Emulicious` download (archive SHA-256
+## `6e1c6d511014033bbc2668360a0194389a5bad2bf6c5ffd0fe093b84da33c0fc`).
+## The release's `platform.Emulicious$243` and `$50` classes establish the
+## portable Java-properties spelling: a selected JInput controller is stored
+## as `Gamepad<N>Key<Action>` (with `_1` for the secondary assignment), while
+## keyboard mappings use `Key<Action>`/`Key<Action>_1`.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_emulicious_standalone.rs:13
+def SOURCE_ARCHIVE_URL -> String
+  "https://emulicious.net/download/emulicious/?wpdmdl=205"
+# rs:controller_emulicious_standalone.rs:15
+def SOURCE_ARCHIVE_SHA256 -> String
+  "6e1c6d511014033bbc2668360a0194389a5bad2bf6c5ffd0fe093b84da33c0fc"
+# rs:controller_emulicious_standalone.rs:17
+def PROFILE_ID -> String
+  "emulicious:standalone-native-jinput-v1"
+## One of the six gamepad properties consumed by Emulicious's input dialog.
+# rs:controller_emulicious_standalone.rs:21
+enum Target
+  GameBoy
+  MasterSystemA
+  MasterSystemB
+  MasterSystemButtons
+  MsxA
+  MsxB
+
+# --- impl Target (rs:controller_emulicious_standalone.rs:30) ---
+# rs:controller_emulicious_standalone.rs:31
+def Target_selector_key self:Target -> String
+  _m0 = self
+  match _m0
+    Self.GameBoy -> "GBGamepad"
+    Self.MasterSystemA -> "SMSGamepadA"
+    Self.MasterSystemB -> "SMSGamepadB"
+    Self.MasterSystemButtons -> "SMSbuttonsGamepad"
+    Self.MsxA -> "MSXGamepadA"
+    Self.MsxB -> "MSXGamepadB"
+
+# rs:controller_emulicious_standalone.rs:42
+def Target_threshold_key self:Target -> String
+  _m1 = self
+  match _m1
+    Self.GameBoy -> "GBGamepadThreshold"
+    Self.MasterSystemA -> "SMSGamepadAThreshold"
+    Self.MasterSystemB -> "SMSGamepadBThreshold"
+    Self.MasterSystemButtons -> "SMSbuttonsThreshold"
+    Self.MsxA -> "MSXGamepadAThreshold"
+    Self.MsxB -> "MSXGamepadBThreshold"
+
+# rs:controller_emulicious_standalone.rs:53
+def Target_keyboard_key self:Target -> String
+  _m2 = self
+  match _m2
+    Self.GameBoy -> "GBGamepadKeyboard"
+    Self.MasterSystemA -> "SMSGamepadAKeyboard"
+    Self.MasterSystemB -> "SMSGamepadBKeyboard"
+    Self.MasterSystemButtons -> "SMSbuttonsKeyboard"
+    Self.MsxA -> "MSXGamepadAKeyboard"
+    Self.MsxB -> "MSXGamepadBKeyboard"
+
+## One JInput event ID. Values are component base IDs (`component * 4`) plus
+## the release's documented direction offsets; `Unassigned` serializes to -1.
+# rs:controller_emulicious_standalone.rs:68
+enum Binding
+  Unassigned
+  JInputEvent(i64)
+
+# --- impl Binding (rs:controller_emulicious_standalone.rs:73) ---
+# rs:controller_emulicious_standalone.rs:74
+def Binding_value self:Binding -> Result[i64]
+  _m3 = self
+  match _m3
+    Self.Unassigned -> Ok -1
+    Self.JInputEvent(value) ->
+      ensure_macro ((0..268 * 4).contains value) "Emulicious JInput event is out of range"
+      Ok value
+
+## A target's selection and action mappings. Action IDs are the global IDs
+## used by Emulicious (`0..267`), not an invented per-console numbering.
+## Each action has a primary and optional secondary assignment.
+# rs:controller_emulicious_standalone.rs:92
+struct GamepadProfile
+  target: Target
+  gamepad: Option[i64]
+  keyboard: bool
+  threshold: i64
+  assignments: Map[i64, Array[Binding]]
+
+def GamepadProfile_default -> GamepadProfile
+  GamepadProfile
+    gamepad: None
+    keyboard: false
+    threshold: 0
+
+# rs:controller_emulicious_standalone.rs:102
+def fields profiles:Array[GamepadProfile] -> Result[Map[String, String]]
+  ensure_macro (not profiles.is_empty and (profiles.length <= 6)) "Emulicious profile count is invalid"
+  mut targets = Set {}
+  mut fields = Dict {}
+  for profile in profiles
+    ensure_macro (targets.insert profile.target) "Emulicious target is duplicated"
+    ensure_macro ((10..=99).contains profile.threshold) "Emulicious threshold must be 10 through 99"
+    insert_field fields profile.target.selector_key (profile.gamepad.map_or_else (fn () = "-1") (fn (slot) = slot))?
+    insert_field fields profile.target.keyboard_key profile.keyboard?
+    insert_field fields profile.target.threshold_key profile.threshold?
+    _tup4 = match_expr profile.gamepad
+    mut prefix = _tup4[0]
+    mut suffix = _tup4[1]
+    for _for5 in profile.assignments
+      mut action = _for5[0]
+      mut bindings = _for5[1]
+      ensure_macro (action < 268) "Emulicious action ID is out of range"
+      for _for6 in bindings.enumerate
+        mut assignment = _for6[0]
+        mut binding = _for6[1]
+        mut key = rs_compat.if_else (assignment == 0) "$prefix$action$suffix" "$prefix${action}_$assignment$suffix"
+        insert_field fields key binding.value??
+  Ok fields
+
+# rs:controller_emulicious_standalone.rs:154
+def insert_field inout fields:Map[String, String] key:String value:String -> Result[i64]
+  _if7 = fields.get key
+  if _if7.is_some
+    mut existing = _if7.unwrap
+    ensure_macro (existing == value) "Emulicious profiles conflict on property {key}"
+  else
+    fields.insert key value
+  Ok 
+
+## Patch only the observed Emulicious Java-properties keys. Unknown settings,
+## comments, ordering, and line endings are retained. JInput controller
+## indices are process-environment order and must be verified before launch.
+# rs:controller_emulicious_standalone.rs:169
+def patch_config baseline:Array[i64] profiles:Array[GamepadProfile] -> Result[String]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "Emulicious config is too large"
+  mut original = (from_utf8 baseline).context "Emulicious config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "Emulicious config contains a NUL byte"
+  mut fields = fields profiles?
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut output = String_with_capacity (original.length + (fields.length * 24))
+  mut seen = Set {}
+  for line in original.split_inclusive "\n"
+    mut key = (property_key line).and_then (fn (key) = (fields.get_key_value key) |> map (fn (key, _) = key))
+    _if8 = key
+    if _if8.is_some
+      mut key = _if8.unwrap
+      ensure_macro (seen.insert key) "Emulicious property is duplicated: {key}"
+      output += key
+      output.push "="
+      output += fields[key]
+      output += newline
+    else
+      output += line
+  if not output.is_empty and not (output.ends_with "\n")
+    output += newline
+  for _for9 in fields
+    mut key = _for9[0]
+    mut value = _for9[1]
+    if not (seen.contains key)
+      output += key
+      output.push "="
+      output += value
+      output += newline
+  Ok output
+
+# rs:controller_emulicious_standalone.rs:216
+def property_key line:String -> Option[String]
+  mut body = ((line.trim_end_matches ["\r", "\n"]).trim_start_matches "\u{feff}").trim_start
+  if (body.is_empty or body.starts_with "#") or body.starts_with "!"
+    return None
+  mut r_end = body.rs_compat.str_find (fn (character) = ((character == "=") or (character == ":")) or character.is_whitespace)?
+  mut key = body[0:r_end]
+  (not key.is_empty).then_some key
+
+# rs:controller_emulicious_standalone.rs:231
+def source_boundary -> String
+  "The pinned release establishes a Java-properties writer for JInput controller indices, action IDs, thresholds, keyboard-union flags, and six system selectors. JInput indices are process-environment order rather than stable physical identity: enumerate and verify the selected controller immediately before launch. Preserve the copied Emulicious install root, ROM-relative .sav policy, sstates directory, optional BIOS paths, and all unrelated INI properties; this writer does not prove executable startup or gameplay input."
+
+# --- mod tests (rs:controller_emulicious_standalone.rs:236) ---
+# use super::*
+# rs:controller_emulicious_standalone.rs:239
+def profile gamepad:Option[i64] -> GamepadProfile
+  GamepadProfile
+    target: Target.GameBoy
+    gamepad: gamepad
+    keyboard: true
+    threshold: 50
+    assignments: (BTreeMap_from [[0, [Binding.JInputEvent 20, Binding.Unassigned]], [6, [Binding.JInputEvent 24, Binding.JInputEvent 25]]])
+
+# rs:controller_emulicious_standalone.rs:253
+def patches_gamepad_and_secondary_properties_without_touching_other_settings -> i64
+  mut output = (patch_config "#keep\nAudioSync=false\nGBGamepad=-1\nGamepad0Key0=3\nGamepad0Key6_1=-1\n" [profile (Some 0)]).unwrap
+  assert_macro (output.contains "AudioSync=false\n")
+  assert_macro (output.contains "GBGamepad=0\n")
+  assert_macro (output.contains "Gamepad0Key0=20\n")
+  assert_macro (output.contains "Gamepad0Key6=24\n")
+  assert_macro (output.contains "Gamepad0Key6_1=25\n")
+  assert_macro (not (output.contains "Gamepad0Key0=3"))
+
+# rs:controller_emulicious_standalone.rs:268
+def keyboard_profile_uses_key_namespace_and_preserves_bom -> i64
+  mut output = (patch_config "\u{feff}#settings\r\nGBGamepad=-1\r\nKey0=90\r\n" [profile None]).unwrap
+  assert_macro (output.starts_with "\u{feff}#settings\r\n")
+  assert_macro (output.contains "GBGamepad=-1\r\n")
+  assert_macro (output.contains "Key0=20\r\n")
+  assert_macro (output.contains "Key6=24\r\nKey6_1=25\r\n")
+  assert_macro (not (output.contains "Gamepad0Key0"))
+
+# rs:controller_emulicious_standalone.rs:282
+def rejects_duplicate_targets_bad_thresholds_and_invalid_events -> i64
+  assert_macro (patch_config "" [profile (Some 0), profile (Some 1)]).is_none
+  mut bad = profile (Some 0)
+  bad.threshold = 9
+  assert_macro (patch_config "" [bad]).is_none
+  mut bad = profile (Some 0)
+  bad.assignments.insert 1 [Binding.JInputEvent 1072, Binding.Unassigned]
+  assert_macro (patch_config "" [bad]).is_none
+  mut other = profile (Some 0)
+  other.target = Target.MsxA
+  other.assignments.insert 0 [Binding.JInputEvent 21, Binding.Unassigned]
+  assert_macro (patch_config "" [profile (Some 0), other]).is_none
+

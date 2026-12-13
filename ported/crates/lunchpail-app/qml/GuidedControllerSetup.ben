@@ -1,0 +1,699 @@
+## Auto-ported from GuidedControllerSetup.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:GuidedControllerSetup.qml:5 (ColumnLayout)
+ui.Column
+  id = setup
+  mut settingsModel: Any = None
+  mut gamepad: Any = None
+  mut gameTitle: String = ""
+  mut gamePlatform: String = ""
+  mut gameEmulator: String = ""
+  mut gameUid: String = ""
+  mut selectedMappingLevel: String = "system"
+  mut mappingSource: String = ""
+  mut stage: i64 = 0
+  onStageChanged = if(stage == = 2) selectDevice(playerDevices[selectedPlayer] or "")
+  mut selectedPlayer: i64 = 0
+  mut selectedDevice: String = ""
+  mut selectedProfile: String = ""
+  mut playerDevices: Any = [""]
+  mut setupResults: Any = ({ }
+  mut activeDevices: Any = ({ }
+  mut lastPressedDevice: String = ""
+  mut calibration: Any = ({ }
+  mut calibrationBaseline: String = "{}"
+  mut choices: Any = ({ }
+  mut preview: Any = ({ rows :[], twins :[], error : "" }
+  mut status: String = ""
+  mut dirty: bool = false
+  mut initialized: bool = false
+  mut modelDevice: String = ""
+  mut renameDevice: String = ""
+  testInput: bool = visible
+  calibrationActive: bool = wizard.visible
+  calibrationContentItem: Any = wizard.contentItem
+  catalog: Any = JSON.parse(settingsModel.controller_catalog_json())
+  profile: Any = catalog.emulator_profiles.find(item => item.id == = selectedProfile) or null
+  mappingScope: String = selectedMappingLevel == = "game" ?
+  gameTitle = selectedMappingLevel == = "system" ? "all " + gamePlatform +
+   games = "all games using " + gameEmulator
+  sourceLayout: Any = catalog.layouts.find(item => item.id == = calibration.layout) or null
+  targetLayout: Any = profile ? catalog.layouts.find(item => item.id == = profile.target_layout) or null : null
+  playerLimit: i64 = profile ? targetFilter.playerLimit(profile) : 16
+  applicableTargets: Any = targetFilter.applicable(catalog.emulator_profiles, gameEmulator, gamePlatform, catalog.emulator_identities, catalog.emulator_aliases)
+  connectedControllers: Any = { settingsModel.controller_revision const rows =[] for(let i = 0; i < settingsModel.controller_count(); + + i) { const id = settingsModel.controller_key_at(i) rows.push({ id : id, name : settingsModel.controller_name_at(i), index : i, review : JSON.parse(settingsModel.controller_model_review(id, "\u0000")) }) } return rows }
+  playersReady: bool = { settingsModel.controller_revision return playerDevices.length > 0 and playerDevices.every(id => id and connected(id) and savedReady(id)) }
+  missing: i64 = (preview.rows or[]).filter(row => !row.physical_id and targetLayout and targetLayout.controls.some(control => control.id == = row.target_id and !control.optional)).length
+  spacing = 16
+  # qml:GuidedControllerSetup.qml:62 (ControllerTargetFilter)
+  ui.ControllerTargetFilter
+    id = targetFilter
+  # qml:GuidedControllerSetup.qml:64
+  def connected id:Any -> Any
+    { return connectedControllers.find(item => item.id == = id) or null }
+  # qml:GuidedControllerSetup.qml:65
+  def saved id:Any -> Any
+    { return id ? JSON.parse(settingsModel.controller_calibration_json(id)) :({ }) }
+  # qml:GuidedControllerSetup.qml:66
+  def savedReady id:Any -> Any
+    { const value = saved(id) const layout = catalog.layouts.find(item => item.id == = value.layout) return !!layout and value.os == = catalog.host_os and layout.controls.every(control => control.optional or control.repeat_of or(value.bindings and value.bindings[control.id])) }
+  # qml:GuidedControllerSetup.qml:72
+  def controllerChoices player:Any -> Any
+    { const current = playerDevices[player] or "" const rows =[{ id : "", name : "Select a connected controller" }] for(const item of connectedControllers) { if((showVirtual.checked or !item.review.steam_virtual or current == = item.id) and(item.id == = current or playerDevices.indexOf(item.id) < 0)) rows.push({ id : item.id, name : item.name }) } if(current and !connected(current)) rows.push({ id : current, name : "Saved controller — disconnected" }) return rows }
+  # qml:GuidedControllerSetup.qml:83
+  def putResult id:Any value:Any -> Any
+    { const next = Object.assign({ }, setupResults) next[id] = value setupResults = next }
+  # qml:GuidedControllerSetup.qml:88
+  def prepareController id:Any -> Any
+    { if(!id or !connected(id)) return if(savedReady(id)) { putResult(id, ""); return } const review = connected(id).review if(review.native_sdl3 and !saved(id).layout) putResult(id, settingsModel.use_sdl3_controller_mapping(id)) }
+  # qml:GuidedControllerSetup.qml:96
+  def assignPlayer player:Any id:Any -> Any
+    { if(dirty or !id or !connected(id)) return if(playerDevices.some((other, index) => index != = player and other == = id)) { status = "That controller already belongs to another player." return } const next = playerDevices.slice() next[player] = id const error = settingsModel.save_controller_player_order(JSON.stringify(next), gamePlatform) if(error) { status = error; return } playerDevices = next selectedPlayer = player prepareController(id) selectDevice(id) status = "Player assignments saved." }
+  # qml:GuidedControllerSetup.qml:112
+  def addPlayer -> Any
+    { if(playerDevices.length >= playerLimit or playerDevices.some(id => !id)) return playerDevices = playerDevices.concat([""]) }
+  # qml:GuidedControllerSetup.qml:116
+  def movePlayerUp player:Any -> Any
+    { if(dirty or player < 1 or !playerDevices[player]) return const next = playerDevices.slice() const previous = next[player - 1] next[player - 1] = next[player]; next[player] = previous const error = settingsModel.save_controller_player_order(JSON.stringify(next), gamePlatform) if(error) { status = error; return } playerDevices = next; selectedPlayer = player - 1 selectDevice(next[selectedPlayer]); status = "Player order saved." }
+  # qml:GuidedControllerSetup.qml:126
+  def removeLastPlayer -> Any
+    { if(playerDevices.length < 2 or dirty) return const next = playerDevices.slice(0, - 1) const error = settingsModel.save_controller_player_order(JSON.stringify(next), gamePlatform) if(error) { status = error; return } playerDevices = next selectedPlayer = Math.min(selectedPlayer, next.length - 1) selectDevice(next[selectedPlayer]) status = "Player assignments saved." }
+  # qml:GuidedControllerSetup.qml:136
+  def restorePlayers -> Any
+    { const ids = JSON.parse(settingsModel.controller_player_order_json(gamePlatform)) playerDevices = ids.length ? ids :[""] selectedPlayer = Math.min(selectedPlayer, playerDevices.length - 1) for(const id of playerDevices) prepareController(id) selectDevice(playerDevices[selectedPlayer] or "") }
+  # qml:GuidedControllerSetup.qml:143
+  def selectDevice id:Any -> Any
+    { selectedDevice = id calibrationBaseline = id ? settingsModel.controller_calibration_json(id) : "{}" calibration = JSON.parse(calibrationBaseline) loadMapping() }
+  # qml:GuidedControllerSetup.qml:149
+  def loadMapping -> Any
+    { if(selectedDevice and selectedProfile and gamePlatform and gameEmulator) { const loaded = JSON.parse(settingsModel.scoped_guided_mapping_json(selectedDevice, selectedProfile, selectedMappingLevel, gameUid, gamePlatform, gameEmulator)) choices = Object.assign({ }, loaded.choices or { }) mappingSource = loaded.error ? loaded.error : loaded.source } else { choices =({ }) mappingSource = "" } dirty = false; status = "" generate() }
+  # qml:GuidedControllerSetup.qml:162
+  def generate -> Any
+    { preview = sourceLayout and selectedProfile ? JSON.parse(settingsModel.guided_controller_preview(selectedDevice, selectedProfile, JSON.stringify(choices))) :({ rows :[], error : "" }) }
+  # qml:GuidedControllerSetup.qml:167
+  def chooseTarget -> Any
+    { const saved = settingsModel.controller_target_profile(gameEmulator, gamePlatform) const arcadeDefault = applicableTargets.find(p => p.target_layout == = "arcade-six-button") selectedProfile = applicableTargets.some(p => p.id == = saved) ? saved :(applicableTargets.length == = 1 ? applicableTargets[0].id :(arcadeDefault ? arcadeDefault.id : "")) loadMapping() }
+  # qml:GuidedControllerSetup.qml:174
+  def chooseSystem platform:Any -> Any
+    { gamePlatform = platform chooseTarget() restorePlayers() }
+  # qml:GuidedControllerSetup.qml:181
+  def saveTarget id:Any -> Any
+    { const error = settingsModel.save_controller_target_profile(gameEmulator, gamePlatform, id) if(error) { status = error; return false } selectedProfile = id loadMapping() status = "Target controller saved for " + gamePlatform + " using " + gameEmulator + "." return true }
+  # qml:GuidedControllerSetup.qml:189
+  def startForGame title:Any platform:Any emulator:Any uid:Any -> Any
+    { gameTitle = title; gamePlatform = platform; gameEmulator = emulator; gameUid = uid or "" selectedMappingLevel = gameUid ? "game" : "system" stage = 0; chooseTarget(); restorePlayers() settingsModel.refresh_controllers() }
+  # qml:GuidedControllerSetup.qml:195
+  def openCalibrationFor index:Any layoutId:Any -> Any
+    { const id = settingsModel.controller_key_at(index) wizard.openFor(id, settingsModel.controller_name_at(index)) if(!saved(id).layout and layoutId) { const choice = wizard.catalog.layouts.findIndex(item => item.id == = layoutId) if(choice >= 0) wizard.resetLayout(choice) } }
+  # qml:GuidedControllerSetup.qml:203
+  def recordController id:Any -> Any
+    { const device = connected(id) if(!device) return const model = device.review.selected or device.review.detected openCalibrationFor(device.index, model ? model.layout or "" : "") }
+  # qml:GuidedControllerSetup.qml:209
+  def chooseModel id:Any -> Any
+    { modelDevice = id; modelSearch.text = ""; modelError.text = "" modelDialog.refresh(); modelChoice.currentIndex = - 1; modelDialog.open() }
+  # qml:GuidedControllerSetup.qml:213
+  def applyModel modelId:Any -> Any
+    { const error = settingsModel.save_controller_model(modelDevice, modelId) if(error) { modelError.text = error; return } prepareController(modelDevice) modelDialog.close() if(!savedReady(modelDevice)) recordController(modelDevice) }
+  Component.onCompleted = { initialized = true; restorePlayers() }
+  onVisibleChanged = if(visible and initialized and !dirty) { stage = 0; restorePlayers() }
+  # qml:GuidedControllerSetup.qml:224 (Connections)
+  ui.Connections
+    target = setup.gamepad
+    # qml:GuidedControllerSetup.qml:226
+    def onSdl3_device_revisionChanged -> Any
+      { if(setup.visible and !setup.settingsModel.controller_busy) setup.settingsModel.refresh_controllers() }
+    # qml:GuidedControllerSetup.qml:230
+    def onInput_revisionChanged -> Any
+      { if(!setup.visible) return const id = setup.settingsModel.controller_key_for_input(setup.gamepad.last_device_key) if(!id) return setup.lastPressedDevice = id const next = Object.assign({ }, setup.activeDevices) next[id] = Date.now() + 900; setup.activeDevices = next }
+  # qml:GuidedControllerSetup.qml:239 (Timer)
+  ui.Timer
+    interval = 150
+    repeat = true
+    running = setup.visible and Object.keys(setup.activeDevices).length > 0
+    onTriggered = { const next = { } for(const id of Object.keys(setup.activeDevices)) if(setup.activeDevices[id] > Date.now()) next[id] = setup.activeDevices[id] setup.activeDevices = next }
+  # qml:GuidedControllerSetup.qml:248 (Timer)
+  ui.Timer
+    interval = 3000
+    repeat = true
+    running = setup.visible and !wizard.visible and !modelDialog.visible and !renameDialog.visible and !setup.settingsModel.controller_busy
+    onTriggered = { setup.settingsModel.refresh_controllers() for(const id of setup.playerDevices) setup.prepareController(id) }
+  # qml:GuidedControllerSetup.qml:257 (RowLayout)
+  ui.Row
+    # qml:GuidedControllerSetup.qml:258 (Repeater)
+    ui.List
+      model = ["1  Players & controllers", "2  Target system", "3  Review mapping"]
+      # qml:GuidedControllerSetup.qml:260 (LbButton)
+      ui.LbButton
+        mut index: i64 = None
+        mut modelData: String = None
+        text = modelData
+        highlighted = setup.stage == = index
+        enabled = !setup.dirty and(index == = 0 or(setup.playersReady and(index == = 1 or(!!setup.profile and setup.playerDevices.length <= setup.playerLimit))))
+        onClicked = { if(index == = 2 and !setup.saveTarget(setup.selectedProfile)) return setup.stage = index }
+  # qml:GuidedControllerSetup.qml:272 (Label)
+  ui.Label
+    Layout.fillWidth = true
+    wrapMode = Text.WordWrap
+    text = ["Who’s playing?", "What are you playing?", "Review each player’s mapping"][setup.stage]
+    font.pixelSize = 24
+    font.bold = true
+  # qml:GuidedControllerSetup.qml:273 (Label)
+  ui.Label
+    Layout.fillWidth = true
+    wrapMode = Text.WordWrap
+    text = ["Choose a controller for each player. Lunchpail will restore its saved buttons or try automatic setup.", "Choose the emulator and system. Lunchpail matches each player’s buttons to the target controller.", "The left side is your controller; the right side is the system’s controller. Select a target button to inspect or change its assignment."][setup.stage]
+  # qml:GuidedControllerSetup.qml:279 (LbFrame)
+  ui.LbFrame
+    objectName = "controllerMappingScope"
+    visible = setup.stage > 0 and !!setup.gamePlatform and !!setup.gameEmulator
+    Layout.fillWidth = true
+    background:
+      # qml:GuidedControllerSetup.qml:283 (Rectangle)
+      ui.Rect
+        radius = 8
+        color = "#173a2d"
+        border.color = "#347259"
+    contentItem:
+      # qml:GuidedControllerSetup.qml:284 (ColumnLayout)
+      ui.Column
+        # qml:GuidedControllerSetup.qml:285 (Label)
+        ui.Label
+          text = setup.stage == = 1 ? "TARGET CONTROLLER SCOPE" : "BUTTON MAPPING SCOPE"
+          font.pixelSize = 10
+          font.bold = true
+          color = "#8ad4b7"
+        # qml:GuidedControllerSetup.qml:286 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          font.bold = true
+          text = setup.stage == = 1 ? setup.gamePlatform + " using " + setup.gameEmulator : setup.mappingScope
+        # qml:GuidedControllerSetup.qml:290 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = setup.stage == = 1 ? "The target controller choice is saved for this emulator/core and system." : "Choose below whether this player's button mapping applies to one game, the system, or the emulator/core."
+  # qml:GuidedControllerSetup.qml:297 (ColumnLayout)
+  ui.Column
+    visible = setup.stage == = 0
+    Layout.fillWidth = true
+    spacing = 12
+    # qml:GuidedControllerSetup.qml:299 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = setup.activeDevices[setup.lastPressedDevice] and setup.connected(setup.lastPressedDevice) ? "Button pressed on: " + setup.connected(setup.lastPressedDevice).
+      name = "Not sure which controller is which? Press a button to identify it. Some pads report a generic name; choose its model or rename it after identifying."
+      color = setup.activeDevices[setup.lastPressedDevice] ? "#8ad4b7" : palette.text
+    # qml:GuidedControllerSetup.qml:306 (Label)
+    ui.Label
+      visible = setup.connectedControllers.length == = 0
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = "No controllers connected. Plug one in or pair it over Bluetooth; it will appear here."
+    # qml:GuidedControllerSetup.qml:307 (Repeater)
+    ui.List
+      model = setup.playerDevices.length
+      delegate:
+        # qml:GuidedControllerSetup.qml:309 (LbFrame)
+        ui.LbFrame
+          id = playerCard
+          mut index: i64 = None
+          objectName = "playerCard" + index
+          deviceId: String = setup.playerDevices[index] or ""
+          device: Any = setup.connected(deviceId)
+          modelReview: Any = device ? device.review :({ }
+          physicalModel: Any = modelReview.selected or modelReview.detected
+          saved: Any = { setup.settingsModel.controller_revision; return setup.saved(deviceId) }
+          ready: bool = { setup.settingsModel.controller_revision; return !!device and setup.savedReady(deviceId) }
+          receivingInput: bool = !!setup.activeDevices[deviceId]
+          Layout.fillWidth = true
+          padding = 16
+          background:
+            # qml:GuidedControllerSetup.qml:321 (Rectangle)
+            ui.Rect
+              radius = 8
+              color = playerCard.receivingInput ? "#174c38" : "#18212b"
+              border.color = playerCard.receivingInput ? "#55eaa0" : "#39424d"
+              border.width = playerCard.receivingInput ? 2 : 1
+          # qml:GuidedControllerSetup.qml:322 (ColumnLayout)
+          ui.Column
+            anchors.fill = parent
+            spacing = 10
+            # qml:GuidedControllerSetup.qml:324 (RowLayout)
+            ui.Row
+              # qml:GuidedControllerSetup.qml:325 (Label)
+              ui.Label
+                text = "Player " +(playerCard.index + 1)
+                font.bold = true
+                font.pixelSize = 18
+              # qml:GuidedControllerSetup.qml:326 (Label)
+              ui.Label
+                visible = playerCard.receivingInput
+                text = "Button detected"
+                color = "#8ad4b7"
+              # qml:GuidedControllerSetup.qml:327 (Item)
+              ui.Box
+                Layout.fillWidth = true
+              # qml:GuidedControllerSetup.qml:328 (LbToolButton)
+              ui.LbToolButton
+                text = "Move up"
+                visible = playerCard.index > 0 and !!playerCard.deviceId
+                onClicked = setup.movePlayerUp(playerCard.index)
+                Accessible.name = "Move this controller to Player " + playerCard.index
+              # qml:GuidedControllerSetup.qml:329 (Label)
+              ui.Label
+                text = playerCard.ready ? "Ready" : playerCard.deviceId ? "Setup needed" : "Choose a controller"
+                color = playerCard.ready ? "#8ad4b7" : "#ffb454"
+            # qml:GuidedControllerSetup.qml:331 (RowLayout)
+            ui.Row
+              # qml:GuidedControllerSetup.qml:332 (LbComboBox)
+              ui.LbComboBox
+                objectName = "playerController" + playerCard.index
+                Layout.fillWidth = true
+                model = setup.controllerChoices(playerCard.index)
+                textRole = "name"
+                currentIndex = Math.max(0, model.findIndex(item => item.id == = playerCard.deviceId))
+                onActivated = function(choice) { setup.assignPlayer(playerCard.index, model[choice].id) }
+                Accessible.name = "Controller for Player " +(playerCard.index + 1)
+              # qml:GuidedControllerSetup.qml:339 (LbButton)
+              ui.LbButton
+                text = "Rename"
+                visible = !!playerCard.device
+                onClicked = { setup.renameDevice = playerCard.deviceId controllerName.text = setup.settingsModel.controller_alias_at(playerCard.device.index) renameError.text = ""; renameDialog.open() }
+            # qml:GuidedControllerSetup.qml:348 (Label)
+            ui.Label
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              visible = !!playerCard.deviceId
+              text = !playerCard.device ? "Reconnect this controller or choose a replacement. Its saved setup has not been removed." : playerCard.ready ?(playerCard.physicalModel ? playerCard.physicalModel.name :(setup.catalog.layouts.find(item => item.id == = playerCard.saved.layout) or { }
+              Buttons filled automatically = "Saved buttons restored") : playerCard.physicalModel ? playerCard.physicalModel.name + " · Model " +(playerCard.modelReview.selected ?
+              chosen by you = "detected") : "This device doesn’t report an identifiable model. Choose its model or record its buttons."
+            # qml:GuidedControllerSetup.qml:356 (Label)
+            ui.Label
+              visible = !!playerCard.device and !playerCard.ready and !!playerCard.physicalModel
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              text = playerCard.saved.os and playerCard.saved.os != = setup.catalog.host_os ?
+              These saved buttons belong to another operating system. Record them once on this computer. = "A verified automatic button map isn’t available for this connection. We’ll guide you through recording the buttons."
+            # qml:GuidedControllerSetup.qml:363 (Label)
+            ui.Label
+              visible = !!setup.setupResults[playerCard.deviceId]
+              text = setup.setupResults[playerCard.deviceId] or ""
+              color = "#ffb454"
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+            # qml:GuidedControllerSetup.qml:364 (RowLayout)
+            ui.Row
+              visible = !!playerCard.device
+              # qml:GuidedControllerSetup.qml:366 (LbButton)
+              ui.LbButton
+                text = playerCard.ready ? "Review / change buttons" : "Record buttons"
+                highlighted = !playerCard.ready and !!playerCard.physicalModel
+                onClicked = setup.recordController(playerCard.deviceId)
+              # qml:GuidedControllerSetup.qml:367 (LbButton)
+              ui.LbButton
+                text = playerCard.physicalModel ? "Change model" : "Choose controller model"
+                highlighted = !playerCard.ready and !playerCard.physicalModel
+                onClicked = setup.chooseModel(playerCard.deviceId)
+              # qml:GuidedControllerSetup.qml:368 (LbToolButton)
+              ui.LbToolButton
+                id = detailsToggle
+                text = checked ? "Hide device details" : "Device details"
+                checkable = true
+            # qml:GuidedControllerSetup.qml:370 (Label)
+            ui.Label
+              visible = detailsToggle.checked and !!playerCard.device
+              Layout.fillWidth = true
+              wrapMode = Text.WrapAnywhere
+              text = "Reported name: " +(playerCard.modelReview.device_name or "") + "\nUnique hardware ID: " +(playerCard.modelReview.hardware_unique_id or "Not reported by this device") + "\nConnection ID: " + playerCard.deviceId +(playerCard.modelReview.steam_virtual ? "\nThis is a Steam Input virtual controller, not a separate physical device." : "")
+    # qml:GuidedControllerSetup.qml:381 (RowLayout)
+    ui.Row
+      # qml:GuidedControllerSetup.qml:382 (LbButton)
+      ui.LbButton
+        objectName = "addPlayer"
+        text = "Add player"
+        enabled = setup.playerDevices.length < setup.playerLimit and setup.playerDevices.every(id => !!id)
+        onClicked = setup.addPlayer()
+      # qml:GuidedControllerSetup.qml:383 (LbButton)
+      ui.LbButton
+        text = "Remove last player"
+        visible = setup.playerDevices.length > 1
+        onClicked = setup.removeLastPlayer()
+      # qml:GuidedControllerSetup.qml:384 (Item)
+      ui.Box
+        Layout.fillWidth = true
+      # qml:GuidedControllerSetup.qml:385 (LbButton)
+      ui.LbButton
+        text = "Refresh"
+        enabled = !setup.settingsModel.controller_busy
+        onClicked = setup.settingsModel.refresh_controllers()
+    # qml:GuidedControllerSetup.qml:387 (LbCheckBox)
+    ui.LbCheckBox
+      id = showVirtual
+      text = "Include virtual controllers (Steam Input, etc.)"
+    # qml:GuidedControllerSetup.qml:388 (Label)
+    ui.Label
+      text = setup.gamePlatform ? "Player assignments are saved automatically for " + setup.gamePlatform +
+      . Other systems keep their own controllers. = "Player assignments are saved automatically as defaults. Choose controllers from a game's setup to save them for that system."
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+    # qml:GuidedControllerSetup.qml:392 (LbButton)
+    ui.LbButton
+      objectName = "nextTarget"
+      text = "Next: target system"
+      highlighted = true
+      enabled = setup.playersReady
+      onClicked = setup.stage = 1
+  # qml:GuidedControllerSetup.qml:394 (ColumnLayout)
+  ui.Column
+    visible = setup.stage == = 1
+    Layout.fillWidth = true
+    spacing = 12
+    # qml:GuidedControllerSetup.qml:396 (Label)
+    ui.Label
+      visible = !!setup.gameTitle
+      text = setup.gameTitle + "\n" + setup.gameEmulator + " · " + setup.gamePlatform
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+    # qml:GuidedControllerSetup.qml:397 (ColumnLayout)
+    ui.Column
+      visible = !setup.gameTitle
+      Layout.fillWidth = true
+      # qml:GuidedControllerSetup.qml:399 (Label)
+      ui.Label
+        text = "Emulator or RetroArch core"
+      # qml:GuidedControllerSetup.qml:400 (LbComboBox)
+      ui.LbComboBox
+        Layout.fillWidth = true
+        model = targetFilter.emulators(setup.catalog.emulator_profiles, setup.catalog.emulator_identities)
+        currentIndex = model.indexOf(setup.gameEmulator)
+        displayText = currentIndex < 0 ? "Choose an emulator or core" : currentText
+        onActivated = { setup.gameEmulator = currentText const systems = targetFilter.systems(setup.catalog.emulator_profiles, currentText, setup.catalog.emulator_identities, setup.catalog.emulator_aliases) setup.chooseSystem(systems.length == = 1 ? systems[0] : "") }
+      # qml:GuidedControllerSetup.qml:410 (Label)
+      ui.Label
+        text = "System"
+      # qml:GuidedControllerSetup.qml:411 (LbComboBox)
+      ui.LbComboBox
+        Layout.fillWidth = true
+        model = targetFilter.systems(setup.catalog.emulator_profiles, setup.gameEmulator, setup.catalog.emulator_identities, setup.catalog.emulator_aliases)
+        currentIndex = model.indexOf(setup.gamePlatform)
+        displayText = currentIndex < 0 ? "Choose a system" : currentText
+        enabled = model.length > 0
+        onActivated = setup.chooseSystem(currentText)
+    # qml:GuidedControllerSetup.qml:419 (Label)
+    ui.Label
+      text = "Target controller"
+      visible = setup.applicableTargets.length > 0
+    # qml:GuidedControllerSetup.qml:420 (LbComboBox)
+    ui.LbComboBox
+      Layout.fillWidth = true
+      visible = setup.applicableTargets.length > 0
+      model = setup.applicableTargets
+      textRole = "name"
+      currentIndex = model.findIndex(item => item.id == = setup.selectedProfile)
+      displayText = currentIndex < 0 ? "Choose the system’s controller" : currentText
+      onActivated = setup.saveTarget(model[currentIndex].id)
+    # qml:GuidedControllerSetup.qml:427 (Label)
+    ui.Label
+      visible = !!setup.gameEmulator and setup.applicableTargets.length == = 0
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      color = "#ffb454"
+      text = setup.gamePlatform ? "Controller mapping isn’t supported here yet for " + setup.gameEmulator + " · " + setup.gamePlatform + ". Your player assignments and controller setups are still saved." : "Choose a system to see its supported controllers."
+    # qml:GuidedControllerSetup.qml:433 (Label)
+    ui.Label
+      visible = !!setup.profile
+      text = "This target supports up to " + setup.playerLimit + " player" +(setup.playerLimit == = 1 ? "." : "s.")
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+    # qml:GuidedControllerSetup.qml:434 (Label)
+    ui.Label
+      visible = !!setup.profile and setup.playerDevices.length > setup.playerLimit
+      text = "You have " + setup.playerDevices.length + " players selected. Go back and remove the extra players for this target."
+      color = "#ffb454"
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+    # qml:GuidedControllerSetup.qml:435 (RowLayout)
+    ui.Row
+      # qml:GuidedControllerSetup.qml:436 (LbButton)
+      ui.LbButton
+        text = "Back: players"
+        onClicked = setup.stage = 0
+      # qml:GuidedControllerSetup.qml:437 (LbButton)
+      ui.LbButton
+        objectName = "nextReview"
+        text = "Next: review mapping"
+        highlighted = true
+        enabled = !!setup.profile and setup.playersReady and setup.playerDevices.length <= setup.playerLimit
+        onClicked = { if(!setup.saveTarget(setup.selectedProfile)) return setup.selectedPlayer = 0; setup.selectDevice(setup.playerDevices[0]); setup.stage = 2 }
+  # qml:GuidedControllerSetup.qml:447 (ColumnLayout)
+  ui.Column
+    visible = setup.stage == = 2
+    Layout.fillWidth = true
+    spacing = 12
+    # qml:GuidedControllerSetup.qml:449 (Label)
+    ui.Label
+      text = "Apply this button mapping to"
+    # qml:GuidedControllerSetup.qml:450 (LbComboBox)
+    ui.LbComboBox
+      id = mappingLevel
+      objectName = "mappingScope"
+      Layout.fillWidth = true
+      enabled = !setup.dirty
+      model = [{ id : "game", label : "This game — " + setup.gameTitle }
+      ,:
+        id = "system", label : "This system — " + setup.gamePlatform
+      ,:
+        id = "core", label : "This emulator/core — " + setup.gameEmulator
+      textRole = "label"
+      currentIndex = model.findIndex(item => item.id == = setup.selectedMappingLevel)
+      onActivated = { setup.selectedMappingLevel = model[currentIndex].id; setup.loadMapping() }
+    # qml:GuidedControllerSetup.qml:464 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = setup.mappingSource ? "Starting choices: " + setup.mappingSource + ". Game overrides system, which overrides emulator/core, then older saved mappings." : ""
+      visible = !!text
+    # qml:GuidedControllerSetup.qml:469 (LbComboBox)
+    ui.LbComboBox
+      Layout.fillWidth = true
+      model = setup.playerDevices.map((id, index) => "Player " +(index + 1) + " · " +(setup.connected(id) ? setup.connected(id).name : "Disconnected"))
+      currentIndex = setup.selectedPlayer
+      enabled = !setup.dirty
+      onActivated = { setup.selectedPlayer = currentIndex; setup.selectDevice(setup.playerDevices[currentIndex]) }
+    # qml:GuidedControllerSetup.qml:475 (ControllerMappingView)
+    ui.ControllerMappingView
+      id = mapping
+      objectName = "guidedMappingView"
+      Layout.fillWidth = true
+      settingsModel = setup.settingsModel
+      gamepad = setup.gamepad
+      sourceDeviceId = setup.selectedDevice
+      sourceBindings = setup.calibration.bindings or({ }
+      inputFeedbackEnabled = !setup.calibrationActive
+      sourceLayout = setup.sourceLayout
+      destinationLayout = setup.targetLayout
+      rows = setup.preview.rows or[]
+      twinRoutes = (setup.preview.twins or[]).concat(setup.preview.extra_faces or[])
+      simple = true
+    # qml:GuidedControllerSetup.qml:490 (Label)
+    ui.Label
+      objectName = "extraFaceMappings"
+      visible = (setup.preview.extra_faces or[]).length > 0
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = (setup.preview.extra_faces or[]).map(route => mapping.layoutLabel(setup.sourceLayout, route.physical_id) + " → " + route.target_label).join("   ·   ")
+      color = "#8ad4b7"
+    # qml:GuidedControllerSetup.qml:498 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = setup.preview.error or(setup.missing ? setup.missing + " required controls need an assignment." : "All required target controls have an assignment.")
+      color = setup.preview.error or setup.missing ? "#ffb454" : "#8ad4b7"
+    # qml:GuidedControllerSetup.qml:503 (RowLayout)
+    ui.Row
+      visible = !!mapping.selected
+      # qml:GuidedControllerSetup.qml:505 (Label)
+      ui.Label
+        text = mapping.selected ? mapping.selected.target + " ←" : ""
+      # qml:GuidedControllerSetup.qml:506 (LbComboBox)
+      ui.LbComboBox
+        Layout.fillWidth = true
+        controls: Any = setup.sourceLayout ? setup.sourceLayout.controls.filter(control => setup.calibration.bindings[control.id]) :[]
+        model = controls
+        textRole = "label"
+        currentIndex = mapping.selected ? controls.findIndex(control => control.id == = mapping.selected.physical_id) : - 1
+        displayText = currentIndex < 0 ? "Choose a recorded button" : currentText
+        onActivated = { if(!mapping.selected) return const next = Object.assign({ }, setup.choices) next[mapping.selected.target_id] = controls[currentIndex].id const result = JSON.parse(setup.settingsModel.guided_controller_preview(setup.selectedDevice, setup.selectedProfile, JSON.stringify(next))) if(result.error) { setup.status = result.error; return } const selected = mapping.selectedIndex setup.choices = next; setup.preview = result; mapping.selectedIndex = selected setup.dirty = true; setup.status = "Save or discard these changes before switching players." }
+    # qml:GuidedControllerSetup.qml:524 (Label)
+    ui.Label
+      text = setup.profile and setup.profile.transport == = "ares-settings" ?
+      Saved mappings are applied when you press Play. Lunchpail checks the emulator’s input support before starting the game. = "This button mapping applies to " + setup.mappingScope + ". Target controller selection is still specific to this emulator and system. Applying the mapping at launch depends on this emulator’s runtime setup and input backend."
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+    # qml:GuidedControllerSetup.qml:530 (RowLayout)
+    ui.Row
+      # qml:GuidedControllerSetup.qml:531 (LbButton)
+      ui.LbButton
+        text = "Back: target"
+        enabled = !setup.dirty
+        onClicked = setup.stage = 1
+      # qml:GuidedControllerSetup.qml:532 (LbButton)
+      ui.LbButton
+        text = "Reset to automatic"
+        onClicked = { setup.choices =({ }); setup.generate(); setup.dirty = true }
+      # qml:GuidedControllerSetup.qml:533 (LbButton)
+      ui.LbButton
+        text = "Discard changes"
+        visible = setup.dirty
+        onClicked = setup.loadMapping()
+      # qml:GuidedControllerSetup.qml:534 (LbButton)
+      ui.LbButton
+        objectName = "removeMappingOverride"
+        text = "Remove this override (inherit)"
+        visible = setup.mappingSource == = setup.selectedMappingLevel
+        enabled = !setup.dirty and !setup.settingsModel.busy
+        onClicked = { const removed = setup.selectedMappingLevel const error = setup.settingsModel.clear_scoped_guided_mapping(setup.selectedDevice, setup.selectedProfile, removed, setup.gameUid, setup.gamePlatform, setup.gameEmulator) if(error) setup.status = error else { setup.loadMapping(); setup.status = "Removed " + removed + " override; inherited mapping is active." } }
+      # qml:GuidedControllerSetup.qml:547 (LbButton)
+      ui.LbButton
+        objectName = "savePlayerMapping"
+        text = "Save Player " +(setup.selectedPlayer + 1) + " for " + setup.selectedMappingLevel
+        highlighted = true
+        Accessible.description = "Save this controller mapping for " + setup.mappingScope
+        enabled = !setup.settingsModel.busy and !setup.preview.error and setup.preview.rows.length > 0 and setup.missing == = 0
+        onClicked = { const error = setup.settingsModel.save_scoped_guided_mapping(setup.selectedDevice, setup.selectedProfile, JSON.stringify(setup.choices), setup.calibrationBaseline, setup.selectedMappingLevel, setup.gameUid, setup.gamePlatform, setup.gameEmulator) if(error) setup.status = error else { setup.dirty = false setup.mappingSource = setup.selectedMappingLevel setup.status = "Player " +(setup.selectedPlayer + 1) + " mapping saved for " + setup.mappingScope + "." } }
+  # qml:GuidedControllerSetup.qml:568 (Label)
+  ui.Label
+    Layout.fillWidth = true
+    wrapMode = Text.WordWrap
+    text = setup.status
+    visible = text.length > 0
+  # qml:GuidedControllerSetup.qml:570 (ControllerCalibrationWizard)
+  ui.ControllerCalibrationWizard
+    id = wizard
+    settingsModel = setup.settingsModel
+    gamepad = setup.gamepad
+    guided = true
+    onClosed = if(deviceId) setup.selectDevice(deviceId)
+  # qml:GuidedControllerSetup.qml:571 (LbDialog)
+  ui.LbDialog
+    id = modelDialog
+    parent = Overlay.overlay
+    anchors.centerIn = parent
+    width = Math.min(660, parent ? parent.width - 40 : 660)
+    padding = 24
+    modal = true
+    title = "Which controller are you holding?"
+    mut review: Any = ({ candidates :[] }
+    mut models: Any = []
+    # qml:GuidedControllerSetup.qml:578
+    def refresh -> Any
+      { review = JSON.parse(setup.settingsModel.controller_model_review(setup.modelDevice, modelSearch.text)) const groups = { } for(const item of review.candidates or[]) { const key = item.name.toLowerCase() if(!groups[key] or(item.os == = setup.catalog.host_os and groups[key].os != = setup.catalog.host_os)) groups[key] = item } models = Object.values(groups); modelChoice.currentIndex = - 1 }
+    contentItem:
+      # qml:GuidedControllerSetup.qml:588 (ColumnLayout)
+      ui.Column
+        spacing = 12
+        # qml:GuidedControllerSetup.qml:590 (Label)
+        ui.Label
+          text = "Look for the model printed on the controller or its packaging. This chooses its shape and, where available, its known buttons."
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+        # qml:GuidedControllerSetup.qml:591 (LbTextField)
+        ui.LbTextField
+          id = modelSearch
+          Layout.fillWidth = true
+          placeholderText = "Search, e.g. Brawler64, 8BitDo, Steam"
+          onTextChanged = modelDialog.refresh()
+        # qml:GuidedControllerSetup.qml:592 (LbComboBox)
+        ui.LbComboBox
+          id = modelChoice
+          Layout.fillWidth = true
+          model = modelDialog.models
+          textRole = "name"
+          currentIndex = - 1
+          displayText = currentIndex < 0 ? "Select your controller model" : currentText
+        # qml:GuidedControllerSetup.qml:593 (Label)
+        ui.Label
+          text = modelDialog.models.length ? "If a model lists USB/Bluetooth or an input mode, match the one you’re using." : "No match found. You can choose a layout and record its buttons instead."
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+        # qml:GuidedControllerSetup.qml:594 (Label)
+        ui.Label
+          id = modelError
+          color = "#ffb454"
+          visible = !!text
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+    footer:
+      # qml:GuidedControllerSetup.qml:596 (DialogButtonBox)
+      ui.DialogButtonBox
+        background:
+          # qml:GuidedControllerSetup.qml:597 (Rectangle)
+          ui.Rect
+            color = "transparent"
+        # qml:GuidedControllerSetup.qml:598 (LbButton)
+        ui.LbButton
+          text = "Record manually"
+          onClicked = { modelDialog.close(); setup.recordController(setup.modelDevice) }
+        # qml:GuidedControllerSetup.qml:599 (LbButton)
+        ui.LbButton
+          text = "Cancel"
+          onClicked = modelDialog.close()
+        # qml:GuidedControllerSetup.qml:600 (LbButton)
+        ui.LbButton
+          text = "Use this model"
+          highlighted = true
+          enabled = modelChoice.currentIndex >= 0
+          onClicked = setup.applyModel(modelDialog.models[modelChoice.currentIndex].id)
+    onOpened = modelSearch.forceActiveFocus()
+  # qml:GuidedControllerSetup.qml:604 (LbDialog)
+  ui.LbDialog
+    id = renameDialog
+    parent = Overlay.overlay
+    anchors.centerIn = parent
+    width = Math.min(460, parent ? parent.width - 40 : 460)
+    padding = 24
+    title = "Name this controller"
+    modal = true
+    contentItem:
+      # qml:GuidedControllerSetup.qml:609 (ColumnLayout)
+      ui.Column
+        # qml:GuidedControllerSetup.qml:610 (LbTextField)
+        ui.LbTextField
+          id = controllerName
+          Layout.fillWidth = true
+          maximumLength = 80
+          placeholderText = "e.g. Blue controller"
+        # qml:GuidedControllerSetup.qml:611 (Label)
+        ui.Label
+          text = "Use a name that helps you tell your controllers apart."
+          wrapMode = Text.WordWrap
+          Layout.fillWidth = true
+        # qml:GuidedControllerSetup.qml:612 (Label)
+        ui.Label
+          id = renameError
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          visible = !!text
+    footer:
+      # qml:GuidedControllerSetup.qml:614 (DialogButtonBox)
+      ui.DialogButtonBox
+        background:
+          # qml:GuidedControllerSetup.qml:615 (Rectangle)
+          ui.Rect
+            color = "transparent"
+        # qml:GuidedControllerSetup.qml:616 (LbButton)
+        ui.LbButton
+          text = "Cancel"
+          onClicked = renameDialog.close()
+        # qml:GuidedControllerSetup.qml:617 (LbButton)
+        ui.LbButton
+          text = "Save name"
+          enabled = !setup.settingsModel.busy
+          onClicked = { renameError.text = setup.settingsModel.save_controller_name(setup.renameDevice, controllerName.text); if(!renameError.text) renameDialog.close() }
+    onOpened = controllerName.forceActiveFocus()

@@ -1,0 +1,343 @@
+## Auto-ported from flatpak.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import screen
+
+## Exact target-runtime bridge for the audited puNES 0.111 Flatpak.
+# use super::{isolation::PreparedConfig,settings::SavedSetup}
+# use crate::{controller_native_process::{cancelled,capture},emulator::{LaunchPlan,RomEmulatorOption},platform_process::{host_command,is_flatpak},}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{file_hash,punes_supervisor::{ConfigFile,Inventory,Receipt,Request},}
+# use std::{ffi::OsString,fs::OpenOptions,io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt},path::{Path,PathBuf},sync::atomic::AtomicBool,}
+# rs:flatpak.rs:23
+def APP_ID -> String
+  "io.github.punesemu.puNES"
+# rs:flatpak.rs:24
+def APP_COMMIT -> String
+  "335dff06f700b1d21f600fa8b77e34080f577536a40df9d8c2b319be5d4c86e9"
+# rs:flatpak.rs:26
+def APP_EXECUTABLE_SHA256 -> String
+  "ae027e3b7bc5396407f82db665c6dd9507dc65e2e41c7f4d9830165f14a15c45"
+# rs:flatpak.rs:28
+def RUNTIME_REF -> String
+  "org.kde.Platform/x86_64/5.15-25.08"
+# rs:flatpak.rs:29
+def RUNTIME_COMMIT -> String
+  "1e9b0aa4623015cebd20350b36dc515124567b0f43c2235bd4ea8259fc2b18de"
+# rs:flatpak.rs:31
+def LIBUDEV_RELATIVE -> String
+  "lib/x86_64-linux-gnu/libudev.so.1.7.10"
+# rs:flatpak.rs:32
+def LIBUDEV_SHA256 -> String
+  "ebee10d92fdc8bfb3d7b8df59771dbc8bed79552c3a0c4cf7d30989ac0d01e4d"
+# rs:flatpak.rs:34
+def LOADER_RELATIVE -> String
+  "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+# rs:flatpak.rs:35
+def LOADER_SHA256 -> String
+  "d204c9ce43348a62ec1cefad8e7a04eec7d365deb9e9dc3d881a236f2994dba1"
+# rs:flatpak.rs:36
+def OUTPUT_LIMIT -> i64
+  (8 * 1024) * 1024
+# rs:flatpak.rs:39
+struct Deployment
+  commit: String
+  location: Path
+  runtime: Option[String]
+
+def Deployment_default -> Deployment
+  Deployment
+    commit: ""
+    location: ""
+    runtime: None
+
+# rs:flatpak.rs:45
+struct Supervisor
+  request_path: Path
+  request_bytes: Array[i64]
+  receipt_path: Path
+  expected_receipt: Receipt
+
+def Supervisor_default -> Supervisor
+  Supervisor
+    request_path: ""
+    request_bytes: []
+    receipt_path: ""
+
+# rs:flatpak.rs:52
+struct PreparedFlatpak
+  command: Path
+  app: Deployment
+  runtime: Deployment
+  executable: Path
+  libudev: Path
+  loader: Path
+  probe_source: Path
+  probe_sha256: String
+  staged_probe: Path
+  data_home: Path
+  _probe_directory: TempDir
+  supervisor: Option[Supervisor]
+
+def PreparedFlatpak_default -> PreparedFlatpak
+  PreparedFlatpak
+    command: ""
+    executable: ""
+    libudev: ""
+    loader: ""
+    probe_source: ""
+    probe_sha256: ""
+    staged_probe: ""
+    data_home: ""
+    supervisor: None
+
+# rs:flatpak.rs:67
+def text_output command:Path target:String flag:String cancel:AtomicBool -> Result[String]
+  mut process = host_command command
+  ((process.arg "info").arg flag).arg target
+  _tup0 = capture process cancel?
+  mut output = _tup0[0]
+  ensure_macro (output.length <= 4096) "puNES Flatpak deployment field is oversized"
+  mut text = (from_utf8 output?).trim
+  ensure_macro (not text.is_empty and not (text.contains ["\0", "\r", "\n"])) "puNES Flatpak deployment field is malformed"
+  Ok text
+
+# rs:flatpak.rs:83
+def deployment command:Path target:String include_runtime:bool cancel:AtomicBool -> Result[Deployment]
+  mut commit = text_output command target "--show-commit" cancel?
+  ensure_macro ((commit.length == 64) and commit.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "puNES Flatpak deployment commit is malformed"
+  mut location = Path (text_output command target "--show-location" cancel?)
+  ensure_macro location.is_absolute "puNES Flatpak deployment location is not absolute"
+  mut runtime = (include_runtime.then (fn () = text_output command target "--show-runtime" cancel)).transpose?
+  Ok (Deployment { commit: commit, location: location, runtime: runtime })
+
+# rs:flatpak.rs:109
+def current_path_for_host path:Path -> Path
+  if is_flatpak
+    mut bridged = (Path_new "/run/host").join ((path.rs_compat.str_strip_prefix "/") ?? path)
+    if bridged.try_exists ?? false
+      return bridged
+  path.to_path_buf
+
+# rs:flatpak.rs:119
+def logical_host_path path:Path -> Path
+  if is_flatpak and let
+  Ok relative = path.rs_compat.str_strip_prefix "/run/host"
+  if true
+    return (Path_new "/").join relative
+  path.to_path_buf
+
+# rs:flatpak.rs:128
+def same_program left:Path right:Path -> bool
+  (left == right) or (left.canonicalize.ok.zip right.canonicalize.ok).is_some_and (fn (left, right) = left == right)
+
+# rs:flatpak.rs:137
+def parse_original setup:SavedSetup original:LaunchPlan -> Result[Path]
+  ensure_macro ((((original.environment.is_empty and original.retroarch_content.is_none) and (original.arguments.length == 4)) and (original.arguments[0] == "run")) and (original.arguments[2] == APP_ID)) "puNES Flatpak launch requires the ordinary one-ROM argument plan"
+  mut grant = (original.arguments[1].to_str.and_then (fn (value) = value.rs_compat.str_strip_prefix "--filesystem=")).context "puNES Flatpak launch is missing its ROM-directory grant"?
+  mut grant = (grant.rs_compat.str_strip_suffix ":ro") ?? grant
+  ensure_macro (not (grant.contains ":") and ((Path_new grant).canonicalize? == original.current_directory.canonicalize?)) "puNES Flatpak launch grants a directory other than its exact launch directory"
+  mut content = Path_new original.arguments[3]
+  ensure_macro ((content.canonicalize? == setup.content.canonicalize?) and content.parent.is_some_and (fn (parent) = parent.canonicalize.ok.as_ref == original.current_directory.canonicalize.ok.as_ref)) "puNES Flatpak launch does not select the saved ROM exactly once"
+  Ok content
+
+# rs:flatpak.rs:168
+def controller_cache -> Result[Path]
+  mut home = (directories_BaseDirs_new.context "Finding the user home for puNES controller staging"?).home_dir.to_path_buf
+  mut cache = home.join ".cache/lunchpail/controller-launch"
+  create_dir_all cache?
+  Ok cache
+
+# rs:flatpak.rs:178
+def valid_local_x11_display display:String -> bool
+  mut local = (display.rs_compat.str_strip_prefix ":").unwrap_or_default
+  mut fields = local.split "."
+  mut server = fields.next.unwrap_or_default
+  mut screen = fields.next
+  ((((display.starts_with ":" and not server.is_empty) and server.bytes.all (fn (byte) = byte.is_ascii_digit)) and screen.is_none_or (fn (screen) = not screen.is_empty and screen.bytes.all (fn (byte) = byte.is_ascii_digit))) and fields.next.is_none) and (display.length <= 32)
+
+# rs:flatpak.rs:193
+def local_x11_display -> Result[String]
+  mut display = (var "DISPLAY").context "puNES exact-X11 launch needs DISPLAY"?
+  ensure_macro (valid_local_x11_display display) "puNES local X11 display is malformed"
+  Ok display
+
+# rs:flatpak.rs:202
+def supervised_sandbox_arguments display:String -> Array[String]
+  ["--nofilesystem=host:reset", "--nofilesystem=home", "--filesystem=/run/udev:ro", "--nosocket=wayland", "--socket=x11", "--env=QT_QPA_PLATFORM=xcb", "--env=DISPLAY=$display", "--unset-env=WAYLAND_DISPLAY"]
+
+# --- impl PreparedFlatpak (rs:flatpak.rs:215) ---
+# rs:flatpak.rs:216
+def PreparedFlatpak_prepare setup:SavedSetup option:RomEmulatorOption original:LaunchPlan command:Path app_id:String cancel:AtomicBool -> Result[PreparedFlatpak]
+  cancelled cancel?
+  setup.validate?
+  ensure_macro ((app_id == APP_ID) and (setup.emulator_id == option.emulator_id)) "puNES adapter supports only the audited Flathub application"
+  ensure_macro (same_program command original.program) "puNES Flatpak command differs from selection"
+  parse_original setup original?
+  mut profile = ((directories_BaseDirs_new.context "Finding the puNES Flatpak profile"?).home_dir.join ".var/app").join APP_ID
+  mut expected_config = profile.join "config/puNES"
+  ensure_macro (((expected_config.join "puNES.cfg").canonicalize? == setup.source_main_config.canonicalize?) and ((expected_config.join "input.cfg").canonicalize? == setup.source_input_config.canonicalize?)) "puNES saved configs differ from the target Flatpak profile"
+  mut data_home = logical_host_path (profile.join "data").canonicalize?
+  mut app = deployment command APP_ID true cancel?
+  ensure_macro ((app.commit == APP_COMMIT) and (app.runtime.as_deref == Some RUNTIME_REF)) "puNES Flatpak application is outside the audited deployment"
+  mut runtime = deployment command RUNTIME_REF false cancel?
+  ensure_macro (runtime.commit == RUNTIME_COMMIT) "puNES Flatpak runtime is outside the audited deployment"
+  mut app_files = (current_path_for_host app.location).canonicalize?.join "files"
+  mut executable = (app_files.join "bin/punes").canonicalize?
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case APP_EXECUTABLE_SHA256 and setup.executable_sha256.eq_ignore_ascii_case APP_EXECUTABLE_SHA256) "puNES executable differs from the audited runtime"
+  mut runtime_files = (current_path_for_host runtime.location).canonicalize?.join "files"
+  mut libudev = (runtime_files.join LIBUDEV_RELATIVE).canonicalize?
+  mut loader = (runtime_files.join LOADER_RELATIVE).canonicalize?
+  ensure_macro ((file_hash libudev?).eq_ignore_ascii_case LIBUDEV_SHA256 and (file_hash loader?).eq_ignore_ascii_case LOADER_SHA256) "puNES runtime loader or libudev differs from the audited runtime"
+  mut probe_source = setup.probe_program.canonicalize?
+  ensure_macro (metadata probe_source?).is_file "puNES controller probe is not a regular file"
+  mut probe_sha256 = file_hash probe_source?
+  mut probe_directory = (tempfile_Builder_new.prefix "punes-flatpak-probe-").tempdir_in controller_cache??
+  set_permissions probe_directory.path (from_mode 0o700)?
+  mut staged_probe = probe_directory.path.join "lunchpail-controller-probe"
+  copy probe_source staged_probe?
+  set_permissions staged_probe (from_mode 0o500)?
+  ensure_macro (file_hash staged_probe? == probe_sha256) "Staged puNES probe differs from its source"
+  mut prepared = PreparedFlatpak
+    command: command.to_path_buf
+    app: app
+    runtime: runtime
+    executable: executable
+    libudev: libudev
+    loader: loader
+    probe_source: probe_source
+    probe_sha256: probe_sha256
+    staged_probe: staged_probe
+    data_home: data_home
+    _probe_directory: probe_directory
+    supervisor: None
+  prepared.verify cancel?
+  Ok prepared
+
+# rs:flatpak.rs:322
+def PreparedFlatpak_executable self:PreparedFlatpak -> Path
+  self.executable
+
+# rs:flatpak.rs:326
+def PreparedFlatpak_observe self:PreparedFlatpak cancel:AtomicBool -> Result[Inventory]
+  self.verify cancel?
+  mut probe_root = self.staged_probe.parent.context "Staged puNES probe has no directory"?
+  mut command = host_command self.command
+  ((((((((command.arg "run").arg "--die-with-parent").arg "--nofilesystem=host:reset").arg "--nofilesystem=home").arg "--filesystem=${probe_root.display}:ro").arg "--command=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").arg APP_ID).arg self.staged_probe).arg "--punes-target-inventory"
+  _tup1 = capture command cancel?
+  mut output = _tup1[0]
+  ensure_macro (output.length <= OUTPUT_LIMIT) "puNES target inventory is oversized"
+  mut inventory = (serde_json_from_slice output).context "Invalid target puNES evdev inventory"?
+  inventory.validate inventory.devices.length?
+  self.verify cancel?
+  Ok inventory
+
+# rs:flatpak.rs:355
+def PreparedFlatpak_prepare_launch inout self:PreparedFlatpak setup:SavedSetup configuration:PreparedConfig inventory:Inventory original:LaunchPlan -> Result[Array[String]]
+  ensure_macro self.supervisor.is_none "puNES Flatpak launch was already staged"
+  mut content = parse_original setup original?
+  configuration.verify?
+  inventory.validate setup.players.length?
+  mut request_path = configuration.root.join "supervisor.json"
+  mut receipt_path = configuration.root.join "ready.json"
+  ensure_macro (not request_path.try_exists? and not receipt_path.try_exists?) "puNES supervisor staging already exists"
+  mut config_paths = [configuration.main_path, configuration.input_path]
+  config_paths.extend configuration.jsc_paths?
+  mut configs = (config_paths |> map (fn (path) = Ok (ConfigFile { sha256: (file_hash path?), path: path })))?
+  mut request = Request
+    schema_version: 1
+    executable: "/app/bin/punes"
+    executable_sha256: APP_EXECUTABLE_SHA256
+    libudev: "/usr/$LIBUDEV_RELATIVE"
+    libudev_sha256: LIBUDEV_SHA256
+    private_root: configuration.root.to_path_buf
+    configs: configs
+    data_home: self.data_home
+    content: content.to_path_buf
+    current_directory: (content.parent.context "puNES ROM has no parent"?).to_path_buf
+    inventory: inventory
+    receipt: receipt_path
+  mut request_bytes = serde_json_to_vec request?
+  ensure_macro (request_bytes.length <= OUTPUT_LIMIT) "puNES supervisor request is oversized"
+  mut request_file = (((OpenOptions_new.write true).create_new true).mode 0o600).open request_path?
+  request_file.set_permissions (from_mode 0o600)?
+  request_file.write_all request_bytes?
+  request_file.sync_all?
+  self.supervisor = Some (Supervisor
+    request_path: request_path
+    request_bytes: request_bytes
+    receipt_path: receipt_path
+    expected_receipt: request.expected_receipt)
+  mut probe_root = self.staged_probe.parent.context "Staged puNES probe has no directory"?
+  mut content_root = content.parent.context "puNES ROM has no parent"?
+  mut display = local_x11_display?
+  mut arguments = [original.arguments[0], "--die-with-parent"]
+  arguments.extend (supervised_sandbox_arguments display)
+  arguments.push "--filesystem=${content_root.display}:ro"
+  arguments.extend ["--filesystem=${probe_root.display}:ro", "--filesystem=${configuration.root.display}", "--command=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", APP_ID, self.staged_probe.as_os_str, "--punes-supervise", request_path.into_os_string]
+  Ok arguments
+
+# rs:flatpak.rs:444
+def PreparedFlatpak_receipt_ready self:PreparedFlatpak -> Result[bool]
+  mut supervisor = self.supervisor.as_ref.context "puNES supervisor was not staged"?
+  if not supervisor.receipt_path.try_exists?
+    return Ok false
+  mut file = open supervisor.receipt_path?
+  ensure_macro (file.metadata?.is_file and ((file.metadata?.mode & 0o7777) == 0o600)) "puNES readiness receipt is not a private regular file"
+  mut bytes = []
+  (file.take (OUTPUT_LIMIT + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= OUTPUT_LIMIT) "puNES readiness receipt is oversized"
+  mut receipt = (serde_json_from_slice bytes).context "Invalid puNES readiness receipt"?
+  ensure_macro (receipt == supervisor.expected_receipt) "puNES readiness receipt differs from prepared routing"
+  Ok true
+
+# rs:flatpak.rs:472
+def PreparedFlatpak_verify self:PreparedFlatpak cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (((deployment self.command APP_ID true cancel? == self.app) and (self.app.commit == APP_COMMIT)) and (self.app.runtime.as_deref == Some RUNTIME_REF)) "puNES Flatpak application deployment changed"
+  ensure_macro ((deployment self.command RUNTIME_REF false cancel? == self.runtime) and (self.runtime.commit == RUNTIME_COMMIT)) "puNES Flatpak runtime deployment changed"
+  ensure_macro (((((file_hash self.executable?).eq_ignore_ascii_case APP_EXECUTABLE_SHA256 and (file_hash self.libudev?).eq_ignore_ascii_case LIBUDEV_SHA256) and (file_hash self.loader?).eq_ignore_ascii_case LOADER_SHA256) and (file_hash self.probe_source? == self.probe_sha256)) and (file_hash self.staged_probe? == self.probe_sha256)) "puNES target runtime or staged probe changed"
+  mut metadata = symlink_metadata self.staged_probe.parent.unwrap?
+  ensure_macro (metadata.is_dir and ((metadata.mode & 0o7777) == 0o700)) "puNES probe directory is not private"
+  mut metadata = symlink_metadata self.staged_probe?
+  ensure_macro (metadata.is_file and ((metadata.mode & 0o7777) == 0o500)) "puNES staged probe mode changed"
+  _if2 = self.supervisor
+  if _if2.is_some
+    mut supervisor = _if2.unwrap
+    mut metadata = symlink_metadata supervisor.request_path?
+    ensure_macro ((metadata.is_file and ((metadata.mode & 0o7777) == 0o600)) and (read supervisor.request_path? == supervisor.request_bytes)) "puNES supervisor request or mode changed"
+    if supervisor.receipt_path.try_exists?
+      self.receipt_ready?
+  Ok 
+
+# --- mod tests (rs:flatpak.rs:520) ---
+# use super::*
+# rs:flatpak.rs:524
+def audited_runtime_identity_is_exact -> i64
+  assert_eq_macro APP_ID "io.github.punesemu.puNES"
+  assert_eq_macro APP_COMMIT.length 64
+  assert_eq_macro RUNTIME_REF "org.kde.Platform/x86_64/5.15-25.08"
+  assert_eq_macro RUNTIME_COMMIT.length 64
+  assert_eq_macro APP_EXECUTABLE_SHA256.length 64
+  assert_eq_macro LIBUDEV_SHA256.length 64
+  assert_macro (not (LIBUDEV_RELATIVE.contains ".."))
+
+# rs:flatpak.rs:535
+def local_x11_display_rejects_remote_or_malformed_values -> i64
+  assert_macro (valid_local_x11_display ":0")
+  assert_macro (valid_local_x11_display ":152.0")
+  assert_macro (not (valid_local_x11_display "host:0"))
+  assert_macro (not (valid_local_x11_display ":"))
+  assert_macro (not (valid_local_x11_display ":1."))
+  assert_macro (not (valid_local_x11_display ":1.0.0"))
+
+# rs:flatpak.rs:545
+def supervised_launch_restores_udev_once_after_filesystem_reset -> i64
+  mut arguments = supervised_sandbox_arguments ":152.0"
+  assert_eq_macro arguments (["--nofilesystem=host:reset", "--nofilesystem=home", "--filesystem=/run/udev:ro", "--nosocket=wayland", "--socket=x11", "--env=QT_QPA_PLATFORM=xcb", "--env=DISPLAY=:152.0", "--unset-env=WAYLAND_DISPLAY"] |> map OsString_from)
+  assert_eq_macro (arguments |> filter (fn (argument) = argument == "--filesystem=/run/udev:ro")).count 1
+

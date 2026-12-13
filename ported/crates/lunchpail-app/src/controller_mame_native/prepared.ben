@@ -1,0 +1,74 @@
+## Auto-ported from prepared.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Compose a controller profile from caller-owned, same-runtime SDL evidence.
+## This is not a probe or a launch dispatcher; topology and freshness remain
+## obligations of the caller before and after child startup.
+# use super::settings::SavedSetup
+# use crate::controller_catalog::Calibration
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,linux_classic::AxisEndpoints,sdl2::Device,sdl2_physical::PhysicalMap,}
+# use std::collections::{BTreeSet,HashMap}
+## Fill launch-local declarations from physical device evidence. The normal
+## preparation below still verifies every translated item, released state,
+## unique GUID and route before any native configuration can be emitted.
+# rs:prepared.rs:16
+def resolve_guided setup:SavedSetup calibrations:Map[String, Calibration] physical_paths:Map[String, String] devices:Array[Device] -> Result[SavedSetup]
+  setup.validate?
+  mut resolved = setup
+  if not setup.resolve_inputs_at_launch
+    return Ok resolved
+  mut threshold = f32_from setup.threshold_basis_points / 10000.0
+  for player in resolved.players
+    mut path = (physical_paths.get player.controller_id).context "MAME controller path is missing"?
+    player.native_device_id = sdl.native_id path devices?
+    mut device = (devices.rs_compat.str_find (fn (device) = device.path.as_deref == Some path)).context "MAME physical SDL device is missing"?
+    mut calibration = (calibrations.get player.controller_id).context "MAME physical calibration is missing"?
+    calibration.validate?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os and (calibration.backend != crate_controller_sdl3_BACKEND)) "MAME needs physical desktop inputs, not SDL3 logical codes"
+    for _for0 in player.source_controls
+      mut target = _for0[0]
+      mut source = _for0[1]
+      mut input = (calibration.bindings.get source).context "MAME source calibration is missing"?
+      mut native = input.native.as_ref.context "MAME source has no physical input"?
+      mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+      player.controls.insert target (sdl.switch_item device native.code measured threshold?)
+  resolved.resolve_inputs_at_launch = false
+  resolved.validate?
+  Ok resolved
+
+# rs:prepared.rs:70
+def controller_xml setup:SavedSetup calibrations:Map[String, Calibration] physical_paths:Map[String, String] devices:Array[Device] -> Result[String]
+  setup.review calibrations?
+  ensure_macro (setup.joystick_provider == "sdl") "MAME physical translation currently requires the raw SDL provider, without Sixaxis mode"
+  mut threshold = f32_from setup.threshold_basis_points / 10000.0
+  mut paths = Set {}
+  for player in setup.players
+    ensure_macro (player.source_controls.length == player.controls.length) "MAME launch preparation needs every physical source link"
+    mut path = (physical_paths.get player.controller_id).context "MAME physical controller path is missing"?
+    ensure_macro (paths.insert path) "MAME players resolve to the same physical path"
+    mut native_id = sdl.native_id path devices?
+    ensure_macro (native_id == player.native_device_id) "MAME native device ID differs from saved setup"
+    mut device = (devices.rs_compat.str_find (fn (device) = device.path.as_deref == Some path)).context "MAME SDL device disappeared"?
+    mut map = PhysicalMap_from_device device?
+    mut state = device.sampled_state.as_ref.context "MAME SDL released state is missing"?
+    state.validate (device.controls.as_ref.context "MAME SDL counts are missing"?)?
+    mut calibration = (calibrations.get player.controller_id).context "MAME physical calibration is missing"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "MAME physical backend translation requires a desktop calibration"
+    for _for1 in player.source_controls
+      mut target = _for1[0]
+      mut source = _for1[1]
+      mut input = (calibration.bindings.get source).context "MAME source calibration disappeared"?
+      mut native = input.native.as_ref.context "MAME source needs native physical calibration"?
+      mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+      mut translated = sdl.switch_item device native.code measured threshold?
+      ensure_macro (player.controls.get target == Some translated) "MAME declared native item differs from measured physical source for {target}"
+      mut released = match_expr (map.digital_input native.code measured?)
+      ensure_macro released "Release the MAME panel controls before launch preparation"
+  mut ids = devices |> map (fn (device) = device.guid)
+  setup.render ids
+

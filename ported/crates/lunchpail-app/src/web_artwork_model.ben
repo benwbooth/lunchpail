@@ -1,0 +1,419 @@
+## Auto-ported from web_artwork_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:web_artwork_model.rs:2) ---
+# macro include!(...)
+# macro include!(...)
+# type QString = String
+# type QUrl = QUrl
+# @attr [qobject ]
+# type WebArtworkModel = WebArtworkModelRust
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:28
+def begin_selection self:Any database_id:i64 title:String platform:String artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:37
+def search_games self:Any query:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:40
+def choose_game self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:43
+def choose_artwork_kind self:Any artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:46
+def review_url self:Any url:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:49
+def import_local_file self:Any url:QUrl -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:52
+def publish_artwork self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:55
+def cancel self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:58
+def game_name_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:61
+def game_detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:64
+def artwork_thumbnail_at self:Any index:i64 -> QUrl
+  0
+
+# @attr [qinvokable ]
+# rs:web_artwork_model.rs:67
+def artwork_detail_at self:Any index:i64 -> String
+  0
+
+# --- impl WebArtworkModel (rs:web_artwork_model.rs:70) ---
+# use std::path::PathBuf
+# use std::pin::Pin
+# use cxx_qt::{CxxQtType,Threading}
+# use cxx_qt_lib::{QString,QUrl}
+# use crate::media::ArtworkKind
+# rs:web_artwork_model.rs:81
+def PROVIDER -> String
+  "websearch"
+# rs:web_artwork_model.rs:84
+enum CandidateSource
+  Remote(String)
+  Local(Path)
+
+# rs:web_artwork_model.rs:90
+struct ReviewedCandidate
+  source_id: String
+  review_path: Path
+
+def ReviewedCandidate_default -> ReviewedCandidate
+  ReviewedCandidate
+    source_id: ""
+    review_path: ""
+
+# rs:web_artwork_model.rs:95
+struct WebArtworkModelRust
+  busy: bool
+  candidate_ready: bool
+  message: String
+  query: String
+  artwork_type: String
+  selected_game_name: String
+  candidate_url: QUrl
+  database_id: i64
+  game_count: i64
+  artwork_count: i64
+  revision: i64
+  published_revision: i64
+  title: String
+  platform: String
+  candidate: Option[ReviewedCandidate]
+  generation: i64
+
+def WebArtworkModelRust_default -> WebArtworkModelRust
+  WebArtworkModelRust
+    busy: false
+    candidate_ready: false
+    message: ""
+    query: ""
+    artwork_type: ""
+    selected_game_name: ""
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    title: ""
+    platform: ""
+    candidate: None
+    generation: 0
+
+# --- impl WebArtworkModelRust (rs:web_artwork_model.rs:114) ---
+# rs:web_artwork_model.rs:115
+def WebArtworkModelRust_default -> WebArtworkModelRust
+  WebArtworkModelRust
+    busy: false
+    candidate_ready: false
+    message: (qstring "Open a focused image search, then review one exact HTTPS image or local file.")
+    query: QString_default
+    artwork_type: (qstring "fanart")
+    selected_game_name: QString_default
+    candidate_url: QUrl_default
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    title: ""
+    platform: ""
+    candidate: None
+    generation: 0
+
+# rs:web_artwork_model.rs:139
+def qstring value:String -> String
+  QString_from value.as_ref
+
+# rs:web_artwork_model.rs:143
+def requested_kind value:String -> ArtworkKind
+  (ArtworkKind_parse value) ?? ArtworkKind.Fanart
+
+# rs:web_artwork_model.rs:147
+def candidate_id source:CandidateSource -> String
+  mut source = match_expr source
+  hex_encode (Sha256_digest source)
+
+# rs:web_artwork_model.rs:156
+def review_directory -> Path
+  temp_dir.join "lunchpail-web-artwork-review-$id"
+
+# --- impl WebArtworkModel (rs:web_artwork_model.rs:163) ---
+# rs:web_artwork_model.rs:164
+def WebArtworkModel_begin_selection inout self:WebArtworkModel database_id:i64 title:String platform:String artwork_type:String -> i64
+  if database_id <= 0
+    self.as_mut.set_message (qstring "This game has no stable catalog database ID.")
+    return 0
+  mut title = title.trim
+  mut platform = platform.trim
+  mut kind = requested_kind artwork_type
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  self.as_mut.rust_mut.title = title
+  self.as_mut.rust_mut.platform = platform
+  self.as_mut.remove_candidate_file
+  self.as_mut.set_busy false
+  self.as_mut.set_candidate_ready false
+  self.as_mut.set_database_id database_id
+  self.as_mut.set_query (qstring (search_query title platform kind))
+  self.as_mut.set_artwork_type (qstring kind.key)
+  self.as_mut.set_selected_game_name (qstring title)
+  self.as_mut.set_candidate_url QUrl_default
+  self.as_mut.set_game_count 0
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_message (qstring "Search the web for $title, then review one exact ${kind.label.to_lower} file before saving it.")
+  self.as_mut.bump_revision
+  if args.any (fn (argument) = argument == "--web-artwork-ui-probe")
+    _if0 = probe_fixture_path
+    if _if0.is_some
+      mut path = _if0.unwrap
+      self.as_mut.start_review (CandidateSource.Local path)
+
+# rs:web_artwork_model.rs:206
+def WebArtworkModel_search_games inout self:WebArtworkModel query:String -> i64
+  mut query = query.trim
+  if query.rs_compat.str_chars.count < 2
+    self.as_mut.set_message (qstring "Enter at least two characters for the web search.")
+    return 0
+  self.as_mut.set_query (qstring query)
+  self.as_mut.set_message (qstring "Open the browser search, then paste the exact image URL you chose.")
+
+# rs:web_artwork_model.rs:219
+def WebArtworkModel_choose_game inout self:WebArtworkModel _index:i64 -> i64
+  self.as_mut.set_message (qstring "Web artwork has no identity provider. Review the exact image itself.")
+
+# rs:web_artwork_model.rs:225
+def WebArtworkModel_choose_artwork_kind inout self:WebArtworkModel artwork_type:String -> i64
+  mut kind = requested_kind artwork_type
+  self.as_mut.set_artwork_type (qstring kind.key)
+  mut title = self.as_ref.rust.title
+  mut platform = self.as_ref.rust.platform
+  self.as_mut.set_query (qstring (search_query title platform kind))
+  self.as_mut.set_message (qstring "Now reviewing ${kind.label.to_lower}. Existing artwork is not replaced until you confirm a candidate.")
+  self.as_mut.bump_revision
+
+# rs:web_artwork_model.rs:239
+def WebArtworkModel_review_url inout self:WebArtworkModel url:String -> i64
+  mut url = url.trim
+  if not (crate_provider_image_approved_url url)
+    self.as_mut.clear_candidate
+    self.as_mut.set_message (qstring "Use a public HTTPS image URL. Plain HTTP and local-file URLs are rejected.")
+    return 0
+  self.as_mut.start_review (CandidateSource.Remote url)
+
+# rs:web_artwork_model.rs:251
+def WebArtworkModel_import_local_file inout self:WebArtworkModel url:QUrl -> i64
+  _opt1 = url.to_local_file
+  if _opt1.is_none
+    self.as_mut.clear_candidate
+    self.as_mut.set_message (qstring "Choose a local PNG, JPEG, or WebP file.")
+    return 0
+  mut path = _opt1.unwrap
+  self.as_mut.start_review (CandidateSource.Local (Path path))
+
+# rs:web_artwork_model.rs:262
+def WebArtworkModel_start_review inout self:WebArtworkModel source:CandidateSource -> i64
+  if self.as_ref.busy
+    return 0
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  mut id = candidate_id source
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.clear_candidate
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Downloading into quarantine and validating the candidate…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut source_id = id
+  mut spawn = (rs_compat.default_new.name "lunchpail-web-artwork-review").spawn fn ()
+    mut quarantine_root = review_directory.join id
+    mut result = ((match_expr source) |> map (fn (review_path) = ReviewedCandidate { source_id: source_id, review_path: review_path })).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_review generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start candidate review: $error")
+    _ -> 0
+
+# rs:web_artwork_model.rs:327
+def WebArtworkModel_finish_review inout self:WebArtworkModel generation:i64 result:Result[ReviewedCandidate, String] -> i64
+  if generation != self.as_ref.rust.generation
+    _if2 = result
+    if _if2.is_some
+      mut candidate = _if2.unwrap
+      (remove_file candidate.review_path).ok
+    return 0
+  self.as_mut.set_busy false
+  _m3 = result
+  match _m3
+    Ok ->
+      mut candidate = _m3.unwrap
+      mut preview = candidate.review_path
+      self.as_mut.rust_mut.candidate = Some candidate
+      self.as_mut.set_candidate_url (QUrl_from_local_file (qstring preview.to_string_lossy))
+      self.as_mut.set_candidate_ready true
+      self.as_mut.set_artwork_count 1
+      self.as_mut.set_message (qstring "Candidate passed the 16 MiB and PNG/JPEG/WebP signature checks. Review the quarantined preview, then confirm it.")
+    Err ->
+      mut error = _m3.unwrap
+      self.as_mut.set_message (qstring "Candidate was rejected: $error")
+  self.as_mut.bump_revision
+
+# rs:web_artwork_model.rs:358
+def WebArtworkModel_publish_artwork inout self:WebArtworkModel index:i64 -> i64
+  if self.as_ref.busy or (index != 0)
+    return 0
+  _opt4 = self.as_ref.rust.candidate
+  if _opt4.is_none
+    self.as_mut.set_message (qstring "Review an HTTPS image URL or local file first.")
+    return 0
+  mut candidate = _opt4.unwrap
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  mut id = candidate.source_id
+  mut review_path = candidate.review_path
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Validating and publishing the reviewed artwork…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-web-artwork-publish").spawn fn ()
+    mut result = ((crate_provider_image_copy_and_publish review_path crate_media_requested_media_directory database_id PROVIDER kind id).and_then (fn (path) = crate_media_prefer_reviewed_artwork crate_media_requested_media_directory database_id kind path)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_publish generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork publication: $error")
+    _ -> 0
+
+# rs:web_artwork_model.rs:409
+def WebArtworkModel_finish_publish inout self:WebArtworkModel generation:i64 result:Result[Path, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m5 = result
+  match _m5
+    Ok ->
+      mut path = _m5.unwrap
+      print "LUNCHPAIL_WEB_ARTWORK_PUBLISHED database_id=${self.as_ref.database_id} path=${path.display}"
+      self.as_mut.set_message (qstring "Saved explicitly reviewed web artwork to ${path.display}.")
+      self.as_mut.remove_candidate_file
+      self.as_mut.set_candidate_url QUrl_default
+      self.as_mut.set_candidate_ready false
+      self.as_mut.set_artwork_count 0
+      mut revision = self.as_ref.published_revision.wrapping_add 1
+      self.as_mut.set_published_revision revision
+    Err ->
+      mut error = _m5.unwrap
+      self.as_mut.set_message (qstring "Could not save web artwork: $error")
+  self.as_mut.bump_revision
+
+# rs:web_artwork_model.rs:439
+def WebArtworkModel_cancel inout self:WebArtworkModel -> i64
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  self.as_mut.set_busy false
+  self.as_mut.clear_candidate
+
+# rs:web_artwork_model.rs:445
+def WebArtworkModel_game_name_at self:WebArtworkModel _index:i64 -> String
+  QString_default
+
+# rs:web_artwork_model.rs:449
+def WebArtworkModel_game_detail_at self:WebArtworkModel _index:i64 -> String
+  QString_default
+
+# rs:web_artwork_model.rs:453
+def WebArtworkModel_artwork_thumbnail_at self:WebArtworkModel index:i64 -> QUrl
+  if (index == 0) and self.candidate_ready
+    self.candidate_url
+  else
+    QUrl_default
+
+# rs:web_artwork_model.rs:461
+def WebArtworkModel_artwork_detail_at self:WebArtworkModel index:i64 -> String
+  if (index == 0) and self.candidate_ready
+    qstring "Explicitly reviewed web candidate"
+  else
+    QString_default
+
+# rs:web_artwork_model.rs:469
+def WebArtworkModel_clear_candidate inout self:WebArtworkModel -> i64
+  self.as_mut.remove_candidate_file
+  self.as_mut.set_candidate_url QUrl_default
+  self.as_mut.set_candidate_ready false
+  self.as_mut.set_artwork_count 0
+  self.as_mut.bump_revision
+
+# rs:web_artwork_model.rs:477
+def WebArtworkModel_remove_candidate_file inout self:WebArtworkModel -> i64
+  _if6 = self.as_mut.rust_mut.candidate.take
+  if _if6.is_some
+    mut candidate = _if6.unwrap
+    (remove_file candidate.review_path).ok
+
+# rs:web_artwork_model.rs:483
+def WebArtworkModel_bump_revision inout self:WebArtworkModel -> i64
+  mut revision = self.as_ref.revision.wrapping_add 1
+  self.as_mut.set_revision revision
+
+# rs:web_artwork_model.rs:489
+def search_query title:String platform:String kind:ArtworkKind -> String
+  mut media_term = match_expr kind
+  "$title $platform $media_term"
+
+# rs:web_artwork_model.rs:510
+def probe_fixture_path -> Option[Path]
+  crate_web_artwork_probe_fixture |> map Path
+
+# --- mod tests (rs:web_artwork_model.rs:515) ---
+# use super::*
+# rs:web_artwork_model.rs:519
+def focused_queries_disclose_the_requested_media_category -> i64
+  assert_eq_macro (search_query "Super Mario Bros." "Nintendo Entertainment System" ArtworkKind.BoxFront) "Super Mario Bros. Nintendo Entertainment System box front cover"
+  assert_macro ((search_query "Game" "Platform" ArtworkKind.ClearLogo).contains "transparent clear logo")
+
+# rs:web_artwork_model.rs:535
+def candidate_ids_are_stable_without_exposing_the_source -> i64
+  mut first = candidate_id (CandidateSource.Remote "https://images.example/game.png")
+  mut second = candidate_id (CandidateSource.Remote "https://images.example/game.png")
+  assert_eq_macro first second
+  assert_eq_macro first.length 64
+  assert_macro (not (first.contains "images.example"))
+

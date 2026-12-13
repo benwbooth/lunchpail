@@ -1,0 +1,57 @@
+## Auto-ported from paths.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native Qt configuration lookup, retaining the selected source path.
+# use anyhow::{Context,Result,ensure}
+# use std::{ffi::OsString,path::{Path,PathBuf},}
+# rs:paths.rs:8
+struct ConfigPath
+  executable: Path
+  xdg: Option[String]
+  home: Option[String]
+  path: Path
+
+def ConfigPath_default -> ConfigPath
+  ConfigPath
+    executable: ""
+    xdg: None
+    home: None
+    path: ""
+
+# --- impl ConfigPath (rs:paths.rs:15) ---
+# rs:paths.rs:16
+def ConfigPath_capture executable:Path source:Path -> Result[ConfigPath]
+  ensure_macro (cfg_macro (target_os = "linux")) "melonDS native path lookup currently requires Linux"
+  mut executable = executable.canonicalize?
+  mut xdg = var_os "XDG_CONFIG_HOME"
+  mut home = var_os "HOME"
+  mut path = resolve executable xdg.as_ref home.as_ref?
+  ensure_macro (path.canonicalize? == source.canonicalize?) "melonDS saved configuration differs from the native runtime location"
+  Ok (ConfigPath
+    executable: executable
+    xdg: xdg
+    home: home
+    path: path)
+
+# rs:paths.rs:37
+def ConfigPath_path self:ConfigPath -> Path
+  self.path
+
+# rs:paths.rs:41
+def ConfigPath_verify self:ConfigPath -> Result[i64]
+  ensure_macro ((var_os "XDG_CONFIG_HOME" == self.xdg) and (var_os "HOME" == self.home)) "melonDS inherited configuration environment changed"
+  ensure_macro (resolve self.executable self.xdg.as_ref self.home.as_ref? == self.path) "melonDS portable/configuration selection changed"
+  Ok 
+
+# rs:paths.rs:55
+def resolve executable:Path xdg:Option[String] home:Option[String] -> Result[Path]
+  mut portable = (executable.parent.context "melonDS executable has no directory"?).join "portable"
+  mut root = rs_compat.if_else portable.is_dir portable ((rs_compat.if_else (xdg |> filter (fn (value) = not value.is_empty).is_some) (Path (xdg |> filter (fn (value) = not value.is_empty).unwrap)) ((Path ((home |> filter (fn (value) = not value.is_empty)).context "melonDS requires an explicit HOME for default config lookup"?)).join ".config")).join "melonDS")
+  mut path = root.join "melonDS.toml"
+  ensure_macro path.is_file "melonDS native configuration must already exist"
+  Ok path
+

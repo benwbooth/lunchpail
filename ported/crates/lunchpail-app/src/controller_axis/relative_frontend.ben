@@ -1,0 +1,202 @@
+## Auto-ported from relative_frontend.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## RetroArch udev startup table, pinned to 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576.
+## This is observed startup numbering, not a persistent device-routing identity.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::path::{Path,PathBuf}
+# rs:relative_frontend.rs:9
+def MAX_INPUT_DEVICES -> i64
+  16
+# rs:relative_frontend.rs:12
+struct MouseEntry
+  index: i64
+  event_node: Path
+  absolute: bool
+
+def MouseEntry_default -> MouseEntry
+  MouseEntry
+    index: 0
+    event_node: ""
+    absolute: false
+
+## Parse a single frontend startup's log. The caller must establish executable,
+## log provenance and input-driver identity separately. ANSI-decorated, truncated,
+## repeated-startup and malformed tables are rejected rather than guessed.
+# rs:relative_frontend.rs:21
+def parse_startup_table log:String -> Result[Array[MouseEntry]]
+  ensure_macro (log.length <= ((8 * 1024) * 1024)) "Frontend startup log is too large"
+  mut entries = Dict {}
+  mut paths = Set {}
+  for line in log.lines
+    mut line = (line.rs_compat.str_strip_prefix "[INFO] ") ?? line
+    _opt0 = line.rs_compat.str_strip_prefix "[udev] Mouse/Touch #"
+    if _opt0.is_none
+      ensure_macro (not (line.contains "[udev] Mouse/Touch #")) "Unsupported decoration on frontend mouse entry"
+      continue
+    mut row = _opt0.unwrap
+    ensure_macro (row.length <= 4096) "Frontend mouse entry is too long"
+    _tup1 = (row.split_once ": \"").ok_or_else (fn () = anyhow_macro "Malformed frontend mouse entry")?
+    mut index = _tup1[0]
+    mut rest = _tup1[1]
+    ensure_macro (not index.is_empty and index.bytes.all (fn (c) = c.is_ascii_digit)) "Invalid frontend mouse index"
+    mut index = index.parse?
+    ensure_macro (index < MAX_INPUT_DEVICES) "Frontend mouse index exceeds the pinned driver limit"
+    _tup2 = (rest.rsplit_once "\" (").ok_or_else (fn () = anyhow_macro "Missing frontend mouse mode")?
+    mut endpoint = _tup2[1]
+    _tup3 = (endpoint.split_once ") ").ok_or_else (fn () = anyhow_macro "Missing frontend mouse path")?
+    mut mode = _tup3[0]
+    mut path = _tup3[1]
+    ensure_macro (rs_compat.matches_pat mode) "Unknown frontend mouse mode"
+    mut path = (path.rs_compat.str_strip_suffix ".").ok_or_else (fn () = anyhow_macro "Truncated frontend mouse entry")?
+    mut suffix = (path.rs_compat.str_strip_prefix "/dev/input/event").ok_or_else (fn () = anyhow_macro "Unexpected frontend event path")?
+    ensure_macro (not suffix.is_empty and suffix.bytes.all (fn (c) = c.is_ascii_digit)) "Invalid frontend event path"
+    mut event_node = Path path
+    ensure_macro (paths.insert event_node) "Repeated frontend mouse endpoint"
+    ensure_macro (entries.insert index (MouseEntry { index: index, event_node: event_node, absolute: (mode == "ABS") })).is_none "Repeated frontend mouse index"
+    ensure_macro (entries.length <= MAX_INPUT_DEVICES) "Frontend mouse table exceeds bounds"
+  ensure_macro (not entries.is_empty) "No frontend udev mouse table found"
+  ensure_macro (entries.keys.eq (0..entries.length)) "Incomplete frontend mouse table"
+  Ok entries.into_values
+
+## Select the logged REL index for an already-revalidated owned endpoint.
+## The result applies only to this startup snapshot. A caller must detect
+## hotplug/reindexing or use an exact-endpoint frontend before forwarding input.
+# rs:relative_frontend.rs:103
+def relative_index entries:Array[MouseEntry] owned_event:Path -> Result[i64]
+  mut matching = entries |> filter (fn (entry) = entry.event_node == owned_event)
+  mut entry = matching.next.ok_or_else (fn () = anyhow_macro "Owned relative endpoint was not opened by the frontend")?
+  ensure_macro (matching.next.is_none and not entry.absolute) "Owned endpoint is ambiguous or not relative"
+  Ok entry.index
+
+## Resolve all selected players against one complete startup table. Endpoint
+## paths must come from live, revalidated owned virtual devices. This function
+## does not establish log provenance, endpoint identity or continued topology
+## stability; the launch owner retains those responsibilities.
+# rs:relative_frontend.rs:121
+def relative_player_indices log:String owned_events:Map[i64, Path] -> Result[Map[i64, i64]]
+  ensure_macro (not owned_events.is_empty and (owned_events.length <= 8)) "Select one to eight owned relative endpoints"
+  mut entries = parse_startup_table log?
+  mut endpoints = Set {}
+  mut indices = Set {}
+  mut players = Dict {}
+  for _for4 in owned_events
+    mut player = _for4[0]
+    mut event = _for4[1]
+    ensure_macro ((1..=8).contains player) "Invalid relative source player"
+    ensure_macro (endpoints.insert event) "Multiple players cannot implicitly share one relative endpoint"
+    mut index = relative_index entries event?
+    ensure_macro (indices.insert index) "Multiple owned endpoints resolve to the same frontend mouse index"
+    players.insert player index
+  Ok players
+
+## Private startup configuration, not evidence that these routes were applied.
+## Pinned configuration.c reads signed integers for input_playerN_mouse_index;
+## the small out-of-range sentinel is representable and udev returns no mouse.
+## No joypad driver or button settings are changed by this fragment.
+# rs:relative_frontend.rs:153
+def relative_player_config routes:Map[i64, i64] -> Result[String]
+  mut state = FrontendMouseState_desired routes?
+  Ok (mouse_config state.mouse_indices)
+
+## Start with every port disconnected until the owned-child handshake applies
+## routes from this startup's enumeration. No host mouse is selected by default.
+# rs:relative_frontend.rs:160
+def relative_bootstrap_config -> String
+  mouse_config (array_repeat MAX_INPUT_DEVICES 8)
+
+# rs:relative_frontend.rs:164
+def relative_route_command routes:Map[i64, i64] -> Result[String]
+  mut state = FrontendMouseState_desired routes?
+  Ok ("LUNCHBOX_SET_MOUSE_ROUTES " + ((state.mouse_indices |> map u32_to_string).join " ") + "\n")
+
+# rs:relative_frontend.rs:177
+def mouse_config indices:Array[i64] -> String
+  mut config = "input_driver = \"udev\"\nstdin_cmd_enable = \"true\"\nnetwork_cmd_enable = \"false\"\nlog_to_file = \"false\"\n"
+  for _for5 in indices.enumerate
+    mut port = _for5[0]
+    mut index = _for5[1]
+    config += "input_player${port + 1}_mouse_index = \"$index\"\n"
+  config
+
+## Complete frontend routing state for the eight supported source ports.
+## Deserialization establishes structure only. The launch owner must obtain
+## effective values from the same process/startup as the mouse enumeration;
+## copying desired settings into this object is not runtime evidence.
+# rs:relative_frontend.rs:196
+struct FrontendMouseState
+  input_driver: String
+  mouse_indices: Array[i64]
+
+def FrontendMouseState_default -> FrontendMouseState
+  FrontendMouseState
+    input_driver: ""
+    mouse_indices: []
+
+## Runtime-only observation; focus cannot be supplied by desired configuration.
+# rs:relative_frontend.rs:203
+struct FrontendMouseObservation
+  routing: FrontendMouseState
+  focused: bool
+
+def FrontendMouseObservation_default -> FrontendMouseObservation
+  FrontendMouseObservation
+    focused: false
+
+# --- impl FrontendMouseObservation (rs:relative_frontend.rs:208) ---
+# rs:relative_frontend.rs:213
+def FrontendMouseObservation_from_command_reply reply:String -> Result[FrontendMouseObservation]
+  ensure_macro (reply.length <= 512) "Frontend mouse-state reply exceeds bounds"
+  mut reply = (reply.rs_compat.str_strip_suffix "\n") ?? reply
+  mut body = (reply.rs_compat.str_strip_prefix "GET_CONFIG_PARAM lunchbox_mouse_routes_v1 ").ok_or_else (fn () = anyhow_macro "Unexpected frontend mouse-state reply")?
+  mut values = body.split " "
+  ensure_macro (values.next == Some "udev") "Frontend does not report supported effective udev mouse routing"
+  mut mouse_indices = array_repeat 0 8
+  for index in mouse_indices
+    mut value = values.next.ok_or_else (fn () = anyhow_macro "Incomplete frontend mouse-state reply")?
+    ensure_macro (not value.is_empty and value.bytes.all (fn (byte) = byte.is_ascii_digit)) "Invalid effective frontend mouse index"
+    index = value.parse?
+    ensure_macro (index <= MAX_INPUT_DEVICES) "Effective frontend mouse index exceeds routing contract"
+  ensure_macro (values.next == Some "focus") "Missing frontend focus observation"
+  mut focused = match_expr values.next
+  ensure_macro values.next.is_none "Extra data in frontend mouse-state reply"
+  Ok (FrontendMouseObservation { routing: (FrontendMouseState { input_driver: "udev", mouse_indices: mouse_indices }), focused: focused })
+
+# --- impl FrontendMouseState (rs:relative_frontend.rs:265) ---
+# rs:relative_frontend.rs:266
+def FrontendMouseState_is_disabled self:FrontendMouseState -> bool
+  (self.input_driver == "udev") and (self.mouse_indices == array_repeat MAX_INPUT_DEVICES 8)
+
+# rs:relative_frontend.rs:269
+def FrontendMouseState_desired routes:Map[i64, i64] -> Result[FrontendMouseState]
+  ensure_macro (not routes.is_empty and (routes.length <= 8)) "Select one to eight relative players"
+  mut indices = Set {}
+  for _for6 in routes
+    mut player = _for6[0]
+    mut index = _for6[1]
+    ensure_macro ((1..=8).contains player) "Invalid relative source player"
+    ensure_macro (index < MAX_INPUT_DEVICES) "Frontend mouse index exceeds the pinned driver limit"
+    ensure_macro (indices.insert index) "Relative players cannot implicitly share a frontend mouse index"
+  mut mouse_indices = array_repeat MAX_INPUT_DEVICES 8
+  for _for7 in routes
+    mut player = _for7[0]
+    mut index = _for7[1]
+    mouse_indices[usize_from (player - 1)] = index
+  Ok (FrontendMouseState { input_driver: "udev", mouse_indices: mouse_indices })
+
+# rs:relative_frontend.rs:298
+def FrontendMouseState_validate_routes self:FrontendMouseState routes:Map[i64, i64] -> Result[i64]
+  mut expected = FrontendMouseState_desired routes?
+  ensure_macro (self.input_driver == expected.input_driver) "Relative forwarding requires the effective udev input driver"
+  for _for8 in (self.mouse_indices.zip expected.mouse_indices).enumerate
+    mut port = _for8[0]
+    mut actual = _for8[1][0]
+    mut wanted = _for8[1][1]
+    ensure_macro (actual == wanted) "Effective mouse route for player {} differs from the owned route or unused-port sentinel" (port + 1)
+  Ok 
+

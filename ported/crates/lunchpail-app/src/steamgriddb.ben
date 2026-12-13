@@ -1,0 +1,284 @@
+## Auto-ported from steamgriddb.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::path::{Path,PathBuf}
+# use std::time::Duration
+# use anyhow::{Context,Result,bail}
+# use serde::Deserialize
+# use serde::de::DeserializeOwned
+# use crate::media::ArtworkKind
+# use crate::provider_image::{approved_url,download_and_publish}
+# rs:steamgriddb.rs:11
+def DEFAULT_API_BASE_URL -> String
+  "https://www.steamgriddb.com/api/v2"
+# rs:steamgriddb.rs:14
+struct GameCandidate
+  id: i64
+  name: String
+  types: Array[String]
+  verified: bool
+
+def GameCandidate_default -> GameCandidate
+  GameCandidate
+    id: 0
+    name: ""
+    types: []
+    verified: false
+
+# rs:steamgriddb.rs:24
+struct ArtworkCandidate
+  id: i64
+  url: String
+  thumb: String
+  score: i64
+  style: String
+  author: ArtworkAuthor
+
+def ArtworkCandidate_default -> ArtworkCandidate
+  ArtworkCandidate
+    id: 0
+    url: ""
+    thumb: ""
+    score: 0
+    style: ""
+
+# rs:steamgriddb.rs:37
+struct ArtworkAuthor
+  name: String
+
+def ArtworkAuthor_default -> ArtworkAuthor
+  ArtworkAuthor
+    name: ""
+
+# rs:steamgriddb.rs:43
+struct ApiResponse
+  success: bool
+  data: T
+  errors: Array[String]
+
+def ApiResponse_default -> ApiResponse
+  ApiResponse
+    success: false
+    errors: []
+
+# rs:steamgriddb.rs:51
+struct Client
+  api_key: String
+  base_url: String
+  agent: Agent
+
+def Client_default -> Client
+  Client
+    api_key: ""
+    base_url: ""
+
+# --- impl Client (rs:steamgriddb.rs:57) ---
+# rs:steamgriddb.rs:58
+def Client_new api_key:String -> Result[Client]
+  mut api_key = api_key.trim
+  if api_key.is_empty
+    bail_macro "a SteamGridDB API key is required"
+  mut base_url = (((var "LUNCHPAIL_STEAMGRIDDB_API_URL").ok |> filter (fn (value) = not value.trim.is_empty)).unwrap_or_else (fn () = DEFAULT_API_BASE_URL)).trim_end_matches "/"
+  if not (approved_url base_url)
+    bail_macro "SteamGridDB API URL must use HTTPS"
+  mut agent = (((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 5))).timeout_global (Some (rs_compat.Duration_from_secs 20))).http_status_as_error false).build
+  Ok (Client { api_key: api_key, base_url: base_url, agent: agent })
+
+# rs:steamgriddb.rs:85
+def Client_test_connection self:Client -> Result[i64]
+  self.get "/search/autocomplete/Lunchpail"?
+  Ok 
+
+# rs:steamgriddb.rs:90
+def Client_search_games self:Client query:String -> Result[Array[GameCandidate]]
+  mut query = query.trim
+  if query.rs_compat.str_chars.count < 2
+    bail_macro "enter at least two characters to search SteamGridDB"
+  mut path = "/search/autocomplete/${percent_encode_segment query}"
+  mut games: Array[GameCandidate] = self.get path?
+  games.retain (fn (game) = (game.id > 0) and not game.name.trim.is_empty)
+  games.truncate 50
+  Ok games
+
+# rs:steamgriddb.rs:102
+def Client_artwork_for_game self:Client game_id:i64 kind:ArtworkKind -> Result[Array[ArtworkCandidate]]
+  if game_id <= 0
+    bail_macro "SteamGridDB game ID must be positive"
+  mut endpoint = endpoint_for_kind kind?
+  mut path = "/$endpoint/game/$game_id?types=static&nsfw=false&humor=false&epilepsy=false&limit=50"
+  mut artwork: Array[ArtworkCandidate] = self.get path?
+  artwork.retain (fn (candidate) = ((candidate.id > 0) and approved_url candidate.url) and approved_url candidate.thumb)
+  Ok artwork
+
+# rs:steamgriddb.rs:121
+def Client_download_and_publish self:Client candidate:ArtworkCandidate media_root:Path database_id:i64 kind:ArtworkKind -> Result[Path]
+  download_and_publish self.agent candidate.url media_root database_id "steamgriddb" kind candidate.id
+
+# rs:steamgriddb.rs:139
+def Client_get self:Client path:String -> Result[T]
+  mut url = "${self.base_url}$path"
+  mut response = ((((self.agent.get url).header "Authorization" "Bearer ${self.api_key}").header "Accept" "application/json").header "User-Agent" "Lunchpail/0.1 SteamGridDB client").call.with_context (fn () = "requesting SteamGridDB API $path")?
+  mut status = response.status.as_u16
+  mut body = response.body_mut.read_to_string.context "reading SteamGridDB API response"?
+  mut parsed = serde_json_from_str body
+  if not ((200..300).contains status)
+    mut detail = ((parsed.ok |> map (fn (response) = response.errors.join "; ")) |> filter (fn (detail) = not detail.is_empty)).unwrap_or_else (fn () = concise_body body)
+    bail_macro "SteamGridDB request failed with HTTP {status}: {detail}"
+  mut parsed = parsed.context "parsing SteamGridDB API response"?
+  if not parsed.success
+    bail_macro "SteamGridDB request failed: {}" (parsed.errors.join "; ")
+  Ok parsed.data
+
+# rs:steamgriddb.rs:174
+def endpoint_for_kind kind:ArtworkKind -> Result[String]
+  _m0 = kind
+  match _m0
+    ArtworkKind.BoxFront -> Ok "grids"
+    ArtworkKind.Fanart -> Ok "heroes"
+    ArtworkKind.ClearLogo -> Ok "logos"
+    ArtworkKind.BoxBack ->
+      bail_macro "SteamGridDB does not provide this Lunchpail artwork category"
+
+# rs:steamgriddb.rs:196
+def percent_encode_segment value:String -> String
+  mut output = String_with_capacity value.length
+  for byte in value
+    if byte.is_ascii_alphanumeric or rs_compat.matches_pat byte
+      output.push (char_from byte)
+    else
+      output += "%$byte"
+  output
+
+# rs:steamgriddb.rs:209
+def concise_body body:String -> String
+  mut body = body.trim
+  if body.is_empty
+    "no response body"
+  else
+    body.rs_compat.str_chars.take 240
+
+# --- mod tests (rs:steamgriddb.rs:219) ---
+# use std::fs
+# use std::io::{Read,Write}
+# use std::net::{SocketAddr,TcpListener,TcpStream}
+# use std::sync::mpsc
+# use super::*
+# rs:steamgriddb.rs:227
+struct MockResponse
+  content_type: String
+  body: Array[i64]
+
+def MockResponse_default -> MockResponse
+  MockResponse
+    content_type: ""
+    body: []
+
+# rs:steamgriddb.rs:232
+def mock_server responses:Array[MockResponse] -> Tuple[SocketAddr, Receiver[String], JoinHandle[i64]]
+  mut listener = (TcpListener_bind "127.0.0.1:0").unwrap
+  mut address = listener.local_addr.unwrap
+  _tup1 = mpsc_channel
+  mut sender = _tup1[0]
+  mut receiver = _tup1[1]
+  mut worker = spawn fn ()
+    for response in responses
+      _tup2 = listener.accept.unwrap
+      mut stream = _tup2[0]
+      sender.send (read_request stream)
+      mut reply = "HTTP/1.1 200 OK\r\nContent-Length: ${response.body.length}\r\nContent-Type: ${response.content_type}\r\nConnection: close\r\n\r\n"
+      (stream.write_all reply).unwrap
+      (stream.write_all response.body).unwrap
+      stream.flush.unwrap
+  [address, receiver, worker]
+
+# rs:steamgriddb.rs:259
+def read_request inout stream:TcpStream -> String
+  (stream.set_read_timeout (Some (rs_compat.Duration_from_secs 3))).unwrap
+  mut bytes = []
+  mut buffer = array_repeat 0 4096
+  while true
+    mut read = (stream.read buffer).unwrap
+    if read == 0
+      break
+    bytes.extend_from_slice buffer[0:read]
+    if (bytes.windows 4).any (fn (window) = window == "\r\n\r\n")
+      break
+  (String_from_utf8_lossy bytes).into_owned
+
+# rs:steamgriddb.rs:279
+def search_and_reviewed_artwork_use_bearer_auth_and_stable_ids -> i64
+  _tup3 = mock_server [MockResponse { content_type: "application/json", body: "{\"success\":true,\"data\":[{\"id\":101,\"name\":\"Exact Game\",\"types\":[\"game\"],\"verified\":true}]}".to_vec }, MockResponse { content_type: "application/json", body: "{\"success\":true,\"data\":[{\"id\":501,\"url\":\"https://cdn.example/image.png\",\"thumb\":\"https://cdn.example/thumb.png\",\"score\":12,\"author\":{\"name\":\"Artist\"}}]}".to_vec }]
+  mut address = _tup3[0]
+  mut requests = _tup3[1]
+  mut worker = _tup3[2]
+  mut client = Client_new_with_base_url_for_test "secret" "http://$address"
+  mut games = (client.search_games "Exact Game").unwrap
+  assert_eq_macro games[0].id 101
+  mut artwork = (client.artwork_for_game 101 ArtworkKind.Fanart).unwrap
+  assert_eq_macro artwork[0].id 501
+  mut search_request = requests.recv.unwrap
+  mut artwork_request = requests.recv.unwrap
+  assert_macro (search_request.starts_with "GET /search/autocomplete/Exact%20Game ")
+  assert_macro (search_request.to_lower.contains "authorization: bearer secret")
+  assert_macro (artwork_request.starts_with "GET /heroes/game/101?")
+  worker.join.unwrap
+
+# rs:steamgriddb.rs:308
+def publishing_validates_image_bytes_and_replaces_only_same_provider_kind -> i64
+  mut png = "\x89PNG\r\n\x1a\nfixture".to_vec
+  _tup4 = mock_server [MockResponse { content_type: "image/png", body: png }]
+  mut address = _tup4[0]
+  mut worker = _tup4[2]
+  mut client = Client_new_with_base_url_for_test "secret" "http://$address"
+  mut directory = tempfile_tempdir.unwrap
+  mut old = directory.path.join "lb-27/steamgriddb/fanart-background.jpg"
+  (fs_create_dir_all old.parent.unwrap).unwrap
+  (fs_write old "old").unwrap
+  mut candidate = ArtworkCandidate
+    id: 77
+    url: "http://$address/image.png"
+    thumb: "http://$address/thumb.png"
+    score: 0
+    style: ""
+    author: ArtworkAuthor_default
+  mut output = (client.download_and_publish candidate directory.path 27 ArtworkKind.Fanart).unwrap
+  assert_eq_macro (fs_read output).unwrap png
+  assert_macro (not old.exists)
+  assert_macro (output.ends_with "lb-27/steamgriddb/fanart-background.png")
+  worker.join.unwrap
+
+# rs:steamgriddb.rs:339
+def invalid_image_content_is_rejected_before_publication -> i64
+  _tup5 = mock_server [MockResponse { content_type: "text/html", body: "not an image".to_vec }]
+  mut address = _tup5[0]
+  mut worker = _tup5[2]
+  mut client = Client_new_with_base_url_for_test "secret" "http://$address"
+  mut directory = tempfile_tempdir.unwrap
+  mut candidate = ArtworkCandidate
+    id: 77
+    url: "http://$address/image.png"
+    thumb: "http://$address/thumb.png"
+    score: 0
+    style: ""
+    author: ArtworkAuthor_default
+  assert_macro (client.download_and_publish candidate directory.path 27 ArtworkKind.BoxFront).is_none
+  assert_macro (not (directory.path.join "lb-27").exists)
+  worker.join.unwrap
+
+# rs:steamgriddb.rs:364
+def supported_artwork_kinds_use_the_official_routes -> i64
+  assert_eq_macro (endpoint_for_kind ArtworkKind.BoxFront).unwrap "grids"
+  assert_eq_macro (endpoint_for_kind ArtworkKind.Fanart).unwrap "heroes"
+  assert_eq_macro (endpoint_for_kind ArtworkKind.ClearLogo).unwrap "logos"
+  assert_macro (endpoint_for_kind ArtworkKind.Screenshot).is_none
+
+# --- impl Client (rs:steamgriddb.rs:371) ---
+# rs:steamgriddb.rs:372
+def Client_new_with_base_url_for_test api_key:String base_url:String -> Client
+  mut agent = ((ureq_Agent_config_builder.timeout_global (Some (rs_compat.Duration_from_secs 3))).http_status_as_error false).build
+  Client { api_key: api_key, base_url: base_url, agent: agent }
+

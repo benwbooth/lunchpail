@@ -1,0 +1,205 @@
+## Auto-ported from controller_kronos.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Kronos native Qt controller grammar and raw SDL2 host-key encoding.
+## 
+## Pinned source: `FCare/Kronos` commit
+## `d451a55253e2e75bcef704ec8ade2085d298212c`. `Settings.cpp` uses the
+## `[1.0]` QSettings group; `UIPortManager.cpp` stores pad type and keys under
+## `Input/Port/<port>/Id/<id>/...`; `persdljoy.c` opens every SDL joystick in
+## enumeration order and emits raw button, signed-axis, and cardinal-hat
+## codes. Kronos does not use SDL GameController logical codes here.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_kronos.rs:13
+def SOURCE_COMMIT -> String
+  "d451a55253e2e75bcef704ec8ade2085d298212c"
+# rs:controller_kronos.rs:14
+def PROFILE_ID -> String
+  "kronos:standalone-saturn-digital"
+# rs:controller_kronos.rs:15
+def SETTINGS_GROUP -> String
+  "1.0"
+# rs:controller_kronos.rs:16
+def CONFIG_RELATIVE -> String
+  "kronos/qt/kronos.ini"
+# rs:controller_kronos.rs:17
+def PER_TYPE_PAD -> i64
+  0x02
+# rs:controller_kronos.rs:18
+def PERSDL_MAX_DEVICES -> i64
+  4
+# rs:controller_kronos.rs:20
+def PAD_BUTTONS -> Array[Tuple[i64, String]]
+  [[0, "Up"], [1, "Right"], [2, "Down"], [3, "Left"], [4, "R"], [5, "L"], [6, "Start"], [7, "A"], [8, "B"], [9, "C"], [10, "X"], [11, "Y"], [12, "Z"]]
+# rs:controller_kronos.rs:36
+def SATURN_ROUTES -> Array[Array[String]]
+  [["up", "Up (Key 0)"], ["right", "Right (Key 1)"], ["down", "Down (Key 2)"], ["left", "Left (Key 3)"], ["r", "R (Key 4)"], ["l", "L (Key 5)"], ["start", "Start (Key 6)"], ["a", "A (Key 7)"], ["b", "B (Key 8)"], ["c", "C (Key 9)"], ["x", "X (Key 10)"], ["y", "Y (Key 11)"], ["z", "Z (Key 12)"]]
+# rs:controller_kronos.rs:52
+def pad_key_for_target target:String -> Option[i64]
+  Some (match_expr target)
+
+# rs:controller_kronos.rs:71
+def SDL_MAX_AXIS_VALUE -> i64
+  0x110000
+# rs:controller_kronos.rs:72
+def SDL_MIN_AXIS_VALUE -> i64
+  0x100000
+# rs:controller_kronos.rs:73
+def SDL_HAT_VALUE -> i64
+  0x200000
+# rs:controller_kronos.rs:74
+def SDL_HAT_UP -> i64
+  0x01
+# rs:controller_kronos.rs:75
+def SDL_HAT_RIGHT -> i64
+  0x02
+# rs:controller_kronos.rs:76
+def SDL_HAT_DOWN -> i64
+  0x04
+# rs:controller_kronos.rs:77
+def SDL_HAT_LEFT -> i64
+  0x08
+# rs:controller_kronos.rs:78
+def DEVICE_SHIFT -> i64
+  18
+# rs:controller_kronos.rs:80
+def device_bits device:i64 -> Result[i64, i64]
+  if device >= PERSDL_MAX_DEVICES
+    return Err 
+  Ok (device << DEVICE_SHIFT)
+
+# rs:controller_kronos.rs:87
+def raw_button_code device:i64 button:i64 -> Result[i64, i64]
+  Ok (device_bits device? | (u32_from button + 1))
+
+# rs:controller_kronos.rs:91
+def raw_axis_code device:i64 axis:i64 positive:bool -> Result[i64, i64]
+  mut direction = rs_compat.if_else positive SDL_MAX_AXIS_VALUE SDL_MIN_AXIS_VALUE
+  Ok ((device_bits device? | direction) | u32_from axis)
+
+# rs:controller_kronos.rs:100
+def raw_hat_code device:i64 hat_index:i64 direction:i64 -> Result[i64, i64]
+  if not (rs_compat.matches_pat direction)
+    return Err 
+  Ok (((device_bits device? | SDL_HAT_VALUE) | (u32_from direction << 4)) | u32_from hat_index)
+
+# rs:controller_kronos.rs:111
+struct PadBinding
+  port: i64
+  id: i64
+  bindings: Array[Array[i64]]
+
+def PadBinding_default -> PadBinding
+  PadBinding
+    port: 0
+    id: 0
+    bindings: []
+
+# rs:controller_kronos.rs:117
+def ini_key path:String -> String
+  path.replace ["/", "\\"]
+
+# rs:controller_kronos.rs:121
+def fields pads:Array[PadBinding] -> Result[Map[String, String]]
+  ensure_macro (not pads.is_empty and (pads.length <= PERSDL_MAX_DEVICES)) "Kronos setup needs one to four raw SDL pads"
+  mut slots = Set {}
+  mut result = Dict {}
+  for pad in pads
+    ensure_macro (rs_compat.matches_pat pad.port and (pad.id == 1..=6)) "Kronos pad port/id is outside the native Saturn topology"
+    ensure_macro (slots.insert [pad.port, pad.id]) "Kronos pad slot is duplicated"
+    mut prefix = "Input/Port/${pad.port}/Id/${pad.id}"
+    result.insert (ini_key "$prefix/Type") PER_TYPE_PAD
+    mut keys = Set {}
+    for _for0 in pad.bindings
+      mut key = _for0[0]
+      mut code = _for0[1]
+      ensure_macro (keys.insert key and PAD_BUTTONS.any (fn (known, _) = known == key)) "Kronos pad binding is duplicated or unknown"
+      result.insert (ini_key "$prefix/Controller/$PER_TYPE_PAD/Key/$key") code
+    ensure_macro (keys.length == PAD_BUTTONS.length) "Kronos standard pad needs all 13 controls"
+  Ok result
+
+## Patch only selected pad entries in a copied `kronos.ini`. Machine, BIOS,
+## backup-RAM, cartridge, save-state, media and unrelated input settings stay
+## intact.
+# rs:controller_kronos.rs:161
+def patch_ini baseline:Array[i64] pads:Array[PadBinding] -> Result[String]
+  ensure_macro (baseline.length <= ((2 * 1024) * 1024)) "Kronos config is too large"
+  mut original = (from_utf8 baseline).context "Kronos config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "Kronos config contains a NUL byte"
+  mut fields = fields pads?
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut output = ""
+  mut active = false
+  mut inserted = false
+  for line in original.split_inclusive "\n"
+    _if1 = (line.trim_start.rs_compat.str_strip_prefix "[").and_then (fn (line) = (line.split_once "]") |> map (fn (name, _) = name.trim))
+    if _if1.is_some
+      mut header = _if1.unwrap
+      if active and not inserted
+        for _for2 in fields
+          mut key = _for2[0]
+          mut value = _for2[1]
+          output += "$key=$value$newline"
+        inserted = true
+      active = header == SETTINGS_GROUP
+      output += line
+    else
+      mut owned = active and (line.split_once "=").is_some_and (fn (key, _) = fields.contains_key key.trim)
+      if not owned
+        output += line
+  if active and not inserted
+    if not output.is_empty and not (output.ends_with "\n")
+      output += newline
+    for _for3 in fields
+      mut key = _for3[0]
+      mut value = _for3[1]
+      output += "$key=$value$newline"
+    inserted = true
+  if not inserted
+    if not output.is_empty and not (output.ends_with "\n")
+      output += newline
+    output += "[$SETTINGS_GROUP]$newline"
+    for _for4 in fields
+      mut key = _for4[0]
+      mut value = _for4[1]
+      output += "$key=$value$newline"
+  Ok output
+
+# --- mod tests (rs:controller_kronos.rs:226) ---
+# use super::*
+# rs:controller_kronos.rs:229
+def full_pad port:i64 id:i64 base:i64 -> PadBinding
+  PadBinding { port: port, id: id, bindings: (PAD_BUTTONS |> map (fn (key, _) = [key, base + u32_from key])) }
+
+# rs:controller_kronos.rs:241
+def raw_codes_match_pinned_persdljoy -> i64
+  assert_eq_macro (raw_button_code 0 0) (Ok 1)
+  assert_eq_macro (raw_button_code 3 7) (Ok ((3 << 18) | 8))
+  assert_eq_macro (raw_axis_code 1 2 true) (Ok ((1 << 18) | 0x110002))
+  assert_eq_macro (raw_axis_code 1 2 false) (Ok ((1 << 18) | 0x100002))
+  assert_eq_macro (raw_hat_code 0 1 SDL_HAT_LEFT) (Ok 0x200081)
+  assert_macro (raw_button_code 4 0).is_none
+  assert_macro (raw_hat_code 0 0 3).is_none
+
+# rs:controller_kronos.rs:252
+def patches_multiple_pads_and_preserves_persistence -> i64
+  mut output = (patch_ini "[1.0]\nMemory\\Path=/real/bkram.bin\nInput\\Port\\1\\Id\\1\\Type=0\n[other]\nkeep=yes\n" [full_pad 1 1 100, full_pad 2 6 200]).unwrap
+  assert_macro (output.contains "Memory\\Path=/real/bkram.bin")
+  assert_macro (output.contains "Input\\Port\\1\\Id\\1\\Type=2")
+  assert_macro (output.contains "Input\\Port\\1\\Id\\1\\Controller\\2\\Key\\12=112")
+  assert_macro (output.contains "Input\\Port\\2\\Id\\6\\Controller\\2\\Key\\12=212")
+  assert_macro (output.contains "[other]\nkeep=yes")
+
+# rs:controller_kronos.rs:265
+def routes_cover_exact_saturn_pad -> i64
+  assert_eq_macro SATURN_ROUTES.length PAD_BUTTONS.length
+  for _for5 in SATURN_ROUTES
+    mut target = _for5[0]
+    assert_macro (pad_key_for_target target).is_some
+  assert_eq_macro (pad_key_for_target "mode") None
+

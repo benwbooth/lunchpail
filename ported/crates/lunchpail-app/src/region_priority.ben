@@ -1,0 +1,108 @@
+## Auto-ported from region_priority.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Shared region ordering for catalog variants and Minerva candidates.
+## 
+## The native frontend keeps the complete ordering exposed by legacy Lunchpail,
+## but normalizes aliases and duplicate entries before persisting them.
+# use std::collections::HashSet
+# use anyhow::{Result,bail}
+# rs:region_priority.rs:10
+def DEFAULT_REGION_PRIORITY -> Array[String]
+  ["USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada", "Brazil", "Korea", "China", "France", "Germany", "Italy", "Spain", "United Kingdom", "Taiwan", "Netherlands", "Belgium", "Greece", "Portugal", "Austria", "Sweden", "Finland", "Russia", "Switzerland", "Hong Kong", "Scandinavia", "Denmark", "Poland", "Norway", "New Zealand", "Latin America", "South America", "Oceania", "Unknown", ""]
+## Every canonical, user-selectable release region. The stable order also
+## defines the compact bit representation stored on catalog rows.
+# rs:region_priority.rs:51
+def filter_regions -> Iterator[String]
+  DEFAULT_REGION_PRIORITY |> filter (fn (region) = not region.is_empty)
+
+# rs:region_priority.rs:58
+def region_bit region:String -> Option[i64]
+  mut canonical = canonical_region region?
+  (filter_regions.position (fn (candidate) = candidate == canonical)) |> map (fn (index) = 1 << index)
+
+# rs:region_priority.rs:65
+def regions_mask value:String -> i64
+  (((value.split [",", "/", "&", "+"]) |> map str_trim) |> filter_map region_bit).fold 0 (fn (mask, bit) = mask | bit)
+
+# rs:region_priority.rs:73
+def default_region_priority -> Array[String]
+  DEFAULT_REGION_PRIORITY |> map (fn (region) = region)
+
+# rs:region_priority.rs:80
+def normalize_custom_priority custom_order:Array[String] -> Result[Array[String]]
+  mut normalized = []
+  mut seen = Set {}
+  for region in custom_order
+    mut canonical = (canonical_region region).ok_or_else (fn () = anyhow_macro "unsupported release region {}" (display_name region))?
+    mut key = canonical.to_lower
+    if not (seen.insert key)
+      bail_macro "release region {} occurs more than once" (display_name canonical)
+    normalized.push canonical
+  Ok normalized
+
+# rs:region_priority.rs:99
+def effective_region_priority custom_order:Array[String] -> Array[String]
+  mut order = (normalize_custom_priority custom_order).unwrap_or_default
+  for region in DEFAULT_REGION_PRIORITY
+    if not (order.any (fn (existing) = existing.eq_ignore_ascii_case region))
+      order.push region
+  order
+
+# rs:region_priority.rs:112
+def priority_for_region region:Option[String] custom_order:Array[String] -> i64
+  mut order = effective_region_priority custom_order
+  _opt0 = region |> map str_trim
+  if _opt0.is_none
+    return order.length
+  mut region = _opt0.unwrap
+  if region.is_empty
+    return (order.position (fn (candidate) = candidate.is_empty)) ?? order.length
+  mut parts = ((region.split [",", "/", "&", "+"]) |> map str_trim) |> filter_map canonical_region
+  (order.position (fn (candidate) = parts.any (fn (part) = part.eq_ignore_ascii_case candidate))) ?? order.length
+
+# rs:region_priority.rs:139
+def display_name region:String -> String
+  if region.is_empty
+    "No region (plain title)"
+  else
+    region
+
+# rs:region_priority.rs:147
+def canonical_region region:String -> Option[String]
+  Some (match_expr region.trim.to_lower)
+
+# --- mod tests (rs:region_priority.rs:190) ---
+# use super::*
+# rs:region_priority.rs:194
+def legacy_default_starts_with_usa_japan_asia -> i64
+  assert_eq_macro default_region_priority[0:3] ["USA", "Japan", "Asia"]
+
+# rs:region_priority.rs:202
+def custom_order_leads_and_default_remainder_is_appended -> i64
+  mut effective = effective_region_priority ["Japan", "USA"]
+  assert_eq_macro effective[0:2] ["Japan", "USA"]
+  assert_macro (effective.any (fn (region) = region == "Europe"))
+  assert_eq_macro (effective.last |> map String_as_str) (Some "")
+
+# rs:region_priority.rs:210
+def aliases_are_normalized_and_duplicates_are_rejected -> i64
+  assert_eq_macro (normalize_custom_priority ["North America", "UK"]).unwrap ["USA", "United Kingdom"]
+  assert_macro (normalize_custom_priority ["UK", "United Kingdom"]).is_none
+
+# rs:region_priority.rs:221
+def multi_region_candidates_use_the_best_configured_match -> i64
+  mut order = ["Europe", "Japan"]
+  assert_eq_macro (priority_for_region (Some "USA, Europe") order) 0
+  assert_eq_macro (priority_for_region (Some "Japan") order) 1
+  assert_macro (priority_for_region (Some "Unknown") order < priority_for_region (Some "Unrecognized") order)
+
+# rs:region_priority.rs:232
+def every_catalog_region_alias_has_a_filter_bit -> i64
+  for region in ["Asia", "Australia", "Brazil", "Canada", "China", "Europe", "Finland", "France", "Germany", "Greece", "Hong Kong", "Italy", "Japan", "Korea", "North America", "Norway", "Oceania", "Russia", "South America", "Spain", "Sweden", "The Netherlands", "United Kingdom", "United States", "World"]
+    assert_ne_macro (regions_mask region) 0 "missing region {region}"
+

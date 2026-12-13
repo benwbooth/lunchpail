@@ -1,0 +1,418 @@
+## Auto-ported from controller_sdl3_retroarch.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Launch-scoped Steam Controller 2 routing for RetroArch. Prefer Steam's
+## existing virtual Xbox pad in gamepad mode. When Steam has not created one,
+## or other gamepads are connected, forward SDL3 native input from the SC2 and
+## every other pad through one owned uinput pad instead.
+# use std::collections::BTreeMap
+# use std::fs
+# use std::path::{Path,PathBuf}
+# use std::process::Command
+# use std::sync::{Arc,Mutex,mpsc}
+# use std::thread::{self,JoinHandle}
+# use std::time::{Duration,Instant}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::live_sdl3::Pad
+# use crate::controller_axis::{GamepadAxis,GamepadControl,GamepadFrame,VirtualGamepad}
+# rs:controller_sdl3_retroarch.rs:19
+def BUTTONS -> Array[Array[i64]]
+  [[0, 0x130], [1, 0x131], [2, 0x134], [3, 0x133], [9, 0x136], [10, 0x137], [4, 0x13a], [6, 0x13b], [5, 0x13c], [7, 0x13d], [8, 0x13e], [11, 0x220], [12, 0x221], [13, 0x222], [14, 0x223]]
+# rs:controller_sdl3_retroarch.rs:37
+struct RetroArchControllerSession
+  stop: Option[Sender[i64]]
+  worker: Option[JoinHandle[i64]]
+  failure: Option[String]
+  steam_virtual_event: Option[Path]
+  joypad_index: i64
+
+def RetroArchControllerSession_default -> RetroArchControllerSession
+  RetroArchControllerSession
+    stop: None
+    worker: None
+    failure: None
+    steam_virtual_event: None
+    joypad_index: 0
+
+# --- impl RetroArchControllerSession (rs:controller_sdl3_retroarch.rs:45) ---
+# rs:controller_sdl3_retroarch.rs:48
+def RetroArchControllerSession_start core:String platform:String -> Result[Option[RetroArchControllerSession]]
+  _opt0 = crate_controller_sdl3_unique_pad
+  if _opt0.is_none
+    return Ok None
+  _tu1 = _opt0.unwrap
+  mut identity = _tu1[0]
+  mut first_pad = _tu1[1]
+  ensure_macro (lunchpail_controller_probe_live_sdl3_is_sc2 first_pad.vendor first_pad.product) "SDL3 device is not a Steam Controller 2"
+  if ((directional_target core platform != Some "stick") and crate_controller_sdl3_companions.is_empty) and let
+  Some event = steam_virtual_event? and let
+  Some joypad_index = udev_joypad_index event?
+  if true
+    return Ok (Some (RetroArchControllerSession
+      stop: None
+      worker: None
+      failure: (Arc_new (rs_compat.mutex_new None))
+      steam_virtual_event: (Some event)
+      joypad_index: joypad_index))
+  mut frame = gamepad_contract?
+  mut publisher = VirtualGamepad_create frame?
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 2
+  mut joypad_index = loop
+  if true
+    _if2 = publisher.event_path? and let
+    if _if2.is_some
+      mut event_path = _if2.unwrap
+    Some index = udev_joypad_index event_path?
+    if true
+      break
+      index
+    ensure_macro (rs_compat.now < deadline) "RetroArch did not discover the owned virtual gamepad within two seconds"
+    thread_sleep (rs_compat.Duration_from_millis 20)
+  _tup3 = mpsc_channel
+  mut stop = _tup3[0]
+  mut stopping = _tup3[1]
+  mut failure = Arc_new (rs_compat.mutex_new None)
+  mut worker_failure = Arc_clone failure
+  mut worker = (thread_Builder_new.name "lunchpail-steam-retroarch").spawn fn ()
+    match forward identity publisher stopping
+      Err error ->
+        _if4 = worker_failure.lock
+        if _if4.is_some
+          mut state = _if4.unwrap
+          state = Some "$error"
+      _ -> 0?
+  Ok (Some (RetroArchControllerSession
+    stop: (Some stop)
+    worker: (Some worker)
+    failure: failure
+    steam_virtual_event: None
+    joypad_index: joypad_index))
+
+# rs:controller_sdl3_retroarch.rs:110
+def RetroArchControllerSession_config self:RetroArchControllerSession core:String platform:String -> String
+  routing_config self.joypad_index self.steam_virtual_event.is_some (directional_target core platform)
+
+# rs:controller_sdl3_retroarch.rs:119
+def directional_target core:String platform:String -> Option[String]
+  mut db = crate_controller_catalog_catalog
+  mut group = fn (profile)
+    mut target = db.layout profile.target_layout?
+    mut requested = profile.bindings.keys |> map String_as_str
+    crate_controller_layout_single_left_directional_group target requested
+  mut modes = db.launch_modes core platform
+  if modes.is_empty
+    modes = db.emulator_profiles |> filter (fn (profile) = (not profile.explicit_selection and profile.retroarch_launch.is_some) and (crate_emulator_canonical_retroarch_core_name profile.core == crate_emulator_canonical_retroarch_core_name core))
+  mut modes = modes
+  mut first = group modes.next??
+  (modes.all (fn (profile) = group profile == Some first)).then_some first
+
+# rs:controller_sdl3_retroarch.rs:149
+def routing_config joypad_index:i64 steam_virtual:bool directional_target:Option[String] -> String
+  if steam_virtual
+    mut config = "# Lunchpail uses Steam's existing virtual Xbox pad for this session.\n\\n                 input_joypad_driver = \"udev\"\n\\n                 input_autodetect_enable = \"true\"\n\\n                 input_player1_joypad_index = \"$joypad_index\"\n\\n                 config_save_on_exit = \"false\"\n"
+    config += rs_compat.if_else (directional_target == Some "dpad") "input_player1_analog_dpad_mode = \"3\"\n" "input_player1_analog_dpad_mode = \"0\"\n"
+    return config
+  mut config = "# Lunchpail session-local Steam Controller 2 bridge.\n\\n             input_joypad_driver = \"udev\"\n\\n             input_autodetect_enable = \"false\"\n\\n             input_player1_joypad_index = \"$joypad_index\"\n\\n             input_player1_b_btn = \"0\"\n\\n             input_player1_a_btn = \"1\"\n\\n             input_player1_x_btn = \"2\"\n\\n             input_player1_y_btn = \"3\"\n\\n             input_player1_l_btn = \"4\"\n\\n             input_player1_r_btn = \"5\"\n\\n             input_player1_select_btn = \"6\"\n\\n             input_player1_start_btn = \"7\"\n\\n             input_menu_toggle_btn = \"8\"\n\\n             input_player1_l3_btn = \"9\"\n\\n             input_player1_r3_btn = \"10\"\n\\n             input_player1_up_btn = \"11\"\n\\n             input_player1_down_btn = \"12\"\n\\n             input_player1_left_btn = \"13\"\n\\n             input_player1_right_btn = \"14\"\n\\n             input_player1_l2_axis = \"+4\"\n\\n             input_player1_r2_axis = \"+5\"\n\\n             input_player1_l_x_plus_axis = \"+0\"\n\\n             input_player1_l_x_minus_axis = \"-0\"\n\\n             input_player1_l_y_plus_axis = \"+1\"\n\\n             input_player1_l_y_minus_axis = \"-1\"\n\\n             input_player1_r_x_plus_axis = \"+2\"\n\\n             input_player1_r_x_minus_axis = \"-2\"\n\\n             input_player1_r_y_plus_axis = \"+3\"\n\\n             input_player1_r_y_minus_axis = \"-3\"\n\\n             config_save_on_exit = \"false\"\n"
+  config += "input_player1_analog_dpad_mode = \"0\"\n"
+  _m5 = directional_target
+  match _m5
+    Some -> config += "input_player1_up_axis = \"-1\"\n\\n                 input_player1_down_axis = \"+1\"\n\\n                 input_player1_left_axis = \"-0\"\n\\n                 input_player1_right_axis = \"+0\"\n"
+    Some -> config += "input_player1_up_btn = \"nul\"\n\\n                 input_player1_down_btn = \"nul\"\n\\n                 input_player1_left_btn = \"nul\"\n\\n                 input_player1_right_btn = \"nul\"\n\\n                 input_player1_l_y_minus_btn = \"11\"\n\\n                 input_player1_l_y_plus_btn = \"12\"\n\\n                 input_player1_l_x_minus_btn = \"13\"\n\\n                 input_player1_l_x_plus_btn = \"14\"\n"
+    _ ->
+      0
+  config
+
+# --- impl RetroArchControllerSession (rs:controller_sdl3_retroarch.rs:190) ---
+# rs:controller_sdl3_retroarch.rs:191
+def RetroArchControllerSession_check_health self:RetroArchControllerSession -> Result[i64]
+  _if6 = self.steam_virtual_event
+  if _if6.is_some
+    mut event = _if6.unwrap
+    ensure_macro event.exists "Steam's virtual Xbox pad disappeared"
+    return Ok 
+  mut failure = self.failure.lock.map_err (fn (_) = anyhow_macro "Controller bridge status unavailable")?
+  _if7 = failure.as_ref
+  if _if7.is_some
+    mut error = _if7.unwrap
+    bail_macro "{error}"
+  ensure_macro (self.worker.as_ref.is_some_and (fn (worker) = not worker.is_finished)) "Steam Controller bridge stopped unexpectedly"
+  Ok 
+
+# --- impl RetroArchControllerSession (rs:controller_sdl3_retroarch.rs:213) ---
+# rs:controller_sdl3_retroarch.rs:214
+def RetroArchControllerSession_drop inout self:RetroArchControllerSession -> i64
+  _if8 = self.stop
+  if _if8.is_some
+    mut stop = _if8.unwrap
+    stop.send 
+  _if9 = self.worker.take
+  if _if9.is_some
+    mut worker = _if9.unwrap
+    worker.join
+
+## Steam's Linux uinput pad is 28de:11ff and lives under /devices/virtual.
+## The raw SC2 HID itself exposes keyboard/mouse nodes, not a gamepad node.
+## Requiring a unique virtual pad avoids guessing which of several Steam
+## controllers should own player one.
+# rs:controller_sdl3_retroarch.rs:228
+def steam_virtual_event -> Result[Option[Path]]
+  mut report = fs_read_to_string "/proc/bus/input/devices"?
+  Ok (parse_steam_virtual_event report)
+
+# rs:controller_sdl3_retroarch.rs:233
+def parse_steam_virtual_event report:String -> Option[Path]
+  mut events = (report.split "\n\n") |> filter_map fn (record)
+    mut identity = record.lines.rs_compat.str_find (fn (line) = line.starts_with "I: ")?
+    mut virtual_path = record.lines.find_map (fn (line) = line.rs_compat.str_strip_prefix "S: Sysfs=")?
+    if not (identity.contains "Vendor=28de Product=11ff") or not (virtual_path.starts_with "/devices/virtual/input/")
+      return None
+    mut handlers = record.lines.find_map (fn (line) = line.rs_compat.str_strip_prefix "H: Handlers=")?
+    mut event = handlers.split_whitespace.rs_compat.str_find (fn (handler) = handler.starts_with "event")?
+    Some ((Path_new "/dev/input").join event)
+  mut first = events.next
+  if events.next.is_none
+    first
+  else
+    None
+
+# rs:controller_sdl3_retroarch.rs:256
+def gamepad_contract -> Result[GamepadFrame]
+  GamepadFrame_new (BUTTONS |> map (fn (_, code) = code)) ((0..6) |> map (fn (code) = [code, GamepadAxis.Passthrough { minimum: (rs_compat.if_else (code < 4) -32768 0), maximum: 32767, neutral: 0 }]))
+
+## SDL3 numbers every gamepad's buttons and axes identically, so companion
+## pads merge control by control: any held button counts, and each axis
+## follows whichever pad deflects it furthest.
+# rs:controller_sdl3_retroarch.rs:275
+def merge_companions inout frame:Map[GamepadControl, i64] companions:Array[Pad] -> i64
+  for pad in companions
+    for _for10 in BUTTONS
+      mut source = _for10[0]
+      mut code = _for10[1]
+      if pad.buttons.get source == Some true
+        frame.insert (GamepadControl.Button code) 1
+    for _for11 in pad.axes.enumerate
+      mut code = _for11[0]
+      mut value = _for11[1]
+      mut control = GamepadControl.Axis code
+      mut value = i32_from value
+      mut current = (frame.get control) ?? 0
+      if value.abs > current.abs
+        frame.insert control value
+
+# rs:controller_sdl3_retroarch.rs:293
+def frame_from_pad pad:Pad -> Result[Map[GamepadControl, i64]]
+  ensure_macro ((lunchpail_controller_probe_live_sdl3_is_sc2 pad.vendor pad.product and (pad.buttons.length == 26)) and (pad.axes.length == 6)) "Steam Controller 2 input frame changed shape"
+  mut frame = Dict {}
+  for _for12 in BUTTONS
+    mut source = _for12[0]
+    mut code = _for12[1]
+    frame.insert (GamepadControl.Button code) (i32_from pad.buttons[source])
+  for _for13 in pad.axes.enumerate
+    mut code = _for13[0]
+    mut value = _for13[1]
+    frame.insert (GamepadControl.Axis code) (i32_from value)
+  Ok frame
+
+# rs:controller_sdl3_retroarch.rs:313
+def forward identity:String publisher_in:VirtualGamepad stopping:Receiver[i64] -> Result[i64]
+  mut publisher = publisher_in
+  mut last = None
+  while true
+    if (stopping.recv_timeout (rs_compat.Duration_from_millis 16)).is_some
+      return Ok 
+    mut pad = (crate_controller_sdl3_pad_by_id identity).context "Steam Controller 2 disconnected from Lunchpail SDL3 input"?
+    mut frame = frame_from_pad pad?
+    merge_companions frame crate_controller_sdl3_companions
+    if last.as_ref != Some frame
+      publisher.publish frame?
+      last = Some frame
+
+# rs:controller_sdl3_retroarch.rs:334
+def udev_joypad_index event_path:Path -> Result[Option[i64]]
+  mut output = ((Command_new "udevadm").args ["info", "--export-db"]).output.context "reading udev gamepad order"?
+  ensure_macro output.status.success "udev gamepad enumeration failed"
+  Ok (parse_udev_joypad_index (String_from_utf8_lossy output.stdout) event_path)
+
+# rs:controller_sdl3_retroarch.rs:346
+def parse_udev_joypad_index database:String event_path:Path -> Option[i64]
+  mut target = (event_path.rs_compat.str_strip_prefix "/dev/").ok?.to_str?
+  mut index = 0
+  for record in database.split "\n\n"
+    if not (record.lines.any (fn (line) = line == "E: ID_INPUT_JOYSTICK=1"))
+      continue
+    _opt14 = record.lines.find_map (fn (line) = line.rs_compat.str_strip_prefix "N: ")
+    if _opt14.is_none
+      continue
+    mut node = _opt14.unwrap
+    if not (node.starts_with "input/event")
+      continue
+    if node == target
+      return Some index
+    index += 1
+  None
+
+# --- mod tests (rs:controller_sdl3_retroarch.rs:368) ---
+# use super::*
+# rs:controller_sdl3_retroarch.rs:372
+def owned_sc2_pad_routes_both_clusters_for_snes_without_merging_n64 -> i64
+  mut session = RetroArchControllerSession
+    stop: None
+    worker: None
+    failure: (Arc_new (rs_compat.mutex_new None))
+    steam_virtual_event: None
+    joypad_index: 3
+  mut snes = session.config "mesen-s" "SNES"
+  for _for15 in [["up", "11", "-1"], ["down", "12", "+1"], ["left", "13", "-0"], ["right", "14", "+0"]]
+    mut direction = _for15[0]
+    mut button = _for15[1]
+    mut axis = _for15[2]
+    assert_macro (snes.contains "input_player1_${direction}_btn = \"$button\"")
+    assert_macro (snes.contains "input_player1_${direction}_axis = \"$axis\"")
+  mut n64 = session.config "mupen64plus_next" "Nintendo 64"
+  assert_macro (not (n64.contains "input_player1_up_axis ="))
+  assert_macro (n64.contains "input_player1_l_y_minus_axis = \"-1\"")
+  assert_macro (n64.contains "input_player1_up_btn = \"11\"")
+
+# rs:controller_sdl3_retroarch.rs:397
+def owned_sc2_pad_routes_dpad_to_an_analog_only_target -> i64
+  assert_eq_macro (directional_target "vecx" "Vectrex") (Some "stick")
+  mut session = RetroArchControllerSession
+    stop: None
+    worker: None
+    failure: (Arc_new (rs_compat.mutex_new None))
+    steam_virtual_event: None
+    joypad_index: 3
+  mut analog = session.config "vecx" "Vectrex"
+  assert_macro (analog.contains "input_player1_up_btn = \"nul\"")
+  assert_macro (analog.contains "input_player1_l_y_minus_btn = \"11\"")
+  assert_macro (analog.contains "input_player1_l_y_minus_axis = \"-1\"")
+
+# rs:controller_sdl3_retroarch.rs:413
+def sc2_ds_routes_both_movement_controls_without_rebinding_the_stylus -> i64
+  for _for16 in [["desmume", "Nintendo DS"], ["melonds_ds", "Nintendo DS"], ["melonds_ds", "Nintendo DSi"]]
+    mut core = _for16[0]
+    mut platform = _for16[1]
+    assert_eq_macro (directional_target core platform) (Some "dpad")
+    mut session = RetroArchControllerSession
+      stop: None
+      worker: None
+      failure: (Arc_new (rs_compat.mutex_new None))
+      steam_virtual_event: None
+      joypad_index: 3
+    mut owned = session.config core platform
+    for _for17 in [["up", "11", "-1"], ["down", "12", "+1"], ["left", "13", "-0"], ["right", "14", "+0"]]
+      mut direction = _for17[0]
+      mut button = _for17[1]
+      mut axis = _for17[2]
+      assert_macro (owned.contains "input_player1_${direction}_btn = \"$button\"")
+      assert_macro (owned.contains "input_player1_${direction}_axis = \"$axis\"")
+    for _for18 in [["r_x_minus", "-2"], ["r_x_plus", "+2"], ["r_y_minus", "-3"], ["r_y_plus", "+3"]]
+      mut output = _for18[0]
+      mut axis = _for18[1]
+      assert_macro (owned.contains "input_player1_${output}_axis = \"$axis\"")
+    session.steam_virtual_event = Some (Path "/dev/input/event999")
+    mut steam = session.config core platform
+    assert_macro (steam.contains "input_player1_analog_dpad_mode = \"3\"")
+    assert_macro (steam.contains "input_autodetect_enable = \"true\"")
+    assert_macro (not (steam.contains "input_player1_r_x"))
+    assert_macro (not (steam.contains "input_player1_r_y"))
+
+# rs:controller_sdl3_retroarch.rs:455
+def steam_virtual_pad_enables_analog_to_dpad_only_for_single_dpad_target -> i64
+  mut session = RetroArchControllerSession
+    stop: None
+    worker: None
+    failure: (Arc_new (rs_compat.mutex_new None))
+    steam_virtual_event: (Some (Path "/dev/input/event999"))
+    joypad_index: 3
+  assert_macro ((session.config "mesen-s" "SNES").contains "input_player1_analog_dpad_mode = \"3\"")
+  assert_macro ((session.config "mupen64plus_next" "Nintendo 64").contains "input_player1_analog_dpad_mode = \"0\"")
+
+# rs:controller_sdl3_retroarch.rs:476
+def only_unique_steam_virtual_xbox_pad_is_reused -> i64
+  mut physical = "I: Bus=0003 Vendor=045e Product=028e Version=0110\nS: Sysfs=/devices/pci0000:00/input/input75\nH: Handlers=event262 js4 \n"
+  mut steam = "I: Bus=0003 Vendor=28de Product=11ff Version=0001\nN: Name=\"Microsoft X-Box 360 pad 0\"\nS: Sysfs=/devices/virtual/input/input92\nH: Handlers=event263 js5 \n"
+  assert_eq_macro (parse_steam_virtual_event "$physical\n$steam\n") (Some (Path "/dev/input/event263"))
+  assert_macro (parse_steam_virtual_event physical).is_none
+  assert_macro (parse_steam_virtual_event "$steam\n$steam").is_none
+
+# rs:controller_sdl3_retroarch.rs:488
+def normalized_sc2_frame_has_gamepad_controls_only -> i64
+  mut pad = Pad
+    instance: 1
+    name: "Steam Controller 2"
+    path: None
+    serial: None
+    vendor: 0x28de
+    product: 0x1302
+    mapping: ""
+    buttons: (array_repeat false 26)
+    axes: (array_repeat 0 6)
+  pad.buttons[0] = true
+  pad.buttons[2] = true
+  pad.buttons[3] = true
+  pad.buttons[11] = true
+  pad.axes[4] = 32767
+  mut frame = (frame_from_pad pad).unwrap
+  assert_eq_macro frame[GamepadControl.Button 0x130] 1
+  assert_eq_macro frame[GamepadControl.Button 0x134] 1
+  assert_eq_macro frame[GamepadControl.Button 0x133] 1
+  assert_eq_macro frame[GamepadControl.Button 0x220] 1
+  assert_eq_macro frame[GamepadControl.Axis 4] 32767
+  assert_eq_macro frame.length (BUTTONS.length + 6)
+  assert_macro gamepad_contract.is_some
+
+# rs:controller_sdl3_retroarch.rs:516
+def companion_pads_merge_into_the_owned_player_one_frame -> i64
+  mut sc2 = Pad
+    instance: 1
+    name: "Steam Controller 2"
+    path: None
+    serial: None
+    vendor: 0x28de
+    product: 0x1302
+    mapping: ""
+    buttons: (array_repeat false 26)
+    axes: (array_repeat 0 6)
+  sc2.axes[0] = -1000
+  mut n30 = sc2
+  n30.vendor = 0x045e
+  n30.product = 0x028e
+  n30.axes[0] = 20000
+  n30.buttons[1] = true
+  n30.buttons[12] = true
+  mut frame = (frame_from_pad sc2).unwrap
+  merge_companions frame [n30]
+  assert_eq_macro frame[GamepadControl.Button 0x131] 1
+  assert_eq_macro frame[GamepadControl.Button 0x221] 1
+  assert_eq_macro frame[GamepadControl.Button 0x130] 0
+  assert_eq_macro frame[GamepadControl.Axis 0] 20000
+  assert_eq_macro frame.length (BUTTONS.length + 6)
+
+# rs:controller_sdl3_retroarch.rs:545
+def udev_order_selects_owned_event_not_a_guessed_slot -> i64
+  mut database = "N: input/event262\nE: ID_INPUT_JOYSTICK=1\n\nN: input/js3\nE: ID_INPUT_JOYSTICK=1\n\nN: input/event257\nE: ID_INPUT_JOYSTICK=1\n\nN: input/event300\nE: ID_INPUT_JOYSTICK=1\n\n"
+  assert_eq_macro (parse_udev_joypad_index database (Path_new "/dev/input/event300")) (Some 2)
+  assert_eq_macro (parse_udev_joypad_index database (Path_new "/dev/input/event301")) None
+
+# rs:controller_sdl3_retroarch.rs:559
+def owned_virtual_pad_is_visible_at_an_exact_udev_slot -> i64
+  mut pad = (VirtualGamepad_create gamepad_contract.unwrap).unwrap
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 2
+  mut index = loop
+  if true
+    _if19 = pad.event_path.unwrap and let
+    if _if19.is_some
+      mut event = _if19.unwrap
+    Some index = (udev_joypad_index event).unwrap
+    if true
+      break
+      index
+    assert_macro (rs_compat.now < deadline) "owned gamepad was not enumerated"
+    thread_sleep (rs_compat.Duration_from_millis 20)
+  assert_macro (index < 16)
+

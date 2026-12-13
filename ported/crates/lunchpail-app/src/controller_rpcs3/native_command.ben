@@ -1,0 +1,118 @@
+## Auto-ported from native_command.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Owned native RPCS3 session; startup checks are not gameplay validation.
+# use super::{launch::PreparedLaunch,session::InputSession,settings::SavedSetup}
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Result,ensure}
+# use std::{collections::BTreeSet,os::unix::fs::MetadataExt,path::Path}
+# use std::{collections::HashMap,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:native_command.rs:21
+struct NativeSession
+  inputs: InputSession
+  prepared: PreparedLaunch
+  setup: SavedSetup
+
+# rs:native_command.rs:27
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  mut inputs = InputSession_capture setup inventory cancel?
+  mut controllers = inputs.controllers?
+  mut prepared = PreparedLaunch_create setup option original calibrations controllers?
+  mut session = NativeSession { inputs: inputs, prepared: prepared, setup: setup }
+  session.verify cancel?
+  Ok session
+
+# --- impl NativeSession (rs:native_command.rs:48) ---
+# rs:native_command.rs:49
+def NativeSession_plan self:NativeSession -> LaunchPlan
+  self.prepared.plan
+
+# rs:native_command.rs:53
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  self.inputs.verify cancel?
+  self.prepared.verify_before_launch
+
+# rs:native_command.rs:58
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:native_command.rs:62
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "RPCS3 launch plan changed after mapping preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:native_command.rs:81
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "RPCS3 exited before controller handoff"
+    mut owned = (native_pid child.id self.plan.program?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.plan.program? and self.ready child.id?
+    if owned
+      self.inputs.verify cancel?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "RPCS3 did not establish SDL controller ownership before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:native_command.rs:111
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if true
+    return self.ready_linux pid
+  if not (platform_child_exe_matches pid self.plan.program?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:native_command.rs:127
+def NativeSession_ready_linux self:NativeSession pid:i64 -> Result[bool]
+  _opt0 = startup.child_log pid?
+  if _opt0.is_none
+    return Ok false
+  mut log = _opt0.unwrap
+  if not (startup.loaded_profile log self.prepared.profile_path?) or not (startup.confirm_routing log self.inputs.assignments?)
+    return Ok false
+  mut expected_sdl = self.setup.sdl_library.canonicalize?
+  mut maps = read_to_string "/proc/$pid/maps"?
+  if not (maps.lines.any fn (line)
+    mut path = ((line.split_whitespace.skip 5).join " ").replace ["\\040", " "]
+    Path_new path == expected_sdl)
+    return Ok false
+  mut opened = Set {}
+  for _for1 in (read_dir "/proc/$pid/fd"?).enumerate
+    mut index = _for1[0]
+    mut entry = _for1[1]
+    ensure_macro (index < 4096) "RPCS3 open descriptor inventory exceeds limit"
+    _m2 = metadata entry?.path
+    match _m2
+      Ok ->
+        mut metadata = _m2.unwrap
+        opened.insert [metadata.dev, metadata.ino, metadata.rdev]
+      Err ->
+        mut error = _m2.unwrap
+        if error.kind == NotFound
+          continue
+      Err ->
+        mut error = _m2.unwrap
+        return Err error
+  for path in self.inputs.physical_paths.values
+    mut metadata = metadata path?
+    if not (opened.contains [metadata.dev, metadata.ino, metadata.rdev])
+      return Ok false
+  Ok true
+

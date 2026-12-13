@@ -1,0 +1,229 @@
+## Auto-ported from runtime.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Owned native inspection process. Call only from a background launch task.
+## Private staging is not an OS sandbox: the selected runtime must be trusted.
+# use anyhow::{Context,Result,ensure}
+# use sha2::{Digest,Sha256}
+# use std::io::{Read,Write}
+# use std::path::{Component,Path,PathBuf}
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use std::time::{Duration,Instant}
+# rs:runtime.rs:12
+struct InspectionInput
+  source: Path
+  destination: Path
+
+def InspectionInput_default -> InspectionInput
+  InspectionInput
+    source: ""
+    destination: ""
+
+# rs:runtime.rs:20
+struct InspectionRequest
+  retroarch: Path
+  core: Path
+  machine: String
+  inspect_mouse: bool
+  inputs: Array[InspectionInput]
+  dependency_roots: Array[Path]
+  core_options: String
+  environment: Array[Array[String]]
+
+def InspectionRequest_default -> InspectionRequest
+  InspectionRequest
+    retroarch: ""
+    core: ""
+    machine: ""
+    inspect_mouse: false
+    inputs: []
+    dependency_roots: []
+    core_options: ""
+    environment: []
+
+# rs:runtime.rs:39
+struct InspectionOutcome
+  directory: TempDir
+  inputs: Array[InspectionInput]
+  snapshot: ActiveFieldSnapshot
+  original_controller_config: Option[String]
+  original_game_config: Option[String]
+  source_hashes: Array[Tuple[Path, Array[i64]]]
+
+def InspectionOutcome_default -> InspectionOutcome
+  InspectionOutcome
+    inputs: []
+    original_controller_config: None
+    original_game_config: None
+    source_hashes: []
+
+# --- impl InspectionOutcome (rs:runtime.rs:49) ---
+# rs:runtime.rs:53
+def InspectionOutcome_validate_mouse_button_configuration self:InspectionOutcome cancel:AtomicBool -> Result[i64]
+  validate_mouse_button_configuration_tree self.directory.path self.snapshot cancel
+
+## Validate an owned inspection or final launch tree. This rechecks current
+## contents; it does not lock the tree against subsequent concurrent changes.
+# rs:runtime.rs:60
+def validate_mouse_button_configuration_tree root:Path snapshot:ActiveFieldSnapshot cancel:AtomicBool -> Result[i64]
+  snapshot.require_game_mouse_mode?
+  mut pending = [root.join "cfg", root.join "ctrlr"]
+  mut nodes = 0
+  mut bytes = 0
+  while true
+    _wl0 = pending.pop
+    if _wl0.is_none
+      break
+    mut path = _wl0.unwrap
+    ensure_macro (not (cancel.load 0)) "MAME UI binding inspection cancelled"
+    nodes += 1
+    ensure_macro (nodes <= 4096) "MAME UI configuration tree exceeds entry limit"
+    mut metadata = (symlink_metadata path).with_context (fn () = "Inspect native configuration ${path.display}")?
+    ensure_macro (not metadata.file_type.is_symlink) "Native configuration symlink is unsupported: {}" path.display
+    if metadata.is_dir
+      for entry in read_dir path?
+        ensure_macro ((pending.length + nodes) < 4096) "MAME UI configuration tree exceeds entry limit"
+        pending.push entry?.path
+    else
+      ensure_macro metadata.is_file "Unsupported native configuration entry: {}" path.display
+      mut relative = path.rs_compat.str_strip_prefix root?
+      mut xml = (staged_config root relative?).with_context (fn () = "Native configuration disappeared: ${relative.display}")?
+      bytes = (bytes.checked_add xml.length).context "Native configuration byte count overflow"?
+      ensure_macro (bytes <= ((32 * 1024) * 1024)) "MAME UI configurations exceed total byte limit"
+      (relative_buttons.validate_saved_ui_mouse_bindings xml).with_context (fn () = "Mouse-button isolation in ${relative.display}")?
+  Ok 
+
+# rs:runtime.rs:118
+def staged_config root:Path relative:Path -> Result[Option[String]]
+  mut path = root.join relative
+  mut file = match_expr (open path)
+  mut bytes = []
+  ((file).take (((8 * 1024) * 1024) + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= ((8 * 1024) * 1024)) "MAME configuration exceeds limit"
+  Ok (Some (String_from_utf8 bytes?))
+
+# rs:runtime.rs:136
+def check cancel:AtomicBool deadline:Instant -> Result[i64]
+  ensure_macro (not (cancel.load 0)) "MAME inspection cancelled"
+  ensure_macro (rs_compat.now < deadline) "MAME inspection timed out"
+  Ok 
+
+# rs:runtime.rs:142
+def fingerprint path:Path copy_in:Option[File] cancel:AtomicBool deadline:Instant -> Result[Array[i64]]
+  mut copy = copy_in
+  ensure_macro path.is_absolute "Inspection source must be absolute"
+  mut input = open path?
+  ensure_macro input.metadata?.is_file "Inspection source is not a file"
+  mut hash = Sha256_new
+  mut buffer = array_repeat 0 65536
+  while true
+    check cancel deadline?
+    mut count = input.read buffer?
+    if count == 0
+      break
+    hash.update buffer[0:count]
+    _if1 = copy.as_mut
+    if _if1.is_some
+      mut output = _if1.unwrap
+      output.write_all buffer[0:count]?
+  Ok hash.finalize
+
+# rs:runtime.rs:170
+def config_path path:Path -> Result[String]
+  mut value = path.to_str.context "Non-UTF-8 inspection path"?
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = (c.is_control or (c == "\"")) or (c == "\\")))) "Unsupported inspection configuration path"
+  Ok "\"$value\""
+
+# rs:runtime.rs:181
+struct Worker
+  f0: Child
+
+# --- impl Worker (rs:runtime.rs:183) ---
+# rs:runtime.rs:184
+def Worker_drop inout self:Worker -> i64
+  self[0].kill
+  self[0].wait
+
+# rs:runtime.rs:190
+def inspect_runtime request:InspectionRequest timeout:Duration cancel:AtomicBool -> Result[InspectionOutcome]
+  ensure_macro ((rs_compat.Duration_from_secs 1..=rs_compat.Duration_from_secs 300).contains timeout) "MAME inspection timeout must be between 1 and 300 seconds"
+  ensure_macro (request.inputs.length <= 4096) "Too many MAME inspection inputs"
+  ensure_macro (request.core_options.length <= (1024 * 1024)) "MAME options exceed limit"
+  mut deadline = rs_compat.now + timeout
+  check cancel deadline?
+  validate_inspection_options request.core_options request.inspect_mouse?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-mame-inspection-").tempdir?
+  mut root = directory.path.canonicalize?
+  for name in ["cfg", "ctrlr", "roms", "nvram", "diff", "states", "snaps", "input", "system", "saves", "temporary", "home"]
+    create_dir (root.join name)?
+  mut originals = []
+  for path in [request.retroarch, request.core]
+    originals.push [path, fingerprint path None cancel deadline?]
+  mut inputs = rs_compat.if_else request.dependency_roots.is_empty request.inputs (Dict {}).into_values
+  mut destinations = Set {}
+  mut has_controller = false
+  for item in inputs
+    check cancel deadline?
+    mut parts = item.destination.components
+    ensure_macro ((parts.length >= 2) and parts.all (fn (p) = rs_compat.matches_pat p)) "Inspection destination must be a contained relative file"
+    mut category = parts[0].as_os_str.to_str ?? ""
+    ensure_macro (rs_compat.matches_pat category) "Unsupported inspection input category"
+    if category == "ctrlr"
+      ensure_macro (item.destination == Path_new "ctrlr/lunchpail-original.cfg") "Unexpected controller profile destination"
+      has_controller = true
+    ensure_macro (destinations.insert item.destination) "Duplicate inspection destination"
+    mut target = root.join item.destination
+    create_dir_all (target.parent.context "Missing staging parent"?)?
+    mut output = ((rs_compat.open_options_new.write true).create_new true).open target?
+    mut digest = fingerprint item.source (Some output) cancel deadline?
+    output.sync_all?
+    originals.push [item.source, digest]
+  ensure_macro (destinations.any (fn (p) = p.starts_with "roms")) "MAME inspection requires explicit ROM dependencies"
+  mut command = inspection.inspection_command_with_mouse root request.machine has_controller request.inspect_mouse?
+  mut original_controller_config = staged_config root (Path_new "ctrlr/lunchpail-original.cfg")?
+  mut original_game_config = staged_config root (Path "cfg/${request.machine}.cfg")?
+  mut result_path = root.join "fields.json"
+  write (root.join "inspect.lua") (active_field_script request.machine result_path?)?
+  write (root.join "inspect.cmd") command?
+  write (root.join "core-options.cfg") request.core_options?
+  mut config = "config_save_on_exit = \"false\"\nvideo_driver = \"null\"\naudio_driver = \"null\"\nmenu_driver = \"null\"\ninput_driver = \"null\"\ninput_joypad_driver = \"null\"\nvideo_throttle_enable = \"false\"\nsavestate_auto_load = \"false\"\nsavestate_auto_save = \"false\"\n"
+  for _for2 in [["system_directory", "system"], ["savefile_directory", "saves"], ["savestate_directory", "states"], ["screenshot_directory", "snaps"], ["core_options_path", "core-options.cfg"]]
+    mut key = _for2[0]
+    mut child = _for2[1]
+    config += "$key = ${config_path (root.join child)?}\n"
+  write (root.join "retroarch.cfg") config?
+  for _for3 in originals
+    mut path = _for3[0]
+    mut expected = _for3[1]
+    ensure_macro (fingerprint path None cancel deadline? == expected) "MAME inspection input changed: {}" path.display
+  mut worker = Worker (((((((((((((((((Command_new request.retroarch).arg "--config").arg (root.join "retroarch.cfg")).arg "--libretro").arg request.core).arg (root.join "inspect.cmd")).envs request.environment).env "HOME" (root.join "home")).env "XDG_CONFIG_HOME" (root.join "home")).env "TMPDIR" (root.join "temporary")).env "TMP" (root.join "temporary")).env "TEMP" (root.join "temporary")).current_dir root).stdin Stdio_null).stdout Stdio_null).stderr Stdio_null).spawn.context "Starting native MAME field inspection"?)
+  while true
+    check cancel deadline?
+    _if4 = worker[0].try_wait?
+    if _if4.is_some
+      mut status = _if4.unwrap
+      ensure_macro status.success "MAME inspection failed: {status}"
+      break
+    sleep (rs_compat.Duration_from_millis 20)
+  for _for5 in originals
+    mut path = _for5[0]
+    mut expected = _for5[1]
+    ensure_macro (fingerprint path None cancel deadline? == expected) "MAME inspection input changed: {}" path.display
+  mut bytes = []
+  (((open result_path).context "MAME did not produce a field snapshot"?).take (((16 * 1024) * 1024) + 1)).read_to_end bytes?
+  check cancel deadline?
+  mut snapshot = ActiveFieldSnapshot.parse bytes request.machine?
+  if request.inspect_mouse
+    snapshot.mouse_routes.context "Requested mouse inspection did not establish enabled native mouse routes"?
+  Ok (InspectionOutcome
+    directory: directory
+    inputs: inputs
+    snapshot: snapshot
+    original_controller_config: original_controller_config
+    original_game_config: original_game_config
+    source_hashes: originals)
+

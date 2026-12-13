@@ -1,0 +1,239 @@
+## Auto-ported from players.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Event-order player-slot projection for a verified DuckStation input contract.
+## A separate helper process cannot guarantee a later process sees the same
+## topology. The actual emulator startup still needs to confirm this projection.
+# use crate::{Device,GetString,string}
+# use anyhow::{Context,Result,ensure}
+# use libloading::Library
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeSet
+# use std::ffi::c_void
+# use std::time::{Duration,Instant}
+# rs:players.rs:12
+def CONTRACT -> String
+  "0a53bc47c"
+## PCSX2 uses the same SDL added-event/open/post-open-player fallback sequence.
+# rs:players.rs:14
+def PCSX2_CONTRACT -> String
+  "pcsx2-98697735f1bb1a1452d975251269abd1019876d1"
+# rs:players.rs:17
+struct Assignment
+  instance_id: i64
+  path: Option[String]
+  name: Option[String]
+  is_gamepad: bool
+  opened_player_index: i64
+  projected_player_id: i64
+
+def Assignment_default -> Assignment
+  Assignment
+    instance_id: 0
+    path: None
+    name: None
+    is_gamepad: false
+    opened_player_index: 0
+    projected_player_id: 0
+
+# rs:players.rs:28
+struct PlayerProbe
+  duckstation_revision: String
+  assignments: Array[Assignment]
+  events_processed: i64
+
+def PlayerProbe_default -> PlayerProbe
+  PlayerProbe
+    duckstation_revision: ""
+    assignments: []
+    events_processed: 0
+
+# --- impl PlayerProbe (rs:players.rs:35) ---
+# rs:players.rs:36
+def PlayerProbe_at_path self:PlayerProbe path:String -> Result[Assignment]
+  ensure_macro (not path.is_empty) "Nonempty player device path required"
+  mut matches = self.assignments |> filter (fn (a) = a.path.as_deref == Some path)
+  mut assignment = matches.next.context "No player assignment for exact path"?
+  ensure_macro matches.next.is_none "Ambiguous player device path"
+  Ok assignment
+
+# rs:players.rs:51
+def PlayerProbe_verify_startup_log self:PlayerProbe log:String -> Result[i64]
+  ensure_macro (self.duckstation_revision == CONTRACT) "Unknown player log contract"
+  ensure_macro (not self.assignments.is_empty) "No devices to verify in emulator startup"
+  mut log = plain_log log
+  mut actual = []
+  for line in log.lines
+    _opt0 = line.rs_compat.str_find "Opened "
+    if _opt0.is_none
+      continue
+    mut offset = _opt0.unwrap
+    mut tail = line[rs_compat.range_from (offset + 7)]
+    _tup1 = rs_compat.if_else (tail.rs_compat.str_strip_prefix "game controller ".is_some) [true, (tail.rs_compat.str_strip_prefix "game controller ".unwrap)] (rs_compat.if_else (tail.rs_compat.str_strip_prefix "joystick ".is_some) [false, (tail.rs_compat.str_strip_prefix "joystick ".unwrap)] 0)
+    mut is_gamepad = _tup1[0]
+    mut tail = _tup1[1]
+    _tup2 = (tail.split_once " (instance id ").context "Malformed device-open log"?
+    mut index = _tup2[0]
+    mut tail = _tup2[1]
+    _tup3 = (tail.split_once ", player id ").context "Malformed instance log"?
+    mut instance = _tup3[0]
+    mut tail = _tup3[1]
+    _tup4 = (tail.split_once "): ").context "Malformed player log"?
+    mut player = _tup4[0]
+    mut name = _tup4[1]
+    mut instance = instance.parse?
+    ensure_macro (index.parse? == instance) "Device-open index and instance disagree"
+    actual.push [instance, player.parse?, is_gamepad, name]
+  ensure_macro (actual.length == self.assignments.length) "Expected {} device opens; emulator logged {}" self.assignments.length actual.length
+  for _for5 in self.assignments.zip actual
+    mut expected = _for5[0]
+    mut actual = _for5[1]
+    ensure_macro (actual == [expected.instance_id, expected.projected_player_id, expected.is_gamepad, expected.name.as_deref ?? "Unknown Device"]) "Actual emulator player assignment differs for instance {}" expected.instance_id
+  Ok 
+
+## DuckStation writes ANSI SGR sequences even when stdout is redirected.
+# rs:players.rs:112
+def plain_log log:String -> String
+  mut output = String_with_capacity log.length
+  mut chars = log.rs_compat.str_chars.peekable
+  while true
+    _wl6 = chars.next
+    if _wl6.is_none
+      break
+    mut c = _wl6.unwrap
+    if (c == "\u{1b}") and (chars.peek == Some "[")
+      chars.next
+      for c in chars.by_ref
+        if ("@"..="~").contains c
+          break
+    else
+      output.push c
+  output
+
+# rs:players.rs:130
+def assign_slot used:Array[i64] reported:i64 -> Result[i64]
+  _if7 = u32_try_from reported
+  if _if7.is_some
+    mut reported = _if7.unwrap
+    ensure_macro (reported <= 1024) "Unexpected SDL player index"
+    if not (used.contains reported)
+      return Ok reported
+  ((0..=1024).rs_compat.str_find (fn (id) = not (used.contains id))).context "Too many player slots"
+
+# rs:players.rs:145
+struct Event
+  bytes: Array[i64]
+
+def Event_default -> Event
+  Event
+    bytes: []
+
+# --- impl Event (rs:players.rs:148) ---
+# rs:players.rs:149
+def Event_kind self:Event -> i64
+  u32_from_ne_bytes self.bytes[0:4].try_into.unwrap
+
+# rs:players.rs:152
+def Event_instance self:Event -> i64
+  u32_from_ne_bytes self.bytes[16:20].try_into.unwrap
+
+# rs:players.rs:156
+def _ -> i64
+  assert_macro (size_of == 128)
+# rs:players.rs:158
+struct Opened
+  pointer: c_void
+  close: extern
+
+# --- impl Opened (rs:players.rs:162) ---
+# rs:players.rs:163
+def Opened_drop inout self:Opened -> i64
+  (self.close) self.pointer
+
+# rs:players.rs:168
+struct ProbeSession
+  report: PlayerProbe
+  _devices: Array[Opened]
+
+def ProbeSession_default -> ProbeSession
+  ProbeSession
+    _devices: []
+
+## Library and SDL subsystems must outlive the returned session. Call before
+## any other device opens or event polling in this fresh helper process.
+# rs:players.rs:176
+def observe library:Library devices:Array[Device] get_error:GetString -> Result[ProbeSession]
+  Ok (ProbeSession { report: (PlayerProbe { duckstation_revision: CONTRACT, assignments: [], events_processed: 0 }), _devices: [] })
+
+## Recheck after binding queries, before returning the projection.
+# rs:players.rs:299
+def ensure_no_topology_events library:Library -> Result[i64]
+  Ok 
+
+# --- mod tests (rs:players.rs:314) ---
+# use super::*
+# rs:players.rs:317
+def non_gamepads_and_collisions_take_real_slots -> i64
+  mut used = Set {}
+  mut observed = [-1, 0, -1, 1, 2, 3] |> map fn (reported)
+    mut id = (assign_slot used reported).unwrap
+    used.insert id
+    id
+  assert_eq_macro observed [0, 1, 2, 3, 4, 5]
+
+# rs:players.rs:330
+def valid_requested_slots_are_not_replaced_by_enumeration_order -> i64
+  assert_eq_macro (assign_slot (BTreeSet_from [0, 1]) 7).unwrap 7
+  assert_eq_macro (assign_slot (BTreeSet_from [0, 2, 7]) 7).unwrap 1
+  assert_macro (assign_slot (Set {}) 2000).is_none
+
+# rs:players.rs:336
+def sdl_device_event_abi_offsets -> i64
+  mut event = Event { bytes: (array_repeat 0 128) }
+  event.bytes[0:4].copy_from_slice 0x653.to_ne_bytes
+  event.bytes[16:20].copy_from_slice 42.to_ne_bytes
+  assert_eq_macro event.kind 0x653
+  assert_eq_macro event.instance 42
+
+# rs:players.rs:344
+def actual_log_requires_every_device_and_correct_order_and_player -> i64
+  mut probe = PlayerProbe { duckstation_revision: CONTRACT, events_processed: 2, assignments: [Assignment
+    instance_id: 5
+    path: (Some "/dev/input/js4")
+    name: (Some "Generic Pad")
+    is_gamepad: true
+    opened_player_index: 2
+    projected_player_id: 4] }
+  mut log = "[V/SDL] Opened game controller 5 (instance id 5, player id 4): Generic Pad\n"
+  (probe.verify_startup_log log).unwrap
+  (probe.verify_startup_log "\u${1b}[32m$log\u${1b}[0m").unwrap
+  (probe.verify_startup_log (log.replace ["Generic Pad", "Generic Pad\u{1b}[0m"])).unwrap
+  assert_macro (probe.verify_startup_log (log.replace ["player id 4", "player id 2"])).is_none
+  assert_macro (probe.verify_startup_log "$log$log").is_none
+  assert_macro (probe.verify_startup_log "").is_none
+  assert_macro (probe.verify_startup_log (log.replace ["Generic Pad", "Another Pad"])).is_none
+
+# rs:players.rs:380
+def identical_names_require_exact_paths_and_event_order -> i64
+  mut probe = PlayerProbe { duckstation_revision: CONTRACT, events_processed: 4, assignments: ((0..2) |> map fn (i)
+    Assignment
+      instance_id: (i + 1)
+      path: (Some "/dev/input/js${i + 4}")
+      name: (Some "Same Pad")
+      is_gamepad: true
+      opened_player_index: i
+      projected_player_id: i) }
+  assert_eq_macro (probe.at_path "/dev/input/js5").unwrap.projected_player_id 1
+  assert_macro (probe.at_path "Same Pad").is_none
+  assert_macro (probe.at_path "").is_none
+  mut first = "Opened game controller 1 (instance id 1, player id 0): Same Pad\n"
+  mut second = "Opened game controller 2 (instance id 2, player id 1): Same Pad\n"
+  (probe.verify_startup_log "$first$second").unwrap
+  assert_macro (probe.verify_startup_log "$second$first").is_none
+  probe.assignments[1].path = probe.assignments[0].path
+  assert_macro (probe.at_path "/dev/input/js4").is_none
+

@@ -1,0 +1,235 @@
+## Auto-ported from GameModsPane.qml via ben-port (QML -> BenUI).
+import ui
+
+# pragma ComponentBehavior : Bound
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:GameModsPane.qml:6 (Column)
+ui.Column
+  id = pane
+  mut backend: Any = null
+  mut gameId: String = ""
+  mut locked: bool = false
+  mut retroarch: bool = false
+  mut pickPatchFile: Any = function() { return "" }
+  mut pickCheatFile: Any = function() { return "" }
+  mut pickCheatExport: Any = function() { return "" }
+  mut expanded: bool = false
+  mut editingCheat: i64 = - 1
+  profile: Any = backend ? JSON.parse(backend.profile_json) :({ patches :[], cheats :[], cheats_enabled : false, base_sha256 : "" }
+  spacing = 8
+  onGameIdChanged = { expanded = false; editingCheat = - 1; if(backend) backend.select_game(gameId) }
+  Component.onCompleted = { if(backend) backend.select_game(gameId) }
+  # qml:GameModsPane.qml:22 (LbButton)
+  ui.LbButton
+    objectName = "modsAccordionButton"
+    width = parent.width
+    flat = true
+    text = (pane.expanded ? "▾  " : "▸  ") + "Patches & cheats"
+    onClicked = pane.expanded = !pane.expanded
+  # qml:GameModsPane.qml:29 (Column)
+  ui.Column
+    width = parent.width
+    spacing = 8
+    visible = pane.expanded
+    enabled = pane.backend and !pane.backend.busy and !pane.locked
+    # qml:GameModsPane.qml:34 (Text)
+    ui.Label
+      text = "Translation & mod patches"
+      color = "#f4f7fb"
+      font.bold = true
+    # qml:GameModsPane.qml:35 (Text)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      color = "#a7b4c4"
+      text = "Original files stay untouched. Enabled patches apply from top to bottom; later launches reuse the cached result. Patched saves are separate."
+    # qml:GameModsPane.qml:39 (LbButton)
+    ui.LbButton
+      width = parent.width
+      text = "Import patch…"
+      onClicked = { const path = pane.pickPatchFile(); if(path) pane.backend.import_patch(path) }
+    # qml:GameModsPane.qml:43 (Text)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      color = "#a7b4c4"
+      text = "IPS / IPS32 · BPS · UPS · PPF · xdelta (requires xdelta3). Extract downloaded archives first. Disc patches require the author's raw ISO/BIN, not CHD or a cue sheet."
+    # qml:GameModsPane.qml:47 (Repeater)
+    ui.List
+      model = pane.profile.patches
+      delegate:
+        # qml:GameModsPane.qml:49 (Column)
+        ui.Column
+          id = patchRow
+          mut modelData: Any = None
+          mut index: i64 = None
+          width = parent.width
+          spacing = 4
+          # qml:GameModsPane.qml:54 (LbCheckBox)
+          ui.LbCheckBox
+            width = parent.width
+            text = (patchRow.index + 1) + ". " + patchRow.modelData.name
+            checked = patchRow.modelData.enabled
+            onClicked = pane.backend.change_patch(patchRow.index, "toggle")
+          # qml:GameModsPane.qml:60 (RowLayout)
+          ui.Row
+            width = parent.width
+            # qml:GameModsPane.qml:62 (Text)
+            ui.Label
+              text = patchRow.modelData.format
+              color = "#a7b4c4"
+              Layout.fillWidth = true
+            # qml:GameModsPane.qml:63 (LbButton)
+            ui.LbButton
+              text = "Up"
+              enabled = patchRow.index > 0
+              onClicked = pane.backend.change_patch(patchRow.index, "up")
+            # qml:GameModsPane.qml:64 (LbButton)
+            ui.LbButton
+              text = "Down"
+              enabled = patchRow.index + 1 < pane.profile.patches.length
+              onClicked = pane.backend.change_patch(patchRow.index, "down")
+            # qml:GameModsPane.qml:65 (LbButton)
+            ui.LbButton
+              text = "Remove"
+              onClicked = pane.backend.change_patch(patchRow.index, "remove")
+    # qml:GameModsPane.qml:69 (Text)
+    ui.Label
+      text = "Base SHA256 (optional)"
+      color = "#a7b4c4"
+    # qml:GameModsPane.qml:70 (LbTextField)
+    ui.LbTextField
+      width = parent.width
+      text = pane.profile.base_sha256
+      placeholderText = "Optional base ROM/disc SHA256 from patch author"
+      onEditingFinished = pane.backend.set_base_hash(text)
+    # qml:GameModsPane.qml:76 (Text)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      color = "#a7b4c4"
+      text = "Match the release, region and header in the patch readme. BPS/UPS check both input and output; IPS has no built-in base checksum. Stacking unrelated patches is not always compatible."
+    # qml:GameModsPane.qml:80 (Flow)
+    ui.Flow
+      width = parent.width
+      spacing = 6
+      # qml:GameModsPane.qml:82 (LbButton)
+      ui.LbButton
+        text = "Find patches"
+        onClicked = Qt.openUrlExternally("https://romhackplaza.org/")
+      # qml:GameModsPane.qml:83 (LbButton)
+      ui.LbButton
+        text = "Romhacking archive"
+        onClicked = Qt.openUrlExternally("https://www.romhacking.net/")
+    # qml:GameModsPane.qml:85 (Text)
+    ui.Label
+      text = "Cheat codes"
+      color = "#f4f7fb"
+      font.bold = true
+    # qml:GameModsPane.qml:86 (LbCheckBox)
+    ui.LbCheckBox
+      text = "Enable cheats for this game"
+      checked = pane.profile.cheats_enabled
+      enabled = pane.retroarch or checked
+      onClicked = pane.backend.enable_cheats(checked)
+    # qml:GameModsPane.qml:92 (Text)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      color = "#a7b4c4"
+      text = pane.retroarch ?
+      Codes apply on the next launch. Game Genie / Action Replay support depends on the selected core and exact game revision. Cheats can affect saves and disable achievement eligibility. = "Automatic cheat loading currently supports RetroArch. You can manage/export codes here, or use the selected emulator's own cheat interface."
+    # qml:GameModsPane.qml:98 (Flow)
+    ui.Flow
+      width = parent.width
+      spacing = 6
+      # qml:GameModsPane.qml:100 (LbButton)
+      ui.LbButton
+        text = "Import .cht…"
+        onClicked = { const path = pane.pickCheatFile(); if(path) pane.backend.import_cheats(path) }
+      # qml:GameModsPane.qml:101 (LbButton)
+      ui.LbButton
+        text = "Export .cht…"
+        enabled = pane.profile.cheats.length > 0
+        onClicked = { const path = pane.pickCheatExport(); if(path) pane.backend.export_cheats(path) }
+      # qml:GameModsPane.qml:102 (LbButton)
+      ui.LbButton
+        text = "Find cheats"
+        onClicked = Qt.openUrlExternally("https://github.com/libretro/libretro-database/tree/master/cht")
+    # qml:GameModsPane.qml:104 (Repeater)
+    ui.List
+      model = pane.profile.cheats
+      delegate:
+        # qml:GameModsPane.qml:106 (Column)
+        ui.Column
+          id = cheatRow
+          mut modelData: Any = None
+          mut index: i64 = None
+          width = parent.width
+          # qml:GameModsPane.qml:111 (LbCheckBox)
+          ui.LbCheckBox
+            width = parent.width
+            text = cheatRow.modelData.name
+            checked = cheatRow.modelData.enabled
+            onClicked = pane.backend.change_cheat(cheatRow.index, "toggle")
+          # qml:GameModsPane.qml:112 (RowLayout)
+          ui.Row
+            width = parent.width
+            # qml:GameModsPane.qml:114 (Text)
+            ui.Label
+              Layout.fillWidth = true
+              Layout.minimumWidth = 0
+              text = cheatRow.modelData.code or "RetroArch memory code"
+              wrapMode = Text.WrapAnywhere
+              color = "#a7b4c4"
+            # qml:GameModsPane.qml:115 (LbButton)
+            ui.LbButton
+              text = "Edit"
+              onClicked = { pane.editingCheat = cheatRow.index; cheatName.text = cheatRow.modelData.name; cheatCode.text = cheatRow.modelData.code }
+            # qml:GameModsPane.qml:116 (LbButton)
+            ui.LbButton
+              text = "Remove"
+              onClicked = { pane.backend.change_cheat(cheatRow.index, "remove"); pane.editingCheat = - 1 }
+    # qml:GameModsPane.qml:120 (Text)
+    ui.Label
+      text = "Cheat name"
+      color = "#a7b4c4"
+    # qml:GameModsPane.qml:121 (LbTextField)
+    ui.LbTextField
+      id = cheatName
+      width = parent.width
+      placeholderText = "Cheat name"
+    # qml:GameModsPane.qml:122 (Text)
+    ui.Label
+      width = parent.width
+      wrapMode = Text.WordWrap
+      text = "Code (combine related codes with +)"
+      color = "#a7b4c4"
+    # qml:GameModsPane.qml:123 (LbTextField)
+    ui.LbTextField
+      id = cheatCode
+      width = parent.width
+      placeholderText = "Code"
+    # qml:GameModsPane.qml:124 (RowLayout)
+    ui.Row
+      width = parent.width
+      # qml:GameModsPane.qml:126 (LbButton)
+      ui.LbButton
+        Layout.fillWidth = true
+        text = pane.editingCheat < 0 ? "Add code" : "Update code"
+        enabled = cheatName.text.trim().length > 0 and(cheatCode.text.trim().length > 0 or pane.editingCheat >= 0)
+        onClicked = pane.backend.save_cheat(pane.editingCheat, cheatName.text, cheatCode.text)
+      # qml:GameModsPane.qml:132 (LbButton)
+      ui.LbButton
+        text = "New code"
+        visible = pane.editingCheat >= 0
+        onClicked = { pane.editingCheat = - 1; cheatName.text = ""; cheatCode.text = "" }
+  # qml:GameModsPane.qml:135 (Text)
+  ui.Label
+    width = parent.width
+    wrapMode = Text.WordWrap
+    color = "#a7b4c4"
+    visible = pane.expanded and text.length > 0
+    text = pane.locked ? "Stop the game before changing patches or cheats." : pane.backend ? pane.backend.message : ""

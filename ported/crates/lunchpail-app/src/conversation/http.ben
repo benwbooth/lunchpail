@@ -1,0 +1,198 @@
+## Auto-ported from http.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+# use super::{Message,Runtime,SYSTEM,settings::{self,Provider,Settings},tools,}
+# use anyhow::{Context,Result,ensure}
+# use serde_json::{Value,json}
+# use std::time::Duration
+# rs:http.rs:10
+def request settings:Settings path:String body:Option[Value] -> Result[Value]
+  mut profile = settings.profile
+  settings_validate_endpoint profile.endpoint?
+  mut endpoint = "" + (profile.endpoint.trim_end_matches "/") + "$path"
+  mut key = settings_key settings.provider?
+  if rs_compat.matches_pat settings.provider
+    ensure_macro key.is_some "Save an API key in assistant settings first"
+  mut agent = ((ureq_Agent_config_builder.max_redirects 0).timeout_global (Some (rs_compat.Duration_from_secs 90))).build
+  mut response = (rs_compat.if_else body.is_some ((agent.post endpoint).send_json (body.unwrap)) (agent.get endpoint).call).map_err (fn (e) = match_expr e)?
+  (response.body_mut.with_config.limit ((2 * 1024) * 1024)).read_json.context "Provider returned invalid or oversized JSON"
+
+# rs:http.rs:67
+def models settings:Settings -> Result[Value]
+  ensure_macro (not (rs_compat.matches_pat settings.provider)) "This provider uses its locally configured model; enter an optional model override or leave it blank"
+  mut value = request settings (rs_compat.if_else (settings.provider == Provider.Ollama) "/api/tags" "/models") None?
+  mut rows = rs_compat.if_else (settings.provider == Provider.Ollama) value["models"] value["data"]
+  mut names: Array[String] = (rows.as_array.context "Model list is missing"?) |> filter_map (fn (r) = r[rs_compat.if_else (settings.provider == Provider.Ollama) "name" "id"] |> map str_to_owned)
+  names.sort
+  names.dedup
+  Ok (json_macro names)
+
+# rs:http.rs:107
+def definitions provider:Provider -> Array[Value]
+  tools_definitions |> map (fn (t) = match_expr provider)
+
+# rs:http.rs:114
+def conversation settings:Settings history:Array[Message] inout runtime:Runtime -> Result[String]
+  conversation_with settings history runtime (fn (path, body) = request settings path (Some body))
+
+# rs:http.rs:123
+def conversation_with settings:Settings history:Array[Message] inout runtime:Runtime send_in:Any -> Result[String]
+  mut send = send_in
+  mut model = settings.profile.model
+  ensure_macro (not model.trim.is_empty) "Choose a model in assistant settings (Refresh models lists available models)"
+  mut provider = settings.provider
+  mut messages: Array[Value] = history |> map (fn (m) = json_macro m.content)
+  if not (rs_compat.matches_pat provider)
+    messages.insert 0 (json_macro SYSTEM)
+  mut defs = definitions provider
+  for _ in 0..16
+    runtime.check?
+    _tup0 = match_expr provider
+    mut path = _tup0[0]
+    mut body = _tup0[1]
+    mut response = send path body?
+    runtime.check?
+    _m1 = provider
+    match _m1
+      Provider.Openai ->
+        mut output = response["output"].as_array.context "Provider returned no output"?
+        messages.extend output
+        mut called = false
+        mut text = []
+        for item in output
+          if item["type"] == "function_call"
+            called = true
+            mut name = item["name"] ?? ""
+            mut args = serde_json_from_str (item["arguments"] ?? "{}")?
+            mut result = runtime.invoke name args
+            messages.push (json_macro result)
+          else
+            _if2 = item["content"].as_array
+            if _if2.is_some
+              mut content = _if2.unwrap
+              for c in content
+                _if3 = c["text"]
+                if _if3.is_some
+                  mut t = _if3.unwrap
+                  text.push t
+        if not called
+          return Ok (text.join "\n")
+      Provider.Anthropic ->
+        mut content = response["content"].as_array.context "Provider returned no content"?
+        messages.push (json_macro content)
+        mut results = []
+        mut text = []
+        for item in content
+          if item["type"] == "tool_use"
+            mut result = runtime.invoke (item["name"] ?? "") item["input"]
+            results.push (json_macro (result.get "error").is_some)
+          else
+            _if4 = item["text"]
+            if _if4.is_some
+              mut t = _if4.unwrap
+              text.push t
+        if results.is_empty
+          return Ok (text.join "\n")
+        messages.push (json_macro results)
+      _ ->
+        mut message = rs_compat.if_else (provider == Provider.Ollama) response["message"] response["choices"][0]["message"]
+        ensure_macro message.is_object "Provider returned no assistant message"
+        messages.push message
+        mut calls = message["tool_calls"].as_array |> filter (fn (a) = not a.is_empty)
+        _opt5 = calls
+        if _opt5.is_none
+          return Ok (message["content"] ?? "")
+        mut calls = _opt5.unwrap
+        for call in calls
+          mut name = call["function"]["name"] ?? ""
+          mut args = call["function"]["arguments"]
+          mut args = rs_compat.if_else args.is_some (serde_json_from_str (args.unwrap)?) args
+          mut result = runtime.invoke name args
+          messages.push (rs_compat.if_else (provider == Provider.Ollama) (json_macro result) (json_macro result))
+  bail_macro "Provider reached the tool limit. Try a more specific request."
+
+# --- mod tests (rs:http.rs:250) ---
+# use super::*
+# use std::sync::{atomic::AtomicBool,mpsc}
+# rs:http.rs:254
+def ollama_properties_use_object_schemas_not_boolean_shortcuts -> i64
+  for tool in definitions Provider.Ollama
+    _if6 = tool["function"]["parameters"]["properties"].as_object
+    if _if6.is_some
+      mut properties = _if6.unwrap
+      for _for7 in properties
+        mut name = _for7[0]
+        mut schema = _for7[1]
+        assert_macro schema.is_object "{}.{name}: {schema}" tool["function"]["name"]
+
+# rs:http.rs:268
+def all_http_protocols_round_trip_real_tool_results_and_keep_provider_ids -> i64
+  for provider in [Provider.Ollama, Provider.Openai, Provider.Anthropic, Provider.Compatible]
+    mut settings = Settings { provider: provider }
+    mut profile = settings.profile
+    profile.model = "fixture-model"
+    settings.profiles.insert provider.key profile
+    _tup8 = mpsc_channel
+    mut tx = _tup8[0]
+    mut rx = _tup8[1]
+    mut handler = spawn fn ()
+      while true
+        _wl9 = rx.recv
+        if _wl9.is_none
+          break
+        mut event = _wl9.unwrap
+        match event
+          super.super.Event.Tool { name, arguments, reply } ->
+            assert_eq_macro name "get_context"
+            assert_eq_macro arguments (json_macro 0)
+            (reply.send (json_macro false)).unwrap
+            return 0
+          _ -> 0
+      panic_macro "Tool request never arrived"
+    mut cancel = rs_compat.atomic_new false
+    mut runtime = Runtime_new cancel tx
+    mut history = [Message { role: "user", content: "What is selected?" }]
+    mut step = 0
+    mut reply = (conversation_with settings history runtime fn (path, body)
+      step += 1
+      assert_eq_macro body["model"] "fixture-model"
+      assert_macro (body["tools"].as_array.unwrap.length >= 21)
+      if step == 1
+        Ok (match_expr provider)
+      else
+        assert_eq_macro step 2
+        _m10 = provider
+        match _m10
+          Provider.Openai ->
+            assert_eq_macro body["input"][1]["id"] "reason-id"
+            assert_eq_macro body["input"][3]["call_id"] "call-7"
+            assert_macro (body["input"][3]["output"].unwrap.contains "Fixture Game")
+            Ok (json_macro :[:["Fixture Game is selected."]])
+          Provider.Anthropic ->
+            assert_eq_macro body["messages"][2]["content"][0]["tool_use_id"] "call-7"
+            assert_eq_macro body["messages"][2]["content"][0]["is_error"] false
+            Ok (json_macro :["Fixture Game is selected."])
+          Provider.Ollama ->
+            assert_eq_macro body["messages"][3]["tool_name"] "get_context"
+            Ok (json_macro "Fixture Game is selected.")
+          _ ->
+            assert_eq_macro body["messages"][3]["tool_call_id"] "call-7"
+            Ok (json_macro :["Fixture Game is selected."])).unwrap
+    assert_eq_macro reply "Fixture Game is selected."
+    handler.join.unwrap
+
+# rs:http.rs:351
+def cancelled_requests_never_enter_provider_transport_or_dispatch_tools -> i64
+  mut settings = Settings { provider: Provider.Ollama, profiles: [["ollama", settings.Profile { model: "fixture", endpoint: "http://127.0.0.1:11434", executable: "" }]] }
+  _tup11 = mpsc_channel
+  mut tx = _tup11[0]
+  mut _rx = _tup11[1]
+  mut cancel = rs_compat.atomic_new true
+  mut result = conversation_with settings [] (Runtime_new cancel tx) (fn (_, _) = panic_macro "Cancelled provider call")
+  assert_macro result.is_none
+

@@ -1,0 +1,56 @@
+## Auto-ported from digital_pad.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Shared native digital-pad translation; core encoders retain their own contracts.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+## Shared semantic resolution for saved-input validation and native translation.
+# rs:digital_pad.rs:6
+def resolve_pad target_id:String calibration:Calibration logical:Option[LogicalCalibration] -> Result[Resolution]
+  mut catalog = crate_controller_catalog_catalog
+  mut source = (catalog.layout calibration.layout).context "Unknown physical layout"?
+  mut target = (catalog.layout target_id).context "Missing native digital layout"?
+  mut available = calibrated_control_ids calibration logical None
+  mut requested = requested_control_ids target false
+  guided.resolve calibration source target available requested
+
+## Saved-input completeness only; this does not prove native SDL eligibility.
+# rs:digital_pad.rs:24
+def validate_saved_pad target_id:String native_buttons:Array[String] calibration:Calibration -> Result[i64]
+  calibration.validate?
+  ensure_macro (calibration.os == "linux") "Native digital-pad requires Linux calibration"
+  mut resolution = resolve_pad target_id calibration None?
+  for name in native_buttons
+    mut assigned = (resolution.assignments.get name.to_lower).with_context (fn () = "No calibrated $target_id assignment for $name")?
+    ensure_macro ((calibration.bindings.get assigned).and_then (fn (input) = input.native.as_ref)).is_some "{target_id} {name} source {assigned} has no native input identity"
+  Ok 
+
+## Translate against the actual probed SDL device, never a saved device index.
+# rs:digital_pad.rs:53
+def translate_pad target_id:String native_buttons:Array[String] calibration:Calibration logical:Option[LogicalCalibration] inventory:Snapshot path:String -> Result[Tuple[Map[String, String], Array[String]]]
+  calibration.validate?
+  ensure_macro ((calibration.os == "linux") and (OS == "linux")) "Native digital-pad translation requires Linux calibration"
+  mut device = inventory.device_at_path path?
+  mut logical = rs_compat.if_else device.is_game_controller (Some (logical.context "Capture logical SDL bindings for this recognized controller first"?)) None
+  mut resolution = resolve_pad target_id calibration logical?
+  mut physical = rs_compat.if_else logical.is_none (Some (PhysicalMap.from_device device?)) None
+  mut buttons = Dict {}
+  mut native_sources = Set {}
+  mut warnings = []
+  for name in native_buttons
+    mut id = name.to_lower
+    mut assigned = (resolution.assignments.get id).with_context (fn () = "No calibrated $target_id assignment for $name")?
+    mut input = rs_compat.if_else logical.is_some (logical_digital_source device (((logical.unwrap).bindings.get assigned).context "Resolved SDL gesture is absent"?)?) (raw_digital_source device (raw_digital_from_calibrated_input device (physical.context "Missing SDL physical mapping"?) ((calibration.bindings.get assigned).context "Resolved physical input is absent"?)?)?)
+    ensure_macro (native_sources.insert input) "{target_id} controls share native input {input}"
+    buttons.insert name input
+    _if0 = resolution.rules.get id
+    if _if0.is_some
+      mut rule = _if0.unwrap
+      if not (rule == crate.controller_layout.Rule.Identity)
+        warnings.push "$name uses $assigned: ${rule.description}"
+  Ok [buttons, warnings]
+

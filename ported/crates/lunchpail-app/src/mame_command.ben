@@ -1,0 +1,54 @@
+## Auto-ported from mame_command.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## MAME libretro looks up the driver (including screen rotation) using the
+## FIRST command-file argument, before MAME parses its ordinary CLI options.
+## A leading `mame` happens to launch, but loses that driver metadata.
+# use anyhow::{Context,Result,ensure}
+# rs:mame_command.rs:7
+def options command:String machine:String -> Result[String]
+  validate_machine machine?
+  mut command = command.trim
+  ensure_macro (not (command.contains ["\n", "\r"])) "Invalid MAME command line"
+  _if0 = command.rs_compat.str_strip_prefix "mame "
+  if _if0.is_some
+    mut legacy = _if0.unwrap
+    return (((legacy.rs_compat.str_strip_suffix machine) |> filter (fn (prefix) = prefix.ends_with char_is_whitespace)) |> map str_trim).context "MAME command belongs to a different machine"
+  (((command.rs_compat.str_strip_prefix machine) |> filter (fn (suffix) = suffix.is_empty or suffix.starts_with char_is_whitespace)) |> map str_trim).context "Unsupported MAME command for this machine"
+
+# rs:mame_command.rs:26
+def build machine:String options:String -> Result[String]
+  validate_machine machine?
+  ensure_macro (not (options.contains ["\n", "\r"])) "Invalid MAME command options"
+  mut command = "$machine ${options.trim}\n"
+  ensure_macro (command.length <= 4095) "MAME command exceeds the core's command limit"
+  Ok command
+
+# rs:mame_command.rs:40
+def validate_machine machine:String -> Result[i64]
+  ensure_macro ((not machine.is_empty and (machine.length <= 64)) and machine.bytes.all (fn (c) = c.is_ascii_alphanumeric or (c == "_"))) "Invalid MAME machine name"
+  Ok 
+
+# --- mod tests (rs:mame_command.rs:53) ---
+# use super::*
+# rs:mame_command.rs:57
+def driver_is_first_for_all_orientations_and_session_options_survive -> i64
+  for machine in ["ddonpach", "1942", "pacman", "mslug", "simpsons2p"]
+    mut opts = "-state \"/saves/resume.sta\" -rompath \"/ROMs (non-merged)\" -noautosave"
+    mut legacy = "mame $opts $machine\n"
+    mut normalized = (build machine (options legacy machine).unwrap).unwrap
+    assert_eq_macro normalized.split_whitespace.next (Some machine)
+    assert_eq_macro (options normalized machine).unwrap opts
+    assert_eq_macro (build machine (options normalized machine).unwrap).unwrap normalized
+
+# rs:mame_command.rs:72
+def mismatched_and_multiline_commands_are_rejected -> i64
+  for command in ["mame -noautosave other", "other -noautosave", "mslug2 -noautosave", "mslug\n-reset"]
+    assert_macro (options command "mslug").is_none
+  assert_macro (build "bad machine" "-noautosave").is_none
+  assert_macro (build "mslug" "-noautosave\n-reset").is_none
+

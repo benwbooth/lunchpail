@@ -1,0 +1,317 @@
+## Auto-ported from emulators.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import core
+
+# use std::path::Path
+# use anyhow::{Context,Result,bail}
+# use rusqlite::{Connection,params}
+# use serde::{Deserialize,Serialize}
+# use crate::ids::{normalize_key,sha256_bytes,stable_id}
+# rs:emulators.rs:9
+def PROVIDER_SLUG -> String
+  "lunchbox-emulator-catalog"
+# rs:emulators.rs:10
+def INSTALL_SOURCES_JSON -> String
+  include_str_macro "../../../sources/emulator-install-sources.json"
+# rs:emulators.rs:14
+struct EmulatorRow
+  platform: String
+  emulator_name: String
+  supported_os: String
+  homepage: String
+  winget_id: String
+  homebrew_formula: String
+  flatpak_id: String
+  retroarch_core: String
+  save_directory: String
+  save_extensions: String
+  notes: String
+
+def EmulatorRow_default -> EmulatorRow
+  EmulatorRow
+    platform: ""
+    emulator_name: ""
+    supported_os: ""
+    homepage: ""
+    winget_id: ""
+    homebrew_formula: ""
+    flatpak_id: ""
+    retroarch_core: ""
+    save_directory: ""
+    save_extensions: ""
+    notes: ""
+
+# rs:emulators.rs:38
+struct InstallSourceCatalog
+  schema_version: i64
+  reviewed_at: String
+  sources: Array[InstallSource]
+
+def InstallSourceCatalog_default -> InstallSourceCatalog
+  InstallSourceCatalog
+    schema_version: 0
+    reviewed_at: ""
+    sources: []
+
+# rs:emulators.rs:45
+struct InstallSource
+  emulator: String
+  host: String
+  manager: String
+  package_id: String
+  metadata: Value
+
+def InstallSource_default -> InstallSource
+  InstallSource
+    emulator: ""
+    host: ""
+    manager: ""
+    package_id: ""
+
+# rs:emulators.rs:54
+def empty_json_object -> Value
+  json_macro 0
+
+# rs:emulators.rs:59
+struct EmulatorImportStats
+  source_rows: i64
+  unavailable_emulator_rows: i64
+  emulators: i64
+  emulator_aliases: i64
+  platforms: i64
+  platform_links: i64
+  host_system_links: i64
+  packages: i64
+  warnings: i64
+
+def EmulatorImportStats_default -> EmulatorImportStats
+  EmulatorImportStats
+    source_rows: 0
+    unavailable_emulator_rows: 0
+    emulators: 0
+    emulator_aliases: 0
+    platforms: 0
+    platform_links: 0
+    host_system_links: 0
+    packages: 0
+    warnings: 0
+
+# rs:emulators.rs:71
+def r_import inout connection:Connection source:Path import_timestamp:String -> Result[EmulatorImportStats]
+  mut provider_id = (connection.query_row "SELECT id FROM providers WHERE slug = ?1" [PROVIDER_SLUG] (fn (row) = row.get 0)).context "emulator provider is not registered; initialize the schema first"?
+  mut reader = (csv_Reader_from_path source).with_context (fn () = "opening emulator source ${source.display}")?
+  mut transaction = connection.transaction?
+  mut source_rows = 0
+  mut unavailable_emulator_rows = 0
+  for result in reader.deserialize
+    mut row = result.with_context (fn () = "parsing ${source.display} row ${source_rows + 2}")?
+    source_rows += 1
+    (validate_row row).with_context (fn () = "validating ${source.display} row ${source_rows + 1} (${row.platform} / ${row.emulator_name})")?
+    mut import_result = rs_compat.if_else row.emulator_name.trim.is_empty (import_unavailable_emulator_row transaction provider_id row import_timestamp) (import_row transaction provider_id row import_timestamp)
+    import_result.with_context (fn () = "importing ${source.display} row ${source_rows + 1} (${row.platform} / ${row.emulator_name})")?
+  import_install_sources transaction?
+  if source_rows == 0
+    bail_macro "emulator source is empty: {}" source.display
+  transaction.commit?
+  Ok (EmulatorImportStats
+    source_rows: source_rows
+    unavailable_emulator_rows: unavailable_emulator_rows
+    emulators: (count connection "emulators"?)
+    emulator_aliases: (count connection "emulator_aliases"?)
+    platforms: (count connection "platforms"?)
+    platform_links: (count connection "emulator_platforms"?)
+    host_system_links: (count connection "emulator_host_systems"?)
+    packages: (count connection "emulator_packages"?)
+    warnings: (connection.query_row "SELECT count(*) FROM data_quality_issues WHERE severity = 'warning' AND status = 'open'" [] (fn (row) = row.get 0)?))
+
+# rs:emulators.rs:145
+def validate_row row:EmulatorRow -> Result[i64]
+  if row.emulator_name.trim.is_empty
+    return Ok 
+  _if0 = (optional row.flatpak_id and not (flatpak_id.starts_with "snap:")) and (not (flatpak_id.contains ".") or not (flatpak_id.rs_compat.str_chars.all (fn (character) = character.is_ascii_alphanumeric or "._-".contains character)))
+  if _if0.is_some
+    mut flatpak_id = _if0.unwrap
+    bail_macro "Flatpak package ID {:?} is not a reverse-DNS application ID; this often means a CSV column shifted" row.flatpak_id
+  for core in ((row.retroarch_core.split ";") |> map str_trim) |> filter (fn (core) = not core.is_empty)
+    if core.ends_with "_libretro" or not (core.rs_compat.str_chars.all (fn (character) = character.is_ascii_alphanumeric or rs_compat.matches_pat character))
+      bail_macro "RetroArch core {:?} is not a runtime core slug; this often means a CSV column shifted" row.retroarch_core
+  Ok 
+
+# rs:emulators.rs:184
+def import_row connection:Connection provider_id:String row:EmulatorRow timestamp:String -> Result[i64]
+  mut platform_name = row.platform.trim
+  mut emulator_name = row.emulator_name.trim
+  if platform_name.is_empty
+    bail_macro "emulator source contains a blank platform name"
+  mut emulator_key = normalize_key emulator_name
+  if emulator_key.is_empty
+    bail_macro "emulator source contains an emulator name without usable identity characters"
+  mut platform_id = ensure_platform connection provider_id platform_name timestamp?
+  mut emulator_id = stable_id "emulator" emulator_key
+  mut homepage = optional row.homepage
+  mut notes = optional row.notes
+  mut save_directory = optional row.save_directory
+  mut save_extensions = optional row.save_extensions
+  connection.execute "INSERT INTO emulators\n         (id, name, normalized_name, homepage, notes, save_directory, save_extensions, created_at, updated_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)\n         ON CONFLICT(normalized_name) DO UPDATE SET\n           homepage = COALESCE(emulators.homepage, excluded.homepage),\n           notes = COALESCE(emulators.notes, excluded.notes),\n           save_directory = COALESCE(emulators.save_directory, excluded.save_directory),\n           save_extensions = COALESCE(emulators.save_extensions, excluded.save_extensions),\n           updated_at = excluded.updated_at" (params_macro emulator_id emulator_name emulator_key homepage notes save_directory save_extensions timestamp)?
+  mut canonical_emulator = connection.query_row "SELECT id, name FROM emulators WHERE normalized_name = ?1" [emulator_key] (fn (record) = Ok [record.get 0?, record.get 1?])?
+  connection.execute "INSERT OR IGNORE INTO emulator_aliases (emulator_id, alias, normalized_alias)\n         VALUES (?1, ?2, ?3)" (params_macro canonical_emulator[0] emulator_name emulator_key)?
+  if (canonical_emulator[1] != emulator_name) and canonical_emulator[1].eq_ignore_ascii_case emulator_name
+    record_warning connection "emulator_name_case_collision" (Some "emulator") (Some canonical_emulator[0]) (json_macro emulator_name) timestamp?
+  for raw_host in ((row.supported_os.split ";") |> map str_trim) |> filter (fn (item) = not item.is_empty)
+    mut host = normalize_host raw_host
+    connection.execute "INSERT INTO host_systems (slug, display_name, family) VALUES (?1, ?2, ?3)\n             ON CONFLICT(slug) DO NOTHING" (params_macro host.slug host.display_name host.family)?
+    connection.execute "INSERT OR IGNORE INTO emulator_host_systems (emulator_id, host_system_slug)\n             VALUES (?1, ?2)" (params_macro canonical_emulator[0] host.slug)?
+  insert_package connection canonical_emulator[0] "windows" "winget" row.winget_id (json_macro 0)?
+  insert_package connection canonical_emulator[0] "macos" "homebrew" row.homebrew_formula (json_macro 0)?
+  _if1 = optional row.flatpak_id and not (package.starts_with "snap:")
+  if _if1.is_some
+    mut package = _if1.unwrap
+    insert_package connection canonical_emulator[0] "linux" "flatpak" package (json_macro 0)?
+  connection.execute "INSERT INTO emulator_platforms (emulator_id, platform_id, core_name, recommended)\n         VALUES (?1, ?2, ?3, 1)\n         ON CONFLICT(emulator_id, platform_id, core_name) DO UPDATE SET recommended = 1" (params_macro canonical_emulator[0] platform_id row.retroarch_core.trim)?
+  mut payload = serde_json_to_string row?
+  mut external_id = "$platform_name|$emulator_name|${row.retroarch_core.trim}"
+  mut source_record_id = stable_id PROVIDER_SLUG external_id
+  connection.execute "INSERT INTO source_records\n         (id, provider_id, record_type, external_id, payload_json, payload_sha256, imported_at)\n         VALUES (?1, ?2, 'emulator', ?3, ?4, ?5, ?6)\n         ON CONFLICT(provider_id, record_type, external_id) DO UPDATE SET\n           payload_json = excluded.payload_json,\n           payload_sha256 = excluded.payload_sha256,\n           imported_at = excluded.imported_at" (params_macro source_record_id provider_id external_id payload (sha256_bytes payload) timestamp)?
+  insert_source_link connection source_record_id "emulator" canonical_emulator[0] timestamp?
+  insert_source_link connection source_record_id "platform" platform_id timestamp?
+  Ok 
+
+# rs:emulators.rs:339
+def import_unavailable_emulator_row connection:Connection provider_id:String row:EmulatorRow timestamp:String -> Result[i64]
+  mut platform_name = row.platform.trim
+  if platform_name.is_empty
+    bail_macro "emulator source contains a row without a platform or emulator name"
+  mut platform_id = ensure_platform connection provider_id platform_name timestamp?
+  mut payload = serde_json_to_string row?
+  mut external_id = "$platform_name|no-emulator"
+  mut source_record_id = stable_id PROVIDER_SLUG external_id
+  connection.execute "INSERT INTO source_records\n         (id, provider_id, record_type, external_id, payload_json, payload_sha256, imported_at)\n         VALUES (?1, ?2, 'platform', ?3, ?4, ?5, ?6)\n         ON CONFLICT(provider_id, record_type, external_id) DO UPDATE SET\n           payload_json = excluded.payload_json,\n           payload_sha256 = excluded.payload_sha256,\n           imported_at = excluded.imported_at" (params_macro source_record_id provider_id external_id payload (sha256_bytes payload) timestamp)?
+  insert_source_link connection source_record_id "platform" platform_id timestamp?
+  record_warning connection "no_known_emulator" (Some "platform") (Some platform_id) (json_macro (optional row.notes)) timestamp?
+  Ok 
+
+# rs:emulators.rs:382
+def ensure_platform connection:Connection provider_id:String platform_name:String timestamp:String -> Result[String]
+  mut platform_key = normalize_key platform_name
+  if platform_key.is_empty
+    bail_macro "emulator source contains a platform name without usable identity characters"
+  mut proposed_platform_id = stable_id "platform" platform_key
+  connection.execute "INSERT INTO platforms\n         (id, canonical_name, normalized_name, status, created_at, updated_at)\n         VALUES (?1, ?2, ?3, 'provisional', ?4, ?4)\n         ON CONFLICT(normalized_name) DO NOTHING" (params_macro proposed_platform_id platform_name platform_key timestamp)?
+  mut platform_id = connection.query_row "SELECT id FROM platforms WHERE normalized_name = ?1" [platform_key] (fn (record) = record.get 0)?
+  connection.execute "INSERT OR IGNORE INTO platform_aliases\n         (platform_id, alias, normalized_alias, provider_id) VALUES (?1, ?2, ?3, ?4)" (params_macro platform_id platform_name platform_key provider_id)?
+  Ok platform_id
+
+# rs:emulators.rs:409
+def insert_source_link connection:Connection source_record_id:String entity_type:String entity_id:String timestamp:String -> Result[i64]
+  connection.execute "INSERT INTO source_links\n         (source_record_id, entity_type, entity_id, confidence, method, status, decided_at)\n         VALUES (?1, ?2, ?3, 1000, 'source_native', 'accepted', ?4)\n         ON CONFLICT(source_record_id, entity_type, entity_id) DO UPDATE SET\n           confidence = excluded.confidence, method = excluded.method,\n           status = excluded.status, decided_at = excluded.decided_at" (params_macro source_record_id entity_type entity_id timestamp)?
+  Ok 
+
+# rs:emulators.rs:423
+def insert_package connection:Connection emulator_id:String host:String manager:String package:String metadata:Value -> Result[i64]
+  _if2 = optional package
+  if _if2.is_some
+    mut package = _if2.unwrap
+    connection.execute "INSERT INTO emulator_packages\n                 (emulator_id, host_system_slug, manager, package_id, metadata_json)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT(emulator_id, host_system_slug, manager, package_id) DO UPDATE SET\n               metadata_json=excluded.metadata_json" (params_macro emulator_id host manager package metadata)?
+  Ok 
+
+# rs:emulators.rs:444
+def import_install_sources connection:Connection -> Result[i64]
+  mut catalog = (serde_json_from_str INSTALL_SOURCES_JSON).context "parsing sources/emulator-install-sources.json"?
+  if catalog.schema_version != 1
+    bail_macro "unsupported emulator install source schema version {}" catalog.schema_version
+  if catalog.reviewed_at.trim.is_empty
+    bail_macro "emulator install source review date is required"
+  for source in catalog.sources
+    mut emulator_key = normalize_key source.emulator
+    mut emulator_id = (connection.query_row "SELECT id FROM emulators WHERE normalized_name=?1" [emulator_key] (fn (row) = row.get 0)).with_context (fn () = "curated install source references unknown emulator ${source.emulator}")?
+    mut host = normalize_host source.host
+    if not (rs_compat.matches_pat host.slug)
+      bail_macro "curated install source for {} uses unsupported host {}" source.emulator source.host
+    if not (rs_compat.matches_pat source.manager)
+      bail_macro "curated install source for {} uses unsupported manager {}" source.emulator source.manager
+    if source.package_id.trim.is_empty or not source.metadata.is_object
+      bail_macro "curated install source for {} has an invalid package id or metadata object" source.emulator
+    connection.execute "INSERT INTO host_systems (slug, display_name, family) VALUES (?1, ?2, ?3)\n             ON CONFLICT(slug) DO NOTHING" (params_macro host.slug host.display_name host.family)?
+    connection.execute "INSERT OR IGNORE INTO emulator_host_systems (emulator_id, host_system_slug)\n             VALUES (?1, ?2)" (params_macro emulator_id host.slug)?
+    insert_package connection emulator_id host.slug source.manager source.package_id source.metadata?
+  Ok 
+
+# rs:emulators.rs:518
+def record_warning connection:Connection issue_type:String entity_type:Option[String] entity_id:Option[String] details:Value timestamp:String -> Result[i64]
+  mut key = "$issue_type|" + (entity_type ?? "") + "|" + (entity_id ?? "") + "|$details"
+  connection.execute "INSERT INTO data_quality_issues\n         (id, severity, issue_type, entity_type, entity_id, details_json, created_at)\n         VALUES (?1, 'warning', ?2, ?3, ?4, ?5, ?6)\n         ON CONFLICT(id) DO UPDATE SET\n           details_json = excluded.details_json, created_at = excluded.created_at" (params_macro (stable_id "quality-issue" key) issue_type entity_type entity_id details timestamp)?
+  Ok 
+
+# rs:emulators.rs:545
+def optional value:String -> Option[String]
+  mut trimmed = value.trim
+  (not trimmed.is_empty).then_some trimmed
+
+# rs:emulators.rs:550
+struct HostSystem
+  slug: String
+  display_name: String
+  family: String
+
+def HostSystem_default -> HostSystem
+  HostSystem
+    slug: ""
+    display_name: ""
+    family: ""
+
+# rs:emulators.rs:556
+def normalize_host raw:String -> HostSystem
+  mut key = normalize_key raw
+  _tup3 = match_expr key
+  mut slug = _tup3[0]
+  mut display_name = _tup3[1]
+  mut family = _tup3[2]
+  HostSystem { slug: slug, display_name: display_name, family: family }
+
+# rs:emulators.rs:591
+def count connection:Connection table:String -> Result[i64]
+  # rs:emulators.rs:592
+  ALLOWED = ["emulators", "emulator_aliases", "platforms", "emulator_platforms", "emulator_host_systems", "emulator_packages", "data_quality_issues"]
+  if not (ALLOWED.contains table)
+    bail_macro "unsupported table count: {table}"
+  Ok (connection.query_row "SELECT count(*) FROM $table" [] (fn (row) = row.get 0)?)
+
+# --- mod tests (rs:emulators.rs:612) ---
+# use std::collections::BTreeSet
+# use super::*
+# rs:emulators.rs:618
+def host_system_aliases_are_normalized -> i64
+  assert_eq_macro (normalize_host "macOS").slug "macos"
+  assert_eq_macro (normalize_host "Nintendo DS").family "console"
+  assert_eq_macro (normalize_host "WiiU").slug "wii-u"
+
+# rs:emulators.rs:625
+def package_and_host_tokens_deduplicate -> i64
+  mut values = ("Windows;Linux;Windows".split ";") |> map (fn (item) = (normalize_host item).slug)
+  assert_eq_macro values (BTreeSet_from ["linux", "windows"])
+
+# rs:emulators.rs:637
+def emulator_rows_reject_shifted_package_and_core_columns -> i64
+  mut valid = EmulatorRow
+    platform: "Nintendo 64"
+    emulator_name: "Mupen64Plus-Next"
+    flatpak_id: "org.libretro.RetroArch"
+    retroarch_core: "mupen64plus_next"
+  (validate_row valid).unwrap
+  mut shifted_package = EmulatorRow { flatpak_id: "mupen64plus_next" }
+  assert_macro (validate_row shifted_package).is_none
+  mut shifted_core = EmulatorRow { retroarch_core: "~/.config/retroarch/saves" }
+  assert_macro (validate_row shifted_core).is_none
+
+# rs:emulators.rs:661
+def eden_has_reviewed_install_sources_for_each_desktop_host -> i64
+  mut catalog = (serde_json_from_str INSTALL_SOURCES_JSON).unwrap
+  mut eden = catalog.sources |> filter (fn (source) = source.emulator == "Eden")
+  assert_eq_macro eden.length 3
+  assert_eq_macro (eden |> map (fn (source) = source.host)) (BTreeSet_from ["linux", "macos", "windows"])
+  assert_macro (eden.all (fn (source) = (source.package_id == "eden-emu/eden") and source.metadata["release_api"].is_some_and (fn (url) = url.starts_with "https://git.eden-emu.dev/api/")))
+

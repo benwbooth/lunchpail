@@ -1,0 +1,270 @@
+## Auto-ported from ControllerAbsoluteSettingsDialog.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:ControllerAbsoluteSettingsDialog.qml:5 (LbDialog)
+ui.LbDialog
+  id = dialog
+  mut settingsModel: Any = None
+  mut projection: Any = null
+  mut captureActive: bool = false
+  mut captureEdges: Any = [null, null, null, null]
+  mut capturedDraft: Any = null
+  mut captureMessage: String = ""
+  mut sampleMessage: String = ""
+  title = "Absolute device calibration records"
+  modal = true
+  width = Math.min(820, parent ? parent.width : 820)
+  height = Math.min(720, parent ? parent.height : 720)
+  closePolicy = Popup.CloseOnEscape
+  onClosed = stopCapture()
+  Component.onDestruction = stopCapture()
+  # qml:ControllerAbsoluteSettingsDialog.qml:22
+  def captureCommand command:Any -> Any
+    { try { const result = JSON.parse(settingsModel.absolute_capture_command(JSON.stringify(command))) captureActive = result.active == = true if(result.edges) captureEdges = result.edges if(result.error) captureMessage = result.error if(result.draft) { capturedDraft = result.draft captureMessage = "Captured draft ready for review. Add it to the JSON list, then stage and save separately." } if(command.action == = "poll") { sampleMessage = result.sample ? "Raw X=" + result.sample.position.raw_x + ", Y=" + result.sample.position.raw_y + "; sample age " + result.sample.age_ms + " ms" : "No new complete position in this poll. Move both axes before recording an edge." } if(!captureActive) sampleMessage = "Capture stopped." return result } catch(error) { try { settingsModel.absolute_capture_command(' { "action" : "cancel" } ') } catch(_) { } captureActive = false captureMessage = error.message return { error : error.message } } }
+  # qml:ControllerAbsoluteSettingsDialog.qml:47
+  def stopCapture -> Any
+    { if(captureActive) captureCommand({ action : "cancel" }) }
+  # qml:ControllerAbsoluteSettingsDialog.qml:50 (Timer)
+  ui.Timer
+    interval = 50
+    repeat = true
+    running = dialog.visible and dialog.captureActive and Qt.application.state == = Qt.ApplicationActive
+    onTriggered = dialog.captureCommand({ action : "poll" }
+  # qml:ControllerAbsoluteSettingsDialog.qml:56 (Connections)
+  ui.Connections
+    target = Qt.application
+    # qml:ControllerAbsoluteSettingsDialog.qml:58
+    def onStateChanged -> Any
+      { if(Qt.application.state != = Qt.ApplicationActive) dialog.stopCapture() }
+  # qml:ControllerAbsoluteSettingsDialog.qml:63
+  def loadAndOpen -> Any
+    { editor.text = settingsModel.absolute_device_settings_json() status.text = "" projection = null open() }
+  # qml:ControllerAbsoluteSettingsDialog.qml:69
+  def preview -> Any
+    { projection = null try { const records = JSON.parse(editor.text) if(!Array.isArray(records) or recordIndex.value >= records.length) throw new Error("Select an existing zero-based device record.") const x = Number(rawX.text), y = Number(rawY.text) if(!rawX.acceptableInput or !rawY.acceptableInput or !Number.isInteger(x) or !Number.isInteger(y)) throw new Error("Enter signed 32-bit integer readings for both physical axes.") const result = JSON.parse(settingsModel.absolute_calibration_preview_json(JSON.stringify(records[recordIndex.value]), x, y)) if(result.error) throw new Error(result.error) projection = result.projection status.text = "Calibrated X=" + projection.x + ", Y=" + projection.y +(projection.outside_calibrated_area ? "; outside calibrated area (clamped)." : "; inside calibrated area.") + "\nLibretro aim X=" + result.libretro_projection.x + ", Y=" + result.libretro_projection.y + ". Normal aim only: no offscreen/reload signal is inferred. Emulator routing is not enabled." } catch(error) { status.text = error.message } }
+  contentItem:
+    # qml:ControllerAbsoluteSettingsDialog.qml:88 (MomentumScrollView)
+    ui.MomentumScrollView
+      id = scroll
+      clip = true
+      # qml:ControllerAbsoluteSettingsDialog.qml:91 (ColumnLayout)
+      ui.Column
+        width = scroll.availableWidth
+        # qml:ControllerAbsoluteSettingsDialog.qml:93 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Advanced absolute calibration. Capture is explicit and Linux64-only; emulator routing is not enabled. The coordinate preview below uses manual samples. Runtime behavior remains unverified."
+        # qml:ControllerAbsoluteSettingsDialog.qml:98 (GroupBox)
+        ui.GroupBox
+          background:
+            # qml:ControllerAbsoluteSettingsDialog.qml:99 (Rectangle)
+            ui.Rect
+              color = "#17212e"
+              radius = 10
+              border.color = "#344358"
+          title = "Acquire rectangular edges from a selected device"
+          Layout.fillWidth = true
+          # qml:ControllerAbsoluteSettingsDialog.qml:102 (ColumnLayout)
+          ui.Column
+            anchors.fill = parent
+            # qml:ControllerAbsoluteSettingsDialog.qml:104 (Label)
+            ui.Label
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              text = "Enter the exact event node and canonical sysfs device identity, and explicitly choose physical ABS axis codes. Point at each intended calibrated edge and confirm it. This does not identify screen bounds, correct perspective or infer offscreen shots. Capture is non-exclusive and stops on close, focus loss or timeout."
+            # qml:ControllerAbsoluteSettingsDialog.qml:109 (LbTextField)
+            ui.LbTextField
+              id = capturePath
+              Layout.fillWidth = true
+              enabled = !dialog.captureActive
+              placeholderText = "/dev/input/eventN"
+              Accessible.name = "Exact absolute event node"
+            # qml:ControllerAbsoluteSettingsDialog.qml:110 (LbTextField)
+            ui.LbTextField
+              id = captureIdentity
+              Layout.fillWidth = true
+              enabled = !dialog.captureActive
+              placeholderText = "Canonical /sys/devices/… input identity"
+              Accessible.name = "Absolute device sysfs identity"
+            # qml:ControllerAbsoluteSettingsDialog.qml:111 (Flow)
+            ui.Flow
+              Layout.fillWidth = true
+              spacing = 8
+              # qml:ControllerAbsoluteSettingsDialog.qml:114 (Label)
+              ui.Label
+                text = "Physical X code"
+              # qml:ControllerAbsoluteSettingsDialog.qml:115 (LbSpinBox)
+              ui.LbSpinBox
+                id = captureX
+                from = 0
+                to = 40
+                enabled = !dialog.captureActive
+                Accessible.name = "Physical X ABS code"
+              # qml:ControllerAbsoluteSettingsDialog.qml:116 (Label)
+              ui.Label
+                text = "Physical Y code"
+              # qml:ControllerAbsoluteSettingsDialog.qml:117 (LbSpinBox)
+              ui.LbSpinBox
+                id = captureY
+                from = 0
+                to = 40
+                value = 1
+                enabled = !dialog.captureActive
+                Accessible.name = "Physical Y ABS code"
+              # qml:ControllerAbsoluteSettingsDialog.qml:118 (LbCheckBox)
+              ui.LbCheckBox
+                id = captureSwap
+                text = "Swap X/Y"
+                enabled = !dialog.captureActive
+            # qml:ControllerAbsoluteSettingsDialog.qml:120 (Flow)
+            ui.Flow
+              Layout.fillWidth = true
+              spacing = 8
+              # qml:ControllerAbsoluteSettingsDialog.qml:123 (LbButton)
+              ui.LbButton
+                text = "Start device capture"
+                enabled = !dialog.captureActive and capturePath.text.length > 0 and captureIdentity.text.length > 0 and captureX.value != = captureY.value
+                onClicked = { dialog.captureEdges =[null, null, null, null] dialog.captureMessage = "" dialog.captureCommand({ action : "start", event_path : capturePath.text, input_identity : captureIdentity.text, x_code : captureX.value, y_code : captureY.value, swap_xy : captureSwap.checked }) }
+              # qml:ControllerAbsoluteSettingsDialog.qml:132 (LbButton)
+              ui.LbButton
+                text = "Cancel capture"
+                enabled = dialog.captureActive
+                onClicked = dialog.stopCapture()
+              # qml:ControllerAbsoluteSettingsDialog.qml:133 (Repeater)
+              ui.List
+                model = ["left", "right", "top", "bottom"]
+                # qml:ControllerAbsoluteSettingsDialog.qml:135 (LbButton)
+                ui.LbButton
+                  mut modelData: String = None
+                  mut index: i64 = None
+                  text = "Record " + modelData +(dialog.captureEdges[index] != = null ? " (" + dialog.captureEdges[index] + ")" : "") enabled : dialog.captureActive onClicked : { dialog.captureMessage = "" dialog.captureCommand({ action : "record", edge : modelData }) }
+              # qml:ControllerAbsoluteSettingsDialog.qml:146 (LbButton)
+              ui.LbButton
+                text = "Finish to draft"
+                enabled = dialog.captureActive and dialog.captureEdges.every(value => value != = null)
+                onClicked = dialog.captureCommand({ action : "finish" }
+            # qml:ControllerAbsoluteSettingsDialog.qml:152 (Label)
+            ui.Label
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              text = dialog.sampleMessage
+            # qml:ControllerAbsoluteSettingsDialog.qml:153 (Label)
+            ui.Label
+              Layout.fillWidth = true
+              wrapMode = Text.WordWrap
+              text = dialog.captureMessage
+            # qml:ControllerAbsoluteSettingsDialog.qml:154 (LbTextArea)
+            ui.LbTextArea
+              Layout.fillWidth = true
+              visible = dialog.capturedDraft != = null
+              readOnly = true
+              selectByMouse = true
+              wrapMode = TextEdit.Wrap
+              text = dialog.capturedDraft ? JSON.stringify(dialog.capturedDraft, null, 2) : ""
+              Accessible.name = "Captured calibration draft"
+            # qml:ControllerAbsoluteSettingsDialog.qml:163 (LbButton)
+            ui.LbButton
+              text = "Add captured draft to JSON list"
+              enabled = !dialog.captureActive and dialog.capturedDraft != = null
+              onClicked = { try { const records = JSON.parse(editor.text) if(!Array.isArray(records) or records.length >= 16) throw new Error("Expected a list with fewer than 16 devices.") if(records.some(record => record.event_path == = dialog.capturedDraft.event_path or record.input_identity == = dialog.capturedDraft.input_identity)) throw new Error("This device already exists in the list. Review and remove its old record explicitly before adding the replacement.") records.push(dialog.capturedDraft) editor.text = JSON.stringify(records, null, 2) dialog.capturedDraft = null dialog.captureMessage = "Added to JSON draft only. Stage and save separately." } catch(error) { dialog.captureMessage = error.message } }
+        # qml:ControllerAbsoluteSettingsDialog.qml:181 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "JSON array entries require event_path, input_identity, x_axis and y_axis ({code, minimum, maximum}), and calibration ({left, right, top, bottom, swap_xy}). Edges are measured after swapping axes; reversed edges invert that direction. Use [] to remove all records."
+        # qml:ControllerAbsoluteSettingsDialog.qml:186 (MomentumScrollView)
+        ui.MomentumScrollView
+          Layout.fillWidth = true
+          Layout.preferredHeight = 210
+          # qml:ControllerAbsoluteSettingsDialog.qml:189 (LbTextArea)
+          ui.LbTextArea
+            id = editor
+            selectByMouse = true
+            font.family = "monospace"
+            wrapMode = TextEdit.NoWrap
+            Accessible.name = "Absolute device records JSON"
+            onTextChanged = { dialog.projection = null; status.text = "" }
+        # qml:ControllerAbsoluteSettingsDialog.qml:198 (Flow)
+        ui.Flow
+          Layout.fillWidth = true
+          spacing = 8
+          # qml:ControllerAbsoluteSettingsDialog.qml:201 (Label)
+          ui.Label
+            text = "Record index"
+          # qml:ControllerAbsoluteSettingsDialog.qml:202 (LbSpinBox)
+          ui.LbSpinBox
+            id = recordIndex
+            from = 0
+            to = 15
+            Accessible.name = "Zero-based record index"
+            onValueChanged = { dialog.projection = null; status.text = "" }
+          # qml:ControllerAbsoluteSettingsDialog.qml:208 (LbTextField)
+          ui.LbTextField
+            id = rawX
+            width = 155
+            placeholderText = "Physical X reading"
+            Accessible.name = placeholderText
+            validator:
+              # qml:ControllerAbsoluteSettingsDialog.qml:213 (IntValidator)
+              ui.IntValidator
+                bottom = - 2147483648
+                top = 2147483647
+            onTextChanged = { dialog.projection = null; status.text = "" }
+          # qml:ControllerAbsoluteSettingsDialog.qml:216 (LbTextField)
+          ui.LbTextField
+            id = rawY
+            width = 155
+            placeholderText = "Physical Y reading"
+            Accessible.name = placeholderText
+            validator:
+              # qml:ControllerAbsoluteSettingsDialog.qml:221 (IntValidator)
+              ui.IntValidator
+                bottom = - 2147483648
+                top = 2147483647
+            onTextChanged = { dialog.projection = null; status.text = "" }
+          # qml:ControllerAbsoluteSettingsDialog.qml:224 (LbButton)
+          ui.LbButton
+            text = "Preview sample"
+            onClicked = dialog.preview()
+        # qml:ControllerAbsoluteSettingsDialog.qml:226 (Rectangle)
+        ui.Rect
+          Layout.fillWidth = true
+          Layout.preferredHeight = 160
+          color = "#18232d"
+          border.color = "#8198aa"
+          Accessible.name = "Calibrated coordinate rectangle; X increases right, Y increases down"
+          # qml:ControllerAbsoluteSettingsDialog.qml:232 (Rectangle)
+          ui.Rect
+            visible = dialog.projection != = null
+            width = 12
+            height = 12
+            radius = 6
+            color = dialog.projection and dialog.projection.outside_calibrated_area ? "#ffb454" : "#77d8b0"
+            x = dialog.projection ? dialog.projection.x / 65535 *(parent.width - width) : 0
+            y = dialog.projection ? dialog.projection.y / 65535 *(parent.height - height) : 0
+        # qml:ControllerAbsoluteSettingsDialog.qml:240 (Label)
+        ui.Label
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+          text = "Rectangle: unsigned 0–65535 on each axis, X right / Y down. Not game viewport coordinates. Outside this rectangle does not establish hardware offscreen or reload semantics."
+        # qml:ControllerAbsoluteSettingsDialog.qml:245 (Label)
+        ui.Label
+          id = status
+          Layout.fillWidth = true
+          wrapMode = Text.WordWrap
+        # qml:ControllerAbsoluteSettingsDialog.qml:246 (Flow)
+        ui.Flow
+          Layout.fillWidth = true
+          spacing = 8
+          # qml:ControllerAbsoluteSettingsDialog.qml:249 (LbButton)
+          ui.LbButton
+            text = "Stage settings"
+            onClicked = { const error = dialog.settingsModel.stage_absolute_device_settings(editor.text) status.text = error or "Staged; settings save automatically. No device was opened." }
+          # qml:ControllerAbsoluteSettingsDialog.qml:256 (LbButton)
+          ui.LbButton
+            text = "Close"
+            onClicked = dialog.close()

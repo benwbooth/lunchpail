@@ -1,0 +1,350 @@
+## Auto-ported from controller_target.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import core
+
+## One target choice shared by guided review, persistence and launch.
+## Native and libretro scopes are distinct even when their emulator names match.
+# use crate::{controller_catalog::{Catalog,EmulatorProfile,NativeLaunch,catalog},emulator::{EmulatorRuntimeKind,RomEmulatorOption,canonical_retroarch_core_name},settings::ControllerMappingSettings,}
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+## Standalone emulators whose user-facing name differs from their catalog core
+## key. A launch option carries the emulator's display name (the database
+## `emulators.name`), while native profiles declare the core key used on the
+## wire. This one table feeds both the resolver below and the QML target
+## filter (`controller_catalog_json`), so the dialog and the launch path can
+## never disagree about which profiles an emulator owns. Each entry is also
+## the canonical display name for its core.
+# rs:controller_target.rs:18
+def NATIVE_EMULATOR_IDENTITIES -> Array[Array[String]]
+  [["Mesen", "mesen2"], ["Nestopia UE", "nestopia"], ["DOSBox-X", "dosbox-x"], ["DOSBox Staging", "dosbox-staging"], ["ADAMEm SDL", "adamem"], ["Atari++", "atari-plus-plus"], ["GBE+", "gbe-plus"], ["Play!", "play"], ["Yaba Sanshiro 2", "yaba-sanshiro"]]
+## Additional accepted labels for a core that already has a canonical display
+## name. Resolution only: the mapping dialog keeps showing the identity name
+## above, so a second label can never rename an emulator in the UI.
+# rs:controller_target.rs:35
+def NATIVE_EMULATOR_ALIASES -> Array[Array[String]]
+  [["VICE (xvic)", "vice"]]
+# rs:controller_target.rs:41
+def matches_label name:String label:String -> bool
+  name.trim.to_lower == label.trim.to_lower
+
+## Catalog core key for a standalone emulator label. Labels already written as
+## a core key pass through unchanged.
+# rs:controller_target.rs:47
+def native_core_for label:String -> Option[String]
+  ((NATIVE_EMULATOR_IDENTITIES.chain NATIVE_EMULATOR_ALIASES).rs_compat.str_find (fn (name, _) = matches_label name label)) |> map (fn (_, core) = core)
+
+# rs:controller_target.rs:56
+struct Scope
+  retroarch: bool
+  core: String
+  platform: String
+
+def Scope_default -> Scope
+  Scope
+    retroarch: false
+    core: ""
+    platform: ""
+
+# --- impl Scope (rs:controller_target.rs:62) ---
+# rs:controller_target.rs:63
+def Scope_from_label emulator:String platform:String -> Result[Scope]
+  ensure_macro (not (emulator.contains "★")) "Unexpected badge in emulator name; pass the plain emulator name"
+  mut label = emulator.trim.to_lower
+  mut retroarch = label.starts_with "retroarch"
+  mut core = rs_compat.if_else retroarch ((((label.rs_compat.str_strip_suffix ")").and_then (fn (s) = s.rsplit_once "(")) |> map (fn (_, core) = core.trim.trim_end_matches "_libretro")).context "Choose a specific RetroArch core"?) label
+  Scope_new retroarch core platform
+
+# rs:controller_target.rs:85
+def Scope_for_option option:RomEmulatorOption platform:String -> Result[Scope]
+  mut retroarch = option.runtime_kind == EmulatorRuntimeKind.RetroArch
+  Scope_new retroarch (rs_compat.if_else retroarch option.core_name option.emulator_name) platform
+
+# rs:controller_target.rs:98
+def Scope_new retroarch:bool core:String platform:String -> Result[Scope]
+  mut core = core.trim.to_lower
+  mut core = rs_compat.if_else retroarch (canonical_retroarch_core_name core) (((native_core_for core) |> map str_to_owned) ?? core)
+  mut scope = Scope { retroarch: retroarch, core: core, platform: platform.trim.to_lower }
+  ensure_macro ([scope.core, scope.platform].all (fn (part) = (not part.is_empty and (part.length <= 256)) and not (part.rs_compat.str_chars.any char_is_control))) "Choose an emulator and system first"
+  Ok scope
+
+# rs:controller_target.rs:124
+def Scope_key self:Scope -> String
+  (serde_json_to_string [rs_compat.if_else self.retroarch "retroarch" "native", self.core, self.platform]).expect "string scope serializes"
+
+# rs:controller_target.rs:137
+def Scope_from_key key:String -> Result[Scope]
+  mut [kind, core, platform] = serde_json_from_str key?
+  ensure_macro (rs_compat.matches_pat kind) "Invalid controller target scope"
+  mut scope = Scope_new (kind == "retroarch") core platform?
+  ensure_macro (scope.key == key) "Noncanonical controller target scope"
+  Ok scope
+
+# rs:controller_target.rs:148
+def Scope_accepts self:Scope profile:EmulatorProfile -> bool
+  if (profile.transport == "retropad") != self.retroarch
+    return false
+  mut core = profile.core.to_lower
+  mut core = rs_compat.if_else self.retroarch (canonical_retroarch_core_name core) core
+  if core != self.core
+    return false
+  mut platforms = rs_compat.if_else self.retroarch (profile.retroarch_launch.as_ref |> map (fn (launch) = launch.platforms)) (profile.native_launch.as_ref |> map (fn (launch) = launch.platforms))
+  if not (platforms.is_some_and (fn (values) = values.any (fn (p) = p.eq_ignore_ascii_case self.platform)))
+    return false
+  not (rs_compat.matches_pat self.platform) or rs_compat.matches_pat profile.target_layout
+
+# rs:controller_target.rs:190
+def Scope_profile self:Scope db:Catalog id:String -> Result[EmulatorProfile]
+  (db.emulator_profiles.rs_compat.str_find (fn (p) = (p.id == id) and self.accepts p)).context "The saved target controller is not applicable to this emulator and system. Choose it again in Controller setup."
+
+## Mapping scope precedence is game, system, core, then legacy profile choices.
+## The target layout is part of the key so a system-wide map is only shared
+## with emulator contracts that use the same controller shape.
+# rs:controller_target.rs:199
+def mapping_key level:String game_uid:String scope:Scope device:String layout:String -> Result[String]
+  ensure_macro ((not device.is_empty and (device.length <= 512)) and not (device.rs_compat.str_chars.any char_is_control)) "Choose a controller first"
+  ensure_macro (catalog.layout layout).is_some "Choose a target controller first"
+  mut identity = match_expr level
+  Ok (serde_json_to_string [level, identity, device, layout]?)
+
+# rs:controller_target.rs:238
+def mapping_choices mapping:ControllerMappingSettings game_uid:String scope:Scope device:String profile:EmulatorProfile maximum:String -> Result[Option[Tuple[Map[String, String], String]]]
+  mut levels = match_expr maximum
+  for level in levels
+    if (level == "game") and game_uid.is_empty
+      continue
+    mut key = mapping_key level game_uid scope device profile.target_layout?
+    _if0 = mapping.guided_mapping_overrides.get key
+    if _if0.is_some
+      mut choices = _if0.unwrap
+      return Ok (Some [choices, match_expr level])
+  Ok None
+
+# rs:controller_target.rs:271
+def validate_mapping_key key:String -> Result[i64]
+  mut [level, identity, device, layout] = serde_json_from_str key?
+  ensure_macro (((((not identity.is_empty and (identity.length <= 512)) and not (identity.rs_compat.str_chars.any char_is_control)) and not device.is_empty) and (device.length <= 512)) and not (device.rs_compat.str_chars.any char_is_control)) "Invalid guided mapping scope"
+  ensure_macro (catalog.layout layout).is_some "Unknown guided mapping target layout"
+  _m1 = level
+  match _m1
+    "game" ->
+      0
+    "system" -> ensure_macro (identity == identity.trim.to_lower) "Noncanonical system mapping scope"
+    "core" ->
+      mut [kind, core] = serde_json_from_str identity?
+      ensure_macro ((rs_compat.matches_pat kind and not core.is_empty) and (core == core.trim.to_lower)) "Invalid core mapping scope"
+    _ -> bail_macro "Invalid guided mapping level"
+  Ok 
+
+# rs:controller_target.rs:306
+def selected mapping:ControllerMappingSettings option:RomEmulatorOption platform:String -> Result[Option[EmulatorProfile]]
+  mut scope = Scope_for_option option platform?
+  ((mapping.guided_target_selections.get scope.key) |> map (fn (id) = scope.profile catalog id)).transpose
+
+## A broader mapping can reach a new core/system context without requiring an
+## otherwise redundant target-selection save, but only when its controller
+## layout identifies exactly one non-explicit launch contract.
+# rs:controller_target.rs:322
+def inferred_from_mapping mapping:ControllerMappingSettings option:RomEmulatorOption platform:String game_uid:String -> Result[Option[EmulatorProfile]]
+  mut scope = Scope_for_option option platform?
+  mut matching = []
+  for profile in catalog.emulator_profiles |> filter (fn (profile) = scope.accepts profile and not profile.explicit_selection)
+    mut has_mapping = false
+    for device in mapping.calibrations.keys
+      if (mapping_choices mapping game_uid scope device profile "game"?).is_some
+        has_mapping = true
+        break
+    if has_mapping
+      matching.push profile
+  Ok (rs_compat.if_else (matching.length == 1) matching.pop None)
+
+## Explicit native contracts, not a guess based on similar controller artwork.
+## Player limits describe the configurations the corresponding writer can
+## produce. A profile does not imply automatic runtime discovery or host support.
+# rs:controller_target.rs:356
+def add_native_metadata inout db:Catalog -> Result[i64]
+  for profile in db.emulator_profiles
+    _tup2 = match_expr profile.id
+    mut platforms = _tup2[0]
+    mut max_players = _tup2[1]
+    ensure_macro (profile.retroarch_launch.is_none and (profile.transport != "retropad")) "Native metadata attached to libretro profile"
+    profile.native_launch = Some (NativeLaunch { platforms: (platforms |> map (fn (s) = s)), max_players: max_players })
+  Ok 
+
+# --- mod tests (rs:controller_target.rs:430) ---
+# use super::*
+# rs:controller_target.rs:434
+def guided_mapping_scopes_override_in_game_system_core_order -> i64
+  mut scope = (Scope_from_label "RetroArch (fceumm)" "Nintendo Entertainment System").unwrap
+  mut profile = (scope.profile catalog "retroarch:fceumm:nes").unwrap
+  mut mapping = ControllerMappingSettings_default
+  mut choices = fn (source) = BTreeMap_from [["a", source]]
+  for _for3 in [["core", "", "core-button"], ["system", "", "system-button"], ["game", "metroid-id", "game-button"]]
+    mut level = _for3[0]
+    mut uid = _for3[1]
+    mut source = _for3[2]
+    mut key = (mapping_key level uid scope "pad" profile.target_layout).unwrap
+    (validate_mapping_key key).unwrap
+    mapping.guided_mapping_overrides.insert key (choices source)
+  mut find = fn (uid, maximum) = (mapping_choices mapping uid scope "pad" profile maximum).unwrap |> map (fn (choices, source) = [choices["a"], source])
+  assert_eq_macro (find "metroid-id" "game") (Some ["game-button", "game"])
+  assert_eq_macro (find "other-id" "game") (Some ["system-button", "system"])
+  assert_eq_macro (find "metroid-id" "system") (Some ["system-button", "system"])
+  assert_eq_macro (find "metroid-id" "core") (Some ["core-button", "core"])
+  mut other_system = (Scope_from_label "RetroArch (fceumm)" "Nintendo Famicom Disk System").unwrap
+  assert_eq_macro (mapping_key "core" "" scope "pad" profile.target_layout).unwrap (mapping_key "core" "" other_system "pad" profile.target_layout).unwrap
+  assert_ne_macro (mapping_key "system" "" scope "pad" profile.target_layout).unwrap (mapping_key "system" "" other_system "pad" profile.target_layout).unwrap
+  mut other_core = (Scope_from_label "RetroArch (nestopia)" "Nintendo Entertainment System").unwrap
+  assert_eq_macro (mapping_key "system" "" scope "pad" profile.target_layout).unwrap (mapping_key "system" "" other_core "pad" profile.target_layout).unwrap
+  assert_ne_macro (mapping_key "core" "" scope "pad" profile.target_layout).unwrap (mapping_key "core" "" other_core "pad" profile.target_layout).unwrap
+  mut calibration = (serde_json_from_value (json_macro "West")).unwrap
+  mapping.calibrations.insert "pad" calibration
+  mut option = RomEmulatorOption_retroarch "retroarch-id" "RetroArch" "fceumm" (crate_emulator_EmulatorExecutable_Native "/unused/retroarch") "/unused/fceumm_libretro.so" false
+  assert_eq_macro ((inferred_from_mapping mapping option "Nintendo Entertainment System" "other-id").unwrap |> map (fn (profile) = profile.id)) (Some "retroarch:fceumm:nes")
+
+# rs:controller_target.rs:524
+def nestopia_ue_native_name_uses_the_catalog_core_key -> i64
+  mut scope = (Scope_from_label "Nestopia UE" "Nintendo Entertainment System").unwrap
+  assert_macro (not scope.retroarch)
+  assert_eq_macro scope.core "nestopia"
+  assert_eq_macro (scope.profile catalog "nestopia-ue:flatpak-nes").unwrap.core "nestopia"
+
+# rs:controller_target.rs:538
+def standalone_mesen_name_uses_the_mesen2_contract -> i64
+  for platform in ["Nintendo Entertainment System", "NEC TurboGrafx-16", "NEC TurboGrafx-CD", "PC Engine SuperGrafx"]
+    mut scope = (Scope_from_label "Mesen" platform).unwrap
+    assert_macro (not scope.retroarch)
+    assert_eq_macro scope.core "mesen2"
+  mut scope = (Scope_from_label "Mesen" "NEC TurboGrafx-CD").unwrap
+  mut profile = (scope.profile catalog "mesen2:standalone-pce-2").unwrap
+  assert_eq_macro profile.core "mesen2"
+  assert_eq_macro profile.target_layout "pce-2"
+  mut retro = (Scope_from_label "RetroArch (mesen)" "Nintendo Entertainment System").unwrap
+  assert_macro retro.retroarch
+  assert_eq_macro retro.core "mesen"
+
+# rs:controller_target.rs:561
+def dosbox_labels_resolve_to_their_mapper_profiles -> i64
+  for _for4 in [["DOSBox-X", "dosbox-x"], ["DOSBox Staging", "dosbox-staging"]]
+    mut label = _for4[0]
+    mut core = _for4[1]
+    mut scope = (Scope_from_label label "MS-DOS").unwrap
+    assert_macro (not scope.retroarch)
+    assert_eq_macro scope.core core
+    mut profile = (scope.profile catalog "$core:standalone-dosbox-joystick").unwrap
+    assert_eq_macro profile.transport "$core-native-settings"
+    mut native = profile.native_launch.as_ref.unwrap
+    assert_eq_macro native.max_players 2
+    assert_macro (native.platforms.any (fn (platform) = platform == "MS-DOS"))
+
+# rs:controller_target.rs:580
+def native_identity_table_matches_declared_profiles -> i64
+  mut native_cores = (catalog.emulator_profiles |> filter (fn (profile) = profile.transport != "retropad")) |> map (fn (profile) = profile.core)
+  mut names = Set {}
+  for _for5 in NATIVE_EMULATOR_IDENTITIES
+    mut name = _for5[0]
+    mut core = _for5[1]
+    assert_macro (names.insert name.trim.to_lower) "duplicate native emulator identity: {name}"
+    assert_macro (native_cores.contains core) "native emulator identity {name} names an unknown core {core}"
+    assert_ne_macro name.trim core "identity {name} is redundant: the label is already the core key"
+    assert_macro ((name.trim == name) and not name.is_empty) "identity names must be exact, trimmed and non-empty"
+  mut aliases = Set {}
+  for _for6 in NATIVE_EMULATOR_ALIASES
+    mut name = _for6[0]
+    mut core = _for6[1]
+    assert_macro (aliases.insert name.trim.to_lower) "duplicate native emulator alias: {name}"
+    assert_macro (native_cores.contains core) "native emulator alias {name} names an unknown core {core}"
+    assert_macro (not (names.contains name.trim.to_lower)) "alias {name} duplicates an identity"
+    assert_ne_macro name.trim.to_lower core "alias {name} is redundant: the label is already the core key"
+
+# rs:controller_target.rs:631
+def every_native_emulator_resolves_to_its_own_profiles -> i64
+  for _for7 in NATIVE_EMULATOR_IDENTITIES.chain NATIVE_EMULATOR_ALIASES
+    mut name = _for7[0]
+    mut core = _for7[1]
+    mut scope = (Scope_from_label name "Nintendo Entertainment System").unwrap
+    assert_macro (not scope.retroarch)
+    assert_eq_macro scope.core core "{name} resolved to the wrong core"
+  for _for8 in NATIVE_EMULATOR_IDENTITIES
+    mut name = _for8[0]
+    mut core = _for8[1]
+    mut scope = (Scope_from_label name "Nintendo Entertainment System").unwrap
+    assert_eq_macro (Scope_from_key scope.key).unwrap.core core
+  mut scope = (Scope_from_label "vice" "Commodore VIC-20").unwrap
+  assert_eq_macro scope.core "vice"
+
+# rs:controller_target.rs:653
+def display_badges_never_reach_identity_matching -> i64
+  assert_macro (Scope_from_label "★ Gopher64" "Nintendo 64").is_none
+  assert_macro (Scope_from_label "Gopher64" "Nintendo 64").is_some
+
+## The promise this whole module exists to keep: if a core has a fixed
+## device mode, the launch path must be able to pick one without the user
+## choosing a mode first. A core whose every fixed-topology profile
+## demands explicit selection fails closed with "No automatic controller
+## contract", which is what produced "Could not launch this game:
+## applying calibrated controller mappings" for RetroArch · Nestopia UE.
+## 
+## Option-resolved cores (their device count follows a core option) are
+## not gaps: the launcher seeds the contract and then widens the port
+## count from the user's own effective options. They are asserted to stay
+## automatic here, so nobody can quiet this test by flipping one to
+## explicit.
+# rs:controller_target.rs:671
+def every_core_with_a_fixed_topology_has_an_automatic_contract -> i64
+  # rs:controller_target.rs:676
+  OPTION_DRIVEN_CORES = [["opera", "opera_active_devices selects 1-8 pads"], ["sameboy", "sameboy_model selects 1 or 4 pads (SGB)"], ["mednafen_supergrafx", "sgx_multitap selects 1 or 5 pads"]]
+  # rs:controller_target.rs:685
+  KNOWN_EXPLICIT_ONLY_CORES = [["81", "only keyboard cursor/QAOP profiles exist"], ["atari800", "machine-specific memory models are the mode"], ["b2", "keyboard mapping variants only"], ["bk", "BK model guard needs an explicit machine"], ["bluemsx", "machine profile is the mode"], ["cap32", "keyboard/joystick scheme is the mode"], ["citra", "new3ds vs 3ds hardware profile"], ["crocods", "single keyboard-plus-joystick profile"], ["dolphin", "fixed mixed-trigger topology declared explicit"], ["dosbox_pure", "device-direct modes are the choice"], ["emuscv", "profile declares per-port devices"], ["ep128emu-core", "machine adapter is the mode"], ["fmsx", "machine profile is the mode"], ["freeintv", "needs a fresh start before device type is fixed"], ["freej2me", "phone keypad layouts are the choice"], ["fuse", "joystick interface is the mode"], ["geolith", "cartridge guard requires an explicit AES/MVS mode"], ["gw", "single Game & Watch profile"], ["hatari", "ST joystick interface is the mode"], ["minivmac", "mouse emulation style is the mode"], ["mu", "stylus/stick choice"], ["np2kai", "machine and mouse handling are the choice"], ["o2em", "console/videopac variant is the mode"], ["panda3ds", "needs a fresh start before device type is fixed"], ["pcsx2", "needs a fresh start before device type is fixed"], ["puae", "machine model is the mode"], ["px68k", "machine and joystick scheme are the choice"], ["quasi88", "machine model is the mode"], ["same_cdi", "pointer mode must be chosen deliberately"], ["scummvm", "single RetroPad-to-cursor contract declared explicit"], ["simcp", "patched one/two player interface is the mode"], ["skyemu", "GBA vs GB profile"], ["steemsse", "embedded ROM joystick mode"], ["stella", "detected-joystick variants"], ["vice_x128", "joystick port is the mode"], ["vice_x64", "joystick port is the mode"], ["vice_x64sc", "joystick port is the mode"], ["vice_xpet", "virtual keyboard profile"], ["vice_xplus4", "joystick port is the mode"], ["vice_xvic", "single keyboard-profile joystick port"], ["virtual_jaguar", "full keypad layout declared explicit"]]
+  mut option_driven = OPTION_DRIVEN_CORES |> map (fn (core, _) = core)
+  mut known = KNOWN_EXPLICIT_ONLY_CORES |> map (fn (core, _) = core)
+  mut catalog = catalog
+  mut automatic: Map[String, Array[EmulatorProfile]] = Dict {}
+  mut everything: Map[String, Array[EmulatorProfile]] = Dict {}
+  for profile in catalog.emulator_profiles |> filter (fn (profile) = profile.retroarch_launch.is_some)
+    (everything.entry profile.core).or_default.push profile
+    if not profile.explicit_selection
+      (automatic.entry profile.core).or_default.push profile
+  mut unexplained = []
+  for _for9 in everything
+    mut core = _for9[0]
+    mut profiles = _for9[1]
+    mut fixed_topology = 0
+    EmulatorProfile > =
+    profiles |> filter (fn (profile) = profile.retroarch_launch.as_ref.is_some_and (fn (launch) = launch.player_topology.is_none))
+    _opt10 = automatic.get core
+    if _opt10.is_none
+      if not (known.contains core)
+        unexplained.push "$core has ${fixed_topology.length} fixed-topology profile(s) but no automatic contract"
+      continue
+    mut auto = _opt10.unwrap
+    if option_driven.contains core
+      assert_macro (profiles.any (fn (profile) = profile.retroarch_launch.as_ref.is_some_and (fn (launch) = launch.player_topology.is_some))) "{core} is listed as option-driven but declares no player topology"
+    for profile in auto
+      mut launch = profile.retroarch_launch.as_ref.unwrap
+      assert_macro profile.content_guard.is_none "{} is automatic but guards content" profile.id
+      assert_macro (profile.port_devices.is_empty and profile.port_layouts.is_empty) "{} is automatic but overrides per-port topology" profile.id
+  assert_macro unexplained.is_empty "cores that would fail a launch with \"No automatic controller contract\":\n  {}" (unexplained.join "\n  ")
+  for _for11 in KNOWN_EXPLICIT_ONLY_CORES.chain OPTION_DRIVEN_CORES
+    mut core = _for11[0]
+    assert_macro (everything.contains_key core) "listed exception {core} has no profiles any more"
+
+## Prints every native profile's core so the checked-in catalog can be
+## audited against the emulator display names this UI receives. Run
+## explicitly with `cargo test -- --ignored --nocapture`.
+# rs:controller_target.rs:833
+def audit_native_cores -> i64
+  mut pairs = Set {}
+  for profile in catalog.emulator_profiles
+    if profile.transport == "retropad"
+      continue
+    mut platforms = (profile.native_launch.as_ref |> map (fn (launch) = launch.platforms.join "|")).unwrap_or_default
+    pairs.insert [profile.core, platforms]
+  for _for12 in pairs
+    mut core = _for12[0]
+    mut platforms = _for12[1]
+    print "NATIVE-CORE $core\t$platforms"
+

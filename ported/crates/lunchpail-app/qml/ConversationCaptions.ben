@@ -1,0 +1,91 @@
+## Auto-ported from ConversationCaptions.qml via ben-port (QML -> BenUI).
+import ui
+
+# pragma ComponentBehavior : Bound
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:ConversationCaptions.qml:6 (Rectangle)
+ui.Rect
+  id = captions
+  mut assistant: Any = None
+  mut speech: Any = None
+  mut speechOutput: Any = None
+  mut enabledCaptions: bool = true
+  mut expanded: bool = false
+  mut recent: bool = false
+  mut inkColor: String = "#f2f5fa"
+  mut accentColor: String = "#eec270"
+  history: Any = JSON.parse(assistant.history_json or "[]")
+  playerText: String = speech.listening and speech.transcript ? speech.transcript : history.filter(m => m.role == = "user").slice(- 1).map(m => m.content).join("")
+  assistantText: String = assistant.busy ? assistant.status : history.filter(m => m.role == = "assistant").slice(- 1).map(m => m.content).join("")
+  # signal conversationRequested()
+  visible = enabledCaptions and !expanded and(recent or assistant.busy or speechOutput.speaking or speech.awake)
+  implicitHeight = captionContent.implicitHeight + 24
+  color = "#ed101924"
+  radius = 14
+  border.color = "#5c738a"
+  # qml:ConversationCaptions.qml:25
+  def showRecent -> Any
+    { recent = true; expiry.restart() }
+  # qml:ConversationCaptions.qml:26 (Connections)
+  ui.Connections
+    target = captions.assistant
+    # qml:ConversationCaptions.qml:28
+    def onHistory_jsonChanged -> Any
+      { captions.showRecent() }
+  # qml:ConversationCaptions.qml:30 (Connections)
+  ui.Connections
+    target = captions.speech
+    # qml:ConversationCaptions.qml:32
+    def onTranscriptChanged -> Any
+      { if(captions.speech.transcript) captions.showRecent() }
+  # qml:ConversationCaptions.qml:34 (Timer)
+  ui.Timer
+    id = expiry
+    interval = 16000
+    onTriggered = captions.recent = false
+  # qml:ConversationCaptions.qml:35 (ColumnLayout)
+  ui.Column
+    id = captionContent
+    anchors:
+      left = parent.left
+      right = parent.right
+      top = parent.top
+      margins = 12
+    spacing = 5
+    # qml:ConversationCaptions.qml:39 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      text = "You: " + captions.playerText
+      visible = !!captions.playerText
+      color = captions.accentColor
+      textFormat = Text.PlainText
+      wrapMode = Text.WordWrap
+      font.pixelSize = 19
+      maximumLineCount = 2
+      elide = Text.ElideRight
+    # qml:ConversationCaptions.qml:40 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      text = "Lunchpail: " + captions.assistantText
+      visible = !!captions.assistantText
+      color = captions.inkColor
+      textFormat = Text.PlainText
+      wrapMode = Text.WordWrap
+      font.pixelSize = 19
+      maximumLineCount = 4
+      elide = Text.ElideRight
+    # qml:ConversationCaptions.qml:41 (RowLayout)
+    ui.Row
+      # qml:ConversationCaptions.qml:42 (LbButton)
+      ui.LbButton
+        objectName = "captionConversationButton"
+        text = "Conversation"
+        onClicked = captions.conversationRequested()
+      # qml:ConversationCaptions.qml:43 (LbButton)
+      ui.LbButton
+        objectName = "captionStopButton"
+        text = captions.assistant.busy ? "Stop reply" : "Stop voice"
+        visible = captions.assistant.busy or captions.speechOutput.speaking
+        onClicked = { captions.speechOutput.stop(); if(captions.assistant.busy) captions.assistant.cancel() }

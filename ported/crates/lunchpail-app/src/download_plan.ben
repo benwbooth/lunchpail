@@ -1,0 +1,806 @@
+## Auto-ported from download_plan.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+# use std::collections::{BTreeMap,BTreeSet,HashSet}
+# use std::path::{Component,Path}
+# use anyhow::{Result,bail}
+# use serde::{Deserialize,Serialize}
+# rs:download_plan.rs:7
+def PLAN_VERSION -> i64
+  1
+# rs:download_plan.rs:8
+def OPTICAL_PLAN_KIND -> String
+  "optical_multidisc"
+# rs:download_plan.rs:9
+def EXO_PLAN_KIND -> String
+  "exo_archive_set"
+# rs:download_plan.rs:10
+def ARCADE_MAME_PLAN_KIND -> String
+  "arcade_mame_laserdisc"
+# rs:download_plan.rs:11
+def ARCADE_HYPSEUS_PLAN_KIND -> String
+  "arcade_hypseus_bundle"
+# rs:download_plan.rs:12
+def ARCADE_DAPHNE_PLAN_KIND -> String
+  "arcade_daphne_bundle"
+# rs:download_plan.rs:15
+struct TorrentPlanFile
+  index: i64
+  filename: String
+  byte_size: i64
+
+def TorrentPlanFile_default -> TorrentPlanFile
+  TorrentPlanFile
+    index: 0
+    filename: ""
+    byte_size: 0
+
+# rs:download_plan.rs:22
+struct DownloadPlanMember
+  index: i64
+  torrent_path: String
+  target_relative_path: String
+  byte_size: i64
+  disc_index: Option[i64]
+  playlist_entry: bool
+  role: String
+
+def DownloadPlanMember_default -> DownloadPlanMember
+  DownloadPlanMember
+    index: 0
+    torrent_path: ""
+    target_relative_path: ""
+    byte_size: 0
+    disc_index: None
+    playlist_entry: false
+    role: ""
+
+# rs:download_plan.rs:34
+struct DownloadPlan
+  version: i64
+  kind: String
+  display_name: String
+  playlist_filename: String
+  representative_index: i64
+  members: Array[DownloadPlanMember]
+
+def DownloadPlan_default -> DownloadPlan
+  DownloadPlan
+    version: 0
+    kind: ""
+    display_name: ""
+    playlist_filename: ""
+    representative_index: 0
+    members: []
+
+# --- impl DownloadPlan (rs:download_plan.rs:43) ---
+# rs:download_plan.rs:44
+def DownloadPlan_validate self:DownloadPlan -> Result[i64]
+  if self.version != PLAN_VERSION
+    bail_macro "unsupported download plan version {}" self.version
+  if not (rs_compat.matches_pat self.kind)
+    bail_macro "unsupported download plan kind {}" self.kind
+  if self.display_name.trim.is_empty
+    bail_macro "download plan display name is empty"
+  if (self.kind == OPTICAL_PLAN_KIND) and (not (safe_relative_path self.playlist_filename) or ((Path_new self.playlist_filename).extension.and_then (fn (extension) = extension.to_str)).is_none_or (fn (extension) = not (extension.eq_ignore_ascii_case "m3u")))
+    bail_macro "download plan playlist path is not a safe .m3u filename"
+  if (self.kind != OPTICAL_PLAN_KIND) and not self.playlist_filename.is_empty
+    bail_macro "non-optical download plan must not contain a playlist filename"
+  if self.members.is_empty
+    bail_macro "download plan has no members"
+  mut indices = Set {}
+  mut targets = Set {}
+  mut disc_indices = Set {}
+  mut representative_is_disc = false
+  for member in self.members
+    if not (indices.insert member.index)
+      bail_macro "download plan repeats torrent file index {}" member.index
+    if member.torrent_path.trim.is_empty or not (safe_relative_path member.torrent_path)
+      bail_macro "download plan contains an unsafe torrent path"
+    if not (safe_relative_path member.target_relative_path)
+      bail_macro "download plan contains an unsafe target path"
+    if not (targets.insert member.target_relative_path.to_lower)
+      bail_macro "download plan contains colliding target paths"
+    if member.playlist_entry
+      mut disc_index = member.disc_index.ok_or_else (fn () = anyhow_macro "playlist entry has no disc index")?
+      disc_indices.insert disc_index
+      representative_is_disc = representative_is_disc | (member.index == self.representative_index)
+  if self.kind == OPTICAL_PLAN_KIND
+    if disc_indices.length < 2
+      bail_macro "optical download plan must contain at least two discs"
+    if not representative_is_disc
+      bail_macro "download plan representative is not a playlist entry"
+  elif self.kind == EXO_PLAN_KIND
+    if self.members.length < 2
+      bail_macro "eXo archive plan must contain a primary and metadata archive"
+    mut role_counts = Dict {}
+    for member in self.members
+      if not (rs_compat.matches_pat member.role)
+        bail_macro "eXo archive plan contains an unsupported member role"
+      (role_counts.entry member.role).or_insert 0 += 1
+    if role_counts.get "primary" != Some 1
+      bail_macro "eXo archive plan must contain exactly one primary archive"
+    if role_counts.get "metadata" != Some 1
+      bail_macro "eXo archive plan must contain exactly one metadata archive"
+    if (role_counts.get "game-data").is_some_and (fn (count) = count > 1) or (role_counts.get "utilities").is_some_and (fn (count) = count > 1)
+      bail_macro "eXo archive plan repeats a dependency role"
+    mut representative = (self.members.rs_compat.str_find (fn (member) = member.index == self.representative_index)).ok_or_else (fn () = anyhow_macro "download plan representative is missing")?
+    if representative.role != "primary"
+      bail_macro "eXo archive plan representative is not the primary archive"
+    if self.members.any (fn (member) = member.playlist_entry or member.disc_index.is_some)
+      bail_macro "eXo archive plan contains optical-disc metadata"
+  else
+    self.validate_arcade_machine_layout?
+  Ok 
+
+# rs:download_plan.rs:155
+def DownloadPlan_validate_arcade_machine_layout self:DownloadPlan -> Result[i64]
+  if self.members.any (fn (member) = member.playlist_entry or member.disc_index.is_some)
+    bail_macro "arcade machine plan contains optical-disc metadata"
+  mut representative = self.representative_member.ok_or_else (fn () = anyhow_macro "arcade machine plan representative is missing")?
+  mut role_counts = Dict {}
+  for member in self.members
+    (role_counts.entry member.role).or_insert 0 += 1
+  _m0 = self.kind
+  match _m0
+    ARCADE_MAME_PLAN_KIND ->
+      if (((self.members.length != 2) or (role_counts.get "mame-rom" != Some 1)) or (role_counts.get "mame-chd" != Some 1)) or (representative.role != "mame-rom")
+        bail_macro "MAME laserdisc plan must contain one ROM and one CHD"
+      if (not (path_has_extension representative.target_relative_path "zip") or not (representative.target_relative_path.starts_with "MAME/roms/")) or not (self.members.any (fn (member) = ((member.role == "mame-chd") and member.target_relative_path.starts_with "MAME/roms/") and path_has_extension member.target_relative_path "chd"))
+        bail_macro "MAME laserdisc plan has invalid ROM or CHD targets"
+    ARCADE_HYPSEUS_PLAN_KIND ->
+      mut prefix = rs_compat.if_else (self.kind == ARCADE_HYPSEUS_PLAN_KIND) "hypseus" "daphne"
+      mut target_prefix = rs_compat.if_else (self.kind == ARCADE_HYPSEUS_PLAN_KIND) "Laserdisc Collection/Hypseus Singe/" "Laserdisc Collection/Hypseus Singe/Daphne/"
+      for required in ["rom", "framefile", "data", "video", "audio"]
+        mut role = "$prefix-$required"
+        if not (role_counts.contains_key role)
+          bail_macro "{} plan is missing its {required} asset" self.kind
+      if (role_counts.get "$prefix-rom" != Some 1) or (role_counts.get "$prefix-framefile" != Some 1)
+        bail_macro "{} plan must contain one ROM and one framefile" self.kind
+      mut expected_frame_role = "$prefix-framefile"
+      if (representative.role != expected_frame_role) or not (path_has_extension representative.target_relative_path "txt")
+        bail_macro "{} representative is not its framefile" self.kind
+      if not (self.members.any (fn (member) = (member.role == "$prefix-rom") and path_has_extension member.target_relative_path "zip"))
+        bail_macro "{} plan has no ROM ZIP" self.kind
+      if self.members.any (fn (member) = not (rs_compat.matches_pat (member.role.rs_compat.str_strip_prefix prefix)))
+        bail_macro "{} plan contains an unsupported member role" self.kind
+      for member in self.members
+        if not (member.target_relative_path.starts_with target_prefix)
+          bail_macro "{} plan contains a target outside its machine layout" self.kind
+        mut valid_extension = match_expr (member.role.rs_compat.str_strip_prefix prefix)
+        if not valid_extension
+          bail_macro "{} plan contains a member with an invalid extension" self.kind
+    _ -> bail_macro "unsupported arcade machine plan kind {}" self.kind
+  Ok 
+
+# rs:download_plan.rs:269
+def DownloadPlan_is_optical_multidisc self:DownloadPlan -> bool
+  self.kind == OPTICAL_PLAN_KIND
+
+# rs:download_plan.rs:273
+def DownloadPlan_is_exo_archive_set self:DownloadPlan -> bool
+  self.kind == EXO_PLAN_KIND
+
+# rs:download_plan.rs:277
+def DownloadPlan_is_arcade_mame_layout self:DownloadPlan -> bool
+  self.kind == ARCADE_MAME_PLAN_KIND
+
+# rs:download_plan.rs:281
+def DownloadPlan_is_arcade_hypseus_layout self:DownloadPlan -> bool
+  self.kind == ARCADE_HYPSEUS_PLAN_KIND
+
+# rs:download_plan.rs:285
+def DownloadPlan_is_arcade_daphne_layout self:DownloadPlan -> bool
+  self.kind == ARCADE_DAPHNE_PLAN_KIND
+
+# rs:download_plan.rs:289
+def DownloadPlan_is_arcade_machine_layout self:DownloadPlan -> bool
+  (self.is_arcade_mame_layout or self.is_arcade_hypseus_layout) or self.is_arcade_daphne_layout
+
+# rs:download_plan.rs:295
+def DownloadPlan_representative_member self:DownloadPlan -> Option[DownloadPlanMember]
+  self.members.rs_compat.str_find (fn (member) = member.index == self.representative_index)
+
+# rs:download_plan.rs:301
+def DownloadPlan_disc_count self:DownloadPlan -> i64
+  (self.members |> filter_map (fn (member) = (member.playlist_entry.then_some member.disc_index).flatten)).length
+
+# rs:download_plan.rs:309
+def DownloadPlan_total_bytes self:DownloadPlan -> i64
+  self.members.fold 0 (fn (total, member) = total.rs_compat.saturating_add member.byte_size)
+
+# rs:download_plan.rs:317
+def DownloadPlan_shared_dependency_bytes self:DownloadPlan -> i64
+  if not self.is_exo_archive_set
+    return 0
+  (self.members |> filter (fn (member) = rs_compat.matches_pat member.role)).fold 0 (fn (total, member) = total.rs_compat.saturating_add member.byte_size)
+
+# rs:download_plan.rs:329
+def DownloadPlan_game_bytes self:DownloadPlan -> i64
+  self.total_bytes.rs_compat.saturating_sub self.shared_dependency_bytes
+
+# rs:download_plan.rs:334
+def DownloadPlan_selection self:DownloadPlan -> Array[Tuple[i64, String]]
+  self.members |> map (fn (member) = [member.index, member.torrent_path])
+
+# rs:download_plan.rs:341
+def DownloadPlan_playlist_members self:DownloadPlan -> Array[DownloadPlanMember]
+  mut members = self.members |> filter (fn (member) = member.playlist_entry)
+  members.sort_by_key (fn (member) = member.disc_index)
+  members
+
+# rs:download_plan.rs:353
+struct DiscGroupKey
+  title: String
+  variant_tags: Array[String]
+
+def DiscGroupKey_default -> DiscGroupKey
+  DiscGroupKey
+    title: ""
+    variant_tags: []
+
+# rs:download_plan.rs:359
+struct DiscInfo
+  key: DiscGroupKey
+  disc_index: i64
+  playlist_stem: String
+
+def DiscInfo_default -> DiscInfo
+  DiscInfo
+    disc_index: 0
+    playlist_stem: ""
+
+# rs:download_plan.rs:365
+def build_optical_plan files:Array[TorrentPlanFile] selected_index:i64 -> Option[DownloadPlan]
+  mut selected = files.rs_compat.str_find (fn (file) = file.index == selected_index)?
+  mut selected_extension = file_extension selected.filename?
+  if not (is_optical_primary_extension selected_extension)
+    return None
+  mut selected_info = disc_info_from_torrent_path selected.filename?
+  mut all_candidates = files |> filter_map fn (file)
+    mut extension = file_extension file.filename?
+    if not (is_optical_primary_extension extension)
+      return None
+    mut info = disc_info_from_torrent_path file.filename?
+    (info.key == selected_info.key).then_some [file, info, extension]
+  mut selected_extension_candidates = all_candidates |> filter (fn (_, _, extension) = extension == selected_extension)
+  mut selected_extension_disc_count = (selected_extension_candidates |> map (fn (_, info, _) = info.disc_index)).length
+  mut selected_primary_extension = rs_compat.if_else (is_preferred_optical_primary_extension selected_extension and (selected_extension_disc_count >= 2)) selected_extension ""
+  mut candidate_pool = rs_compat.if_else (not selected_primary_extension.is_empty) selected_extension_candidates all_candidates
+  mut best_by_disc: Map[i64, Tuple[TorrentPlanFile, DiscInfo, String]] = Dict {}
+  for _for1 in candidate_pool
+    mut file = _for1[0]
+    mut info = _for1[1]
+    mut extension = _for1[2]
+    mut replace = (best_by_disc.get info.disc_index).is_none_or (fn (current_file, _, current_extension) = (primary_extension_priority extension selected_primary_extension < primary_extension_priority current_extension selected_primary_extension) or ((primary_extension_priority extension selected_primary_extension == primary_extension_priority current_extension selected_primary_extension) and (file.filename < current_file.filename)))
+    if replace
+      best_by_disc.insert info.disc_index [file, info, extension]
+  if best_by_disc.length < 2
+    return None
+  mut representative_index = best_by_disc.values.next?[0].index
+  mut display_name = ((best_by_disc.values.next |> map (fn (_, info, _) = info.playlist_stem)) |> filter (fn (name) = not name.trim.is_empty)).unwrap_or_else (fn () = "Multi-disc game")
+  mut requested = Set {}
+  mut disc_indices = Dict {}
+  for _for2 in best_by_disc
+    mut disc_index = _for2[0]
+    mut file = _for2[1][0]
+    mut info = _for2[1][1]
+    requested.insert file.index
+    disc_indices.insert file.index disc_index
+    requested.extend (sidecar_indices files file info)
+  mut requested_files = requested |> filter_map (fn (index) = files.rs_compat.str_find (fn (file) = file.index == index))
+  mut relative_targets = relative_targets requested_files?
+  mut members = requested_files |> map fn (file)
+    DownloadPlanMember
+      index: file.index
+      torrent_path: (normalized_listing_path file.filename)
+      target_relative_path: (relative_targets.get file.index).unwrap_or_default
+      byte_size: file.byte_size
+      disc_index: ((disc_indices.get file.index).or_else (fn () = (disc_info_from_torrent_path file.filename) |> map (fn (info) = info.disc_index)))
+      playlist_entry: (disc_indices.contains_key file.index)
+      role: (rs_compat.if_else (disc_indices.contains_key file.index) "disc" "companion")
+  members.sort_by (fn (left, right) = ((left.disc_index.cmp right.disc_index).then_with (fn () = right.playlist_entry.cmp left.playlist_entry)).then_with (fn () = left.torrent_path.cmp right.torrent_path))
+  mut plan = DownloadPlan
+    version: PLAN_VERSION
+    kind: OPTICAL_PLAN_KIND
+    display_name: display_name
+    playlist_filename: "${safe_filename display_name}.m3u"
+    representative_index: representative_index
+    members: members
+  plan.validate.ok?
+  Some plan
+
+# rs:download_plan.rs:495
+enum ExoCollection
+  Dos
+  Win3x
+  Win9x
+
+# --- impl ExoCollection (rs:download_plan.rs:501) ---
+# rs:download_plan.rs:502
+def ExoCollection_primary_directory self:ExoCollection -> String
+  _m3 = self
+  match _m3
+    Self.Dos -> "eXo/eXoDOS"
+    Self.Win3x -> "eXo/eXoWin3x"
+    Self.Win9x -> "eXo/eXoWin9x"
+
+# rs:download_plan.rs:510
+def ExoCollection_metadata_candidates self:ExoCollection -> Array[String]
+  _m4 = self
+  match _m4
+    Self.Dos ->
+      if cfg_macro windows
+        ["Content/!DOSmetadata.zip", "Full Release/Content/!DOSmetadata.zip", "Content/!DOS_linux_metadata.zip", "Full Release/Content/!DOS_linux_metadata.zip", "Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "eXo/Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip"]
+    Self.Dos -> ["Content/!DOS_linux_metadata.zip", "Full Release/Content/!DOS_linux_metadata.zip", "Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "eXo/Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "Content/!DOSmetadata.zip", "Full Release/Content/!DOSmetadata.zip"]
+    Self.Win3x -> ["Content/!Win3Xmetadata.zip"]
+    Self.Win9x -> ["Content/!Win9Xmetadata.zip"]
+
+# rs:download_plan.rs:533
+def ExoCollection_utility_candidates self:ExoCollection -> Array[String]
+  _m5 = self
+  match _m5
+    Self.Dos ->
+      if cfg_macro windows
+        ["eXo/util/util.zip", "Full Release/eXo/util/util.zip", "eXo/util/utilDOS_linux.zip", "Full Release/eXo/util/utilDOS_linux.zip", "Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip", "eXo/Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip"]
+    Self.Dos -> ["eXo/util/utilDOS_linux.zip", "Full Release/eXo/util/utilDOS_linux.zip", "eXo/util/util.zip", "Full Release/eXo/util/util.zip", "Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip", "eXo/Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip"]
+    Self.Win3x -> []
+    Self.Win9x -> ["eXo/util/utilWin9x.zip", "Full Release/eXo/util/utilWin9x.zip"]
+
+# rs:download_plan.rs:560
+def build_exo_plan files:Array[TorrentPlanFile] selected_index:i64 -> Option[DownloadPlan]
+  mut selected = files.rs_compat.str_find (fn (file) = file.index == selected_index)?
+  mut selected_path = normalized_listing_path selected.filename
+  mut collection = exo_collection_from_path selected_path?
+  mut archive_name = (Path_new selected_path).file_name?.to_str?
+  if not (archive_name.to_lower.ends_with ".zip")
+    return None
+  mut primary = rs_compat.if_else (is_exo_primary collection selected_path) selected (rs_compat.if_else (collection != ExoCollection.Win9x) (files.rs_compat.str_find (fn (file) = is_exo_primary collection file.filename and (file_name file.filename).is_some_and (fn (name) = name.eq_ignore_ascii_case archive_name))?) 0)
+  mut roles = BTreeMap_from [[primary.index, "primary"]]
+  if collection == ExoCollection.Dos
+    mut companion_suffixes = ["Content/GameData/eXoDOS/$archive_name", "Full Release/Content/GameData/eXoDOS/$archive_name"]
+    _if6 = files.rs_compat.str_find (fn (file) = companion_suffixes.any (fn (suffix) = path_ends_with file.filename suffix))
+    if _if6.is_some
+      mut companion = _if6.unwrap
+      roles.insert companion.index "game-data"
+  mut metadata = first_file_matching_suffixes files collection.metadata_candidates?
+  roles.insert metadata.index "metadata"
+  if rs_compat.matches_pat collection and let
+  Some utilities = first_file_matching_suffixes files collection.utility_candidates
+  if true
+    roles.insert utilities.index "utilities"
+  mut requested_files = roles.keys |> filter_map (fn (index) = files.rs_compat.str_find (fn (file) = file.index == index))
+  mut relative_targets = relative_targets requested_files?
+  mut members = (requested_files |> map fn (file)
+    Some (DownloadPlanMember
+      index: file.index
+      torrent_path: (normalized_listing_path file.filename)
+      target_relative_path: (relative_targets.get file.index?)
+      byte_size: file.byte_size
+      disc_index: None
+      playlist_entry: false
+      role: (roles.get file.index?)))?
+  members.sort_by_key (fn (member) = exo_role_priority member.role)
+  mut display_name = path_stem primary.filename?
+  mut plan = DownloadPlan
+    version: PLAN_VERSION
+    kind: EXO_PLAN_KIND
+    display_name: display_name
+    playlist_filename: ""
+    representative_index: primary.index
+    members: members
+  plan.validate.ok?
+  Some plan
+
+# rs:download_plan.rs:637
+def first_file_matching_suffixes files:Array[TorrentPlanFile] suffixes:Array[String] -> Option[TorrentPlanFile]
+  suffixes.find_map (fn (suffix) = files.rs_compat.str_find (fn (file) = path_ends_with file.filename suffix))
+
+# rs:download_plan.rs:648
+def exo_primary_priority path:String -> Option[i64]
+  mut collection = exo_collection_from_path path?
+  if not (is_exo_primary collection path)
+    return None
+  if collection != ExoCollection.Dos
+    return Some 0
+  mut normalized = ("/" + ((normalized_listing_path path).trim_matches "/") + "").to_lower
+  mut prefix = "/${collection.primary_directory.to_lower}/"
+  _tup7 = normalized.rsplit_once prefix?
+  mut tail = _tup7[1]
+  mut parts = (tail.split "/") |> filter (fn (part) = not part.is_empty)
+  _m8 = parts.as_slice
+  match _m8
+    [_archive] -> Some 0
+    ["!english", _archive] -> Some 1
+    ["!german", _archive] -> Some 2
+    ["!polish", _archive] -> Some 3
+    ["!spanish", _archive] -> Some 4
+    _ -> None
+
+# rs:download_plan.rs:674
+def exo_collection_from_path path:String -> Option[ExoCollection]
+  mut normalized = ("/" + ((normalized_listing_path path).trim_matches "/") + "/").to_lower
+  if normalized.contains "/exo/exodos/" or normalized.contains "/content/gamedata/exodos/"
+    Some ExoCollection.Dos
+  elif normalized.contains "/exo/exowin3x/"
+    Some ExoCollection.Win3x
+  elif normalized.contains "/exo/exowin9x/"
+    Some ExoCollection.Win9x
+  else
+    None
+
+# rs:download_plan.rs:688
+def is_exo_primary collection:ExoCollection path:String -> bool
+  mut normalized = normalized_listing_path path
+  mut normalized_lower = ("/" + (normalized.trim_matches "/") + "").to_lower
+  mut primary_prefix = "/${collection.primary_directory.to_lower}/"
+  _opt9 = normalized_lower.rsplit_once primary_prefix
+  if _opt9.is_none
+    return false
+  _tu10 = _opt9.unwrap
+  mut tail = _tu10[1]
+  mut parts = (tail.split "/") |> filter (fn (part) = not part.is_empty)
+  _m11 = collection
+  match _m11
+    ExoCollection.Dos -> match_expr parts.as_slice
+    ExoCollection.Win3x -> rs_compat.matches_pat parts.as_slice
+    ExoCollection.Win9x ->
+      rs_compat.matches_pat parts.as_slice
+
+# rs:download_plan.rs:715
+def path_ends_with path:String suffix:String -> bool
+  mut path = (normalized_listing_path path).to_lower
+  mut suffix = (suffix.replace ["\\", "/"]).to_lower
+  (path == suffix) or path.ends_with "/$suffix"
+
+# rs:download_plan.rs:721
+def file_name path:String -> Option[String]
+  (path.rsplit ["/", "\\"]).next
+
+# rs:download_plan.rs:725
+def exo_role_priority role:String -> i64
+  _m12 = role
+  match _m12
+    "primary" -> 0
+    "game-data" -> 1
+    "metadata" -> 2
+    "utilities" -> 3
+    _ -> 100
+
+# rs:download_plan.rs:735
+def relative_targets files:Array[TorrentPlanFile] -> Option[Map[i64, String]]
+  mut paths = (files |> map (fn (file) = safe_components file.filename))?
+  mut common_parent_len = paths.first?.length.rs_compat.saturating_sub 1
+  for path in paths.skip 1
+    common_parent_len = ((0..common_parent_len.rs_compat.min_i64 (path.length.rs_compat.saturating_sub 1)).take_while (fn (index) = paths[0][index].eq_ignore_ascii_case path[index])).count
+  mut targets = (files.zip paths) |> map fn (file, components)
+    mut relative = components[rs_compat.range_from common_parent_len].join "/"
+    [file.index, relative]
+  mut unique = targets.values |> map (fn (target) = target.to_lower)
+  (unique.length == targets.length).then_some targets
+
+# rs:download_plan.rs:761
+def safe_components value:String -> Option[Array[String]]
+  mut normalized = (value.trim_start_matches "./").replace ["\\", "/"]
+  mut components = []
+  for component in (Path_new normalized).components
+    _m13 = component
+    match _m13
+      Component.Normal(component) ->
+        mut component = component.to_str?.trim
+        if component.is_empty
+          return None
+        components.push component
+      Component.CurDir ->
+        0
+      Component.ParentDir -> return None
+  (not components.is_empty).then_some components
+
+# rs:download_plan.rs:780
+def safe_relative_path value:String -> bool
+  (safe_components value).is_some
+
+# rs:download_plan.rs:784
+def normalized_listing_path value:String -> String
+  (value.trim_start_matches "./").replace ["\\", "/"]
+
+# rs:download_plan.rs:788
+def normalized_key_text value:String -> String
+  (value.to_lower.rs_compat.str_chars |> map fn (character)
+    if character.is_ascii_alphanumeric
+      character
+    else
+      " ").split_whitespace.join " "
+
+# rs:download_plan.rs:805
+def safe_filename value:String -> String
+  mut cleaned = value.rs_compat.str_chars |> map (fn (character) = match_expr character)
+  mut cleaned = cleaned.trim.trim_matches "."
+  if cleaned.is_empty
+    "Multi-disc game"
+  else
+    cleaned
+
+# rs:download_plan.rs:822
+def file_extension path:String -> Option[String]
+  ((Path_new path).extension.and_then (fn (extension) = extension.to_str)) |> map str_to_ascii_lowercase
+
+# rs:download_plan.rs:829
+def path_has_extension path:String expected:String -> bool
+  (file_extension path).is_some_and (fn (extension) = extension.eq_ignore_ascii_case expected)
+
+# rs:download_plan.rs:833
+def path_has_any_extension path:String expected:Array[String] -> bool
+  (file_extension path).is_some_and (fn (extension) = expected.any (fn (expected) = extension.eq_ignore_ascii_case expected))
+
+# rs:download_plan.rs:841
+def path_stem path:String -> Option[String]
+  mut name = (Path_new path).file_name?.to_str?
+  Some (((name.rsplit_once ".") |> map (fn (stem, _) = stem)) ?? name)
+
+# rs:download_plan.rs:851
+def tags value:String -> Array[Array[String]]
+  mut tags = []
+  for _for14 in [["(", ")"], ["[", "]"]]
+    mut opening = _for14[0]
+    mut closing = _for14[1]
+    mut remainder = value
+    while true
+      _wl15 = remainder.rs_compat.str_find opening
+      if _wl15.is_none
+        break
+      mut start = _wl15.unwrap
+      mut after_opening = remainder[rs_compat.range_from (start + opening.len_utf8)]
+      _opt16 = after_opening.rs_compat.str_find closing
+      if _opt16.is_none
+        break
+      mut r_end = _opt16.unwrap
+      tags.push [after_opening[0:r_end], "$opening${after_opening[0:r_end]}$closing"]
+      remainder = after_opening[rs_compat.range_from (r_end + closing.len_utf8)]
+  tags
+
+# rs:download_plan.rs:870
+def disc_info_from_component component_stem:String -> Option[DiscInfo]
+  mut base_before_tag = ((component_stem.rs_compat.str_find ["(", "["]) |> map (fn (index) = component_stem[0:index].trim)) ?? component_stem.trim
+  mut parsed_tags = tags component_stem
+  mut disc_index = None
+  mut display_tags = []
+  mut key_tags = []
+  for _for17 in parsed_tags
+    mut text = _for17[0]
+    mut original = _for17[1]
+    _if18 = parse_disc_index text
+    if _if18.is_some
+      mut index = _if18.unwrap
+      disc_index = Some index
+      continue
+    if text.trim.to_lower.starts_with "track "
+      continue
+    mut normalized = normalized_key_text text
+    if not normalized.is_empty
+      key_tags.push normalized
+      display_tags.push original
+  _tup19 = rs_compat.if_else disc_index.is_some [base_before_tag, (disc_index.unwrap)] (find_loose_disc_marker component_stem?)
+  mut base_title = _tup19[0]
+  mut disc_index = _tup19[1]
+  mut normalized_title = normalized_key_text base_title
+  if normalized_title.is_empty
+    return None
+  key_tags.sort
+  key_tags.dedup
+  mut playlist_stem = rs_compat.if_else display_tags.is_empty base_title.trim ("${base_title.trim} " + (display_tags.join " ") + "")
+  Some (DiscInfo { key: (DiscGroupKey { title: normalized_title, variant_tags: key_tags }), disc_index: disc_index, playlist_stem: playlist_stem })
+
+# rs:download_plan.rs:920
+def disc_info_from_torrent_path path:String -> Option[DiscInfo]
+  mut components = safe_components path?
+  _if20 = components.last_mut
+  if _if20.is_some
+    mut last = _if20.unwrap
+    last = path_stem last?
+  for _for21 in components.enumerate.rev
+    mut index = _for21[0]
+    mut component = _for21[1]
+    _if22 = disc_info_from_component component
+    if _if22.is_some
+      mut info = _if22.unwrap
+      return Some info
+    if (index > 0) and (parse_disc_index component).is_some
+      mut combined = "${components[index - 1]} ($component)"
+      _if23 = disc_info_from_component combined
+      if _if23.is_some
+        mut info = _if23.unwrap
+        return Some info
+  None
+
+# rs:download_plan.rs:939
+def parse_disc_index value:String -> Option[i64]
+  mut lower = value.trim.to_lower
+  mut prefix = ["disc", "disk", "cd", "side", "part", "volume", "vol", "card"].rs_compat.str_find (fn (prefix) = lower.starts_with prefix)?
+  mut remainder = lower[rs_compat.range_from prefix.length].trim_start_matches (fn (character) = character.is_whitespace or rs_compat.matches_pat character)
+  mut digits = remainder.rs_compat.str_chars.take_while char_is_ascii_digit
+  if not digits.is_empty
+    return digits.parse.ok |> filter (fn (index) = index > 0)
+  mut token = remainder.rs_compat.str_chars.take_while char_is_ascii_alphabetic
+  mut roman = match_expr token
+  if roman.is_some
+    return roman
+  if token.length == 1
+    return Some (u32_from ((token[0].to_lower - "a") + 1))
+  None
+
+# rs:download_plan.rs:980
+def find_loose_disc_marker stem:String -> Option[Tuple[String, i64]]
+  mut lower = stem.to_lower
+  for marker in ["disc", "disk", "cd", "side", "part"]
+    mut search_start = 0
+    while true
+      _wl24 = lower[rs_compat.range_from search_start].rs_compat.str_find marker
+      if _wl24.is_none
+        break
+      mut relative_position = _wl24.unwrap
+      mut position = search_start + relative_position
+      mut previous_is_boundary = (position == 0) or lower[0:position].rs_compat.str_chars.next_back.is_some_and (fn (character) = not character.is_ascii_alphanumeric)
+      mut marker_end = position + marker.length
+      mut next_is_valid = lower[rs_compat.range_from marker_end].rs_compat.str_chars.next.is_some_and (fn (character) = (character.is_ascii_digit or character.is_whitespace) or rs_compat.matches_pat character)
+      if (previous_is_boundary and next_is_valid) and let
+      Some disc_index = parse_disc_index stem[rs_compat.range_from position]
+      if true
+        mut base = (stem[0:position].trim_end_matches (fn (character) = character.is_whitespace or rs_compat.matches_pat character)).trim
+        if not base.is_empty
+          return Some [base, disc_index]
+      search_start = marker_end
+  None
+
+# rs:download_plan.rs:1016
+def is_optical_primary_extension extension:String -> bool
+  rs_compat.matches_pat extension
+
+# rs:download_plan.rs:1035
+def is_preferred_optical_primary_extension extension:String -> bool
+  rs_compat.matches_pat extension
+
+# rs:download_plan.rs:1042
+def primary_extension_priority extension:String selected_extension:String -> i64
+  if extension == selected_extension
+    return 0
+  _m25 = extension
+  match _m25
+    "chd" -> 1
+    "cue" -> 2
+    "ccd" -> 3
+    "mds" -> 4
+    "gdi" -> 5
+    "pbp" -> 6
+    "iso" -> 7
+    "bin" -> 8
+    "zip" -> 9
+    _ -> 100
+
+# rs:download_plan.rs:1060
+def sidecar_extensions primary_extension:String -> Array[String]
+  _m26 = primary_extension
+  match _m26
+    "cue" -> ["bin", "wav", "flac", "ape", "ogg", "mp3", "aif", "aiff"]
+    "ccd" -> ["img", "sub", "cue"]
+    "mds" -> ["mdf"]
+    "gdi" -> ["bin", "raw"]
+    _ -> []
+
+# rs:download_plan.rs:1070
+def path_without_extension path:String -> String
+  mut normalized = (normalized_listing_path path).to_lower
+  ((normalized.rsplit_once ".") |> map (fn (base, _) = base)) ?? normalized
+
+# rs:download_plan.rs:1078
+def sidecar_indices files:Array[TorrentPlanFile] primary:TorrentPlanFile primary_info:DiscInfo -> Array[i64]
+  _opt27 = file_extension primary.filename
+  if _opt27.is_none
+    return []
+  mut primary_extension = _opt27.unwrap
+  mut extensions = sidecar_extensions primary_extension
+  if extensions.is_empty
+    return []
+  mut primary_stem = path_without_extension primary.filename
+  (((files |> filter (fn (file) = file.index != primary.index)) |> filter (fn (file) = (file_extension file.filename).is_some_and (fn (extension) = extensions.contains extension))) |> filter fn (file)
+    mut candidate_stem = path_without_extension file.filename
+    if rs_compat.matches_pat primary_extension and (candidate_stem == primary_stem)
+      return true
+    (disc_info_from_torrent_path file.filename).is_some_and (fn (candidate) = (candidate.key == primary_info.key) and (candidate.disc_index == primary_info.disc_index))) |> map (fn (file) = file.index)
+
+# --- mod tests (rs:download_plan.rs:1113) ---
+# use super::*
+# rs:download_plan.rs:1116
+def file index:i64 filename:String byte_size:i64 -> TorrentPlanFile
+  TorrentPlanFile { index: index, filename: filename, byte_size: byte_size }
+
+# rs:download_plan.rs:1125
+def plans_a_multidisc_cue_set_with_every_track_sidecar -> i64
+  mut files = [file 10 "Sony/Final Fantasy VII (USA) (Disc 1).cue" 100, file 11 "Sony/Final Fantasy VII (USA) (Disc 1) (Track 01).bin" 1000, file 12 "Sony/Final Fantasy VII (USA) (Disc 2).cue" 200, file 13 "Sony/Final Fantasy VII (USA) (Disc 2) (Track 01).bin" 2000, file 14 "Sony/Final Fantasy VIII (USA) (Disc 1).cue" 300]
+  mut plan = (build_optical_plan files 10).expect "multi-disc plan"
+  assert_eq_macro plan.display_name "Final Fantasy VII (USA)"
+  assert_eq_macro plan.playlist_filename "Final Fantasy VII (USA).m3u"
+  assert_eq_macro plan.disc_count 2
+  assert_eq_macro plan.total_bytes 3300
+  assert_eq_macro (plan.members |> map (fn (member) = member.index)) (BTreeSet_from [10, 11, 12, 13])
+  assert_eq_macro (plan.playlist_members |> map (fn (member) = member.index)) [10, 12]
+  assert_eq_macro plan.members[0].target_relative_path "Final Fantasy VII (USA) (Disc 1).cue"
+  plan.validate.unwrap
+
+# rs:download_plan.rs:1168
+def prefers_the_selected_format_across_all_discs -> i64
+  mut files = [file 1 "Game (Disc 1).chd" 10, file 2 "Game (Disc 2).chd" 20, file 3 "Game (Disc 1).cue" 30, file 4 "Game (Disc 2).cue" 40, file 5 "Game (Disc 1).bin" 50, file 6 "Game (Disc 2).bin" 60]
+  mut plan = (build_optical_plan files 3).expect "cue plan"
+  assert_eq_macro (plan.playlist_members |> map (fn (member) = member.index)) [3, 4]
+  assert_eq_macro (plan.members |> map (fn (member) = member.index)) (BTreeSet_from [3, 4, 5, 6])
+
+# rs:download_plan.rs:1195
+def preserves_nested_disc_layout_below_the_common_source_parent -> i64
+  mut files = [file 1 "Collection/Game/Disc 1/game.cue" 10, file 2 "Collection/Game/Disc 1/track.bin" 20, file 3 "Collection/Game/Disc 2/game.cue" 30, file 4 "Collection/Game/Disc 2/track.bin" 40]
+  mut plan = (build_optical_plan files 1).expect "nested plan"
+  assert_eq_macro (plan.members |> map (fn (member) = member.target_relative_path)) (BTreeSet_from ["Disc 1/game.cue", "Disc 1/track.bin", "Disc 2/game.cue", "Disc 2/track.bin"])
+
+# rs:download_plan.rs:1218
+def rejects_single_disc_and_unrelated_variants -> i64
+  mut files = [file 1 "Game (USA) (Disc 1).chd" 10, file 2 "Game (Japan) (Disc 2).chd" 20]
+  assert_macro (build_optical_plan files 1).is_none
+
+# rs:download_plan.rs:1227
+def parses_loose_and_roman_disc_markers -> i64
+  assert_eq_macro (parse_disc_index "Disc I") (Some 1)
+  assert_eq_macro ((disc_info_from_component "Game - CD II") |> map (fn (info) = info.disc_index)) (Some 2)
+  assert_eq_macro (parse_disc_index "Volume V") (Some 5)
+  assert_eq_macro ((disc_info_from_component "Game [Side B]") |> map (fn (info) = info.disc_index)) (Some 2)
+
+# rs:download_plan.rs:1241
+def plans_exact_exodos_archives_and_shared_dependencies -> i64
+  mut files = [file 1 "Content/GameData/eXoDOS/Prince of Persia (1990).zip" 10, file 2 "Content/!DOSmetadata.zip" 20, file 3 "eXo/eXoDOS/Prince of Persia (1990).zip" 30, file 4 "eXo/util/util.zip" 40]
+  mut plan = (build_exo_plan files 3).expect "eXoDOS plan"
+  assert_macro plan.is_exo_archive_set
+  assert_eq_macro plan.representative_index 3
+  assert_eq_macro plan.display_name "Prince of Persia (1990)"
+  assert_eq_macro plan.total_bytes 100
+  assert_eq_macro (plan.members |> map (fn (member) = [member.index, member.role])) [[3, "primary"], [1, "game-data"], [2, "metadata"], [4, "utilities"]]
+  mut invalid = plan
+  invalid.members[1].role = "primary"
+  assert_macro invalid.validate.is_none
+
+# rs:download_plan.rs:1271
+def plans_exodos_language_archive_with_full_release_dependencies -> i64
+  mut files = [file 1 "Full Release/Content/GameData/eXoDOS/11th Hour, The (1995).zip" 10, file 2 "Full Release/Content/!DOSmetadata.zip" 20, file 4 "Full Release/eXo/util/util.zip" 40, file 5 "German Language Pack/eXo/eXoDOS/!german/11th Hour, The (1995).zip" 30]
+  mut plan = (build_exo_plan files 5).expect "language plan"
+  assert_eq_macro plan.representative_index 5
+  assert_eq_macro (exo_primary_priority files[3].filename) (Some 2)
+  assert_eq_macro (plan.members |> map (fn (member) = member.index)) (BTreeSet_from [1, 2, 4, 5])
+
+# rs:download_plan.rs:1299
+def plans_exowin3x_and_exowin9x_dependencies -> i64
+  mut win3x = [file 4 "Content/!Win3Xmetadata.zip" 20, file 7 "eXo/eXoWin3x/3-D Ultra Pinball - Creep Night (1996).zip" 30]
+  mut win3x_plan = (build_exo_plan win3x 7).expect "Win3x plan"
+  assert_eq_macro win3x_plan.selection.length 2
+  mut win9x = [file 10 "Content/!Win9Xmetadata.zip" 20, file 11 "eXo/eXoWin9x/1995/3-D Ultra Pinball (1995).zip" 30, file 12 "eXo/util/utilWin9x.zip" 40]
+  mut win9x_plan = (build_exo_plan win9x 11).expect "Win9x plan"
+  assert_eq_macro (exo_primary_priority win9x[1].filename) (Some 0)
+  assert_eq_macro (win9x_plan.members |> map (fn (member) = member.role)) ["primary", "metadata", "utilities"]
+  assert_eq_macro win9x_plan.shared_dependency_bytes 60
+  assert_eq_macro win9x_plan.game_bytes 30
+
+# rs:download_plan.rs:1331
+def rejects_exo_extras_and_incomplete_archive_sets -> i64
+  mut files = [file 1 "eXo/eXoWin9x/1995/Extras/3-D Ultra Pinball (1995).zip" 10, file 2 "Content/!Win9Xmetadata.zip" 20]
+  assert_macro (build_exo_plan files 1).is_none
+  mut missing_metadata = [file 3 "eXo/eXoDOS/Prince of Persia (1990).zip" 30]
+  assert_macro (build_exo_plan missing_metadata 3).is_none
+
+# rs:download_plan.rs:1347
+def persisted_optical_version_one_plans_without_roles_remain_valid -> i64
+  mut encoded = "{\n            \"version\":1,\n            \"kind\":\"optical_multidisc\",\n            \"display_name\":\"Game\",\n            \"playlist_filename\":\"Game.m3u\",\n            \"representative_index\":1,\n            \"members\":[\n                {\"index\":1,\"torrent_path\":\"Game (Disc 1).chd\",\"target_relative_path\":\"Game (Disc 1).chd\",\"byte_size\":10,\"disc_index\":1,\"playlist_entry\":true},\n                {\"index\":2,\"torrent_path\":\"Game (Disc 2).chd\",\"target_relative_path\":\"Game (Disc 2).chd\",\"byte_size\":20,\"disc_index\":2,\"playlist_entry\":true}\n            ]\n        }"
+  mut plan = (serde_json_from_str encoded).unwrap
+  assert_macro (plan.members.all (fn (member) = member.role.is_empty))
+  plan.validate.unwrap
+

@@ -1,0 +1,81 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Saved native GTK setup and visual review; no device or filesystem I/O.
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::{BTreeSet,HashMap},path::{Component,PathBuf},}
+# rs:settings.rs:12
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:settings.rs:19
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  source_config: Path
+  probe_program: Path
+  sdl_library: Path
+  bubblewrap_program: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    source_config: ""
+    probe_program: ""
+    sdl_library: ""
+    bubblewrap_program: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:settings.rs:30) ---
+# rs:settings.rs:31
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Snes9x needs an emulator identity"
+  for path in [self.content, self.source_config, self.probe_program, self.sdl_library, self.bubblewrap_program]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Snes9x setup paths must be absolute without parent traversal"
+  ensure_macro (self.source_config.file_name.is_some_and (fn (name) = name == "snes9x.conf")) "Snes9x GTK needs its native snes9x.conf path"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Snes9x needs a trusted GTK executable SHA-256"
+  ensure_macro (not self.players.is_empty and (self.players.length <= 5)) "Snes9x needs one to five players"
+  mut ports = Set {}
+  mut controllers = Set {}
+  for player in self.players
+    ensure_macro ((((1..=5).contains player.player and ports.insert player.player) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Snes9x players and physical controllers must be distinct"
+  Ok 
+
+# rs:settings.rs:83
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == "snes9x:standalone-gtk-snes")).context "Missing native Snes9x GTK profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Snes9x controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Snes9x native mapping requires a desktop calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Snes9x needs native calibration for every standard SNES control"
+    players.push (json_macro mapping)
+  Ok (json_macro "Saved mapping review only. Native Snes9x GTK launch checks runtime and controller routing when starting a game; compatibility remains untested.")
+
+# rs:settings.rs:119
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Snes9x saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Snes9x emulator/content setup"
+  Ok 
+

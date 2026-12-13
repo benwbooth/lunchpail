@@ -1,0 +1,62 @@
+## Auto-ported from HoverMarqueeText.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml:HoverMarqueeText.qml:3 (Item)
+ui.Box
+  id = marquee
+  mut text: Any = label.text
+  mut color: Any = label.color
+  mut font: Any = label.font
+  mut hovered: bool = false
+  mut pauseDuration: i64 = 650
+  mut pixelsPerSecond: i64 = 35
+  overflow: i64 = Math.max(0, label.implicitWidth - width)
+  scrolling: bool = hovered and visible and overflow > 1
+  mut progress: i64 = 0
+  implicitHeight = label.implicitHeight + 4
+  clip = true
+  # qml:HoverMarqueeText.qml:20 (Text)
+  ui.Label
+    id = label
+    objectName = "marqueeText"
+    anchors.verticalCenter = parent.verticalCenter
+    x = marquee.scrolling ? - marquee.overflow * marquee.progress : 0
+    width = marquee.scrolling ? implicitWidth : marquee.width
+    elide = marquee.scrolling ? Text.ElideNone : Text.ElideRight
+    font.kerning = true
+    font.hintingPreference = Font.PreferDefaultHinting
+    renderType = Text.NativeRendering
+    onTextChanged = marquee.restart()
+  # qml:HoverMarqueeText.qml:33
+  def restart -> Any
+    { progress = 0 if(motion.running) motion.restart() }
+  onOverflowChanged = restart()
+  onScrollingChanged = progress = 0
+  # qml:HoverMarqueeText.qml:40 (SequentialAnimation)
+  ui.SequentialAnimation
+    id = motion
+    running = marquee.scrolling
+    loops = Animation.Infinite
+    # qml:HoverMarqueeText.qml:44 (PauseAnimation)
+    ui.PauseAnimation
+      duration = marquee.pauseDuration
+    # qml:HoverMarqueeText.qml:45 (NumberAnimation)
+    ui.NumberAnimation
+      target = marquee
+      mut progress: : = None
+      from = 0
+      to = 1
+      duration = Math.max(1, marquee.overflow / Math.max(1, marquee.pixelsPerSecond) * 1000)
+      easing.type = Easing.Linear
+    # qml:HoverMarqueeText.qml:50 (PauseAnimation)
+    ui.PauseAnimation
+      duration = marquee.pauseDuration
+    # qml:HoverMarqueeText.qml:51 (NumberAnimation)
+    ui.NumberAnimation
+      target = marquee
+      mut progress: : = None
+      from = 1
+      to = 0
+      duration = Math.max(1, marquee.overflow / Math.max(1, marquee.pixelsPerSecond) * 1000)
+      easing.type = Easing.Linear

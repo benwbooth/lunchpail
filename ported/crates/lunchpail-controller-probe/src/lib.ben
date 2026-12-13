@@ -1,0 +1,113 @@
+## Pure-BenLang controller probe, evdev/joydev discovery, and SDL/RetroArch autoconfig inspection.
+import fs
+import hash
+import json
+import process
+import string
+
+struct ControllerDevice
+  stable_id: String
+  name: String
+  device_path: String
+  event_path: String
+  vendor_id: String
+  product_id: String
+  is_virtual: bool
+
+struct ProviderInfo
+  provider: String
+  available: bool
+  service_accessible: bool
+  version: String
+
+struct ProbeSnapshot
+  provider: ProviderInfo
+  controllers: Array[ControllerDevice]
+  managed_device_count: i64
+  supported_targets: Array[String]
+  warnings: Array[String]
+
+def file_hash path:String -> String
+  if not (fs.path_exists path)
+    return ""
+  txt = (fs.read_text path) ?? ""
+  hash.ca_hash_128 txt
+
+def parse_hint text:String -> Array[String]
+  parts = text.split "="
+  if parts.length < 2
+    return ["", ""]
+  [parts[0].trim, parts[1].trim]
+
+def read_sys_attr base:String attr:String -> String
+  p = "$base/$attr"
+  if not (fs.path_exists p)
+    return ""
+  ((fs.read_text p) ?? "").trim
+
+def inspect_evdev_devices -> Array[ControllerDevice]
+  mut out: Array[ControllerDevice] = []
+  sys_inp = "/sys/class/input"
+  if not (fs.path_exists sys_inp)
+    return out
+  for entry in (fs.list_dir sys_inp)
+    if entry.starts_with "js"
+      dev_name = read_sys_attr "$sys_inp/$entry/device" "name"
+      vid = read_sys_attr "$sys_inp/$entry/device/id" "vendor"
+      pid = read_sys_attr "$sys_inp/$entry/device/id" "product"
+      mut label = dev_name
+      if label.is_empty
+        label = "Joystick $entry"
+      sid = hash.ca_hash_str "$entry:$vid:$pid:$label"
+      out.push (ControllerDevice {
+        stable_id: sid,
+        name: label,
+        device_path: "/dev/input/$entry",
+        event_path: "/dev/input/$entry",
+        vendor_id: vid,
+        product_id: pid,
+        is_virtual: (label.contains "Virtual") or (label.contains "uinput")
+      })
+  out
+
+def supported_emulator_targets -> Array[String]
+  [
+    "retroarch:libretro", "snes9x", "nestopia", "punes", "mgba", "mesen2",
+    "mupen64plus", "gopher64", "dolphin", "duckstation", "pcsx2", "rpcs3",
+    "ppsspp", "flycast", "melonds", "ares", "mednafen", "scummvm", "mame", "fbneo"
+  ]
+
+def controller_inventory -> ProbeSnapshot
+  devs = inspect_evdev_devices ()
+  sdl_path = process.which "sdl2-config"
+  ProbeSnapshot {
+    provider: ProviderInfo {
+      provider: "linux-evdev-joydev",
+      available: fs.path_exists "/dev/input",
+      service_accessible: true,
+      version: sdl_path
+    },
+    controllers: devs,
+    managed_device_count: devs.length,
+    supported_targets: supported_emulator_targets (),
+    warnings: []
+  }
+
+def snapshot_to_json snap:ProbeSnapshot -> String
+  mut dev_jsons: Array[String] = []
+  for d in snap.controllers
+    dev_jsons.push (json.obj [
+      (json.kv "stable_id" d.stable_id),
+      (json.kv "name" d.name),
+      (json.kv "device_path" d.device_path),
+      (json.kv "vendor_id" d.vendor_id),
+      (json.kv "product_id" d.product_id),
+      (json.kv_bool "is_virtual" d.is_virtual)
+    ])
+  json.obj [
+    (json.kv "provider" snap.provider.provider),
+    (json.kv_bool "available" snap.provider.available),
+    (json.kv_int "managed_device_count" snap.managed_device_count),
+    (json.kv_int "supported_targets" snap.supported_targets.length),
+    "\"controllers\":${json.arr dev_jsons}"
+  ]

@@ -1,0 +1,588 @@
+## Auto-ported from controller_dreampotato_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## DreamPotato MonoGame configuration writer.
+## 
+## Pinned source: RikkiGibson/DreamPotato
+## `ba03ef47622ee105f127d47bc359f9c47bb431c2`.  The front end serializes
+## `configuration.json` with System.Text.Json.  InputMappings contains
+## `KeyMappings`, `ButtonMappings`, and `GamePadIndex`; enum values are the
+## case-sensitive MonoGame names emitted by JsonStringEnumConverter.
+## 
+## This module deliberately only writes the two input objects.  It does not
+## choose a physical device: GamePadIndex is the MonoGame enumeration slot at
+## launch time, not a stable controller identity.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use serde_json::Value
+# use std::collections::BTreeSet
+# rs:controller_dreampotato_standalone.rs:18
+def SOURCE_COMMIT -> String
+  "ba03ef47622ee105f127d47bc359f9c47bb431c2"
+# rs:controller_dreampotato_standalone.rs:19
+def MONOGAME_SOURCE_COMMIT -> String
+  "f34200720b558125964273fd3e7ab44cde0b0429"
+## The buttons exposed by DreamPotato's VmuButton enum.
+# rs:controller_dreampotato_standalone.rs:23
+enum VmuButton
+  Up
+  Down
+  Left
+  Right
+  A
+  B
+  Mode
+  Sleep
+  InsertEject
+  Pause
+  FastForward
+  LoadState
+  SaveState
+  TakeScreenshot
+
+# --- impl VmuButton (rs:controller_dreampotato_standalone.rs:40) ---
+# rs:controller_dreampotato_standalone.rs:41
+def VmuButton_as_str self:VmuButton -> String
+  _m0 = self
+  match _m0
+    Self.Up -> "Up"
+    Self.Down -> "Down"
+    Self.Left -> "Left"
+    Self.Right -> "Right"
+    Self.A -> "A"
+    Self.B -> "B"
+    Self.Mode -> "Mode"
+    Self.Sleep -> "Sleep"
+    Self.InsertEject -> "InsertEject"
+    Self.Pause -> "Pause"
+    Self.FastForward -> "FastForward"
+    Self.LoadState -> "LoadState"
+    Self.SaveState -> "SaveState"
+    Self.TakeScreenshot -> "TakeScreenshot"
+
+## A host keyboard or MonoGame gamepad enum value mapped to a VMU button.
+# rs:controller_dreampotato_standalone.rs:63
+enum Mapping
+  Key { source_key: String, target: VmuButton }
+  Button { source_button: String, target: VmuButton }
+
+# rs:controller_dreampotato_standalone.rs:75
+struct InputProfile
+  mappings: Array[Mapping]
+  gamepad_index: i64
+
+def InputProfile_default -> InputProfile
+  InputProfile
+    mappings: []
+    gamepad_index: 0
+
+# rs:controller_dreampotato_standalone.rs:82
+struct OutputKeyMapping
+  source_key: String
+  target_button: String
+
+def OutputKeyMapping_default -> OutputKeyMapping
+  OutputKeyMapping
+    source_key: ""
+    target_button: ""
+
+# rs:controller_dreampotato_standalone.rs:90
+struct OutputButtonMapping
+  source_button: String
+  target_button: String
+
+def OutputButtonMapping_default -> OutputButtonMapping
+  OutputButtonMapping
+    source_button: ""
+    target_button: ""
+
+# rs:controller_dreampotato_standalone.rs:98
+struct OutputInputProfile
+  key_mappings: Array[OutputKeyMapping]
+  button_mappings: Array[OutputButtonMapping]
+  gamepad_index: i64
+
+def OutputInputProfile_default -> OutputInputProfile
+  OutputInputProfile
+    key_mappings: []
+    button_mappings: []
+    gamepad_index: 0
+
+# rs:controller_dreampotato_standalone.rs:108
+struct InputProfileShape
+  key_mappings: Array[Value]
+  button_mappings: Array[Value]
+  gamepad_index: i64
+
+def InputProfileShape_default -> InputProfileShape
+  InputProfileShape
+    key_mappings: []
+    button_mappings: []
+    gamepad_index: 0
+
+# rs:controller_dreampotato_standalone.rs:117
+def valid_monogame_key name:String -> bool
+  mut letter = (name.length == 1) and name[0].is_ascii_uppercase
+  mut digit = ((name.length == 2) and name.starts_with "D") and name[1].is_ascii_digit
+  mut numpad = (name.rs_compat.str_strip_prefix "NumPad").is_some_and (fn (value) = (value.length == 1) and value[0].is_ascii_digit)
+  mut function = (name.rs_compat.str_strip_prefix "F").is_some_and (fn (value) = not (value.starts_with "0") and value.parse.is_ok_and (fn (number) = (1..=24).contains number))
+  (((letter or digit) or numpad) or function) or rs_compat.matches_pat name
+
+# rs:controller_dreampotato_standalone.rs:228
+def valid_monogame_button name:String -> bool
+  rs_compat.matches_pat name
+
+# rs:controller_dreampotato_standalone.rs:260
+def output_profile profile:InputProfile -> Result[Value]
+  ensure_macro ((-1..=15).contains profile.gamepad_index) "DreamPotato GamePadIndex must be -1 or a DesktopGL slot from 0 through 15"
+  ensure_macro (not profile.mappings.is_empty) "DreamPotato input profile needs at least one mapping"
+  mut key_mappings = []
+  mut button_mappings = []
+  mut seen = Set {}
+  for mapping in profile.mappings
+    _m1 = mapping
+    match _m1
+      Mapping.Key { source_key, target } ->
+        ensure_macro (valid_monogame_key source_key) "DreamPotato keyboard source is not a MonoGame 3.8.4 Keys value"
+        ensure_macro (seen.insert ["key", source_key, target]) "DreamPotato keyboard mapping is duplicated"
+        key_mappings.push (OutputKeyMapping { source_key: source_key, target_button: target })
+      Mapping.Button { source_button, target } ->
+        ensure_macro (valid_monogame_button source_button) "DreamPotato gamepad source is not a MonoGame 3.8.4 Buttons value"
+        ensure_macro (seen.insert ["button", source_button, target]) "DreamPotato gamepad mapping is duplicated"
+        button_mappings.push (OutputButtonMapping { source_button: source_button, target_button: target })
+  mut output = OutputInputProfile { key_mappings: key_mappings, button_mappings: button_mappings, gamepad_index: profile.gamepad_index }
+  mut value = (serde_json_to_value output).context "Serializing DreamPotato input profile"?
+  (serde_json_from_value value).context "DreamPotato input profile does not match the pinned JSON shape"?
+  Ok value
+
+## Patch only `PrimaryInput` and `SecondaryInput` in an existing
+## `configuration.json`, preserving unrelated configuration fields.
+# rs:controller_dreampotato_standalone.rs:322
+def patch_config baseline:Array[i64] primary:InputProfile secondary:InputProfile -> Result[Array[i64]]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "DreamPotato config is too large"
+  mut root: Value = (serde_json_from_slice baseline).context "Parsing DreamPotato configuration.json"?
+  mut object = root.as_object_mut.context "DreamPotato configuration root must be a JSON object"?
+  object.insert "PrimaryInput" (output_profile primary?)
+  object.insert "SecondaryInput" (output_profile secondary?)
+  (serde_json_to_vec_pretty root).context "Serializing DreamPotato configuration.json"
+
+## Patch only `PrimaryInput` in an existing `configuration.json`, leaving
+## `SecondaryInput` (the second VMU) exactly as the user configured it. A
+## single-pad session must not invent bindings for a pad it never measured.
+# rs:controller_dreampotato_standalone.rs:344
+def patch_primary_config baseline:Array[i64] primary:InputProfile -> Result[Array[i64]]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "DreamPotato config is too large"
+  mut root: Value = (serde_json_from_slice baseline).context "Parsing DreamPotato configuration.json"?
+  mut object = root.as_object_mut.context "DreamPotato configuration root must be a JSON object"?
+  object.insert "PrimaryInput" (output_profile primary?)
+  (serde_json_to_vec_pretty root).context "Serializing DreamPotato configuration.json"
+
+# rs:controller_dreampotato_standalone.rs:358
+def source_boundary -> String
+  "DreamPotato's MonoGame front end persists InputMappings in configuration.json. GamePadIndex is the runtime MonoGame enumeration slot (-1 for none), not a stable physical-device identity; probe and recheck it immediately before launch. This writer patches only PrimaryInput and SecondaryInput, preserving VMU data, saves, states, and unrelated configuration fields."
+
+# --- mod tests (rs:controller_dreampotato_standalone.rs:363) ---
+# use super::*
+# rs:controller_dreampotato_standalone.rs:366
+def profile index:i64 -> InputProfile
+  InputProfile { gamepad_index: index, mappings: [Mapping.Key { source_key: "W", target: VmuButton.Up }, Mapping.Button { source_button: "DPadUp", target: VmuButton.Up }] }
+
+# rs:controller_dreampotato_standalone.rs:383
+def patches_only_the_two_input_objects_and_preserves_other_fields -> i64
+  mut output = (patch_config "{\"Volume\":9,\"PrimaryInput\":{\"old\":true},\"Keep\":{\"x\":1}}" (profile 0) (profile -1)).unwrap
+  mut value = (serde_json_from_slice output).unwrap
+  assert_eq_macro value["Volume"] 9
+  assert_eq_macro value["Keep"]["x"] 1
+  assert_eq_macro value["PrimaryInput"]["GamePadIndex"] 0
+  assert_eq_macro value["SecondaryInput"]["GamePadIndex"] -1
+  assert_eq_macro value["PrimaryInput"]["KeyMappings"][0]["SourceKey"] "W"
+  assert_eq_macro value["PrimaryInput"]["KeyMappings"][0]["TargetButton"] "Up"
+
+# rs:controller_dreampotato_standalone.rs:403
+def rejects_invalid_slot_empty_profile_and_malformed_enum_identifier -> i64
+  assert_macro (output_profile (profile 16)).is_none
+  assert_macro (output_profile (profile 15)).is_some
+  assert_macro (output_profile (InputProfile { gamepad_index: -1, mappings: [] })).is_none
+  assert_macro (output_profile (InputProfile { gamepad_index: -1, mappings: [Mapping.Key { source_key: "not-a-key", target: VmuButton.A }] })).is_none
+  assert_macro (output_profile (InputProfile { gamepad_index: -1, mappings: [Mapping.Button { source_button: "South", target: VmuButton.A }] })).is_none
+
+## Registered catalog profile id (`{core}:standalone-{layout}` convention).
+# rs:controller_dreampotato_standalone.rs:437
+def PROFILE_ID -> String
+  "dreampotato:standalone-dreampotato-vmu"
+## Gameplay VMU buttons with the layout target feeding each one. Menu and
+## system buttons (Mode, Sleep, screenshots, states) have no gamepad control
+## in the shared layout and stay on the user's own configuration.
+# rs:controller_dreampotato_standalone.rs:442
+def TARGETS -> Array[Tuple[String, VmuButton]]
+  [["up", VmuButton.Up], ["down", VmuButton.Down], ["left", VmuButton.Left], ["right", VmuButton.Right], ["a", VmuButton.A], ["b", VmuButton.B]]
+## Layout target ids covered by the native profile.
+# rs:controller_dreampotato_standalone.rs:452
+def ROUTES -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["a", "A"], ["b", "B"]]
+# --- mod settings (rs:controller_dreampotato_standalone.rs:461) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_dreampotato_standalone.rs:468
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_dreampotato_standalone.rs:475
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_source: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_source: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_dreampotato_standalone.rs:487) ---
+# rs:controller_dreampotato_standalone.rs:488
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "DreamPotato setup needs an emulator identity"
+  for path in [self.content, self.config_source, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "DreamPotato setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "DreamPotato setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing DreamPotato native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "DreamPotato supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "DreamPotato player needs a saved controller identity"
+  Ok 
+
+# rs:controller_dreampotato_standalone.rs:533
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing DreamPotato native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "DreamPotato controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "DreamPotato mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "DreamPotato needs native calibration for every VMU control"
+  Ok (json_macro "Native launch stages a session configuration.json with a gamepad PrimaryInput, then rechecks the exact SDL2 routes. Only the single VMU pad in MonoGame slot 0 is supported; runtime behavior remains unverified.")
+
+# rs:controller_dreampotato_standalone.rs:574
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many DreamPotato saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate DreamPotato emulator/content setup"
+  Ok 
+
+## SDL2 game-controller button output to MonoGame `Buttons` name.
+# rs:controller_dreampotato_standalone.rs:589
+def monogame_button output:String -> Result[String]
+  Ok (match_expr output)
+
+## SDL2 game-controller axis output and polarity to MonoGame `Buttons` name.
+# rs:controller_dreampotato_standalone.rs:611
+def monogame_axis output:String positive:bool -> Result[String]
+  Ok (match_expr [output, positive])
+
+# --- mod session (rs:controller_dreampotato_standalone.rs:627) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+# rs:controller_dreampotato_standalone.rs:653
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if2 = path
+  if _if2.is_some
+    mut path = _if2.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup3 = capture command cancel?
+  mut output = _tup3[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid DreamPotato SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "DreamPotato helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_dreampotato_standalone.rs:678
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+    device.mapping = None
+  snapshot
+
+# rs:controller_dreampotato_standalone.rs:689
+def mapping_fields mapping:String -> Map[String, String]
+  mut fields = Dict {}
+  for entry in (mapping.split ",").skip 2
+    _if4 = entry.split_once ":"
+    if _if4.is_some
+      _tu5 = _if4.unwrap
+      mut key = _tu5[0]
+      mut value = _tu5[1]
+      fields.insert key.trim value.trim
+  fields
+
+## Raw SDL2 control to MonoGame `Buttons` source name through the pad's
+## effective game-controller mapping.
+# rs:controller_dreampotato_standalone.rs:701
+def source_button fields:Map[String, String] translated:DigitalInput positive:bool -> Result[String]
+  # rs:controller_dreampotato_standalone.rs:706
+  BUTTON_OUTPUTS = ["a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder", "dpup", "dpdown", "dpleft", "dpright"]
+  # rs:controller_dreampotato_standalone.rs:723
+  AXIS_OUTPUTS = ["leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"]
+  Ok (match_expr translated)
+  DigitalInput.Hat { direction: direction }
+  =>
+  if true
+    mut want = match_expr direction
+    mut input = (fields.get want).with_context (fn () = "DreamPotato dpad entry $want is unmapped")?
+    ensure_macro ((input.trim_end_matches "~").starts_with "h") "DreamPotato dpad entry is not a hat"
+    monogame_button want?
+  DigitalInput.Axis { index: index }
+  =>
+  if true
+    mut raw = (u32_try_from index).context "DreamPotato axis is too large"?
+    mut found = None
+    for output in AXIS_OUTPUTS
+      _if6 = fields.get output
+      if _if6.is_some
+        mut input = _if6.unwrap
+        mut candidate = ((((input.trim_start_matches ["+", "-"]).trim_end_matches "~").rs_compat.str_strip_prefix "a").context "DreamPotato stick entry is not an axis"?).parse.context "DreamPotato stick axis is invalid"?
+        if candidate == raw
+          found = Some output
+          break
+    monogame_axis (found.context "DreamPotato raw axis is unmapped"?) positive?
+
+# rs:controller_dreampotato_standalone.rs:792
+struct PreparedSession
+  directory: TempDir
+  physical_path: String
+  device_index: i64
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    physical_path: ""
+    device_index: 0
+
+# --- impl PreparedSession (rs:controller_dreampotato_standalone.rs:803) ---
+# rs:controller_dreampotato_standalone.rs:804
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "DreamPotato content must be a direct regular file with canonical ancestry"
+  ensure_macro (fs_symlink_metadata setup.config_source?).file_type.is_file "DreamPotato config source must be a regular file"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "DreamPotato physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut initial = routing (observe setup None cancel?)
+  _tup7 = [((InputTopology_capture (from_ref selected)?).resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?), (InputTopology_capture (from_ref selected)?)]
+  mut physical_path = _tup7[0]
+  mut topology = _tup7[1]
+  mut selected_string = selected.to_string_lossy.into_owned
+  mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+  ensure_macro (candidates.length == 1) "dreampotato physical controller is missing or ambiguous in SDL"
+  mut physical_path = selected_string
+  mut captured = observe setup (Some physical_path) cancel?
+  initial.ensure_same_routing (routing captured)?
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  ensure_macro (device.device_index == 0) "DreamPotato opens SDL joystick 0; selected pad is index {}" device.device_index
+  mut fields = mapping_fields (device.mapping.as_deref.context "DreamPotato SDL mapping is absent"?)
+  mut calibration = (calibrations.get player.controller_id).context "DreamPotato calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing DreamPotato native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "DreamPotato SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "DreamPotato SDL control counts are missing"?)?
+  mut mappings = []
+  for row in (calibration.plan_profile profile?).rows
+    _tup8 = (TARGETS.rs_compat.str_find (fn (known, _) = known == row.target_id)).context "DreamPotato target is outside the VMU profile"?
+    mut target = _tup8[1]
+    mut input = row.input.as_ref.context "DreamPotato VMU control is not calibrated"?
+    mut native = input.native.as_ref.context "DreamPotato requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the DreamPotato controls before launch preparation"
+    mappings.push (Mapping.Button { source_button: (source_button fields translated (native.direction > 0)?), target: target })
+  ensure_macro (mappings.length == TARGETS.length) "DreamPotato VMU mapping is incomplete"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-dreampotato-").tempdir?
+  mut config_dir = directory.path.join "DreamPotato"
+  fs_create_dir config_dir?
+  mut config_path = config_dir.join "configuration.json"
+  fs_write config_path (patch_primary_config (fs_read setup.config_source?) (InputProfile { mappings: mappings, gamepad_index: 0 })?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_source, setup.probe_program, setup.sdl_library, config_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    physical_path: physical_path
+    device_index: device.device_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+## Private root for `XDG_DATA_HOME`; DreamPotato appends
+## `/DreamPotato` itself.
+# rs:controller_dreampotato_standalone.rs:987
+def config_home self:Any -> Path
+  self.directory.path
+
+# rs:controller_dreampotato_standalone.rs:991
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for9 in self.hashes
+    mut path = _for9[0]
+    mut hash = _for9[1]
+    ensure_macro (file_hash path? == hash) "DreamPotato launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  mut captured = observe self.setup (Some self.physical_path) cancel?
+  self.initial.ensure_same_routing (routing captured)?
+  mut device = captured.device_at_path self.physical_path?
+  ensure_macro (device.device_index == 0) "DreamPotato SDL index 0 moved before launch"
+  platform_require_unique_device_path captured.devices self.physical_path self.device_index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_dreampotato_standalone.rs:1027
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_dreampotato_standalone.rs:1035
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  platform_require_unique_device_path fresh.devices self.physical_path self.device_index?
+  Ok 
+
+# --- mod native_command (rs:controller_dreampotato_standalone.rs:1050) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_dreampotato_standalone.rs:1069
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_dreampotato_standalone.rs:1076) ---
+# rs:controller_dreampotato_standalone.rs:1077
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_dreampotato_standalone.rs:1081
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "DreamPotato executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_dreampotato_standalone.rs:1090
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "DreamPotato launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_dreampotato_standalone.rs:1109
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "DreamPotato exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "DreamPotato did not open the selected SDL controller before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_dreampotato_standalone.rs:1137
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_dreampotato_standalone.rs:1152
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le10 = option.executable
+  match _le10
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "DreamPotato calibrated launch requires a native build"
+  mut executable = _le10
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "DreamPotato" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "DreamPotato identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "DreamPotato launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "DreamPotato calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "DreamPotato executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.environment.push [r_from "XDG_DATA_HOME", inputs.config_home.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

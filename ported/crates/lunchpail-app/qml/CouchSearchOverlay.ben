@@ -1,0 +1,334 @@
+## Auto-ported from CouchSearchOverlay.qml via ben-port (QML -> BenUI).
+import ui
+
+# pragma ComponentBehavior : Bound
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:CouchSearchOverlay.qml:6 (FocusScope)
+ui.FocusScope
+  id = search
+  mut speech: Any = None
+  # qml:CouchSearchOverlay.qml:9 (MicrophoneActivity)
+  ui.MicrophoneActivity
+    id = microphoneActivity
+    speech = search.speech
+  mut assistant: Any = null
+  mut speechOutput: Any = null
+  mut microphoneController: Any = null
+  mut microphoneButton: Any = null
+  mut askMode: bool = false
+  mut compact: bool = false
+  mut conversationOnly: bool = false
+  mut query: String = ""
+  mut resultCount: i64 = 0
+  mut panelColor: String = "#172230"
+  mut inkColor: String = "#f2f5fa"
+  mut mutedColor: String = "#acb6c6"
+  mut accentColor: String = "#eec270"
+  mut controllerIndex: i64 = 0
+  mut acceptingVoice: bool = false
+  mut preservedRequest: String = ""
+  # signal queryEdited(string text)
+  # signal closeRequested()
+  # signal feedbackRequested(string kind)
+  # signal settingsRequested()
+  # signal installationRequested(bool assistantModel)
+  # signal gameChosen(var game)
+  answer: Any = assistant ? JSON.parse(assistant.result_json or "{}") :({ }
+  conversation: Any = assistant and assistant.history_json ? JSON.parse(assistant.history_json) :[]
+  resultRows: Any = (answer.games or[]).map(g =>({ kind : "game", data : g }
+  (:
+    kind = "patch", data : p
+  baseActionCount: i64 = assistant and !conversationOnly ? 4 : 3
+  actionCount: i64 = baseActionCount +(askMode ? resultRows.length : 0)
+  microphoneBusy: bool = acceptingVoice and speech.busy
+  inputFocused: bool = field.activeFocus
+  onAnswerChanged = Qt.callLater(function() { results.positionViewAtBeginning() }
+  # qml:CouchSearchOverlay.qml:47
+  def open initialText:Any -> Any
+    { controllerIndex = 0 field.text = preservedRequest or initialText field.cursorPosition = field.length field.forceActiveFocus() }
+  # qml:CouchSearchOverlay.qml:53
+  def preserveRequest text:Any -> Any
+    { preservedRequest = text open(text) }
+  # qml:CouchSearchOverlay.qml:57
+  def focusInput -> Any
+    { field.forceActiveFocus() }
+  # qml:CouchSearchOverlay.qml:58
+  def edit text:Any -> Any
+    { if(!askMode) queryEdited(text) }
+  # qml:CouchSearchOverlay.qml:61
+  def cancelVoice -> Any
+    { const wasAcceptingVoice = acceptingVoice acceptingVoice = false if(wasAcceptingVoice and speech.busy) speech.cancel() }
+  # qml:CouchSearchOverlay.qml:66
+  def close -> Any
+    { cancelVoice() feedbackRequested("back") closeRequested() }
+  # qml:CouchSearchOverlay.qml:71
+  def microphone -> Any
+    { if(microphoneController) { microphoneController.toggleHandsFree() return } if(speechOutput) speechOutput.stop() if(assistant and assistant.busy) assistant.cancel() if(speech.hands_free) speech.cancel() if(speech.busy) { if(acceptingVoice and speech.listening) speech.stop() else { acceptingVoice = false; speech.cancel() } } else if(!speech.ready) { installationRequested(false) } else { acceptingVoice = true speech.start() } }
+  # qml:CouchSearchOverlay.qml:89
+  def clear -> Any
+    { cancelVoice() preservedRequest = "" if(askMode and assistant) assistant.clear() field.text = "" edit("") field.forceActiveFocus() }
+  # qml:CouchSearchOverlay.qml:97
+  def toggleMode -> Any
+    { if(conversationOnly) return cancelVoice() preservedRequest = "" if(assistant and assistant.busy) assistant.cancel() askMode = !askMode controllerIndex = 0 field.text = askMode ? "" : query field.forceActiveFocus() }
+  # qml:CouchSearchOverlay.qml:107
+  def submit -> Any
+    { if(!askMode) { close(); return } if(!assistant or !assistant.ready) { preservedRequest = field.text; installationRequested(true); return } if(assistant.busy) assistant.cancel() else { cancelVoice(); if(speechOutput) speechOutput.stop(); assistant.ask(field.text); preservedRequest = ""; field.text = "" } }
+  # qml:CouchSearchOverlay.qml:113
+  def chooseRow index:Any -> Any
+    { const row = resultRows[index] if(!row) return if(row.kind == = "game") { close(); gameChosen(row.data) } else if(/ ^ https ? : \ / \ }
+  # qml:CouchSearchOverlay.qml:119
+  def activate index:Any -> Any
+    { if(index == = 0) microphone() else if(index == = 1) clear() else if(index == = 2) submit() else if(index == = 3 and assistant) toggleMode() else chooseRow(index - baseActionCount) }
+  onControllerIndexChanged = { if(controllerIndex >= baseActionCount) { results.currentIndex = controllerIndex - baseActionCount results.positionViewAtIndex(results.currentIndex, ListView.Contain) } }
+  # qml:CouchSearchOverlay.qml:132
+  def handleNavigation action:Any -> Any
+    { if(action == = "back") { close(); return true } if(action == = "details" or action == = "menu") { microphone(); return true } if(action == = "left" or action == = "up" or action == = "right" or action == = "down") { controllerIndex =(controllerIndex +(action == = "left" or action == = "up" ? actionCount - 1 : 1)) % actionCount feedbackRequested("move") return true } if(action == = "accept") { activate(controllerIndex) return true } return true }
+  onVisibleChanged = if(!visible) cancelVoice()
+  Keys.onEscapePressed = event => { close(); event.accepted = true }
+  Keys.onPressed = event => { if(event.key == = Qt.Key_F2) { microphone() event.accepted = true } else if(!(event.modifiers &(Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) and event.text.length > 0 and event.text.charCodeAt(0) >= 32) { cancelVoice() field.forceActiveFocus() field.insert(field.cursorPosition, event.text) edit(field.text) event.accepted = true } }
+  # qml:CouchSearchOverlay.qml:161 (Connections)
+  ui.Connections
+    target = search.speech
+    ignoreUnknownSignals = true
+    # qml:CouchSearchOverlay.qml:164
+    def onTranscriptChanged -> Any
+      { if(!search.visible or !search.acceptingVoice or !search.speech.transcript.length) return field.text = search.speech.transcript search.edit(field.text) }
+    # qml:CouchSearchOverlay.qml:169
+    def onCompleted text:Any -> Any
+      { if(!search.visible or !search.acceptingVoice) return search.acceptingVoice = false if(search.askMode and search.assistant and text.trim().length) { field.text = text; search.submit() } }
+  # qml:CouchSearchOverlay.qml:175 (Timer)
+  ui.Timer
+    interval = 50
+    repeat = true
+    running = search.speech.busy
+    onTriggered = search.speech.poll()
+  # qml:CouchSearchOverlay.qml:176 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    color = search.compact ? "transparent" : search.panelColor
+    radius = 22
+    border.width = search.compact ? 0 : 2
+    border.color = search.accentColor
+  # qml:CouchSearchOverlay.qml:183 (ColumnLayout)
+  ui.Column
+    anchors.fill = parent
+    anchors.margins = search.compact ? 16 : 26
+    spacing = search.compact ? 9 : 14
+    # qml:CouchSearchOverlay.qml:187 (Text)
+    ui.Label
+      text = search.askMode ? "Type or talk to Lunchpail" : "SEARCH GAMES  ·  " + search.resultCount + " RESULTS"
+      color = search.inkColor
+      font.pixelSize = search.compact ? 14 : 20
+      font.bold = true
+    # qml:CouchSearchOverlay.qml:191 (Text)
+    ui.Label
+      objectName = "preservedVoiceRequestNotice"
+      Layout.fillWidth = true
+      visible = search.preservedRequest.length > 0
+      text = "Request kept below. Finish AI setup, then send it when you're ready."
+      color = search.accentColor
+      font.pixelSize = 12
+      wrapMode = Text.WordWrap
+    # qml:CouchSearchOverlay.qml:198 (TextField)
+    ui.TextField
+      id = field
+      objectName = "couchSearchField"
+      Layout.fillWidth = true
+      Layout.preferredHeight = search.compact ? 44 : 62
+      font.pixelSize = search.compact ? 16 : 28
+      color = search.inkColor
+      placeholderText = search.askMode ? "Tell me what you want…" : "Type or speak a game title"
+      placeholderTextColor = search.mutedColor
+      selectByMouse = true
+      onTextEdited = { search.cancelVoice() if(search.preservedRequest) search.preservedRequest = text search.edit(text) }
+      onAccepted = search.submit()
+      Keys.onEscapePressed = event => { search.close(); event.accepted = true }
+      Keys.onPressed = event => { if(event.key == = Qt.Key_F2) { search.microphone(); event.accepted = true } }
+      background:
+        # qml:CouchSearchOverlay.qml:218 (Rectangle)
+        ui.Rect
+          color = "#090f19"
+          radius = 10
+          border.color = search.accentColor
+      Accessible.name = search.askMode ? "Message Lunchpail assistant" : "Search games"
+    # qml:CouchSearchOverlay.qml:221 (RowLayout)
+    ui.Row
+      Layout.fillWidth = true
+      spacing = search.compact ? 6 : 12
+      # qml:CouchSearchOverlay.qml:224 (Repeater)
+      ui.List
+        id = actions
+        labels: Any = [search.microphoneController ? search.microphoneController.handsFreeLabel : search.speech.hands_free ? "Speak · F2" : search.speech.busy ?(search.acceptingVoice ?(search.speech.listening ? "Stop microphone" : "Cancel transcription") : "Cancel download") : search.speech.ready ? "Speak · F2" :(search.compact ? "Set up voice" : "Download speech model"), search.askMode ?(search.compact ? "New chat" : "New conversation") : "Clear search", search.askMode ?(!search.assistant or !search.assistant.ready ? "Set up assistant" : search.assistant.busy ? "Cancel answer" : "Send") : "Browse results"].concat(search.assistant and !search.conversationOnly ?[search.askMode ? "Search titles" : "Assistant"] :[])
+        model = labels.length
+        onItemAdded = (index, item) => { if(index == = 0) search.microphoneButton = item }
+        onItemRemoved = (index, item) => { if(search.microphoneButton == = item) search.microphoneButton = null }
+        delegate:
+          # qml:CouchSearchOverlay.qml:233 (Button)
+          ui.Button
+            id = action
+            mut index: i64 = None
+            objectName = "couchSearchAction" + index
+            Layout.fillWidth = true
+            Layout.preferredHeight = search.compact ? 40 : 54
+            Layout.minimumWidth = 0
+            text = actions.labels[index]
+            font.pixelSize = 18
+            highlighted = search.controllerIndex == = index or(index == = 0 and !!search.microphoneController and search.microphoneController.microphoneEnabled)
+            ToolTip.visible = hovered and index == = 0 and !!search.microphoneController
+            ToolTip.text = search.microphoneController ? search.microphoneController.handsFreeHint : ""
+            Accessible.name = index == = 0 and search.microphoneController ? search.microphoneController.handsFreeHint : text
+            background:
+              # qml:CouchSearchOverlay.qml:247 (Rectangle)
+              ui.Rect
+                radius = 10
+                color = action.highlighted ? search.accentColor : "#243345"
+                border.color = action.highlighted ? search.accentColor : "#667487"
+                border.width = action.activeFocus ? 3 : 1
+            contentItem:
+              # qml:CouchSearchOverlay.qml:253 (Text)
+              ui.Label
+                text = action.text
+                color = action.highlighted ? "#101720" : search.inkColor
+                font.pixelSize = search.compact ? 12 : 18
+                font.bold = true
+                horizontalAlignment = Text.AlignHCenter
+                verticalAlignment = Text.AlignVCenter
+                elide = Text.ElideRight
+            onClicked = { search.controllerIndex = index search.activate(index) }
+    # qml:CouchSearchOverlay.qml:269 (Text)
+    ui.Label
+      objectName = "microphoneActivityStatus"
+      Layout.fillWidth = true
+      text = search.microphoneController ?(!search.microphoneController.microphoneEnabled ? "Microphone off · You can still type" : search.microphoneController.handsFreePauseReason ? "Microphone waiting · " + search.microphoneController.handsFreePauseReason : search.speech.listening ? microphoneActivity.detail : "Starting microphone…") : microphoneActivity.detail
+      color = microphoneActivity.hearingSpeech ? "#72e1a0" : search.mutedColor
+      font.pixelSize = search.compact ? 12 : 15
+      wrapMode = Text.WordWrap
+      maximumLineCount = 3
+      elide = Text.ElideRight
+    # qml:CouchSearchOverlay.qml:284 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      text = search.askMode ? "Enter to send · F2 / F4 to toggle mic · Esc to browse" : "Direct title filter · Enter / Esc to browse"
+      color = search.mutedColor
+      font.pixelSize = 13
+      wrapMode = Text.WordWrap
+    # qml:CouchSearchOverlay.qml:289 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      visible = search.askMode
+      text = search.assistant ? search.assistant.status : ""
+      textFormat = Text.PlainText
+      color = search.accentColor
+      font.pixelSize = 13
+      wrapMode = Text.WordWrap
+      maximumLineCount = 3
+      elide = Text.ElideRight
+    # qml:CouchSearchOverlay.qml:295 (ColumnLayout)
+    ui.Column
+      Layout.fillWidth = true
+      visible = search.askMode and !search.conversation.length and(search.answer.message or "").length > 0
+      spacing = 8
+      # qml:CouchSearchOverlay.qml:299 (Text)
+      ui.Label
+        objectName = "assistantEvidenceSummary"
+        Layout.fillWidth = true
+        text = search.answer.message or ""
+        textFormat = Text.PlainText
+        color = search.inkColor
+        font.pixelSize = 15
+        wrapMode = Text.WordWrap
+      # qml:CouchSearchOverlay.qml:305 (Text)
+      ui.Label
+        Layout.fillWidth = true
+        text = search.answer.notice or ""
+        textFormat = Text.PlainText
+        color = search.mutedColor
+        font.pixelSize = 12
+        wrapMode = Text.WordWrap
+    # qml:CouchSearchOverlay.qml:311 (ListView)
+    ui.List
+      id = transcript
+      objectName = "conversationTranscript"
+      Layout.fillWidth = true
+      Layout.fillHeight = true
+      visible = search.askMode and search.conversation.length > 0
+      clip = true
+      spacing = 10
+      model = search.conversation
+      mut followTail: bool = true
+      # qml:CouchSearchOverlay.qml:318
+      def revealLatest -> Any
+        { if(followTail) Qt.callLater(() => { if(transcript.followTail) { transcript.forceLayout(); transcript.positionViewAtEnd() } }) }
+      onCountChanged = { followTail = true; revealLatest() }
+      onContentHeightChanged = revealLatest()
+      onHeightChanged = revealLatest()
+      onMovementStarted = followTail = false
+      onMovementEnded = followTail = atYEnd
+      delegate:
+        # qml:CouchSearchOverlay.qml:328 (Rectangle)
+        ui.Rect
+          id = bubble
+          mut modelData: Any = None
+          width = transcript.width
+          height = message.implicitHeight + 22
+          radius = 10
+          color = modelData.role == = "user" ? "#27384b" : "#162a28"
+          # qml:CouchSearchOverlay.qml:334 (Text)
+          ui.Label
+            id = message
+            anchors:
+              left = parent.left
+              right = parent.right
+              top = parent.top
+              margins = 11
+            text = (bubble.modelData.role == = "user" ? "You: " : "Lunchpail: ") + bubble.modelData.content
+            textFormat = Text.PlainText
+            wrapMode = Text.WordWrap
+            font.pixelSize = search.compact ? 15 : 18
+            color = bubble.modelData.role == = "user" ? search.accentColor : search.inkColor
+      ScrollBar.vertical:
+        # qml:CouchSearchOverlay.qml:341 (LbScrollBar)
+        ui.LbScrollBar
+          policy = ScrollBar.AsNeeded
+    # qml:CouchSearchOverlay.qml:343 (ListView)
+    ui.List
+      id = results
+      objectName = "assistantResults"
+      Layout.fillWidth = true
+      Layout.fillHeight = true
+      visible = search.askMode and !search.conversation.length
+      clip = true
+      spacing = 10
+      model = search.resultRows
+      delegate:
+        # qml:CouchSearchOverlay.qml:350 (Button)
+        ui.Button
+          id = resultButton
+          mut modelData: Any = None
+          mut index: i64 = None
+          width = results.width
+          height = resultText.implicitHeight + 24
+          highlighted = search.controllerIndex == = search.baseActionCount + index
+          onClicked = search.chooseRow(index)
+          contentItem:
+            # qml:CouchSearchOverlay.qml:358 (Text)
+            ui.Label
+              id = resultText
+              textFormat = Text.PlainText
+              text = resultButton.modelData.kind == = "game" ? resultButton.modelData.data.title + " · " + resultButton.modelData.data.platform + "\n" + resultButton.modelData.data.genre + " · " + resultButton.modelData.data.year + " · Rating " + resultButton.modelData.data.rating +(resultButton.modelData.data.local ? " · Installed" : "") +
+              \nOpen game details = "Patch candidate: " + resultButton.modelData.data.title + "\n" + resultButton.modelData.data.provider + " · " +(resultButton.modelData.data.language or "Language unknown") + " · " + resultButton.modelData.data.compatibility + "\nOpen provider source"
+              color = resultButton.highlighted ? "#101720" : search.inkColor
+              font.pixelSize = 15
+              wrapMode = Text.WordWrap
+          background:
+            # qml:CouchSearchOverlay.qml:371 (Rectangle)
+            ui.Rect
+              radius = 10
+              color = resultButton.highlighted ? search.accentColor : "#243345"
+              border.color = "#667487"
+          Accessible.name = resultText.text
+      ScrollBar.vertical:
+        # qml:CouchSearchOverlay.qml:374 (ScrollBar)
+        ui.ScrollBar

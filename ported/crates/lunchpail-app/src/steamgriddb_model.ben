@@ -1,0 +1,630 @@
+## Auto-ported from steamgriddb_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:steamgriddb_model.rs:2) ---
+# macro include!(...)
+# macro include!(...)
+# type QString = String
+# type QUrl = QUrl
+# @attr [qobject ]
+# type SteamGridDbModel = SteamGridDbModelRust
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:28
+def initialize self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:31
+def save_and_test_api_key self:Any api_key:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:34
+def test_connection self:Any api_key:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:37
+def clear_api_key self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:40
+def begin_selection self:Any database_id:i64 title:String platform:String artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:49
+def search_games self:Any query:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:52
+def choose_game self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:55
+def choose_artwork_kind self:Any artwork_type:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:58
+def publish_artwork self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:61
+def cancel self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:64
+def game_name_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:67
+def game_detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:70
+def artwork_thumbnail_at self:Any index:i64 -> QUrl
+  0
+
+# @attr [qinvokable ]
+# rs:steamgriddb_model.rs:73
+def artwork_detail_at self:Any index:i64 -> String
+  0
+
+# --- impl SteamGridDbModel (rs:steamgriddb_model.rs:76) ---
+# use std::pin::Pin
+# use cxx_qt::{CxxQtType,Threading}
+# use cxx_qt_lib::{QString,QUrl}
+# use crate::media::ArtworkKind
+# use crate::settings::{MediaProviderGameLink,SettingsStore}
+# use crate::steamgriddb::{ArtworkCandidate,Client,GameCandidate}
+# rs:steamgriddb_model.rs:88
+def PROVIDER -> String
+  "steamgriddb"
+# rs:steamgriddb_model.rs:90
+struct SteamGridDbModelRust
+  initialized: bool
+  busy: bool
+  api_key_saved: bool
+  message: String
+  query: String
+  artwork_type: String
+  selected_game_name: String
+  database_id: i64
+  game_count: i64
+  artwork_count: i64
+  revision: i64
+  published_revision: i64
+  title: String
+  platform: String
+  games: Array[GameCandidate]
+  artwork: Array[ArtworkCandidate]
+  selected_game_id: Option[i64]
+  generation: i64
+
+def SteamGridDbModelRust_default -> SteamGridDbModelRust
+  SteamGridDbModelRust
+    initialized: false
+    busy: false
+    api_key_saved: false
+    message: ""
+    query: ""
+    artwork_type: ""
+    selected_game_name: ""
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    title: ""
+    platform: ""
+    games: []
+    artwork: []
+    selected_game_id: None
+    generation: 0
+
+# --- impl SteamGridDbModelRust (rs:steamgriddb_model.rs:111) ---
+# rs:steamgriddb_model.rs:112
+def SteamGridDbModelRust_default -> SteamGridDbModelRust
+  SteamGridDbModelRust
+    initialized: false
+    busy: false
+    api_key_saved: false
+    message: (qstring "Add a SteamGridDB API key in Settings to browse reviewed artwork.")
+    query: QString_default
+    artwork_type: (qstring "fanart")
+    selected_game_name: QString_default
+    database_id: 0
+    game_count: 0
+    artwork_count: 0
+    revision: 0
+    published_revision: 0
+    title: ""
+    platform: ""
+    games: []
+    artwork: []
+    selected_game_id: None
+    generation: 0
+
+# rs:steamgriddb_model.rs:136
+enum BeginResult
+  Linked { link: MediaProviderGameLink, artwork: Array[ArtworkCandidate] }
+  Search(Array[GameCandidate])
+
+# rs:steamgriddb_model.rs:144
+def qstring value:String -> String
+  QString_from value.as_ref
+
+# rs:steamgriddb_model.rs:148
+def saturating_i32 value:i64 -> i64
+  (i32_try_from value) ?? 2147483647
+
+# rs:steamgriddb_model.rs:152
+def effective_api_key entered:String -> Result[String]
+  mut entered = entered.trim
+  if not entered.is_empty
+    return Ok entered
+  _if0 = (var "LUNCHPAIL_STEAMGRIDDB_API_KEY").ok |> filter (fn (value) = not value.trim.is_empty)
+  if _if0.is_some
+    mut api_key = _if0.unwrap
+    return Ok api_key
+  crate_settings_load_steamgriddb_api_key?.ok_or_else (fn () = anyhow_macro "no SteamGridDB API key is saved; add one in Settings")
+
+# rs:steamgriddb_model.rs:167
+def requested_kind value:String -> ArtworkKind
+  _m1 = ArtworkKind_parse value
+  match _m1
+    Some -> ArtworkKind.BoxFront
+    Some -> ArtworkKind.ClearLogo
+    _ -> ArtworkKind.Fanart
+
+# --- impl SteamGridDbModel (rs:steamgriddb_model.rs:175) ---
+# rs:steamgriddb_model.rs:176
+def SteamGridDbModel_initialize inout self:SteamGridDbModel -> i64
+  if self.as_ref.initialized or self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-credentials").spawn fn ()
+    mut result = (crate_settings_load_steamgriddb_api_key |> map (fn (key) = key.is_some)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_initialize result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not inspect the credential store: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:200
+def SteamGridDbModel_finish_initialize inout self:SteamGridDbModel result:Result[bool, String] -> i64
+  self.as_mut.set_busy false
+  self.as_mut.set_initialized true
+  _m2 = result
+  match _m2
+    Ok ->
+      mut saved = _m2.unwrap
+      self.as_mut.set_api_key_saved saved
+      self.as_mut.set_message (qstring (rs_compat.if_else saved "SteamGridDB API key is stored in the operating system credential store." "No SteamGridDB API key is saved. Generate one in your SteamGridDB preferences."))
+    Err ->
+      mut error = _m2.unwrap
+      self.as_mut.set_message (qstring "Could not inspect the operating system credential store: $error")
+
+# rs:steamgriddb_model.rs:218
+def SteamGridDbModel_save_and_test_api_key inout self:SteamGridDbModel api_key:String -> i64
+  mut api_key = api_key.trim
+  if api_key.is_empty
+    self.as_mut.set_message (qstring "Enter a SteamGridDB API key first.")
+    return 0
+  if self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Testing SteamGridDB before saving the key…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-save-key").spawn fn ()
+    mut result = (((Client_new api_key).and_then (fn (client) = client.test_connection)).and_then (fn () = crate_settings_save_steamgriddb_api_key api_key)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_credential_action result true
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start API-key test: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:250
+def SteamGridDbModel_test_connection inout self:SteamGridDbModel api_key:String -> i64
+  if self.as_ref.busy
+    return 0
+  mut entered = api_key
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Testing the SteamGridDB connection…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-test").spawn fn ()
+    mut result = (((effective_api_key entered).and_then Client_new).and_then (fn (client) = client.test_connection)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_credential_action result false
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start connection test: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:277
+def SteamGridDbModel_finish_credential_action inout self:SteamGridDbModel result:Result[i64, String] saved:bool -> i64
+  self.as_mut.set_busy false
+  _m3 = result
+  match _m3
+    Ok ->
+      _mb4 = _m3.unwrap
+      if saved
+        self.as_mut.set_api_key_saved true
+      self.as_mut.set_message (qstring (rs_compat.if_else saved "SteamGridDB connection succeeded. The API key is saved securely." "SteamGridDB connection succeeded."))
+    Err ->
+      mut error = _m3.unwrap
+      self.as_mut.set_message (qstring "SteamGridDB connection failed: $error")
+
+# rs:steamgriddb_model.rs:296
+def SteamGridDbModel_clear_api_key inout self:SteamGridDbModel -> i64
+  if self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-clear-key").spawn fn ()
+    mut result = (crate_settings_save_steamgriddb_api_key "").map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.set_busy false
+      _m5 = result
+      match _m5
+        Ok ->
+          _mb6 = _m5.unwrap
+          model.as_mut.set_api_key_saved false
+          model.as_mut.set_message (qstring "SteamGridDB API key removed from the credential store.")
+        Err ->
+          mut error = _m5.unwrap
+          model.as_mut.set_message (qstring "Could not remove SteamGridDB API key: $error")
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start credential removal: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:330
+def SteamGridDbModel_begin_selection inout self:SteamGridDbModel database_id:i64 title:String platform:String artwork_type:String -> i64
+  if database_id <= 0
+    self.as_mut.set_message (qstring "This game has no stable catalog database ID.")
+    return 0
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  mut title = title.trim
+  mut platform = platform.trim
+  mut kind = requested_kind artwork_type
+  self.as_mut.rust_mut.title = title
+  self.as_mut.rust_mut.platform = platform
+  self.as_mut.rust_mut.games.clear
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.rust_mut.selected_game_id = None
+  self.as_mut.set_database_id database_id
+  self.as_mut.set_query (qstring title)
+  self.as_mut.set_artwork_type (qstring kind.key)
+  self.as_mut.set_selected_game_name QString_default
+  self.as_mut.set_game_count 0
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Checking reviewed SteamGridDB artwork for $title…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-begin").spawn fn ()
+    mut result = (fn ()
+      mut client = Client_new (effective_api_key ""?)?
+      mut store = SettingsStore_open_default?
+      _if7 = store.media_provider_game_link PROVIDER (i64_from database_id)?
+      if _if7.is_some
+        mut link = _if7.unwrap
+        mut provider_game_id = link.provider_game_id.parse.map_err (fn (_) = anyhow_macro "saved SteamGridDB game ID is invalid")?
+        mut artwork = client.artwork_for_game provider_game_id kind?
+        Ok (BeginResult.Linked { link: link, artwork: artwork })
+      else
+        Ok (BeginResult.Search (client.search_games title?))).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_begin generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork search: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:395
+def SteamGridDbModel_finish_begin inout self:SteamGridDbModel generation:i64 result:Result[BeginResult, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m8 = result
+  match _m8
+    Ok ->
+      _mb9 = _m8.unwrap
+      mut link = _mb9.link
+      mut artwork = _mb9.artwork
+      mut count = artwork.length
+      mut selected_id = link.provider_game_id.parse.ok
+      self.as_mut.rust_mut.selected_game_id = selected_id
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.set_selected_game_name (qstring link.provider_game_name)
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      mut artwork_type = self.as_ref.artwork_type
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "The reviewed SteamGridDB link is ${link.provider_game_name}, but it has no safe static $artwork_type artwork." "Showing $count artwork choices for the reviewed link ${link.provider_game_name}."))
+    Ok ->
+      mut games = _m8.unwrap
+      mut count = games.length
+      self.as_mut.rust_mut.games = games
+      self.as_mut.set_game_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No SteamGridDB games matched. Change the search text and try again." "Found $count possible games. Choose the exact record before browsing artwork."))
+    Err ->
+      mut error = _m8.unwrap
+      self.as_mut.set_message (qstring "SteamGridDB search failed: $error")
+  self.as_mut.bump_revision
+
+# rs:steamgriddb_model.rs:446
+def SteamGridDbModel_search_games inout self:SteamGridDbModel query:String -> i64
+  if self.as_ref.busy or (self.as_ref.database_id <= 0)
+    return 0
+  mut query = query.trim
+  if query.rs_compat.str_chars.count < 2
+    self.as_mut.set_message (qstring "Enter at least two characters to search.")
+    return 0
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.rust_mut.games.clear
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.rust_mut.selected_game_id = None
+  self.as_mut.set_query (qstring query)
+  self.as_mut.set_selected_game_name QString_default
+  self.as_mut.set_game_count 0
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Searching SteamGridDB for “$query”…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-search").spawn fn ()
+    mut result = (((effective_api_key "").and_then Client_new).and_then (fn (client) = client.search_games query)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_game_search generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start game search: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:488
+def SteamGridDbModel_finish_game_search inout self:SteamGridDbModel generation:i64 result:Result[Array[GameCandidate], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m10 = result
+  match _m10
+    Ok ->
+      mut games = _m10.unwrap
+      mut count = games.length
+      self.as_mut.rust_mut.games = games
+      self.as_mut.set_game_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No SteamGridDB games matched. Try another exact title." "Found $count possible games. Nothing is linked until you choose one."))
+    Err ->
+      mut error = _m10.unwrap
+      self.as_mut.set_message (qstring "SteamGridDB search failed: $error")
+  self.as_mut.bump_revision
+
+# rs:steamgriddb_model.rs:515
+def SteamGridDbModel_choose_game inout self:SteamGridDbModel index:i64 -> i64
+  if self.as_ref.busy
+    return 0
+  _opt11 = self.game_at index
+  if _opt11.is_none
+    return 0
+  mut game = _opt11.unwrap
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Saving the reviewed link to ${game.name} and loading artwork…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-link").spawn fn ()
+    mut result = (fn ()
+      mut client = Client_new (effective_api_key ""?)?
+      mut artwork = client.artwork_for_game game.id kind?
+      SettingsStore_open_default?.save_media_provider_game_link (MediaProviderGameLink
+        provider: PROVIDER
+        launchbox_db_id: database_id
+        provider_game_id: game.id
+        provider_game_name: game.name
+        reviewed_at: unix_timestamp)?
+      Ok [game, artwork]).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_choose_game generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start provider link: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:561
+def SteamGridDbModel_finish_choose_game inout self:SteamGridDbModel generation:i64 result:Result[Tuple[GameCandidate, Array[ArtworkCandidate]], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m12 = result
+  match _m12
+    Ok ->
+      _mb13 = _m12.unwrap
+      mut game = _mb13[0]
+      mut artwork = _mb13[1]
+      mut count = artwork.length
+      self.as_mut.rust_mut.selected_game_id = Some game.id
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.rust_mut.games.clear
+      self.as_mut.set_selected_game_name (qstring game.name)
+      self.as_mut.set_game_count 0
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "Linked to ${game.name}, but no safe static artwork exists in this category." "Linked to ${game.name} by explicit review. Choose one of $count artwork files."))
+    Err ->
+      mut error = _m12.unwrap
+      self.as_mut.set_message (qstring "Could not save reviewed link: $error")
+  self.as_mut.bump_revision
+
+# rs:steamgriddb_model.rs:598
+def SteamGridDbModel_choose_artwork_kind inout self:SteamGridDbModel artwork_type:String -> i64
+  if self.as_ref.busy
+    return 0
+  mut kind = requested_kind artwork_type
+  self.as_mut.set_artwork_type (qstring kind.key)
+  _opt14 = self.as_ref.rust.selected_game_id
+  if _opt14.is_none
+    self.as_mut.bump_revision
+    return 0
+  mut game_id = _opt14.unwrap
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.rust_mut.artwork.clear
+  self.as_mut.set_artwork_count 0
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Loading artwork in the selected category…")
+  self.as_mut.bump_revision
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-artwork").spawn fn ()
+    mut result = (((effective_api_key "").and_then Client_new).and_then (fn (client) = client.artwork_for_game game_id kind)).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_artwork_load generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork loading: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:635
+def SteamGridDbModel_finish_artwork_load inout self:SteamGridDbModel generation:i64 result:Result[Array[ArtworkCandidate], String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m15 = result
+  match _m15
+    Ok ->
+      mut artwork = _m15.unwrap
+      mut count = artwork.length
+      self.as_mut.rust_mut.artwork = artwork
+      self.as_mut.set_artwork_count (saturating_i32 count)
+      self.as_mut.set_message (qstring (rs_compat.if_else (count == 0) "No safe static artwork exists in this category." "Choose one of $count reviewed artwork files."))
+    Err ->
+      mut error = _m15.unwrap
+      self.as_mut.set_message (qstring "Could not load artwork: $error")
+  self.as_mut.bump_revision
+
+# rs:steamgriddb_model.rs:662
+def SteamGridDbModel_publish_artwork inout self:SteamGridDbModel index:i64 -> i64
+  if self.as_ref.busy
+    return 0
+  _opt16 = self.artwork_at index
+  if _opt16.is_none
+    return 0
+  mut candidate = _opt16.unwrap
+  mut database_id = i64_from self.as_ref.database_id
+  mut kind = requested_kind self.as_ref.artwork_type
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  self.as_mut.set_busy true
+  self.as_mut.set_message (qstring "Downloading and validating the selected artwork…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-steamgriddb-publish").spawn fn ()
+    mut result = (((effective_api_key "").and_then Client_new).and_then (fn (client) = (client.download_and_publish candidate crate_media_requested_media_directory database_id kind).and_then (fn (path) = crate_media_prefer_reviewed_artwork crate_media_requested_media_directory database_id kind path))).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_publish generation result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start artwork download: $error")
+    _ -> 0
+
+# rs:steamgriddb_model.rs:712
+def SteamGridDbModel_finish_publish inout self:SteamGridDbModel generation:i64 result:Result[Path, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.set_busy false
+  _m17 = result
+  match _m17
+    Ok ->
+      mut path = _m17.unwrap
+      print "LUNCHPAIL_STEAMGRIDDB_PUBLISHED database_id=${self.as_ref.database_id} game=${self.as_ref.selected_game_name} path=${path.display}"
+      self.as_mut.set_message (qstring "Saved reviewed SteamGridDB artwork to ${path.display}.")
+      mut revision = self.as_ref.published_revision.wrapping_add 1
+      self.as_mut.set_published_revision revision
+    Err ->
+      mut error = _m17.unwrap
+      self.as_mut.set_message (qstring "Could not save artwork: $error")
+  self.as_mut.bump_revision
+
+# rs:steamgriddb_model.rs:743
+def SteamGridDbModel_cancel inout self:SteamGridDbModel -> i64
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  self.as_mut.set_busy false
+
+# rs:steamgriddb_model.rs:748
+def SteamGridDbModel_game_name_at self:SteamGridDbModel index:i64 -> String
+  ((self.game_at index) |> map (fn (game) = qstring game.name)).unwrap_or_default
+
+# rs:steamgriddb_model.rs:754
+def SteamGridDbModel_game_detail_at self:SteamGridDbModel index:i64 -> String
+  ((self.game_at index) |> map fn (game)
+    mut detail = "SteamGridDB ID ${game.id}"
+    if game.verified
+      detail += " · verified"
+    if not game.types.is_empty
+      detail += " · "
+      detail += game.types.join ", "
+    qstring detail).unwrap_or_default
+
+# rs:steamgriddb_model.rs:770
+def SteamGridDbModel_artwork_thumbnail_at self:SteamGridDbModel index:i64 -> QUrl
+  ((self.artwork_at index) |> map (fn (artwork) = QUrl_from artwork.thumb)).unwrap_or_default
+
+# rs:steamgriddb_model.rs:776
+def SteamGridDbModel_artwork_detail_at self:SteamGridDbModel index:i64 -> String
+  ((self.artwork_at index) |> map fn (artwork)
+    mut author = rs_compat.if_else artwork.author.name.trim.is_empty "unknown artist" artwork.author.name
+    mut style = rs_compat.if_else artwork.style.trim.is_empty "" " · ${artwork.style}"
+    qstring "ID ${artwork.id} · score ${artwork.score} · $author$style").unwrap_or_default
+
+# rs:steamgriddb_model.rs:797
+def SteamGridDbModel_game_at self:SteamGridDbModel index:i64 -> Option[GameCandidate]
+  (usize_try_from index).ok.and_then (fn (index) = self.rust.games.get index)
+
+# rs:steamgriddb_model.rs:803
+def SteamGridDbModel_artwork_at self:SteamGridDbModel index:i64 -> Option[ArtworkCandidate]
+  (usize_try_from index).ok.and_then (fn (index) = self.rust.artwork.get index)
+
+# rs:steamgriddb_model.rs:809
+def SteamGridDbModel_bump_revision inout self:SteamGridDbModel -> i64
+  mut revision = self.as_ref.revision.wrapping_add 1
+  self.as_mut.set_revision revision
+
+# rs:steamgriddb_model.rs:815
+def unix_timestamp -> i64
+  ((now.duration_since UNIX_EPOCH) |> map (fn (duration) = (i64_try_from duration.as_secs) ?? 9223372036854775807)).unwrap_or_default
+

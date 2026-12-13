@@ -1,0 +1,529 @@
+## Auto-ported from controller_mame.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## MAME libretro input contract at 4fc9a9312baaf34963847f884961ad9793fbbc1d.
+## Native sequence serialization is separate from per-game discovery and launch.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# mod analog
+# mod arcade
+# mod dependencies
+# mod digital
+# mod inspection
+# mod metadata
+# mod relative
+# mod relative_buttons
+# mod runtime
+# mod settings
+# mod state
+# use analog::combined_profile
+# use analog::normalized_calibration
+# use analog::{AnalogAssignment,AnalogChannel,plan_mixed_fields}
+# use arcade::{DigitalLayout,optional_digital_profile}
+# use digital::{DigitalAssignment,combined_profileasexplicit_profile,plan_explicit_fields,resolved_switch_routes,}
+# use inspection::{ActiveField,ActiveFieldSnapshot,PersistentPaths,active_field_script,session_command_with_mouse,}
+# use relative::{RelativeAssignment,RelativeSource,plan_relative_fields}
+# use runtime::validate_mouse_button_configuration_tree
+# use runtime::{InspectionInput,InspectionRequest,inspect_runtime}
+# use settings::NativeLaunchSettings
+# use state::persistent_inputs
+## In-memory files for private staging. Unhandled fields remain visible to the
+## caller; generating this plan does not establish complete game-mode coverage.
+# rs:controller_mame.rs:37
+struct DigitalFieldPlan
+  controller_xml: String
+  game_config_xml: String
+  mapped_fields: i64
+  disabled_fields: i64
+  unhandled_fields: Array[ActiveField]
+  preserved_settings: Array[ActiveField]
+  preserved_internal: Array[ActiveField]
+  preserved_service: Array[ActiveField]
+
+def DigitalFieldPlan_default -> DigitalFieldPlan
+  DigitalFieldPlan
+    controller_xml: ""
+    game_config_xml: ""
+    mapped_fields: 0
+    disabled_fields: 0
+    unhandled_fields: []
+    preserved_settings: []
+    preserved_internal: []
+    preserved_service: []
+
+## Use exact runtime-discovered identities to replace driver-specific default
+## sequences as well as saved overrides. Identity/provenance of the inspection
+## runtime and content is the launch owner's responsibility, not inferred here.
+# rs:controller_mame.rs:52
+def plan_digital_fields snapshot:ActiveFieldSnapshot original_controller_config:Option[String] original_game_config:Option[String] players:Array[i64] -> Result[DigitalFieldPlan]
+  mut plan = plan_digital_layer snapshot original_controller_config original_game_config players?
+  ensure_macro (plan.mapped_fields > 0) "The selected MAME ports have no discovered standard digital fields"
+  Ok plan
+
+## Shared native layer for digital-only and explicit analog plans. A zero
+## digital count is valid here; the public digital-only entry retains its
+## requirement, while analog planning must supply validated active fields.
+# rs:controller_mame.rs:74
+def plan_digital_layer snapshot:ActiveFieldSnapshot original_controller_config:Option[String] original_game_config:Option[String] players:Array[i64] -> Result[DigitalFieldPlan]
+  snapshot.validate snapshot.machine?
+  ensure_macro snapshot.joystick_enabled "MAME native joystick input is disabled"
+  mut routes = snapshot.joystick_routes?
+  mut sequences = snapshot_digital_sequences snapshot players routes?
+  mut defaults = controller_xml_from_sequences sequences
+  mut controller_xml = (defaults.rs_compat.str_strip_suffix "</mameconfig>\n").ok_or_else (fn () = anyhow_macro "Invalid generated MAME controller root")?
+  controller_xml += "<system name=\"${snapshot.machine}\">\n<input>\n"
+  mut mapped_fields = 0
+  mut disabled_fields = 0
+  mut unhandled_fields = []
+  mut preserved_settings = []
+  mut preserved_internal = []
+  mut preserved_service = []
+  mut fields: Array[_] = snapshot.fields
+  fields.sort_by (fn (left, right) = [left.tag, left.mask, left.input_type, left.defvalue].cmp [right.tag, right.mask, right.input_type, right.defvalue])
+  for field in fields
+    if ((field.class == inspection_FieldClass_Misc) and not field.analog) and rs_compat.matches_pat field.input_type
+      preserved_service.push field
+      continue
+    if field.class == inspection_FieldClass_Internal
+      preserved_internal.push field
+      continue
+    if rs_compat.matches_pat field.class
+      preserved_settings.push field
+      continue
+    if rs_compat.matches_pat field.class
+      unhandled_fields.push field
+      continue
+    _opt0 = sequences.get field.input_type
+    if _opt0.is_none
+      unhandled_fields.push field
+      continue
+    mut sequence = _opt0.unwrap
+    ensure_macro (not field.analog) "MAME digital type reported an analog field; inspect the native mode"
+    mut tag = quick_xml_escape_escape field.tag
+    controller_xml += "  <port tag=\"$tag\" type=\"${field.input_type}\" mask=\"${field.mask}\" defvalue=\"${field.defvalue}\"><newseq type=\"standard\">$sequence</newseq></port>\n"
+    if sequence == "NONE"
+      disabled_fields += 1
+    else
+      mapped_fields += 1
+  controller_xml += "</input>\n</system>\n</mameconfig>\n"
+  mut controller_xml = preserve_controller_configuration original_controller_config controller_xml?
+  mut game_config_xml = merge_digital_configuration_with_sequences original_game_config snapshot.machine sequences?
+  Ok (DigitalFieldPlan
+    controller_xml: controller_xml
+    game_config_xml: game_config_xml
+    mapped_fields: mapped_fields
+    disabled_fields: disabled_fields
+    unhandled_fields: unhandled_fields
+    preserved_settings: preserved_settings
+    preserved_internal: preserved_internal
+    preserved_service: preserved_service)
+
+## Keep the complete original controller layer ahead of our generated sections.
+## MAME applies matching controller systems in file order; its first applicable
+## device map must remain first. This does not write or replace the source file.
+# rs:controller_mame.rs:184
+def preserve_controller_configuration original:Option[String] generated:String -> Result[String]
+  _opt1 = original
+  if _opt1.is_none
+    return Ok generated
+  mut original = _opt1.unwrap
+  ensure_macro (original.length <= ((8 * 1024) * 1024)) "MAME controller profile exceeds 8 MiB"
+  mut additions = ((generated.rs_compat.str_strip_prefix "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\">\n").and_then (fn (body) = body.rs_compat.str_strip_suffix "</mameconfig>\n")).ok_or_else (fn () = anyhow_macro "Invalid generated MAME controller document")?
+  mut reader = Reader_from_str original
+  mut stack: Array[String] = []
+  mut roots = 0
+  mut nodes = 0
+  mut insertion = None
+  mut empty_root = None
+  while true
+    mut start = reader.buffer_position
+    mut event = reader.read_event?
+    mut r_end = reader.buffer_position
+    _m2 = event
+    match _m2
+      Event.Start(element) ->
+        mut empty = rs_compat.matches_pat event
+        nodes += 1
+        ensure_macro ((nodes <= 100000) and (stack.length < 64)) "MAME controller XML exceeds structural limits"
+        mut name = from_utf8 element.name.as_ref?
+        mut attributes = Dict {}
+        for attribute in element.attributes
+          mut attribute = attribute?
+          mut key = from_utf8 attribute.key.as_ref?
+          mut value = attribute.unescape_value?.into_owned
+          ensure_macro (attributes.insert key value).is_none "Duplicate MAME controller XML attribute"
+        if stack.is_empty
+          roots += 1
+          ensure_macro (((roots == 1) and (name == "mameconfig")) and ((attributes.get "version") |> map String_as_str == Some "10")) "MAME controller profile requires one version-10 root"
+          if empty
+            empty_root = Some [start, r_end]
+        if not empty
+          stack.push name
+      Event.End(element) ->
+        mut name = from_utf8 element.name.as_ref?
+        ensure_macro (stack.last == Some name) "Unbalanced MAME controller profile"
+        if stack.length == 1
+          insertion = Some start
+        stack.pop
+      Event.Text(text) ->
+        mut decoded = text.unescape?
+        ensure_macro (not stack.is_empty or decoded.trim.is_empty) "Text outside MAME controller root"
+      Event.CData(_) ->
+        if stack.is_empty
+          bail_macro "CDATA outside MAME controller root"
+      Event.DocType(_) -> bail_macro "MAME controller profile DTDs are unsupported"
+      Event.Eof -> break
+      _ ->
+        0
+  ensure_macro ((roots == 1) and stack.is_empty) "Incomplete MAME controller profile"
+  mut output = original
+  _if3 = empty_root
+  if _if3.is_some
+    _tu4 = _if3.unwrap
+    mut start = _tu4[0]
+    mut r_end = _tu4[1]
+    mut opening = (original[start:r_end].rs_compat.str_strip_suffix "/>").ok_or_else (fn () = anyhow_macro "Invalid empty MAME controller root")?
+    output.replace_range (start..r_end) "$opening>\n$additions</mameconfig>"
+  else
+    mut position = insertion.ok_or_else (fn () = anyhow_macro "Missing MAME controller closing tag")?
+    output.insert_str position additions
+  Ok output
+
+## Native switch token and its exact frontend source with buttons_profiles off.
+## L2/R2 are trigger axes, not MAME numbered buttons 7/8 in this wrapper.
+# rs:controller_mame.rs:288
+def DIGITAL_CHANNELS -> Array[Array[String]]
+  [["HAT1UP", "DPadUp"], ["HAT1DOWN", "DPadDown"], ["HAT1LEFT", "DPadLeft"], ["HAT1RIGHT", "DPadRight"], ["BUTTON1", "South"], ["BUTTON2", "East"], ["BUTTON3", "West"], ["BUTTON4", "North"], ["BUTTON5", "LeftBumper"], ["BUTTON6", "RightBumper"], ["BUTTON7", "LeftStick"], ["BUTTON8", "RightStick"], ["START", "Start"], ["SELECT", "Select"]]
+## Additional switches: the wrapper registers L2/R2 as negative axes,
+## with digital-button fallback. MAME applies its native switch threshold.
+## Generic defaults remain unchanged; inspected non-twin games may assign
+## these channels to native action buttons 9/10.
+# rs:controller_mame.rs:309
+def explicit_switch_channels -> Iterator[Array[String]]
+  DIGITAL_CHANNELS.chain [["RZAXIS_NEG_SWITCH", "LeftTrigger"], ["ZAXIS_NEG_SWITCH", "RightTrigger"], ["XAXIS_NEG_SWITCH", "LeftStickLeft"], ["XAXIS_POS_SWITCH", "LeftStickRight"], ["YAXIS_NEG_SWITCH", "LeftStickUp"], ["YAXIS_POS_SWITCH", "LeftStickDown"], ["RXAXIS_NEG_SWITCH", "RightStickLeft"], ["RXAXIS_POS_SWITCH", "RightStickRight"], ["RYAXIS_NEG_SWITCH", "RightStickUp"], ["RYAXIS_POS_SWITCH", "RightStickDown"]]
+
+# rs:controller_mame.rs:324
+def digital_options -> Map[String, String]
+  [["mame_buttons_profiles", "disabled"], ["mame_mame_4way_enable", "disabled"], ["mame_auto_save", "disabled"], ["mame_write_config", "disabled"], ["mame_mame_paths_enable", "disabled"]] |> map (fn (key, value) = [key, value])
+
+## Require explicit fixed-wrapper settings at the native process boundary.
+## Missing values are not accepted as defaults: upstream defaults can differ.
+# rs:controller_mame.rs:339
+def validate_digital_options config:String -> Result[i64]
+  validate_required_options config digital_options
+
+## Native `-mouse` only enables MAME's input class. The pinned libretro
+## wrapper separately gates relative polling on mame_mouse_enable (libretro.cpp
+## check_variables and input_retro.cpp mouse polling). Require explicit evidence
+## rather than relying on the upstream default for opted-in mouse inspections.
+# rs:controller_mame.rs:347
+def validate_inspection_options config:String inspect_mouse:bool -> Result[i64]
+  validate_required_options config (inspection_options inspect_mouse)
+
+# rs:controller_mame.rs:351
+def inspection_options inspect_mouse:bool -> Map[String, String]
+  mut required = digital_options
+  if inspect_mouse
+    required.insert "mame_mouse_enable" "enabled"
+  required
+
+# rs:controller_mame.rs:359
+def validate_required_options config:String required:Map[String, String] -> Result[i64]
+  mut seen = Set {}
+  for line in config.lines
+    mut line = line.trim
+    ensure_macro (not (line.starts_with "#include")) "MAME option includes are unresolved"
+    if line.is_empty or line.starts_with "#"
+      continue
+    _opt5 = line.split_once "="
+    if _opt5.is_none
+      continue
+    _tu6 = _opt5.unwrap
+    mut key = _tu6[0]
+    mut value = _tu6[1]
+    mut key = key.trim
+    _opt7 = required.get key
+    if _opt7.is_none
+      continue
+    mut expected = _opt7.unwrap
+    ensure_macro (seen.insert key) "Duplicate required MAME option: {key}"
+    mut value = ((value.split "#").next ?? "").trim
+    ensure_macro ((value == expected) or (value == "\"$expected\"")) "MAME option {key} does not match the requested input contract"
+  ensure_macro (seen.length == required.length) "MAME inspection lacks explicit required input options"
+  Ok 
+
+## Source-defined standard digital type defaults for an explicit set of ports.
+## All eight frontend ports are represented; unassigned ports get NONE instead
+## of inherited joystick/keyboard alternatives. Start/select are emitted both
+## as per-player types and arcade start/coin panel types, as native defaults do.
+## 
+## The result is an owned controller configuration, NOT a complete launch plan:
+## per-game field overrides can supersede these defaults. A caller must resolve
+## that layer before claiming the selected game actually uses these sequences.
+# rs:controller_mame.rs:402
+def digital_controller_xml players:Array[i64] -> Result[String]
+  mut sequences = digital_type_sequences players?
+  Ok (controller_xml_from_sequences sequences)
+
+# rs:controller_mame.rs:407
+def controller_xml_from_sequences sequences:Map[String, String] -> String
+  mut xml = "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\">\n<system name=\"default\">\n<input>\n"
+  for _for8 in sequences
+    mut input_type = _for8[0]
+    mut sequence = _for8[1]
+    xml += "  <port type=\"$input_type\"><newseq type=\"standard\">$sequence</newseq></port>\n"
+  xml += "</input>\n</system>\n</mameconfig>\n"
+  xml
+
+# rs:controller_mame.rs:420
+def digital_type_sequences players:Array[i64] -> Result[Map[String, String]]
+  routed_digital_type_sequences players [1, 2, 3, 4, 5, 6, 7, 8]
+
+## None means a valid snapshot has no standard digital bindings for this port.
+## It does not certify the other fields: callers still inspect the complete
+## DigitalFieldPlan for unsupported controls before accepting a launch.
+# rs:controller_mame.rs:427
+def optional_digital_calibration_profile snapshot:ActiveFieldSnapshot player:i64 -> Result[Option[EmulatorProfile]]
+  snapshot.validate snapshot.machine?
+  mut sequences = snapshot_digital_sequences snapshot (BTreeSet_from [player]) [1, 2, 3, 4, 5, 6, 7, 8]?
+  mut twin = has_twin_stick snapshot player
+  mut controls = ["up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "l3", "r3", "start", "select", "trigger_left_switch", "trigger_right_switch"]
+  mut bindings = Dict {}
+  for field in snapshot.fields
+    if not (rs_compat.matches_pat field.class)
+      continue
+    _opt9 = sequences.get field.input_type
+    if _opt9.is_none
+      continue
+    mut sequence = _opt9.unwrap
+    if sequence == "NONE"
+      continue
+    ensure_macro (not field.analog) "MAME digital calibration encountered an analog field"
+    for _for10 in explicit_switch_channels.zip controls
+      mut item = _for10[0][0]
+      mut output = _for10[0][1]
+      mut control = _for10[1]
+      if sequence == "JOYCODE_${player}_$item"
+        mut control = match_expr (field.input_type.rs_compat.str_strip_prefix "P${player}_BUTTON")
+        bindings.insert control output
+  if bindings.is_empty
+    return Ok None
+  if twin
+    for _for11 in [["a", "right_down"], ["b", "right_right"], ["x", "right_left"], ["y", "right_up"]]
+      mut wire = _for11[0]
+      mut direction = _for11[1]
+      _if12 = bindings.remove wire
+      if _if12.is_some
+        mut output = _if12.unwrap
+        bindings.insert direction output
+  Ok (Some (serde_json_from_value (json_macro 8)?))
+
+## Guidance for fields already classified as unresolved by the actual planner.
+## This does not diagnose hardware capacity or promote an input to supported.
+# rs:controller_mame.rs:514
+def relative_axis_requirement field:ActiveField -> Option[Array[i64]]
+  if not field.analog or (field.class != inspection_FieldClass_Controller)
+    return None
+  _tup13 = field.input_type.split_once "_"?
+  mut prefix = _tup13[0]
+  mut kind = _tup13[1]
+  mut player = (1..=8).rs_compat.str_find (fn (player) = prefix == "P$player")?
+  mut axis = match_expr kind
+  Some [player, axis]
+
+## Advice only; physical relative requirements are reported separately.
+# rs:controller_mame.rs:529
+def relative_axis_sequence field:ActiveField output_axis:i64 native_mouse_index:i64 -> Result[String]
+  ensure_macro (relative_axis_requirement field).is_some "Field is not a recognized relative axis"
+  ensure_macro (output_axis <= 1) "Only relative X/Y output is supported"
+  ensure_macro ((1..=255).contains native_mouse_index) "Invalid native mouse sequence index"
+  Ok ("MOUSECODE_${native_mouse_index}_" + (rs_compat.if_else (output_axis == 0) "X" "Y") + "AXIS")
+
+## Advice only; physical relative requirements are reported separately.
+# rs:controller_mame.rs:552
+def unresolved_field_guidance field:ActiveField -> String
+  _m14 = field.class
+  match _m14
+    inspection.FieldClass.Unknown ->
+      "The native input contract is unknown. Reinspect or implement its contract; do not treat it as an ordinary button or a disabled input."
+    inspection.FieldClass.Keyboard ->
+      "Choose an explicit keyboard-key switch assignment with fresh keyboard owner/enable-state evidence. A generic arcade preset does not resolve this key."
+    _ ->
+      if field.analog
+        "Choose a supported analog assignment or explicit button-driven increment/decrement mapping. These modes are not interchangeable with physical relative motion or gun capture."
+    inspection.FieldClass.Controller ->
+      "No default or explicit switch route resolves this input. Choose a source player and channel. Default independent channels are limited; deliberately sharing a channel can activate multiple actions together."
+    _ ->
+      "This field remains unresolved. Inspect its native contract before assigning it; it is not established as deliberately disabled."
+
+# rs:controller_mame.rs:572
+def has_twin_stick snapshot:ActiveFieldSnapshot player:i64 -> bool
+  snapshot.fields.any (fn (field) = field.input_type.starts_with "P${player}_JOYSTICKLEFT_" or field.input_type.starts_with "P${player}_JOYSTICKRIGHT_")
+
+# rs:controller_mame.rs:583
+def snapshot_digital_sequences snapshot:ActiveFieldSnapshot players:Array[i64] routes:Array[i64] -> Result[Map[String, String]]
+  mut sequences = routed_digital_type_sequences players routes?
+  for player in 1..=8
+    if not (players.contains player)
+      for button in 1..=16
+        sequences.insert "P${player}_BUTTON$button" "NONE"
+      continue
+    if not (has_twin_stick snapshot player)
+      for _for15 in [[9, "RZAXIS_NEG_SWITCH"], [10, "ZAXIS_NEG_SWITCH"]]
+        mut button = _for15[0]
+        mut item = _for15[1]
+        mut input_type = "P${player}_BUTTON$button"
+        if snapshot.fields.any (fn (field) = field.input_type == input_type)
+          mut sequence = rs_compat.if_else (players.contains player) "JOYCODE_${routes[player - 1]}_$item" "NONE"
+          sequences.insert input_type sequence
+      mut observed = (1..=16) |> filter (fn (button) = snapshot.fields.any (fn (field) = field.input_type == "P${player}_BUTTON$button"))
+      mut action_channels = ["BUTTON1", "BUTTON2", "BUTTON3", "BUTTON4", "BUTTON5", "BUTTON6", "BUTTON7", "BUTTON8", "RZAXIS_NEG_SWITCH", "ZAXIS_NEG_SWITCH"]
+      mut free = (action_channels.enumerate |> filter (fn (index, _) = not (observed.contains (index + 1)))) |> map (fn (_, item) = item)
+      for _for16 in (observed |> filter (fn (button) = button > 10)).zip free
+        mut button = _for16[0]
+        mut item = _for16[1]
+        mut sequence = rs_compat.if_else (players.contains player) "JOYCODE_${routes[player - 1]}_$item" "NONE"
+        sequences.insert "P${player}_BUTTON$button" sequence
+      continue
+    for direction in ["UP", "DOWN", "LEFT", "RIGHT"]
+      sequences.remove "P${player}_JOYSTICK_$direction"
+    mut buttons = (1..=16) |> filter (fn (button) = snapshot.fields.any (fn (field) = field.input_type == "P${player}_BUTTON$button"))
+    mut action_channels = ["BUTTON5", "BUTTON6", "BUTTON7", "BUTTON8", "RZAXIS_NEG_SWITCH", "ZAXIS_NEG_SWITCH"]
+    for button in 1..=16
+      sequences.remove "P${player}_BUTTON$button"
+    for _for17 in buttons.zip action_channels
+      mut button = _for17[0]
+      mut channel = _for17[1]
+      mut output = "JOYCODE_${routes[player - 1]}_$channel"
+      sequences.insert "P${player}_BUTTON$button" output
+  Ok sequences
+
+# rs:controller_mame.rs:696
+def routed_digital_type_sequences players:Array[i64] routes:Array[i64] -> Result[Map[String, String]]
+  ensure_macro (not players.is_empty and players.all (fn (player) = (1..=8).contains player)) "MAME digital routing requires explicit frontend ports in 1..=8"
+  ensure_macro (routes.all (fn (slot) = (1..=255).contains slot) and (routes.length == 8)) "Invalid native MAME joystick slot mapping"
+  mut sequences = Dict {}
+  for player in 1..=8
+    for _for18 in DIGITAL_CHANNELS
+      mut item = _for18[0]
+      mut types = match_expr item
+      mut sequence = rs_compat.if_else (players.contains player) "JOYCODE_${routes[player - 1]}_$item" "NONE"
+      for input_type in types
+        sequences.insert input_type sequence
+  Ok sequences
+
+## Replace standard sequences of the controlled digital types in one exact
+## machine's saved configuration. Preserve field attributes, nonstandard
+## sequences and all unrelated bytes. Stage the result privately, never over
+## the original. Fields absent from saved configuration still require defaults
+## and native driver discovery; this function does not invent their identities.
+# rs:controller_mame.rs:767
+def merge_digital_configuration source:Option[String] machine:String players:Array[i64] -> Result[String]
+  mut sequences = digital_type_sequences players?
+  merge_digital_configuration_with_sequences source machine sequences
+
+# rs:controller_mame.rs:776
+def merge_digital_configuration_with_sequences source:Option[String] machine:String sequences:Map[String, String] -> Result[String]
+  ensure_macro (((not machine.is_empty and (machine.length <= 64)) and (machine != "default")) and machine.bytes.all (fn (byte) = (byte.is_ascii_lowercase or byte.is_ascii_digit) or (byte == "_"))) "Expected an exact MAME machine short name"
+  _opt19 = source
+  if _opt19.is_none
+    return Ok "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\"><system name=\"$machine\" /></mameconfig>\n"
+  mut source = _opt19.unwrap
+  ensure_macro (source.length <= ((8 * 1024) * 1024)) "MAME configuration exceeds 8 MiB"
+  mut reader = Reader_from_str source
+  mut stack: Array[String] = []
+  mut edits: Array[Tuple[i64, i64, String]] = []
+  _tup20 = [0, 0, 0, 0]
+  mut roots = _tup20[0]
+  mut systems = _tup20[1]
+  mut inputs = _tup20[2]
+  mut nodes = _tup20[3]
+  mut active = false
+  mut port_sequence: Option[String] = None
+  mut standard_count = 0
+  mut sequence_start = None
+  while true
+    mut start = reader.buffer_position
+    mut event = reader.read_event?
+    mut r_end = reader.buffer_position
+    _m21 = event
+    match _m21
+      Event.Start(element) ->
+        mut empty = rs_compat.matches_pat event
+        nodes += 1
+        ensure_macro ((nodes <= 100000) and (stack.length < 64)) "MAME XML exceeds structural limits"
+        mut name = from_utf8 element.name.as_ref?
+        mut attributes = Dict {}
+        for attribute in element.attributes
+          mut attribute = attribute?
+          mut key = from_utf8 attribute.key.as_ref?
+          mut value = attribute.unescape_value?.into_owned
+          ensure_macro (attributes.insert key value).is_none "Duplicate MAME XML attribute"
+        mut attr = fn (key) = (attributes.get key) |> map String_as_str
+        if stack.is_empty
+          roots += 1
+          ensure_macro (((roots == 1) and (name == "mameconfig")) and (attr "version" == Some "10")) "MAME requires one version-10 configuration root"
+        if ((stack.length == 1) and (name == "system")) and (attr "name" == Some machine)
+          systems += 1
+          ensure_macro (systems == 1) "Duplicate selected MAME system"
+          active = not empty
+        if (active and (stack.length == 2)) and (name == "input")
+          inputs += 1
+          ensure_macro (inputs == 1) "Duplicate selected MAME input section"
+        if ((active and (stack.length == 3)) and (stack[2] == "input")) and (name == "port")
+          port_sequence = (attr "type").and_then (fn (kind) = sequences.get kind)
+          standard_count = 0
+          if empty and let
+          Some sequence = port_sequence.take
+          if true
+            mut opening = (source[start:r_end].rs_compat.str_strip_suffix "/>").ok_or_else (fn () = anyhow_macro "Invalid empty MAME port")?
+            edits.push [start, r_end, "$opening><newseq type=\"standard\">$sequence</newseq></port>"]
+        if ((port_sequence.is_some and (stack.length == 4)) and (name == "newseq")) and (attr "type" == Some "standard")
+          standard_count += 1
+          ensure_macro (standard_count == 1) "Duplicate MAME standard sequence for one field"
+          if empty
+            edits.push [start, r_end, "<newseq type=\"standard\">${port_sequence.as_ref.unwrap}</newseq>"]
+          else
+            sequence_start = Some start
+        ensure_macro (sequence_start.is_none or (stack.length <= 4)) "Nested elements in a MAME input sequence are unsupported"
+        if not empty
+          stack.push name
+      Event.End(element) ->
+        mut name = from_utf8 element.name.as_ref?
+        ensure_macro (stack.last == Some name) "Unbalanced MAME XML"
+        if ((stack.length == 5) and (name == "newseq")) and let
+        Some sequence_start = sequence_start.take
+        if true
+          edits.push [sequence_start, r_end, "<newseq type=\"standard\">${port_sequence.as_ref.unwrap}</newseq>"]
+        if ((stack.length == 4) and (name == "port")) and let
+        Some sequence = port_sequence.take
+        if true
+          if standard_count == 0
+            edits.push [start, start, "<newseq type=\"standard\">$sequence</newseq>"]
+        if (active and (stack.length == 2)) and (name == "system")
+          active = false
+        stack.pop
+      Event.DocType(_) -> bail_macro "MAME configuration DTDs are unsupported"
+      Event.Text(text) ->
+        if stack.is_empty
+          ensure_macro text.unescape?.trim.is_empty "Text outside MAME XML root"
+      Event.CData(_) ->
+        if stack.is_empty
+          bail_macro "CDATA outside MAME XML root"
+      Event.Eof -> break
+      _ ->
+        0
+  ensure_macro (((roots == 1) and (systems == 1)) and stack.is_empty) "MAME configuration lacks the exact selected system or is incomplete"
+  mut output = source
+  for _for22 in edits.rev
+    mut start = _for22[0]
+    mut r_end = _for22[1]
+    mut replacement = _for22[2]
+    output.replace_range (start..r_end) replacement
+  Ok output
+

@@ -1,0 +1,206 @@
+## Auto-ported from lunchpail-punes-flatpak-oracle-pads.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Deterministic source pads for the opt-in puNES Flatpak runtime oracle.
+# macro compile_error!(...)
+# --- mod linux (rs:lunchpail-punes-flatpak-oracle-pads.rs:7) ---
+# use std::{fs::{File,OpenOptions},io::{self,BufRead,Write},os::fd::AsRawFd,path::{Path,PathBuf},thread,time::{Duration,Instant},}
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:17
+def BUS -> i64
+  0x06
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:18
+def VENDOR -> i64
+  0x1209
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:22
+def PRODUCT_BASE -> i64
+  0x4c60
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:23
+def VERSION -> i64
+  0x0001
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:24
+def BUTTONS -> Array[i64]
+  [0x130, 0x131, 0x13a, 0x13b, 0x220, 0x221, 0x222, 0x223]
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:28
+struct Timeval
+  sec: i64
+  usec: i64
+
+def Timeval_default -> Timeval
+  Timeval
+    sec: 0
+    usec: 0
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:35
+struct InputEvent
+  time: Timeval
+  kind: i64
+  code: i64
+  value: i64
+
+def InputEvent_default -> InputEvent
+  InputEvent
+    kind: 0
+    code: 0
+    value: 0
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:43
+def ioctl fd:i64 request:i64 :Any -> i64
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:46
+def guid player:i64 -> String
+  mut product = PRODUCT_BASE + player
+  "{${BUS.wrapping_sub 500}${0.wrapping_sub 100}-$VENDOR-${VENDOR.wrapping_sub 200}-$product-${product.wrapping_sub 300}$VERSION${VERSION.wrapping_sub 400}}"
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:61
+struct Pad
+  file: File
+  event: Path
+  joystick: Path
+  player: i64
+
+def Pad_default -> Pad
+  Pad
+    event: ""
+    joystick: ""
+    player: 0
+
+# --- impl Pad (rs:lunchpail-punes-flatpak-oracle-pads.rs:68) ---
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:69
+def Pad_create player:i64 -> Result[Pad]
+  mut file = (OpenOptions_new.write true).open "/dev/uinput"?
+  mut fd = file.as_raw_fd
+  if ioctl fd 0x40045564 1 < 0
+    return Err io_Error_last_os_error
+  for code in BUTTONS
+    if ioctl fd 0x40045565 (i32_from code) < 0
+      return Err io_Error_last_os_error
+  mut name = "Lunchpail puNES oracle source P$player"
+  mut setup = array_repeat 0 92
+  setup[0:2].copy_from_slice BUS.to_ne_bytes
+  setup[2:4].copy_from_slice VENDOR.to_ne_bytes
+  setup[4:6].copy_from_slice (PRODUCT_BASE + player).to_ne_bytes
+  setup[6:8].copy_from_slice VERSION.to_ne_bytes
+  setup[8:8 + name.length].copy_from_slice name
+  if ioctl fd 0x405c5503 setup.as_ptr < 0
+    return Err io_Error_last_os_error
+  if ioctl fd 0x5501 < 0
+    return Err io_Error_last_os_error
+  mut system_name = array_repeat 0 128
+  mut request = ((0x80000000 | (128 << 16)) | (0x55 << 8)) | 44
+  if ioctl fd request system_name.as_mut_ptr < 0
+    return Err io_Error_last_os_error
+  mut r_end = (system_name.position (fn (byte) = byte == 0)).ok_or io_ErrorKind_InvalidData?
+  mut system_name = (from_utf8 system_name[0:r_end]).map_err (fn (_) = io_ErrorKind_InvalidData)?
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 10
+  _tup0 = loop
+  mut event = _tup0[0]
+  mut joystick = _tup0[1]
+  if true
+    mut root = (Path_new "/sys/class/input").join system_name
+    mut found = (read_dir root).ok |> map fn (entries)
+      (entries |> filter_map Result_ok).fold [None, None] fn (event, joystick, entry)
+        mut name = entry.file_name
+        _opt1 = name.to_str
+        if _opt1.is_none
+          return [event, joystick]
+        mut name = _opt1.unwrap
+        mut event = event.or_else (fn () = ((name.rs_compat.str_strip_prefix "event").is_some_and (fn (index) = not index.is_empty and index.bytes.all (fn (byte) = byte.is_ascii_digit))).then (fn () = (Path_new "/dev/input").join name))
+        mut joystick = joystick.or_else (fn () = ((name.rs_compat.str_strip_prefix "js").is_some_and (fn (index) = not index.is_empty and index.bytes.all (fn (byte) = byte.is_ascii_digit))).then (fn () = (Path_new "/dev/input").join name))
+        [event, joystick]
+    _if2 = (found and event.exists) and joystick.exists
+    if _if2.is_some
+      _tu3 = _if2.unwrap
+      mut Some event = _tu3[0]
+      mut Some joystick = _tu3[1]
+      break event joystick
+    if rs_compat.now >= deadline
+      return Err (io_Error_new io_ErrorKind_TimedOut "puNES oracle source nodes")
+    thread_sleep (rs_compat.Duration_from_millis 25)
+  Ok (Pad
+    file: file
+    event: event
+    joystick: joystick
+    player: player)
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:156
+def Pad_button inout self:Pad index:i64 pressed:bool -> Result[i64]
+  mut code = (BUTTONS.get index).ok_or io_ErrorKind_InvalidInput?
+  for event in [InputEvent
+    time: (Timeval { sec: 0, usec: 0 })
+    kind: 1
+    code: code
+    value: (i32_from pressed), InputEvent
+    time: (Timeval { sec: 0, usec: 0 })
+    kind: 0
+    code: 0
+    value: 0]
+    mut bytes = from_raw_parts (event).cast size_of
+    self.file.write_all bytes?
+  Ok 
+
+# --- impl Pad (rs:lunchpail-punes-flatpak-oracle-pads.rs:184) ---
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:185
+def Pad_drop inout self:Pad -> i64
+  ioctl self.file.as_raw_fd 0x5502
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:190
+def run -> Result[i64]
+  mut pads = [Pad_create 1?, Pad_create 2?]
+  for pad in pads
+    print "P${pad.player}\t${pad.joystick.display}\t${pad.event.display}\t${guid pad.player}"
+  print "READY"
+  io_stdout.flush?
+  for line in io_stdin.lock.lines
+    mut line = line?
+    if line == "quit"
+      break
+    if line == "pulse-all"
+      for player in 1..=2
+        for button in 0..8
+          pulse pads player button?
+          print "PULSED $player $button"
+          io_stdout.flush?
+      print "PULSE-ALL-DONE"
+      io_stdout.flush?
+      continue
+    mut fields = line.split_whitespace
+    if (fields.length != 3) or (fields[0] != "pulse")
+      return Err (io_Error_new io_ErrorKind_InvalidInput "expected pulse PLAYER BUTTON, pulse-all, or quit")
+    mut player = fields[1].parse.map_err (fn (_) = io_ErrorKind_InvalidInput)?
+    mut button = fields[2].parse.map_err (fn (_) = io_ErrorKind_InvalidInput)?
+    pulse pads player button?
+    print "PULSED $player $button"
+    io_stdout.flush?
+  Ok 
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:240
+def pulse inout pads:Array[Pad] player:i64 button:i64 -> Result[i64]
+  if not ((1..=2).contains player) or (button >= BUTTONS.length)
+    return Err io_ErrorKind_InvalidInput
+  pads[player - 1].button button true?
+  thread_sleep (rs_compat.Duration_from_millis 150)
+  pads[player - 1].button button false?
+  thread_sleep (rs_compat.Duration_from_millis 150)
+  Ok 
+
+# --- mod tests (rs:lunchpail-punes-flatpak-oracle-pads.rs:252) ---
+# use super::*
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:256
+def source_identity_is_distinct_from_production_targets -> i64
+  assert_eq_macro (guid 1) "{FE12FF9C-1209-1141-4C61-4B350001FE71}"
+  assert_eq_macro (guid 2) "{FE12FF9C-1209-1141-4C62-4B360001FE71}"
+  assert_eq_macro BUTTONS.length 8
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:265
+def main -> Result[i64]
+  linux_run
+
+# rs:lunchpail-punes-flatpak-oracle-pads.rs:270
+def main -> i64
+  print "the puNES Flatpak oracle pad driver requires Linux"
+  exit 1
+

@@ -1,0 +1,152 @@
+## Auto-ported from controller_xenia_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Xenia SDL GameControllerDB mapping writer.
+## 
+## Pinned to xenia-project/xenia
+## `95a5c3ee250f80c3b9d139658649d9ffb6db3eec`. The native HID SDL driver
+## exposes the source `SDL.mappings_file` path (default
+## `gamecontrollerdb.txt`) and loads standard SDL GameControllerDB lines with
+## `SDL_GameControllerAddMappingsFromRW`. Xenia's logical Xbox controls are
+## therefore authorable through this exact SDL database surface; no guessed
+## Xenia-specific TOML keys are emitted.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeSet
+# rs:controller_xenia_native.rs:14
+def SOURCE_COMMIT -> String
+  "95a5c3ee250f80c3b9d139658649d9ffb6db3eec"
+# rs:controller_xenia_native.rs:15
+def PROFILE_ID -> String
+  "xenia:native-sdl-gamecontrollerdb-v1"
+# rs:controller_xenia_native.rs:16
+def DEFAULT_MAPPINGS_FILE -> String
+  "gamecontrollerdb.txt"
+# rs:controller_xenia_native.rs:19
+struct Mapping
+  guid: String
+  name: String
+  bindings: Array[Array[String]]
+
+def Mapping_default -> Mapping
+  Mapping
+    guid: ""
+    name: ""
+    bindings: []
+
+# rs:controller_xenia_native.rs:27
+def valid_field field:String -> bool
+  rs_compat.matches_pat field
+
+# rs:controller_xenia_native.rs:53
+def REQUIRED_FIELDS -> Array[String]
+  ["a", "b", "x", "y", "back", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder", "lefttrigger", "righttrigger", "dpup", "dpdown", "dpleft", "dpright", "leftx", "lefty", "rightx", "righty"]
+# rs:controller_xenia_native.rs:76
+def decimal value:String limit:i64 -> bool
+  (not value.is_empty and value.bytes.all (fn (byte) = byte.is_ascii_digit)) and value.parse.is_ok_and (fn (number) = number < limit)
+
+# rs:controller_xenia_native.rs:82
+def valid_value value:String -> bool
+  _if0 = value.rs_compat.str_strip_prefix "b"
+  if _if0.is_some
+    mut button = _if0.unwrap
+    return decimal button 256
+  _if1 = value.rs_compat.str_strip_prefix "h"
+  if _if1.is_some
+    mut hat = _if1.unwrap
+    return (hat.split_once ".").is_some_and (fn (index, mask) = decimal index 64 and rs_compat.matches_pat mask)
+  mut axis = (value.rs_compat.str_strip_suffix "~") ?? value
+  mut axis = ((axis.rs_compat.str_strip_prefix "+").or_else (fn () = axis.rs_compat.str_strip_prefix "-")) ?? axis
+  (axis.rs_compat.str_strip_prefix "a").is_some_and (fn (index) = decimal index 256)
+
+# rs:controller_xenia_native.rs:100
+def mapping_line mapping:Mapping -> Result[String]
+  ensure_macro ((mapping.guid.length == 32) and mapping.guid.bytes.all (fn (b) = b.is_ascii_hexdigit)) "Xenia SDL GUID must contain 32 hex digits"
+  ensure_macro ((not mapping.name.is_empty and (mapping.name.length <= 128)) and not (mapping.name.contains [",", "\n", "\r"])) "Xenia SDL controller name is invalid"
+  ensure_macro (not mapping.bindings.is_empty) "Xenia SDL mapping needs at least one binding"
+  mut fields = Set {}
+  mut out = "${mapping.guid.to_lower},${mapping.name}"
+  for _for2 in mapping.bindings
+    mut field = _for2[0]
+    mut value = _for2[1]
+    ensure_macro (valid_field field) "Xenia SDL mapping field is unsupported"
+    ensure_macro (valid_value value) "Xenia SDL mapping value is invalid"
+    ensure_macro (fields.insert field) "Xenia SDL mapping field is duplicated"
+    out.push ","
+    out += field
+    out.push ":"
+    out += value
+  for required in REQUIRED_FIELDS
+    ensure_macro (fields.contains required) "Xenia SDL mapping is missing {required}"
+  out.push "\n"
+  Ok out
+
+# rs:controller_xenia_native.rs:139
+def gamecontrollerdb_line mapping:Mapping -> Result[String]
+  mapping_line mapping
+
+## Replace mappings with matching GUIDs in a copied SDL database and append
+## the requested source-shaped records. Comments and unrelated devices are
+## preserved. Xenia receives the file via `--SDL.mappings_file=<path>` (or a
+## build-specific equivalent for its cvar parser).
+# rs:controller_xenia_native.rs:147
+def patch_mappings baseline:Array[i64] mappings:Array[Mapping] -> Result[String]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "Xenia mappings file is too large"
+  ensure_macro (not mappings.is_empty) "Xenia needs at least one SDL mapping"
+  mut text = (from_utf8 baseline).context "Xenia mappings file is not UTF-8"?
+  mut lines = []
+  mut guids = Set {}
+  for mapping in mappings
+    mapping_line mapping?
+    ensure_macro (guids.insert mapping.guid.to_lower) "Xenia SDL mapping GUID is duplicated"
+  for line in text.lines
+    mut guid = (line.split_once ",") |> map (fn (guid, _) = guid.trim.to_lower)
+    if guid.is_none or not (guids.contains guid.unwrap)
+      lines.push line
+  mut out = lines.join "\n"
+  if not out.is_empty
+    out.push "\n"
+  for mapping in mappings
+    out += mapping_line mapping?
+  Ok out
+
+# rs:controller_xenia_native.rs:181
+def source_boundary -> String
+  "Xenia's SDL GameControllerDB is the exact authorable controller surface; use a measured SDL GUID and pass the patched file through SDL.mappings_file. This does not establish an official packaged Linux runtime or gameplay parity."
+
+# --- mod tests (rs:controller_xenia_native.rs:186) ---
+# use super::*
+# rs:controller_xenia_native.rs:189
+def mapping -> Mapping
+  Mapping { guid: "0123456789abcdef0123456789abcdef", name: "Measured Pad", bindings: [["a", "b0"], ["b", "b1"], ["x", "b2"], ["y", "b3"], ["back", "b4"], ["start", "b5"], ["leftstick", "b6"], ["rightstick", "b7"], ["leftshoulder", "b8"], ["rightshoulder", "b9"], ["lefttrigger", "a4"], ["righttrigger", "a5"], ["dpup", "h0.1"], ["dpdown", "h0.4"], ["dpleft", "h0.8"], ["dpright", "h0.2"], ["leftx", "a0~"], ["lefty", "a1"], ["rightx", "a2"], ["righty", "a3"]] }
+
+# rs:controller_xenia_native.rs:219
+def emits_sdl_database_line_and_replaces_guid -> i64
+  mut line = (gamecontrollerdb_line mapping).unwrap
+  assert_eq_macro line "0123456789abcdef0123456789abcdef,Measured Pad,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,leftstick:b6,rightstick:b7,leftshoulder:b8,rightshoulder:b9,lefttrigger:a4,righttrigger:a5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0~,lefty:a1,rightx:a2,righty:a3\n"
+  mut patched = (patch_mappings "# keep\n0123456789ABCDEF0123456789ABCDEF,old,a:b1\n" [mapping]).unwrap
+  assert_macro (patched.starts_with "# keep\n")
+  assert_eq_macro patched.lines.count 2
+  assert_eq_macro (patched.lines |> filter (fn (line) = line.starts_with "0123456789abcdef0123456789abcdef,")).count 1
+  assert_macro (not (patched.contains "0123456789ABCDEF0123456789ABCDEF"))
+
+# rs:controller_xenia_native.rs:243
+def rejects_duplicate_or_invalid_fields -> i64
+  mut bad = mapping
+  bad.bindings.push ["a", "b1"]
+  assert_macro (gamecontrollerdb_line bad).is_none
+  bad.bindings[0][0] = "not-a-control"
+  bad.bindings.pop
+  assert_macro (gamecontrollerdb_line bad).is_none
+  mut bad = mapping
+  bad.bindings[0][1] = "button zero"
+  assert_macro (gamecontrollerdb_line bad).is_none
+
+# rs:controller_xenia_native.rs:256
+def rejects_duplicate_guids -> i64
+  assert_macro (patch_mappings "" [mapping, mapping]).is_none
+

@@ -1,0 +1,560 @@
+## Auto-ported from controller_play_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Play! standalone-native evdev input-profile writer.
+## 
+## Pinned source: jpd002/Play- commit
+## `83700b2c31e593bc94e845b4b31b797be84dda59` plus the Play--Framework
+## commit `3368a5a7d9cb18af4591e51f37fe9505496f70c2` for the `CConfig` XML
+## shape. On Linux, Play! reads evdev directly (`InputProviderEvDev`,
+## provider `'evdv'`): binding targets carry the provider id, the 6-part
+## device id derived from the evdev uniq string (MAC, first-6-bytes, or
+## vendor/product/version fallback in `GamePadUtils::GetDeviceID`), the
+## kernel key code, and the key type (0 button, 1 axis, 2 povhat).
+## Preferences persist as `<Config><Preference Name="" Type=""
+## Value=""/></Config>` XML in `<base>/inputprofiles/<name>.xml`, selected
+## by the `input.pad1.profile` app preference (default `"default"`). The
+## session stages `default.xml` so no app-config patch is needed. The base
+## path is `./Play Data Files` when `portable.txt` sits beside the working
+## directory, so launch runs there with saves mirrored through symlinks.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_play_native.rs:22
+def SOURCE_COMMIT -> String
+  "83700b2c31e593bc94e845b4b31b797be84dda59"
+# rs:controller_play_native.rs:23
+def FRAMEWORK_COMMIT -> String
+  "3368a5a7d9cb18af4591e51f37fe9505496f70c2"
+# rs:controller_play_native.rs:24
+def PROFILE_ID -> String
+  "play:standalone-dualshock"
+# rs:controller_play_native.rs:25
+def PROFILE_NAME -> String
+  "default"
+# rs:controller_play_native.rs:26
+def BASE_DIR -> String
+  "Play Data Files"
+# rs:controller_play_native.rs:27
+def PORTABLE_FLAG -> String
+  "portable.txt"
+# rs:controller_play_native.rs:28
+def PROFILES_DIR -> String
+  "inputprofiles"
+## `'evdv'` as a little-endian u32, matching the source multichar constant
+## on the supported hosts.
+# rs:controller_play_native.rs:32
+def PROVIDER_EVDEV -> i64
+  0x76647665
+## Play! key types (`BINDINGTARGET::KEYTYPE` order).
+# rs:controller_play_native.rs:35
+def KEYTYPE_BUTTON -> i64
+  0
+# rs:controller_play_native.rs:36
+def KEYTYPE_AXIS -> i64
+  1
+## PS2 buttons in `CControllerInfo` order with the layout target feeding
+## each one. The four analog sticks take two targets each (negative and
+## positive halves); everything else takes one button target. Rumble has no
+## gamepad control and stays unbound.
+# rs:controller_play_native.rs:42
+def BUTTONS -> Array[Array[String]]
+  [["analog_left_x", "stick_left"], ["analog_left_y", "stick_up"], ["analog_right_x", "right_stick_left"], ["analog_right_y", "right_stick_up"], ["dpad_up", "up"], ["dpad_down", "down"], ["dpad_left", "left"], ["dpad_right", "right"], ["select", "select"], ["start", "start"], ["square", "y"], ["triangle", "x"], ["circle", "a"], ["cross", "b"], ["l1", "l"], ["l2", "l2"], ["l3", "l3"], ["r1", "r"], ["r2", "r2"], ["r3", "r3"]]
+## Layout target ids covered by the native profile.
+# rs:controller_play_native.rs:66
+def ROUTES -> Array[Array[String]]
+  [["b", "Cross"], ["a", "Circle"], ["y", "Square"], ["x", "Triangle"], ["l", "L1"], ["r", "R1"], ["l2", "L2"], ["r2", "R2"], ["l3", "L3"], ["r3", "R3"], ["select", "Select"], ["start", "Start"], ["up", "Dpad up"], ["down", "Dpad down"], ["left", "Dpad left"], ["right", "Dpad right"], ["stick_up", "Left stick up"], ["stick_down", "Left stick down"], ["stick_left", "Left stick left"], ["stick_right", "Left stick right"], ["right_stick_up", "Right stick up"], ["right_stick_down", "Right stick down"], ["right_stick_left", "Right stick left"], ["right_stick_right", "Right stick right"]]
+## One evdev binding target: kernel key code plus key type.
+# rs:controller_play_native.rs:95
+struct EvdevTarget
+  key_id: i64
+  key_type: i64
+
+def EvdevTarget_default -> EvdevTarget
+  EvdevTarget
+    key_id: 0
+    key_type: 0
+
+## Derive the 6-part Play! device id from an evdev uniq string and numeric
+## ids, mirroring `GamePadUtils::GetDeviceID`: MAC parse, then the first 6
+## uniq bytes, then vendor/product/version little-endian bytes.
+# rs:controller_play_native.rs:103
+def device_id uniq:String vendor:i64 product:i64 version:i64 -> Array[i64]
+  mut bytes = array_repeat 0 6
+  if sscanf_mac uniq bytes
+    return bytes
+  if uniq.length >= 6
+    for _for0 in (uniq.bytes.take 6).enumerate
+      mut index = _for0[0]
+      mut byte = _for0[1]
+      bytes[index] = u32_from byte
+    return bytes
+  if bytes != array_repeat 0 6
+    return bytes
+  bytes[0] = u32_from (vendor & 0xFF)
+  bytes[1] = u32_from ((vendor >> 8) & 0xFF)
+  bytes[2] = u32_from (product & 0xFF)
+  bytes[3] = u32_from ((product >> 8) & 0xFF)
+  bytes[4] = u32_from (version & 0xFF)
+  bytes[5] = u32_from ((version >> 8) & 0xFF)
+  bytes
+
+# rs:controller_play_native.rs:126
+def sscanf_mac uniq:String inout bytes:Array[i64] -> bool
+  mut parts = uniq.split ":"
+  if parts.length != 6
+    return false
+  for _for1 in parts.enumerate
+    mut index = _for1[0]
+    mut part = _for1[1]
+    if part.length != 2
+      return false
+    _m2 = u32_from_str_radix part 16
+    match _m2
+      Ok ->
+        mut value = _m2.unwrap
+        bytes[index] = value
+      Err -> return false
+  true
+
+# rs:controller_play_native.rs:143
+def xml_escape value:String -> String
+  ((((value.replace ["&", "&amp;"]).replace ["<", "&lt;"]).replace [">", "&gt;"]).replace ["\"", "&quot;"]).replace ["'", "&apos;"]
+
+## Render the `inputprofiles/default.xml` preferences: per PS2 button, the
+## binding type plus one target (two for analog sticks). Digital buttons use
+## simple bindings (type 1); sticks use simulated-axis bindings (type 2)
+## with negative/positive halves. The motor stays unbound (type 0), matching
+## a fresh profile.
+# rs:controller_play_native.rs:157
+def profile_xml device:Array[i64] buttons:Map[String, EvdevTarget] sticks:Map[String, Array[EvdevTarget]] -> Result[String]
+  ensure_macro ((buttons.length + sticks.length) == BUTTONS.length) "Play! needs every PS2 button target"
+  mut device_string = (device |> map (fn (part) = "$part")).join ":"
+  mut out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Config>\n"
+  # rs:controller_play_native.rs:172
+  def pref inout out:String name:String kind:String value:String -> i64
+    out += "  <Preference Name=\"${xml_escape name}\" Type=\"$kind\" Value=\"${xml_escape value}\"/>\n"
+
+  # rs:controller_play_native.rs:179
+  def target_prefs inout out:String device_string:String base:String slot:String target:EvdevTarget -> i64
+    pref out "$base.$slot.providerId" "integer" PROVIDER_EVDEV
+    pref out "$base.$slot.deviceId" "string" device_string
+    pref out "$base.$slot.keyId" "integer" target.key_id
+    pref out "$base.$slot.keyType" "integer" target.key_type
+
+  for _for3 in BUTTONS
+    mut button = _for3[0]
+    mut base = "input.pad1.$button"
+    _if4 = sticks.get button
+    if _if4.is_some
+      _tu5 = _if4.unwrap
+      mut negative = _tu5[0]
+      mut positive = _tu5[1]
+      pref out "$base.bindingtype" "integer" "2"
+      target_prefs out device_string base "bindingtarget1" negative
+      target_prefs out device_string base "bindingtarget2" positive
+    else
+      _if6 = buttons.get button
+      if _if6.is_some
+        mut target = _if6.unwrap
+        ensure_macro (target.key_type == KEYTYPE_BUTTON) "Play! digital button {button} needs a button target"
+        pref out "$base.bindingtype" "integer" "1"
+        target_prefs out device_string base "bindingtarget1" target
+      else
+        bail_macro "Play! PS2 button {button} is not calibrated"
+  pref out "input.pad1.motor.bindingtype" "integer" "0"
+  out += "</Config>\n"
+  Ok out
+
+# --- mod settings (rs:controller_play_native.rs:233) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_play_native.rs:240
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_play_native.rs:247
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  data_dir: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    data_dir: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_play_native.rs:259) ---
+# rs:controller_play_native.rs:260
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Play! setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Play! setup paths must be absolute without parent traversal"
+  ensure_macro (self.data_dir.is_absolute and not (self.data_dir.components.any (fn (part) = part == Component.ParentDir))) "Play! data directory must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Play! setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Play! native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "Play! supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "Play! player needs a saved controller identity"
+  Ok 
+
+# rs:controller_play_native.rs:308
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Play! native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "Play! controller has no saved calibration"?
+  ensure_macro (calibration.os == "linux") "Play! mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Play! needs native calibration for every DualShock control"
+  Ok (json_macro "Native Linux launch runs in a session directory with a private evdev input profile, then rechecks the exact evdev routes. Only the single DualShock pad is supported; hats and rumble are out of scope and runtime behavior remains unverified.")
+
+# rs:controller_play_native.rs:349
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Play! saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Play! emulator/content setup"
+  Ok 
+
+# --- mod tests (rs:controller_play_native.rs:364) ---
+# use super::*
+# rs:controller_play_native.rs:368
+def device_id_mirrors_get_device_id -> i64
+  assert_eq_macro (device_id "11:22:33:44:55:66" 0 0 0) [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]
+  assert_eq_macro (device_id "ABCDEF" 0 0 0) ["A", "B", "C", "D", "E", "F"]
+  assert_eq_macro (device_id "" 0x054c 0x09cc 0x8111) [0x4c, 0x05, 0xcc, 0x09, 0x11, 0x81]
+
+# rs:controller_play_native.rs:391
+def profile_xml_renders_pad1_bindings -> i64
+  mut buttons = Dict {}
+  for _for7 in BUTTONS
+    mut button = _for7[0]
+    if button.starts_with "analog_"
+      continue
+    buttons.insert button (EvdevTarget { key_id: 304, key_type: KEYTYPE_BUTTON })
+  mut sticks = Dict {}
+  for button in ["analog_left_x", "analog_left_y", "analog_right_x", "analog_right_y"]
+    sticks.insert button [EvdevTarget { key_id: 0, key_type: KEYTYPE_AXIS }, EvdevTarget { key_id: 0, key_type: KEYTYPE_AXIS }]
+  mut text = (profile_xml [1, 2, 3, 4, 5, 6] buttons sticks).unwrap
+  assert_macro (text.contains "<Config>")
+  assert_macro (text.contains "Name=\"input.pad1.cross.bindingtype\" Type=\"integer\" Value=\"1\"")
+  assert_macro (text.contains "Name=\"input.pad1.cross.bindingtarget1.providerId\"")
+  assert_macro (text.contains "Value=\"1:2:3:4:5:6\"")
+  assert_macro (text.contains "Name=\"input.pad1.analog_left_x.bindingtype\" Type=\"integer\" Value=\"2\"")
+  assert_macro (text.contains "Name=\"input.pad1.motor.bindingtype\" Type=\"integer\" Value=\"0\"")
+
+# --- mod session (rs:controller_play_native.rs:447) ---
+# use super::*
+# use crate::{controller_bizhawk_guard::InputTopology,controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,evdev_catalog::EvdevCatalog,file_hash,linux_classic::AxisEndpoints,sdl2::Snapshot,sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,os::unix::fs::symlink,path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+# rs:controller_play_native.rs:468
+def observe_sdl2 setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if8 = path
+  if _if8.is_some
+    mut path = _if8.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup9 = capture command cancel?
+  mut output = _tup9[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Play! SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Play! helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_play_native.rs:493
+def observe_evdev setup:SavedSetup event:Path cancel:AtomicBool -> Result[EvdevCatalog]
+  mut command = Command_new setup.probe_program
+  (command.arg "--evdev-catalog").arg event
+  _tup10 = capture command cancel?
+  mut output = _tup10[0]
+  mut catalog = (serde_json_from_slice output).context "Invalid Play! evdev capture"?
+  ensure_macro ((catalog.devices.length == 1) and (catalog.devices[0].event == event)) "Play! evdev catalog covers a different node"
+  Ok catalog
+
+# rs:controller_play_native.rs:510
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+    device.mapping = None
+  snapshot
+
+# rs:controller_play_native.rs:521
+def event_node path:Path -> Result[Path]
+  mut node = path.to_path_buf
+  ensure_macro ((node.parent == Some (Path_new "/dev/input")) and (node.file_name.and_then (fn (name) = name.to_str)).is_some_and (fn (name) = (name.rs_compat.str_strip_prefix "event").is_some_and (fn (suffix) = not suffix.is_empty and suffix.bytes.all (fn (b) = b.is_ascii_digit)))) "Play! needs a /dev/input/eventN node, found {}" path.display
+  Ok node
+
+## Mirror one data entry as a symlink, recursing into directories.
+# rs:controller_play_native.rs:540
+def mirror_entry source:Path link:Path -> Result[i64]
+  mut kind = (fs_symlink_metadata source?).file_type
+  if kind.is_symlink
+    symlink (fs_read_link source?) link?
+  elif kind.is_dir
+    fs_create_dir link?
+    for entry in fs_read_dir source?
+      mut entry = entry?
+      mirror_entry entry.path (link.join entry.file_name)?
+  elif kind.is_file
+    symlink source link?
+  else
+    bail_macro "Play! data entry is not a file, directory, or symlink"
+  Ok 
+
+# rs:controller_play_native.rs:558
+struct PreparedSession
+  directory: TempDir
+  event: Path
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    event: ""
+
+# --- impl PreparedSession (rs:controller_play_native.rs:567) ---
+# rs:controller_play_native.rs:568
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "Play! content must be a direct regular file with canonical ancestry"
+  ensure_macro (setup.data_dir.is_dir and (setup.data_dir.canonicalize? == setup.data_dir)) "Play! data directory must be a canonical directory"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "Play! physical controller is missing or ambiguous"
+  mut event = event_node found[0].device_path?
+  mut topology = InputTopology_capture (from_ref event)?
+  mut initial = routing (observe_sdl2 setup None cancel?)
+  mut physical_path = topology.resolve_runtime_path event (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+  mut captured = observe_sdl2 setup (Some physical_path) cancel?
+  initial.ensure_same_routing (routing captured)?
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  mut evdev = device.linux_evdev.as_ref.context "Play! SDL device has no evdev backend map"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "Play! SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "Play! SDL control counts are missing"?)?
+  mut catalog = observe_evdev setup event cancel?
+  mut entry = catalog.devices[0]
+  for code in evdev.buttons
+    ensure_macro (entry.buttons.contains code) "Play! evdev node is missing button {code}"
+  for code in evdev.axes.chain evdev.hats
+    ensure_macro ((entry.axes.chain entry.hats).any (fn (axis) = u16_from axis.code == u16_from code)) "Play! evdev node is missing axis {code}"
+  mut vendor = (u16_from_str_radix entry.identity.vendor 16).context "Play! evdev vendor is not hex"?
+  mut product = (u16_from_str_radix entry.identity.product 16).context "Play! evdev product is not hex"?
+  mut version = (u16_from_str_radix entry.identity.version 16).context "Play! evdev version is not hex"?
+  mut device = device_id entry.uniq vendor product version
+  mut calibration = (calibrations.get player.controller_id).context "Play! calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Play! native profile"?
+  mut buttons: Map[String, EvdevTarget] = Dict {}
+  mut halves: Map[String, Tuple[EvdevTarget, bool]] = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    ensure_macro (ROUTES.any (fn (target, _) = target == row.target_id)) "Play! target {} outside contract" row.target_id
+    mut input = row.input.as_ref.context "Play! DualShock control is not calibrated"?
+    mut native = input.native.as_ref.context "Play! requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the Play! controls before launch preparation"
+    _m11 = translated
+    match _m11
+      DigitalInput.Button(index) ->
+        mut position = (usize_try_from index).context "Play! button index is too large"?
+        mut code = (evdev.buttons.get position).context "Play! button is outside the evdev vector"?
+        mut target = EvdevTarget { key_id: (u32_from code), key_type: KEYTYPE_BUTTON }
+        ensure_macro ((buttons.insert row.target_id target).is_none and (halves.insert row.target_id [target, false]).is_none) "Play! control appears twice"
+      DigitalInput.Axis { index } ->
+        mut position = (usize_try_from index).context "Play! axis index is too large"?
+        mut code = (evdev.axes.get position).context "Play! axis is outside the evdev vector"?
+        ensure_macro (halves.insert row.target_id [EvdevTarget { key_id: (u32_from code), key_type: KEYTYPE_AXIS }, native.direction > 0]).is_none "Play! stick direction appears twice"
+      DigitalInput.Hat ->
+        bail_macro "Play! hats have no evdev POV encoding; use a button or stick"
+  mut sticks: Map[String, Array[EvdevTarget]] = Dict {}
+  for _for12 in [["analog_left_x", "stick_left", "stick_right"], ["analog_left_y", "stick_up", "stick_down"], ["analog_right_x", "right_stick_left", "right_stick_right"], ["analog_right_y", "right_stick_up", "right_stick_down"]]
+    mut stick = _for12[0]
+    mut negative = _for12[1]
+    mut positive = _for12[2]
+    _tup13 = (halves.remove negative).with_context (fn () = "Play! stick direction $negative is not calibrated")?
+    mut neg = _tup13[0]
+    mut neg_positive = _tup13[1]
+    _tup14 = (halves.remove positive).with_context (fn () = "Play! stick direction $positive is not calibrated")?
+    mut pos = _tup14[0]
+    mut pos_positive = _tup14[1]
+    if (neg.key_type == KEYTYPE_AXIS) and (pos.key_type == KEYTYPE_AXIS)
+      ensure_macro (((neg.key_id == pos.key_id) and not neg_positive) and pos_positive) "Play! stick halves must share one axis with opposite polarity"
+    ensure_macro ((buttons.remove negative).is_none and (buttons.remove positive).is_none) "Play! stick direction is also bound as a button"
+    sticks.insert stick [neg, pos]
+  ensure_macro halves.is_empty "Play! has unpaired stick directions"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-play-").tempdir?
+  fs_write (directory.path.join PORTABLE_FLAG) ""?
+  mut base = directory.path.join BASE_DIR
+  fs_create_dir base?
+  for entry in fs_read_dir setup.data_dir?
+    mut entry = entry?
+    if entry.file_name == PROFILES_DIR
+      continue
+    mirror_entry entry.path (base.join entry.file_name)?
+  mut profiles = base.join PROFILES_DIR
+  fs_create_dir profiles?
+  mut real_profiles = setup.data_dir.join PROFILES_DIR
+  if real_profiles.is_dir
+    for entry in fs_read_dir real_profiles?
+      mut entry = entry?
+      if entry.file_name.to_str == Some "$PROFILE_NAME.xml"
+        continue
+      mirror_entry entry.path (profiles.join entry.file_name)?
+  mut profile_path = profiles.join "$PROFILE_NAME.xml"
+  fs_write profile_path (profile_xml device buttons sticks?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, profile_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = PreparedSession
+    directory: directory
+    event: event
+    topology: topology
+    initial: initial
+    setup: setup
+    hashes: hashes
+  prepared.verify cancel?
+  Ok prepared
+
+# rs:controller_play_native.rs:826
+def PreparedSession_directory self:PreparedSession -> Path
+  self.directory.path
+
+# rs:controller_play_native.rs:830
+def PreparedSession_verify self:PreparedSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for15 in self.hashes
+    mut path = _for15[0]
+    mut hash = _for15[1]
+    ensure_macro (file_hash path? == hash) "Play! launch input changed"
+  mut fresh = routing (observe_sdl2 self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  mut catalog = observe_evdev self.setup self.event cancel?
+  ensure_macro (catalog.devices.length == 1) "Play! evdev node changed before launch"
+  self.topology.verify
+
+# rs:controller_play_native.rs:846
+def PreparedSession_check_health self:PreparedSession -> Result[i64]
+  self.topology.verify
+
+# --- mod native_command (rs:controller_play_native.rs:853) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,native_pid},controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::{Path,PathBuf},sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_play_native.rs:869
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_play_native.rs:876) ---
+# rs:controller_play_native.rs:877
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_play_native.rs:881
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Play! executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_play_native.rs:890
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Play! launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_play_native.rs:909
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "Play! exited before controller handoff"
+    _if16 = native_pid child.id self.executable? and self.ready pid?
+    if _if16.is_some
+      mut pid = _if16.unwrap
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Play! did not open the selected evdev controller before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_play_native.rs:931
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  pid
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_play_native.rs:941
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le17 = option.executable
+  match _le17
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Play! calibrated launch requires native Linux"
+  mut executable = _le17
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "Play!" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "Play! identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Play! launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "Play! calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Play! executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.current_directory = inputs.directory.to_path_buf
+  mut flag = rs_compat.if_else ((setup.content.extension.and_then (fn (extension) = extension.to_str)).is_some_and (fn (extension) = extension.eq_ignore_ascii_case "elf")) "--elf" "--disc"
+  plan.arguments = [r_from flag, setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

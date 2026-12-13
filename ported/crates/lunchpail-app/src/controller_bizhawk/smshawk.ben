@@ -1,0 +1,211 @@
+## Auto-ported from smshawk.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## SMSHawk digital contract, BizHawk 8c6b8958bbbe623eaaa36bc82af858b812893628.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use serde_json::{Map,Value}
+# use std::collections::BTreeMap
+# rs:smshawk.rs:7
+def CORE -> String
+  "BizHawk.Emulation.Cores.Sega.MasterSystem.SMS"
+# rs:smshawk.rs:8
+def SMS_BUTTONS -> Array[String]
+  ["Up", "Down", "Left", "Right", "B1", "B2"]
+# rs:smshawk.rs:9
+def GG_BUTTONS -> Array[String]
+  ["Up", "Down", "Left", "Right", "B1", "B2", "Start"]
+# use super::digital_session::PlayerRequest
+## Check prepared configuration, not loaded-runtime provenance.
+# rs:smshawk.rs:14
+def validate_capture_config source:String system:System -> Result[i64]
+  mut sync = definition_capture.selected_sync_config source system.system_id "SMSHawk" CORE?
+  ensure_macro (((sync["Port1"].as_u64 == Some 0) and (sync["Port2"].as_u64 == Some 0)) and (sync["UseKeyboard"].as_bool == Some false)) "SMSHawk capture config does not select the standard digital deck"
+  Ok 
+
+## Validate the whole declared deck, not only the selected mapped players.
+# rs:smshawk.rs:31
+def validate_definition definition:Definition system:System expected_rom_hash:String -> Result[i64]
+  ensure_macro ((not expected_rom_hash.is_empty and (expected_rom_hash.length <= 256)) and not (expected_rom_hash.rs_compat.str_chars.any char_is_control)) "Expected SMSHawk content hash is missing or invalid"
+  ensure_macro ((definition.system == system.system_id) and (definition.rom_hash == expected_rom_hash)) "Captured SMSHawk system/content hash differs from the request"
+  ensure_macro definition.axes.is_empty "SMSHawk digital capture contains unexpected axes"
+  mut expected = r_from ["Reset"]
+  if system != System.GameGear
+    expected.insert "Pause"
+  for player in 1..=system.capacity
+    expected.extend (system.buttons |> map (fn (button) = "P$player $button"))
+  mut actual = definition.buttons
+  ensure_macro (actual.length == definition.buttons.length) "Captured SMSHawk definition repeats controls"
+  mut missing = (expected.difference actual).take 12
+  mut extra = (actual.difference expected).take 12
+  ensure_macro (actual == expected) "Loaded SMSHawk controls differ from the request (first 12 each): missing [{}]; unexpected [{}]" (missing.join ", ") (extra.join ", ")
+  Ok 
+
+# rs:smshawk.rs:88
+def capture_definition process:CaptureProcess system:System expected_rom_hash:String timeout:Duration cancel:AtomicBool -> Result[Definition]
+  mut definition = process.wait_for_definition timeout cancel?
+  validate_definition definition system expected_rom_hash?
+  ensure_macro (not (cancel.load 0)) "SMSHawk definition comparison cancelled"
+  Ok definition
+
+# rs:smshawk.rs:104
+struct PreparedConfig
+  configuration: String
+  warnings: Array[String]
+
+def PreparedConfig_default -> PreparedConfig
+  PreparedConfig
+    configuration: ""
+    warnings: []
+
+## Compose a caller-supplied SDL snapshot into native bindings without probing.
+# rs:smshawk.rs:110
+def prepare_config source:String system:System requests:Array[PlayerRequest] inventory:Snapshot -> Result[PreparedConfig]
+  system.validate_players (requests |> map (fn (request) = request.player))?
+  mut devices = Set {}
+  for request in requests
+    mut device = inventory.device_at_path request.runtime_path?
+    ensure_macro (devices.insert device.device_index) "One SDL device cannot supply multiple SMSHawk players"
+  mut players = Dict {}
+  mut warnings = []
+  for request in requests
+    _tup0 = (translate_pad system request.calibration request.logical inventory request.runtime_path).with_context (fn () = "Preparing SMSHawk player ${request.player}")?
+    mut buttons = _tup0[0]
+    mut notes = _tup0[1]
+    players.insert request.player buttons
+    warnings.extend (notes |> map (fn (note) = "Player ${request.player}: $note"))
+  Ok (PreparedConfig { configuration: (encode_config source system players?), warnings: warnings })
+
+## Keep argument changes transactional and retain the private configuration owner.
+# rs:smshawk.rs:150
+def prepare_arguments inout arguments:Array[String] working_directory:Path exe_directory:Path system:System requests:Array[PlayerRequest] inventory:Snapshot -> Result[Tuple[PreparedConfig, Array[String]]]
+  mut warnings = []
+  mut config = prepare_arguments_using arguments working_directory exe_directory fn (source)
+    prepare_config_using source fn (text)
+      mut prepared = prepare_config text system requests inventory?
+      warnings = prepared.warnings
+      Ok prepared.configuration?
+  Ok [config, warnings]
+
+# rs:smshawk.rs:172
+enum System
+  MasterSystem
+  GameGear
+  Sg1000
+
+# --- impl System (rs:smshawk.rs:178) ---
+# rs:smshawk.rs:179
+def System_capacity self:System -> i64
+  if self == System.GameGear
+    1
+  else
+    2
+
+# rs:smshawk.rs:182
+def System_validate_players self:System players:IntoIterator[i64] -> Result[i64]
+  mut max = self.capacity
+  mut selected = Set {}
+  for player in players
+    ensure_macro ((1..=max).contains player and selected.insert player) "Invalid or duplicate SMSHawk player {player}; Game Gear exposes only player one"
+  ensure_macro (not selected.is_empty) "Select at least one SMSHawk controller"
+  Ok 
+
+# rs:smshawk.rs:197
+def System_layout_id self:System -> String
+  _m1 = self
+  match _m1
+    Self.MasterSystem -> "master-system"
+    Self.GameGear -> "gamegear"
+    Self.Sg1000 -> "sg1000"
+
+# rs:smshawk.rs:204
+def System_semantic_buttons self:System -> Array[String]
+  _m2 = self
+  match _m2
+    Self.MasterSystem -> ["Up", "Down", "Left", "Right", "B", "A"]
+    Self.GameGear -> ["Up", "Down", "Left", "Right", "B", "A", "Start"]
+
+# rs:smshawk.rs:210
+def System_deck self:System -> String
+  _m3 = self
+  match _m3
+    Self.MasterSystem -> "SMS Controller"
+    Self.GameGear -> "GG Controller"
+
+# rs:smshawk.rs:216
+def System_system_id self:System -> String
+  _m4 = self
+  match _m4
+    Self.MasterSystem -> "SMS"
+    Self.GameGear -> "GG"
+    Self.Sg1000 -> "SG"
+
+# rs:smshawk.rs:223
+def System_buttons self:System -> Array[String]
+  _m5 = self
+  match _m5
+    Self.MasterSystem -> SMS_BUTTONS
+    Self.GameGear -> GG_BUTTONS
+
+# rs:smshawk.rs:231
+def validate_saved_pad system:System calibration:Calibration -> Result[i64]
+  digital_pad.validate_saved_pad system.layout_id system.semantic_buttons calibration
+
+# rs:smshawk.rs:242
+def translate_pad system:System calibration:Calibration logical:Option[LogicalCalibration] inventory:Snapshot path:String -> Result[Tuple[Map[String, String], Array[String]]]
+  _tup6 = digital_pad.translate_pad system.layout_id system.semantic_buttons calibration logical inventory path?
+  mut semantic = _tup6[0]
+  mut warnings = _tup6[1]
+  mut native = semantic |> map fn (name, input)
+    mut name = match_expr name
+    [name, input]
+  Ok [native, warnings]
+
+## Inputs must already be translated to native strings for the selected SDL
+## devices. SMS keeps two standard ports; unassigned ports have no host bindings.
+# rs:smshawk.rs:274
+def encode_config source:String system:System players:Map[i64, Map[String, String]] -> Result[String]
+  ensure_macro (source.length <= ((16 * 1024) * 1024)) "BizHawk source config exceeds 16 MiB"
+  system.validate_players players.keys?
+  mut buttons = Map_new
+  for _for7 in players
+    mut player = _for7[0]
+    mut bindings = _for7[1]
+    ensure_macro ((bindings.length == system.buttons.length) and system.buttons.all (fn (name) = bindings.contains_key name)) "SMSHawk player {player} needs exactly the selected system's digital controls"
+    for _for8 in bindings
+      mut name = _for8[0]
+      mut input = _for8[1]
+      ensure_macro ((not input.trim.is_empty and (input.length <= 1024)) and not (input.rs_compat.str_chars.any char_is_control)) "Invalid SMSHawk native binding for player {player} {name}"
+      buttons.insert "P$player $name" (Value.String input)
+  mut config: Value = (serde_json_from_str (source.trim_start_matches "\u{feff}")).context "Parsing native BizHawk source config"?
+  mut root = config.as_object_mut.context "BizHawk config must be an object"?
+  mut decks = object_child root "AllTrollers"?
+  _if9 = decks.get system.deck
+  if _if9.is_some
+    mut previous = _if9.unwrap
+    mut previous = previous.as_object.context "SMSHawk controller bindings must be an object"?
+    for name in ["Reset", "Pause"]
+      if (name == "Pause") and (system == System.GameGear)
+        continue
+      _if10 = previous.get name
+      if _if10.is_some
+        mut input = _if10.unwrap
+        ensure_macro input.is_string "SMSHawk {name} binding must be a string"
+        buttons.insert name input
+  decks.insert system.deck (Value.Object buttons)
+  for field in ["AllTrollersAnalog", "AllTrollersFeedbacks", "AllTrollersAutoFire"]
+    (object_child root field?).insert system.deck (Value.Object Map_new)
+  (object_child root "PreferredCores"?).insert system.system_id (Value.String "SMSHawk")
+  root.insert "DontTryOtherCores" (Value.Bool true)
+  mut sync = object_child (object_child root "CoreSyncSettings"?) CORE?
+  sync.insert "Port1" (Value_from 0)
+  sync.insert "Port2" (Value_from 0)
+  sync.insert "UseKeyboard" (Value.Bool false)
+  mut encoded = serde_json_to_string_pretty config?
+  encoded.push "\n"
+  Ok encoded
+

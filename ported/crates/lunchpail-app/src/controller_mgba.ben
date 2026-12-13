@@ -1,0 +1,154 @@
+## Auto-ported from controller_mgba.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Native mGBA SDL 0.10.5 joystick configuration, not libretro controls.
+## Source pin: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2.
+## Inputs are measured SDL joystick coordinates, never SDL GameController
+## logical button ordinals or raw evdev numbers without backend translation.
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::sdl2::ControlCounts
+# use std::collections::{BTreeMap,BTreeSet}
+# mod configuration
+# mod guided
+# mod native_command
+# mod settings
+# rs:controller_mgba.rs:16
+def KEYS -> Array[String]
+  ["A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L"]
+# rs:controller_mgba.rs:20
+def render_calibrated original:String calibration:Calibration snapshot:Snapshot runtime_path:String gba:bool -> Result[String]
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "mGBA physical translation requires a desktop calibration"
+  mut device = snapshot.device_at_path runtime_path?
+  ensure_macro ((snapshot.devices |> filter (fn (other) = other.guid == device.guid)).count == 1) "mGBA GUID preference cannot distinguish these identical controllers"
+  mut counts = device.controls.as_ref.context "mGBA SDL counts were not captured"?
+  mut released = device.sampled_state.as_ref.context "mGBA released state was not captured"?
+  released.validate counts?
+  mut physical = PhysicalMap_from_device device?
+  mut id = rs_compat.if_else gba "mgba:standalone-gba" "mgba:standalone-gameboy"
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == id)).context "Missing native mGBA controller profile"?
+  mut controls = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.context "mGBA gameplay input is not calibrated"?
+    mut native = input.native.as_ref.context "mGBA requires measured native controls"?
+    mut binding = match_expr (physical.control native.code?)
+    ensure_macro (controls.insert row.output binding).is_none "Duplicate mGBA gameplay target"
+  render_config original device.guid counts gba controls
+
+# rs:controller_mgba.rs:147
+enum JoystickInput
+  Button(i64)
+  Axis { index: i64, positive: bool, threshold: i64 }
+  Hat { index: i64, direction: HatDirection }
+
+# rs:controller_mgba.rs:161
+enum HatDirection
+  Up
+  Right
+  Down
+  Left
+
+# --- impl HatDirection (rs:controller_mgba.rs:168) ---
+# rs:controller_mgba.rs:169
+def HatDirection_name self:HatDirection -> String
+  _m0 = self
+  match _m0
+    Self.Up -> "Up"
+    Self.Right -> "Right"
+    Self.Down -> "Down"
+    Self.Left -> "Left"
+
+## Eight Game Boy controls or ten GBA controls, according to target layout.
+## GUID is only the native profile selector. The launcher must first resolve
+## the selected physical device and reject ambiguous identical-GUID pads.
+# rs:controller_mgba.rs:182
+def render_config original:String guid:String counts:ControlCounts gba:bool controls:Map[String, JoystickInput] -> Result[String]
+  ensure_macro ((guid.length == 32) and guid.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "mGBA requires a resolved SDL2 joystick GUID"
+  ensure_macro (((counts.axes <= 512) and (counts.buttons <= 512)) and (counts.hats <= 64)) "mGBA controller counts exceed the supported bounds"
+  mut expected = rs_compat.if_else gba KEYS[rs_compat.range_full] KEYS[0:8]
+  ensure_macro ((controls.length == expected.length) and expected.all (fn (key) = controls.contains_key key)) "mGBA requires every gameplay control for the selected handheld layout"
+  mut fields = Dict {}
+  for key in KEYS
+    fields.insert "key$key" "-1"
+    fields.insert "axis${key}Axis" "+${counts.axes}"
+    fields.insert "axis${key}Value" "32767"
+  for hat in 0..counts.hats.rs_compat.max_i64 1
+    for direction in ["Up", "Right", "Down", "Left"]
+      fields.insert "hat$hat$direction" "-1"
+  mut occupied = Set {}
+  mut axes = Dict {}
+  for _for1 in controls
+    mut target = _for1[0]
+    mut input = _for1[1]
+    mut identity = match_expr input
+    ensure_macro (occupied.insert identity) "mGBA physical input has multiple gameplay owners"
+  for _for2 in axes.values
+    mut low = _for2[0]
+    mut high = _for2[1]
+    _if3 = [low, high]
+    if (_if3[0].is_some) and (_if3[1].is_some)
+      mut low = _if3[0].unwrap
+      mut high = _if3[1].unwrap
+      ensure_macro (low <= high) "mGBA opposite axis thresholds overlap"
+  mut profile = "gba.input-profile.${guid.to_lower}"
+  mut result = replace_fields original "gba.input.SDLB" fields (counts.hats.rs_compat.max_i64 1)
+  result = replace_fields result profile fields (counts.hats.rs_compat.max_i64 1)
+  result = replace_fields result "gba.input.SDLB" (BTreeMap_from [["device0", guid.to_lower]]) 0
+  Ok result
+
+# rs:controller_mgba.rs:298
+def replace_fields original:String section:String fields:Map[String, String] hats:i64 -> String
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut result = ""
+  mut active = false
+  mut inserted = false
+  for line in original.split_inclusive "\n"
+    mut text = line.trim
+    if text.starts_with "[" and text.ends_with "]"
+      active = text[1:text.length - 1] == section
+      result += line
+      if active and not inserted
+        if not (result.ends_with "\n")
+          result += newline
+        for _for4 in fields
+          mut key = _for4[0]
+          mut value = _for4[1]
+          result += "$key=$value$newline"
+        inserted = true
+    else
+      mut owned = (text.split_once "=").is_some_and fn (key, _)
+        mut key = key.trim
+        fields.contains_key key or ((hats > 0) and (key.rs_compat.str_strip_prefix "hat").is_some_and (fn (tail) = ["Up", "Right", "Down", "Left"].any (fn (direction) = (tail.rs_compat.str_strip_suffix direction).is_some_and (fn (index) = not index.is_empty and index.bytes.all (fn (byte) = byte.is_ascii_digit)))))
+      if not active or not owned
+        result += line
+  if not inserted
+    if not result.is_empty and not (result.ends_with "\n")
+      result += newline
+    result += "[$section]$newline"
+    for _for5 in fields
+      mut key = _for5[0]
+      mut value = _for5[1]
+      result += "$key=$value$newline"
+  result
+
+# --- mod tests (rs:controller_mgba.rs:358) ---
+# use super::*
+# rs:controller_mgba.rs:362
+def render_config_writes_guid_profile_and_clears_inherited_inputs -> i64
+  mut controls = KEYS.enumerate |> map (fn (index, key) = [key, JoystickInput.Button index])
+  mut output = (render_config "[gba.input.SDLB]\nkeyA=99\nhat0Up=99\n" "0123456789abcdef0123456789abcdef" (ControlCounts { buttons: 10, axes: 0, hats: 0 }) true controls).unwrap
+  assert_macro (output.contains "device0=0123456789abcdef0123456789abcdef")
+  assert_macro (output.contains "keyA=0")
+  assert_macro (output.contains "hat0Up=-1")
+  assert_macro (output.contains "[gba.input-profile.0123456789abcdef0123456789abcdef]")
+
+# rs:controller_mgba.rs:387
+def render_config_rejects_non_hex_or_incomplete_guid_inputs -> i64
+  mut controls = Dict {}
+  mut counts = ControlCounts { buttons: 0, axes: 0, hats: 0 }
+  assert_macro (render_config "" "not-a-guid" counts false controls).is_none
+

@@ -1,0 +1,108 @@
+## Auto-ported from native_command.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Retained native command preparation; no emulator is spawned by preparation.
+# use super::{paths::ConfigPath,prepared::PreparedConfig,session::InputSession,settings::SavedSetup,}
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Result,ensure}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,sync::atomic::AtomicBool,}
+# rs:native_command.rs:19
+struct NativeSession
+  setup: SavedSetup
+  inputs: InputSession
+  config: PreparedConfig
+  native_path: ConfigPath
+  executable: Path
+  plan: LaunchPlan
+  files: Map[Path, String]
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# rs:native_command.rs:29
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le0 = option.executable
+  match _le0
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "melonDS mapping requires a native build"
+  mut executable = _le0
+  mut executable = executable.canonicalize?
+  ensure_macro (((((setup.emulator_id == option.emulator_id) and (original.program.canonicalize? == executable)) and original.environment.is_empty) and original.retroarch_content.is_none) and (original.arguments.length == 1)) "melonDS mapping requires the selected native executable and one plain ROM argument"
+  mut argument = Path original.arguments[0]
+  mut argument = rs_compat.if_else argument.is_absolute argument (original.current_directory.join argument)
+  mut content = setup.content.canonicalize?
+  ensure_macro ((argument.canonicalize? == content) and content.is_file) "melonDS ROM differs from saved setup"
+  mut native_path = ConfigPath_capture executable setup.source_config?
+  mut sandboxed = crate_controller_native_platform_use_bubblewrap_sandbox executable
+  mut files = Dict {}
+  mut file_paths = [executable, content, setup.probe_program, setup.sdl_library]
+  if sandboxed
+    file_paths.push setup.bubblewrap_program
+  for path in file_paths
+    files.insert path (file_hash path?)
+  ensure_macro (files[executable].eq_ignore_ascii_case setup.executable_sha256) "melonDS executable differs from trusted hash"
+  mut inputs = InputSession_capture setup inventory cancel?
+  mut controller_id = setup.players[0].controller_id
+  mut config = PreparedConfig_create setup calibrations controller_id (inputs.device controller_id?)?
+  if not sandboxed
+    bail_macro "melonDS direct launch needs mount shadowing, which is unsupported; use a sandboxable native Linux packaging"
+  mut plan = original
+  plan.program = setup.bubblewrap_program
+  plan.arguments = ["--die-with-parent", "--bind", "/", "/"]
+  config.append_mount native_path.path plan.arguments?
+  plan.arguments.extend ["--chdir", original.current_directory.canonicalize?.into_os_string, "--", executable.as_os_str, content.into_os_string]
+  mut session = NativeSession
+    setup: setup
+    inputs: inputs
+    config: config
+    native_path: native_path
+    executable: executable
+    plan: plan
+    files: files
+  session.verify cancel?
+  Ok session
+
+# --- impl NativeSession (rs:native_command.rs:128) ---
+# rs:native_command.rs:129
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "melonDS launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match startup_confirm self child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:native_command.rs:147
+def NativeSession_plan self:NativeSession -> LaunchPlan
+  self.plan
+
+# rs:native_command.rs:150
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  for _for1 in self.files
+    mut path = _for1[0]
+    mut expected = _for1[1]
+    ensure_macro (file_hash path? == expected) "melonDS launch input/runtime changed"
+  self.native_path.verify?
+  self.config.verify?
+  self.inputs.verify cancel
+
+# rs:native_command.rs:162
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.config.verify_source?
+  self.inputs.check_health
+
+# mod startup

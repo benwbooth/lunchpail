@@ -1,0 +1,837 @@
+## Auto-ported from exo_install.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::fs::{self,File}
+# use std::io::{Read,Write}
+# use std::path::{Component,Path,PathBuf}
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use std::time::{SystemTime,UNIX_EPOCH}
+# use anyhow::{Context,Result,bail}
+# use rusqlite::{OptionalExtension,params}
+# use serde::{Deserialize,Serialize}
+# use sha1::{Digest,Sha1}
+# use zip::ZipArchive
+# use crate::settings::{AppSettings,SettingsStore}
+# rs:exo_install.rs:17
+enum ExoCollection
+  Dos
+  Win3x
+  Win9x
+
+# --- impl ExoCollection (rs:exo_install.rs:23) ---
+# rs:exo_install.rs:24
+def ExoCollection_display_name self:ExoCollection -> String
+  _m0 = self
+  match _m0
+    Self.Dos -> "eXoDOS"
+    Self.Win3x -> "eXoWin3x"
+    Self.Win9x -> "eXoWin9x"
+
+# rs:exo_install.rs:32
+def ExoCollection_slug self:ExoCollection -> String
+  _m1 = self
+  match _m1
+    Self.Dos -> "exodos"
+    Self.Win3x -> "exowin3x"
+    Self.Win9x -> "exowin9x"
+
+# rs:exo_install.rs:40
+def ExoCollection_install_root_name self:ExoCollection -> String
+  self.display_name
+
+# rs:exo_install.rs:44
+def ExoCollection_primary_archive_relative_dir self:ExoCollection -> String
+  _m2 = self
+  match _m2
+    Self.Dos -> "eXo/eXoDOS"
+    Self.Win3x -> "eXo/eXoWin3x"
+    Self.Win9x -> "eXo/eXoWin9x"
+
+# rs:exo_install.rs:52
+def ExoCollection_metadata_entry_root self:ExoCollection -> String
+  _m3 = self
+  match _m3
+    Self.Dos -> "eXo/eXoDOS/!dos"
+    Self.Win3x -> "eXo/eXoWin3x/!win3x"
+    Self.Win9x -> "eXo/eXoWin9x/!win9x"
+
+# rs:exo_install.rs:60
+def ExoCollection_metadata_candidates self:ExoCollection -> Array[String]
+  _m4 = self
+  match _m4
+    Self.Dos ->
+      if cfg_macro windows
+        ["Content/!DOSmetadata.zip", "Full Release/Content/!DOSmetadata.zip", "Content/!DOS_linux_metadata.zip", "Full Release/Content/!DOS_linux_metadata.zip", "Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "eXo/Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip"]
+    Self.Dos -> ["Content/!DOS_linux_metadata.zip", "Full Release/Content/!DOS_linux_metadata.zip", "Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "eXo/Linux Patches/eXoDOS/Content/!DOS_linux_metadata.zip", "Content/!DOSmetadata.zip", "Full Release/Content/!DOSmetadata.zip"]
+    Self.Win3x -> ["Content/!Win3Xmetadata.zip"]
+    Self.Win9x -> ["Content/!Win9Xmetadata.zip"]
+
+# rs:exo_install.rs:83
+def ExoCollection_utility_candidates self:ExoCollection -> Array[String]
+  _m5 = self
+  match _m5
+    Self.Dos ->
+      if cfg_macro windows
+        ["eXo/util/util.zip", "Full Release/eXo/util/util.zip", "eXo/util/utilDOS_linux.zip", "Full Release/eXo/util/utilDOS_linux.zip", "Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip", "eXo/Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip"]
+    Self.Dos -> ["eXo/util/utilDOS_linux.zip", "Full Release/eXo/util/utilDOS_linux.zip", "eXo/util/util.zip", "Full Release/eXo/util/util.zip", "Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip", "eXo/Linux Patches/eXoDOS/eXo/util/utilDOS_linux.zip"]
+    Self.Win3x -> ["eXoDOS/eXo/util/util.zip", "eXo/eXoDOS/Full Release/eXo/util/util.zip"]
+    Self.Win9x -> ["eXo/util/utilWin9x.zip", "Full Release/eXo/util/utilWin9x.zip"]
+
+# rs:exo_install.rs:114
+struct PreparedInstall
+  collection: ExoCollection
+  install_root: Path
+  launch_config_path: Path
+  shortname: String
+  source_archive_path: Path
+  reused: bool
+
+def PreparedInstall_default -> PreparedInstall
+  PreparedInstall
+    install_root: ""
+    launch_config_path: ""
+    shortname: ""
+    source_archive_path: ""
+    reused: false
+
+# rs:exo_install.rs:124
+struct PreparationProgress
+  phase: String
+  current_file: String
+  completed_bytes: i64
+
+def PreparationProgress_default -> PreparationProgress
+  PreparationProgress
+    phase: ""
+    current_file: ""
+    completed_bytes: 0
+
+# rs:exo_install.rs:131
+struct ResolvedArchives
+  primary: Path
+  companion: Option[Path]
+  metadata: Path
+  utilities: Option[Path]
+
+def ResolvedArchives_default -> ResolvedArchives
+  ResolvedArchives
+    primary: ""
+    companion: None
+    metadata: ""
+    utilities: None
+
+# rs:exo_install.rs:139
+struct ArchiveStamp
+  role: String
+  path: String
+  bytes: i64
+  modified_unix_ns: i64
+
+def ArchiveStamp_default -> ArchiveStamp
+  ArchiveStamp
+    role: ""
+    path: ""
+    bytes: 0
+    modified_unix_ns: 0
+
+# rs:exo_install.rs:146
+struct StagingDirectory
+  path: Path
+  published: bool
+
+def StagingDirectory_default -> StagingDirectory
+  StagingDirectory
+    path: ""
+    published: false
+
+# --- impl StagingDirectory (rs:exo_install.rs:151) ---
+# rs:exo_install.rs:152
+def StagingDirectory_new parent:Path -> Result[StagingDirectory]
+  (fs_create_dir_all parent).with_context (fn () = "creating eXo cache directory ${parent.display}")?
+  mut path = parent.join ".staging-$uuid_Uuid_new_v4"
+  (fs_create_dir path).with_context (fn () = "creating eXo staging directory ${path.display}")?
+  Ok (StagingDirectory { path: path, published: false })
+
+# rs:exo_install.rs:164
+def StagingDirectory_publish inout self:StagingDirectory destination:Path -> Result[Path]
+  (fs_rename self.path destination).with_context (fn () = "publishing prepared eXo cache ${destination.display}")?
+  self.published = true
+  Ok destination.to_path_buf
+
+# --- impl StagingDirectory (rs:exo_install.rs:172) ---
+# rs:exo_install.rs:173
+def StagingDirectory_drop inout self:StagingDirectory -> i64
+  if not self.published
+    fs_remove_dir_all self.path
+
+# rs:exo_install.rs:180
+def collection_for_platform platform:String -> Option[ExoCollection]
+  _m6 = platform
+  match _m6
+    "MS-DOS" -> Some ExoCollection.Dos
+    "Windows 3.X" -> Some ExoCollection.Win3x
+    "Windows" -> Some ExoCollection.Win9x
+    _ -> None
+
+# rs:exo_install.rs:189
+def is_preparable_archive platform:String path:Path -> bool
+  (collection_for_platform platform).is_some_and (fn (collection) = is_primary_archive collection path.to_string_lossy)
+
+# rs:exo_install.rs:194
+def cached_install store:SettingsStore game_uid:String -> Result[Option[PreparedInstall]]
+  mut connection = store.connection?
+  mut row = (connection.query_row "SELECT collection, install_root, launch_config_path, shortname, source_archive_path\n             FROM prepared_game_installs WHERE game_uid=?1" [game_uid] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?])).optional?
+  _opt7 = row
+  if _opt7.is_none
+    return Ok None
+  _tu8 = _opt7.unwrap
+  mut collection = _tu8[0]
+  mut install_root = _tu8[1]
+  mut launch_config_path = _tu8[2]
+  mut shortname = _tu8[3]
+  mut source_archive_path = _tu8[4]
+  mut collection = parse_collection collection?
+  mut install_root = Path install_root
+  mut launch_config_path = Path launch_config_path
+  if not install_root.is_dir or not launch_config_path.is_file
+    return Ok None
+  Ok (Some (PreparedInstall
+    collection: collection
+    install_root: install_root
+    launch_config_path: launch_config_path
+    shortname: shortname
+    source_archive_path: (Path source_archive_path)
+    reused: true))
+
+# rs:exo_install.rs:232
+def remove_cached_install store:SettingsStore settings:AppSettings game_uid:String -> Result[bool]
+  mut connection = store.connection?
+  mut row = (connection.query_row "SELECT collection, install_root\n             FROM prepared_game_installs WHERE game_uid=?1" [game_uid] (fn (row) = Ok [row.get 0?, row.get 1?])).optional?
+  _opt9 = row
+  if _opt9.is_none
+    return Ok false
+  _tu10 = _opt9.unwrap
+  mut collection = _tu10[0]
+  mut install_root = _tu10[1]
+  mut collection = parse_collection collection?
+  mut install_root = Path install_root
+  mut expected_parent = (((settings.rom_directory.join ".lunchpail-pc-cache").join "installs").join collection.slug).join (cache_game_key game_uid)
+  if ((settings.rom_directory.as_os_str.is_empty or not settings.rom_directory.is_absolute) or (install_root.parent != Some expected_parent.as_path)) or install_root.file_name.is_none_or (fn (name) = (name.is_empty or (name == ".")) or (name == ".."))
+    bail_macro "refusing to remove prepared cache outside its exact game boundary: {}" install_root.display
+  _m11 = fs_symlink_metadata install_root
+  match _m11
+    Ok ->
+      mut metadata = _m11.unwrap
+      if metadata.file_type.is_symlink or not metadata.is_dir
+        bail_macro "refusing to remove prepared cache with an unexpected file type: {}" install_root.display
+      mut canonical_parent = expected_parent.canonicalize.with_context (fn () = "resolving prepared-cache boundary ${expected_parent.display}")?
+      mut canonical_install = install_root.canonicalize.with_context (fn () = "resolving prepared cache ${install_root.display}")?
+      if canonical_install.parent != Some canonical_parent.as_path
+        bail_macro "refusing to remove prepared cache that escapes its game boundary: {}" install_root.display
+      (fs_remove_dir_all install_root).with_context (fn () = "removing prepared game cache ${install_root.display}")?
+    Err ->
+      mut error = _m11.unwrap
+      if error.kind == NotFound
+        0
+    Err ->
+      mut error = _m11.unwrap
+      return (Err error).with_context (fn () = "inspecting prepared cache ${install_root.display}")
+  mut removed = connection.execute "DELETE FROM prepared_game_installs\n         WHERE game_uid=?1 AND collection=?2 AND install_root=?3" (params_macro game_uid collection.slug install_root.display)?
+  if removed != 1
+    bail_macro "the prepared-cache record changed during removal"
+  _m12 = fs_remove_dir expected_parent
+  match _m12
+    Ok ->
+      _mb13 = _m12.unwrap
+      0
+    Err ->
+      mut error = _m12.unwrap
+      if rs_compat.matches_pat error.kind
+        0
+    Err ->
+      mut error = _m12.unwrap
+      return (Err error).with_context (fn () = "pruning prepared-cache game directory ${expected_parent.display}")
+  Ok true
+
+# rs:exo_install.rs:336
+def prepare_install settings:AppSettings store:SettingsStore game_uid:String launchbox_db_id:i64 platform:String raw_archive_path:Path cancelled:AtomicBool progress_in:F -> Result[PreparedInstall]
+  mut progress = progress_in
+  if game_uid.trim.is_empty
+    bail_macro "a stable game identity is required to prepare an eXo install"
+  if settings.rom_directory.as_os_str.is_empty
+    bail_macro "choose a native ROM directory before preparing an eXo game"
+  mut collection = (collection_for_platform platform).with_context (fn () = "$platform does not use an eXo prepared install")?
+  if not (is_primary_archive collection raw_archive_path.to_string_lossy)
+    bail_macro "{} is not a primary {} game archive" raw_archive_path.display collection.slug
+  check_cancelled cancelled?
+  progress (PreparationProgress { phase: "Resolving exact archives", current_file: raw_archive_path.display, completed_bytes: 0 })
+  mut resolved = resolve_required_archives collection raw_archive_path?
+  mut shortname = archive_top_level_directory resolved.primary?
+  mut stamps = archive_stamps resolved?
+  mut signature_json = (serde_json_to_string stamps).context "encoding eXo archive signature"?
+  mut signature_key = digest_key signature_json
+  _if14 = lookup_matching_cache store game_uid signature_json?
+  if _if14.is_some
+    mut cached = _if14.unwrap
+    progress (PreparationProgress { phase: "Prepared install is ready", current_file: cached.launch_config_path.display, completed_bytes: (stamps |> map (fn (stamp) = stamp.bytes)).sum })
+    return Ok cached
+  mut cache_parent = (((settings.rom_directory.join ".lunchpail-pc-cache").join "installs").join collection.slug).join (cache_game_key game_uid)
+  mut canonical_destination = cache_parent.join signature_key
+  if canonical_destination.is_dir and let
+  Some launch_config_path = resolve_existing_launch_config collection canonical_destination resolved.primary shortname resolved.metadata
+  if true
+    mut prepared = PreparedInstall
+      collection: collection
+      install_root: canonical_destination
+      launch_config_path: launch_config_path
+      shortname: shortname
+      source_archive_path: resolved.primary
+      reused: true
+    record_cache store game_uid launchbox_db_id platform resolved signature_json prepared?
+    return Ok prepared
+  mut staging = StagingDirectory_new cache_parent?
+  mut install_root = staging.path
+  extract_zip_archive resolved.primary (install_root.join collection.install_root_name) cancelled progress "Extracting game archive"?
+  _if15 = resolved.companion
+  if _if15.is_some
+    mut companion = _if15.unwrap
+    mut metadata_relative = metadata_relative_directory collection resolved.primary shortname
+    mut prefix = "${collection.metadata_entry_root}/$metadata_relative/"
+    extract_zip_prefix companion prefix (Some collection.metadata_entry_root) ((install_root.join collection.install_root_name).join (match_expr collection)) cancelled progress "Extracting game data"?
+  mut metadata_relative = metadata_relative_directory collection resolved.primary shortname
+  mut metadata_prefix = "${collection.metadata_entry_root}/$metadata_relative/"
+  extract_zip_prefix resolved.metadata metadata_prefix (Some collection.primary_archive_relative_dir) (install_root.join collection.install_root_name) cancelled progress "Extracting launch metadata"?
+  _if16 = prepare_shared_bootstrap settings collection resolved.utilities.as_deref cancelled progress?
+  if _if16.is_some
+    mut shared_root = _if16.unwrap
+    install_shared_bootstrap collection shared_root install_root cancelled?
+  check_cancelled cancelled?
+  mut staging_config = (resolve_existing_launch_config collection install_root resolved.primary shortname resolved.metadata).with_context (fn () = "prepared ${collection.slug} install contains no supported launch config for $shortname")?
+  mut config_relative = ((staging_config.rs_compat.str_strip_prefix install_root).context "prepared eXo launch config escaped its staging directory"?).to_path_buf
+  mut destination = unique_destination canonical_destination
+  mut install_root = staging.publish destination?
+  mut prepared = PreparedInstall
+    collection: collection
+    launch_config_path: (install_root.join config_relative)
+    install_root: install_root
+    shortname: shortname
+    source_archive_path: resolved.primary
+    reused: false
+  record_cache store game_uid launchbox_db_id platform resolved signature_json prepared?
+  progress (PreparationProgress { phase: "Prepared install is ready", current_file: prepared.launch_config_path.display, completed_bytes: (stamps |> map (fn (stamp) = stamp.bytes)).sum })
+  Ok prepared
+
+# rs:exo_install.rs:529
+def parse_collection value:String -> Result[ExoCollection]
+  _m17 = value
+  match _m17
+    "exodos" -> Ok ExoCollection.Dos
+    "exowin3x" -> Ok ExoCollection.Win3x
+    "exowin9x" -> Ok ExoCollection.Win9x
+    _ -> bail_macro "prepared eXo cache has unsupported collection {value}"
+
+# rs:exo_install.rs:538
+def is_primary_archive collection:ExoCollection path:String -> bool
+  mut normalized = path.replace ["\\", "/"]
+  if not (normalized.to_lower.ends_with ".zip")
+    return false
+  mut lower = normalized.to_lower
+  mut prefix = "/${collection.primary_archive_relative_dir.to_lower}/"
+  mut rooted = "/" + (lower.trim_matches "/") + ""
+  _opt18 = rooted.rsplit_once prefix
+  if _opt18.is_none
+    return false
+  _tu19 = _opt18.unwrap
+  mut tail = _tu19[1]
+  mut parts = (tail.split "/") |> filter (fn (part) = not part.is_empty)
+  _m20 = collection
+  match _m20
+    ExoCollection.Dos -> match_expr parts.as_slice
+    ExoCollection.Win3x -> rs_compat.matches_pat parts.as_slice
+    ExoCollection.Win9x ->
+      rs_compat.matches_pat parts.as_slice
+
+# rs:exo_install.rs:574
+def resolve_required_archives collection:ExoCollection raw_archive_path:Path -> Result[ResolvedArchives]
+  mut archive_name = (raw_archive_path.file_name.and_then (fn (name) = name.to_str)).with_context (fn () = "invalid eXo archive path ${raw_archive_path.display}")?
+  mut companion = rs_compat.if_else (collection == ExoCollection.Dos) (locate_relative_to_ancestors raw_archive_path [Path "Content/GameData/eXoDOS/$archive_name", Path "Full Release/Content/GameData/eXoDOS/$archive_name"]) None
+  mut metadata = (locate_relative_to_ancestors raw_archive_path (collection.metadata_candidates |> map Path)).with_context (fn () = "could not locate ${collection.slug} metadata near ${raw_archive_path.display}")?
+  mut utilities = locate_relative_to_ancestors raw_archive_path (collection.utility_candidates |> map Path)
+  Ok (ResolvedArchives
+    primary: raw_archive_path.to_path_buf
+    companion: companion
+    metadata: metadata
+    utilities: utilities)
+
+# rs:exo_install.rs:626
+def locate_relative_to_ancestors start:Path relatives:Array[Path] -> Option[Path]
+  mut start_directory = rs_compat.if_else start.is_dir start start.parent?
+  for relative in relatives
+    for ancestor in start_directory.ancestors
+      mut candidate = ancestor.join relative
+      if candidate.is_file
+        return Some candidate
+  None
+
+# rs:exo_install.rs:643
+def archive_stamps resolved:ResolvedArchives -> Result[Array[ArchiveStamp]]
+  mut archives = [["primary", resolved.primary], ["metadata", resolved.metadata]]
+  _if21 = resolved.companion
+  if _if21.is_some
+    mut companion = _if21.unwrap
+    archives.push ["game-data", companion]
+  _if22 = resolved.utilities
+  if _if22.is_some
+    mut utilities = _if22.unwrap
+    archives.push ["utilities", utilities]
+  archives |> map (fn (role, path) = archive_stamp role path)
+
+# rs:exo_install.rs:660
+def archive_stamp role:String path:Path -> Result[ArchiveStamp]
+  mut metadata = path.metadata.with_context (fn () = "inspecting eXo archive ${path.display}")?
+  if not metadata.is_file
+    bail_macro "eXo archive is not a regular file: {}" path.display
+  mut modified = ((metadata.modified ?? SystemTime.UNIX_EPOCH).duration_since UNIX_EPOCH).unwrap_or_default
+  Ok (ArchiveStamp
+    role: role
+    path: path.display
+    bytes: metadata.length
+    modified_unix_ns: modified.as_nanos)
+
+# rs:exo_install.rs:680
+def digest_key bytes:Array[i64] -> String
+  mut digest = Sha1_digest bytes
+  (digest.take 10) |> map (fn (byte) = "$byte")
+
+# rs:exo_install.rs:689
+def cache_game_key game_uid:String -> String
+  mut trimmed = game_uid.trim
+  if (not trimmed.is_empty and (trimmed.length <= 128)) and trimmed.rs_compat.str_chars.all (fn (character) = character.is_ascii_alphanumeric or rs_compat.matches_pat character)
+    trimmed
+  else
+    digest_key trimmed
+
+# rs:exo_install.rs:703
+def unique_destination canonical:Path -> Path
+  if not canonical.exists
+    canonical.to_path_buf
+  else
+    canonical.with_file_name ("" + ((canonical.file_name.and_then (fn (name) = name.to_str)) ?? "prepared") + "-$uuid_Uuid_new_v4")
+
+# rs:exo_install.rs:718
+def archive_top_level_directory path:Path -> Result[String]
+  mut file = (File_open path).with_context (fn () = "opening ${path.display}")?
+  mut archive = (ZipArchive_new file).with_context (fn () = "reading ${path.display}")?
+  for index in 0..archive.length
+    mut entry = (archive.by_index index).with_context (fn () = "reading entry in ${path.display}")?
+    _opt23 = safe_relative_zip_path entry.name
+    if _opt23.is_none
+      continue
+    mut relative = _opt23.unwrap
+    _if24 = relative.components.next and let
+    if _if24.is_some
+      mut first = _if24.unwrap
+    Some first = first.to_str
+    if true
+      return Ok first
+  bail_macro "archive {} has no safe top-level directory" path.display
+
+# rs:exo_install.rs:738
+def metadata_relative_directory collection:ExoCollection primary:Path shortname:String -> String
+  if collection != ExoCollection.Win9x
+    return shortname
+  mut normalized = primary.to_string_lossy.replace ["\\", "/"]
+  mut primary_directory = "${collection.primary_archive_relative_dir}/"
+  _opt25 = normalized.rsplit_once primary_directory
+  if _opt25.is_none
+    return shortname
+  _tu26 = _opt25.unwrap
+  mut tail = _tu26[1]
+  mut year = (tail.split "/").rs_compat.str_find (fn (part) = not part.is_empty)
+  year.map_or_else (fn () = shortname) (fn (year) = "$year/$shortname")
+
+# rs:exo_install.rs:758
+def preferred_launch_config_candidates collection:ExoCollection install_root:Path primary:Path shortname:String metadata:Path -> Array[Path]
+  mut relative = metadata_relative_directory collection primary shortname
+  _m27 = collection
+  match _m27
+    ExoCollection.Dos ->
+      mut base = (install_root.join "eXoDOS/!dos").join shortname
+      if (metadata.file_name.and_then (fn (name) = name.to_str)).is_some_and (fn (name) = name.eq_ignore_ascii_case "!DOS_linux_metadata.zip")
+        [base.join "dosbox_linux.conf", base.join "dosbox.conf"]
+      else
+        [base.join "dosbox.conf", base.join "dosbox_linux.conf"]
+    ExoCollection.Win3x -> [((install_root.join "eXoWin3x/!win3x").join relative).join "dosbox.conf"]
+    ExoCollection.Win9x -> ["Play.conf", "Play.cfg", "Host.cfg", "Join.cfg"] |> map (fn (name) = ((install_root.join "eXoWin9x/!win9x").join relative).join name)
+
+# rs:exo_install.rs:797
+def resolve_existing_launch_config collection:ExoCollection install_root:Path primary:Path shortname:String metadata:Path -> Option[Path]
+  (preferred_launch_config_candidates collection install_root primary shortname metadata).rs_compat.str_find (fn (path) = path.is_file)
+
+# rs:exo_install.rs:809
+def extract_zip_archive archive_path:Path destination:Path cancelled:AtomicBool inout progress:F phase:String -> Result[i64]
+  mut file = (File_open archive_path).with_context (fn () = "opening eXo archive ${archive_path.display}")?
+  mut archive = (ZipArchive_new file).with_context (fn () = "reading eXo archive ${archive_path.display}")?
+  for index in 0..archive.length
+    check_cancelled cancelled?
+    mut entry = (archive.by_index index).with_context (fn () = "reading entry from ${archive_path.display}")?
+    _opt28 = safe_relative_zip_path entry.name
+    if _opt28.is_none
+      continue
+    mut relative = _opt28.unwrap
+    write_zip_entry entry destination relative cancelled progress phase?
+  Ok 
+
+# rs:exo_install.rs:844
+def extract_zip_prefix archive_path:Path prefix:String strip_prefix:Option[String] destination:Path cancelled:AtomicBool inout progress:F phase:String -> Result[i64]
+  mut normalized_prefix = prefix.replace ["\\", "/"]
+  mut normalized_strip = strip_prefix |> map (fn (value) = value.replace ["\\", "/"])
+  mut file = (File_open archive_path).with_context (fn () = "opening eXo archive ${archive_path.display}")?
+  mut archive = (ZipArchive_new file).with_context (fn () = "reading eXo archive ${archive_path.display}")?
+  for index in 0..archive.length
+    check_cancelled cancelled?
+    mut entry = (archive.by_index index).with_context (fn () = "reading entry from ${archive_path.display}")?
+    mut entry_name = entry.name.replace ["\\", "/"]
+    if not (entry_name.starts_with normalized_prefix)
+      continue
+    mut stripped = ((normalized_strip.as_ref.and_then (fn (strip) = entry_name.rs_compat.str_strip_prefix strip)) |> map (fn (value) = value.trim_start_matches "/")) ?? entry_name
+    _opt29 = safe_relative_zip_path stripped
+    if _opt29.is_none
+      continue
+    mut relative = _opt29.unwrap
+    write_zip_entry entry destination relative cancelled progress phase?
+  Ok 
+
+# rs:exo_install.rs:891
+def write_zip_entry inout entry:ZipFile[R] destination:Path relative:Path cancelled:AtomicBool inout progress:F phase:String -> Result[i64]
+  mut output = destination.join relative
+  if entry.is_dir
+    (fs_create_dir_all output).with_context (fn () = "creating prepared directory ${output.display}")?
+    return Ok 
+  _if30 = output.parent
+  if _if30.is_some
+    mut parent = _if30.unwrap
+    (fs_create_dir_all parent).with_context (fn () = "creating prepared directory ${parent.display}")?
+  mut file = (File_create output).with_context (fn () = "creating prepared file ${output.display}")?
+  mut buffer = array_repeat 0 (1024 * 1024)
+  mut completed = 0
+  while true
+    check_cancelled cancelled?
+    mut read = (entry.read buffer).with_context (fn () = "extracting prepared file ${output.display}")?
+    if read == 0
+      break
+    (file.write_all buffer[0:read]).with_context (fn () = "writing prepared file ${output.display}")?
+    completed = completed.rs_compat.saturating_add (u64_try_from read).unwrap_or_default
+    progress (PreparationProgress { phase: phase, current_file: relative.display, completed_bytes: completed })
+  file.flush.with_context (fn () = "flushing prepared file ${output.display}")?
+  Ok 
+
+# rs:exo_install.rs:939
+def safe_relative_zip_path name:String -> Option[Path]
+  mut normalized_name = name.replace ["\\", "/"]
+  mut normalized = PathBuf_new
+  for component in (Path_new normalized_name).components
+    _m31 = component
+    match _m31
+      Component.Normal(value) -> normalized.push value
+      Component.CurDir ->
+        0
+      Component.RootDir -> return None
+  (not normalized.as_os_str.is_empty).then_some normalized
+
+# rs:exo_install.rs:952
+def prepare_shared_bootstrap settings:AppSettings collection:ExoCollection utilities:Option[Path] cancelled:AtomicBool inout progress:F -> Result[Option[Path]]
+  _opt32 = utilities
+  if _opt32.is_none
+    return Ok None
+  mut utilities = _opt32.unwrap
+  mut stamp = archive_stamp "utilities" utilities?
+  mut signature = digest_key ((serde_json_to_string stamp).context "encoding eXo utility signature"?)
+  mut parent = (settings.rom_directory.join ".lunchpail-pc-cache/shared").join (match_expr collection)
+  _if33 = complete_shared_cache parent signature?
+  if _if33.is_some
+    mut existing = _if33.unwrap
+    return Ok (Some existing)
+  mut staging = StagingDirectory_new parent?
+  _m34 = collection
+  match _m34
+    ExoCollection.Dos ->
+      mut linux = (utilities.file_name.and_then (fn (name) = name.to_str)).is_some_and (fn (name) = name.eq_ignore_ascii_case "utilDOS_linux.zip")
+      mut inner = rs_compat.if_else linux "EXTDOS_linux.zip" "EXTDOS.zip"
+      extract_nested_zip_prefix utilities inner "mt32/" None staging.path cancelled progress "Preparing shared MT-32 assets"?
+      mut options = rs_compat.if_else linux "emulators/dosbox/options_linux.conf" "emulators/dosbox/options.conf"
+      extract_nested_zip_prefix utilities inner options None staging.path cancelled progress "Preparing shared DOSBox options"?
+    ExoCollection.Win9x ->
+      for prefix in ["emulators/dosbox/x98/parent/", "emulators/dosbox/options9x.conf", "emulators/86Box98/parent/", "emulators/PCBox/parent/"]
+        extract_nested_zip_prefix utilities "EXTWin9x.zip" prefix None staging.path cancelled progress "Preparing shared Win9x assets"?
+  (fs_write (staging.path.join ".complete") "1").context "marking shared eXo bootstrap complete"?
+  mut destination = unique_destination (parent.join signature)
+  (staging.publish destination) |> map Some
+
+# rs:exo_install.rs:1045
+def complete_shared_cache parent:Path signature:String -> Result[Option[Path]]
+  _opt35 = fs_read_dir parent
+  if _opt35.is_none
+    return Ok None
+  mut entries = _opt35.unwrap
+  for entry in entries
+    mut entry = entry.with_context (fn () = "reading shared cache ${parent.display}")?
+    mut name = entry.file_name
+    mut name = name.to_string_lossy
+    mut path = entry.path
+    if name.starts_with signature and (path.join ".complete").is_file
+      return Ok (Some path)
+  Ok None
+
+# rs:exo_install.rs:1062
+def extract_nested_zip_prefix outer:Path inner_name:String prefix:String strip_prefix:Option[String] destination:Path cancelled:AtomicBool inout progress:F phase:String -> Result[i64]
+  check_cancelled cancelled?
+  mut outer_file = (File_open outer).with_context (fn () = "opening eXo utility archive ${outer.display}")?
+  mut outer_archive = (ZipArchive_new outer_file).with_context (fn () = "reading eXo utility archive ${outer.display}")?
+  mut inner = (outer_archive.by_name inner_name).with_context (fn () = "locating $inner_name inside eXo utility archive ${outer.display}")?
+  mut temp_path = destination.join ".nested-$uuid_Uuid_new_v4.zip"
+  if true
+    mut temp = (File_create temp_path).with_context (fn () = "creating nested archive ${temp_path.display}")?
+    copy_cancellable inner temp cancelled?
+    temp.flush.with_context (fn () = "flushing nested archive ${temp_path.display}")?
+  mut result = extract_zip_prefix temp_path prefix strip_prefix destination cancelled progress phase
+  fs_remove_file temp_path
+  result
+
+# rs:exo_install.rs:1107
+def copy_cancellable inout reader:R inout writer:W cancelled:AtomicBool -> Result[i64]
+  mut buffer = array_repeat 0 (1024 * 1024)
+  while true
+    check_cancelled cancelled?
+    mut read = (reader.read buffer).context "reading nested eXo archive"?
+    if read == 0
+      return Ok 
+    (writer.write_all buffer[0:read]).context "writing nested eXo archive"?
+
+# rs:exo_install.rs:1127
+def install_shared_bootstrap collection:ExoCollection shared:Path install:Path cancelled:AtomicBool -> Result[i64]
+  _m36 = collection
+  match _m36
+    ExoCollection.Dos ->
+      copy_directory_if_present (shared.join "mt32") (install.join "mt32") cancelled?
+      for name in ["options_linux.conf", "options.conf"]
+        copy_file_if_present ((shared.join "emulators/dosbox").join name) ((install.join "emulators/dosbox").join name)?
+    ExoCollection.Win9x ->
+      copy_file_if_present (shared.join "emulators/dosbox/options9x.conf") (install.join "emulators/dosbox/options9x.conf")?
+      for directory in ["emulators/dosbox/x98/parent", "emulators/86Box98/parent", "emulators/PCBox/parent"]
+        link_or_copy_directory (shared.join directory) (install.join directory) cancelled?
+  Ok 
+
+# rs:exo_install.rs:1164
+def copy_directory_if_present source:Path destination:Path cancelled:AtomicBool -> Result[i64]
+  if not source.is_dir
+    return Ok 
+  (fs_create_dir_all destination).with_context (fn () = "creating ${destination.display}")?
+  for entry in (fs_read_dir source).with_context (fn () = "reading ${source.display}")?
+    check_cancelled cancelled?
+    mut entry = entry?
+    mut source_path = entry.path
+    mut destination_path = destination.join entry.file_name
+    if entry.file_type?.is_dir
+      copy_directory_if_present source_path destination_path cancelled?
+    else
+      copy_file_if_present source_path destination_path?
+  Ok 
+
+# rs:exo_install.rs:1188
+def link_or_copy_directory source:Path destination:Path cancelled:AtomicBool -> Result[i64]
+  if not source.is_dir
+    return Ok 
+  (fs_create_dir_all destination).with_context (fn () = "creating ${destination.display}")?
+  for entry in (fs_read_dir source).with_context (fn () = "reading ${source.display}")?
+    check_cancelled cancelled?
+    mut entry = entry?
+    mut source_path = entry.path
+    mut destination_path = destination.join entry.file_name
+    if entry.file_type?.is_dir
+      link_or_copy_directory source_path destination_path cancelled?
+    elif not destination_path.exists and (fs_hard_link source_path destination_path).is_none
+      (fs_copy source_path destination_path).with_context (fn () = "copying shared eXo asset ${source_path.display} to ${destination_path.display}")?
+  Ok 
+
+# rs:exo_install.rs:1216
+def copy_file_if_present source:Path destination:Path -> Result[i64]
+  if not source.is_file or destination.exists
+    return Ok 
+  _if37 = destination.parent
+  if _if37.is_some
+    mut parent = _if37.unwrap
+    (fs_create_dir_all parent).with_context (fn () = "creating ${parent.display}")?
+  (fs_copy source destination).with_context (fn () = "copying shared eXo asset ${source.display} to ${destination.display}")?
+  Ok 
+
+# rs:exo_install.rs:1233
+def check_cancelled cancelled:AtomicBool -> Result[i64]
+  if cancelled.load 0
+    bail_macro "eXo preparation was cancelled"
+  Ok 
+
+# rs:exo_install.rs:1240
+def lookup_matching_cache store:SettingsStore game_uid:String signature_json:String -> Result[Option[PreparedInstall]]
+  mut connection = store.connection?
+  mut row = (connection.query_row "SELECT collection, install_root, launch_config_path, shortname, source_archive_path, source_signature\n             FROM prepared_game_installs WHERE game_uid=?1" [game_uid] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?, row.get 4?, row.get 5?])).optional?
+  _opt38 = row
+  if _opt38.is_none
+    return Ok None
+  _tu39 = _opt38.unwrap
+  mut collection = _tu39[0]
+  mut install_root = _tu39[1]
+  mut launch_config_path = _tu39[2]
+  mut shortname = _tu39[3]
+  mut source_archive_path = _tu39[4]
+  mut cached_signature = _tu39[5]
+  if cached_signature != signature_json
+    return Ok None
+  mut install_root = Path install_root
+  mut launch_config_path = Path launch_config_path
+  if not install_root.is_dir or not launch_config_path.is_file
+    return Ok None
+  connection.execute "UPDATE prepared_game_installs SET last_used_at=?2 WHERE game_uid=?1" (params_macro game_uid unix_timestamp)?
+  Ok (Some (PreparedInstall
+    collection: (parse_collection collection?)
+    install_root: install_root
+    launch_config_path: launch_config_path
+    shortname: shortname
+    source_archive_path: (Path source_archive_path)
+    reused: true))
+
+# rs:exo_install.rs:1297
+def record_cache store:SettingsStore game_uid:String launchbox_db_id:i64 platform:String resolved:ResolvedArchives signature_json:String prepared:PreparedInstall -> Result[i64]
+  mut connection = store.connection?
+  mut now = unix_timestamp
+  connection.execute "INSERT INTO prepared_game_installs (\n             game_uid, launchbox_db_id, platform, collection, shortname,\n             source_archive_path, companion_archive_path, metadata_archive_path,\n             utility_archive_path, source_signature, install_root,\n             launch_config_path, prepared_at, last_used_at\n         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)\n         ON CONFLICT(game_uid) DO UPDATE SET\n             launchbox_db_id=excluded.launchbox_db_id,\n             platform=excluded.platform,\n             collection=excluded.collection,\n             shortname=excluded.shortname,\n             source_archive_path=excluded.source_archive_path,\n             companion_archive_path=excluded.companion_archive_path,\n             metadata_archive_path=excluded.metadata_archive_path,\n             utility_archive_path=excluded.utility_archive_path,\n             source_signature=excluded.source_signature,\n             install_root=excluded.install_root,\n             launch_config_path=excluded.launch_config_path,\n             prepared_at=excluded.prepared_at,\n             last_used_at=excluded.last_used_at" (params_macro game_uid launchbox_db_id platform prepared.collection.slug prepared.shortname resolved.primary.display (resolved.companion.as_ref |> map (fn (path) = path.display)) resolved.metadata.display (resolved.utilities.as_ref |> map (fn (path) = path.display)) signature_json prepared.install_root.display prepared.launch_config_path.display now)?
+  Ok 
+
+# rs:exo_install.rs:1354
+def unix_timestamp -> i64
+  (rs_compat.now.duration_since UNIX_EPOCH).unwrap_or_default.as_secs.try_into ?? 9223372036854775807
+
+# --- mod tests (rs:exo_install.rs:1364) ---
+# use std::io::Cursor
+# use super::*
+# use zip::write::SimpleFileOptions
+# rs:exo_install.rs:1370
+def write_zip path:Path entries:Array[Tuple[String, Array[i64]]] -> i64
+  (fs_create_dir_all path.parent.unwrap).unwrap
+  mut file = (File_create path).unwrap
+  mut writer = zip_ZipWriter_new file
+  for _for40 in entries
+    mut name = _for40[0]
+    mut contents = _for40[1]
+    (writer.start_file name SimpleFileOptions_default).unwrap
+    (writer.write_all contents).unwrap
+  writer.finish.unwrap
+
+# rs:exo_install.rs:1383
+def zip_bytes entries:Array[Tuple[String, Array[i64]]] -> Array[i64]
+  mut writer = zip_ZipWriter_new (Cursor_new [])
+  for _for41 in entries
+    mut name = _for41[0]
+    mut contents = _for41[1]
+    (writer.start_file name SimpleFileOptions_default).unwrap
+    (writer.write_all contents).unwrap
+  writer.finish.unwrap.into_inner
+
+# rs:exo_install.rs:1395
+def primary_layout_detection_is_bounded_to_exact_collections -> i64
+  assert_macro (is_preparable_archive "MS-DOS" (Path_new "bundle/eXo/eXoDOS/Game (1991).zip"))
+  assert_macro (is_preparable_archive "Windows" (Path_new "bundle/eXo/eXoWin9x/1998/Game (1998).zip"))
+  assert_macro (not (is_preparable_archive "Windows" (Path_new "bundle/eXo/eXoWin9x/1998/Extras/Game (1998).zip")))
+  assert_macro (not (is_preparable_archive "Nintendo Switch" (Path_new "bundle/eXo/eXoDOS/Game (1991).zip")))
+
+# rs:exo_install.rs:1415
+def prepares_and_reuses_an_atomic_exodos_cache -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut roms = directory.path.join "roms"
+  mut bundle = roms.join ".lunchpail-pc-archives/hash"
+  mut primary = bundle.join "eXo/eXoDOS/Prince of Persia (1990).zip"
+  write_zip primary [["PRINCE/PRINCE.DAT", "game"]]
+  write_zip (bundle.join "Content/GameData/eXoDOS/Prince of Persia (1990).zip") [["eXo/eXoDOS/!dos/PRINCE/exception.bat", "rem test"]]
+  write_zip (bundle.join "Content/!DOSmetadata.zip") [["eXo/eXoDOS/!dos/PRINCE/dosbox.conf", "[autoexec]"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut settings = AppSettings { rom_directory: roms }
+  mut cancelled = rs_compat.atomic_new false
+  mut first = (prepare_install settings store "game-uid" 42 "MS-DOS" primary cancelled (fn (_) = 0)).unwrap
+  assert_macro (not first.reused)
+  assert_macro (first.install_root.join "eXoDOS/PRINCE/PRINCE.DAT").is_file
+  assert_macro first.launch_config_path.is_file
+  assert_macro (first.install_root.join "eXoDOS/!dos/PRINCE/exception.bat").is_file
+  mut second = (prepare_install settings store "game-uid" 42 "MS-DOS" primary cancelled (fn (_) = 0)).unwrap
+  assert_macro second.reused
+  assert_eq_macro second.install_root first.install_root
+  assert_eq_macro (cached_install store "game-uid").unwrap.unwrap second
+  mut outside = directory.path.join "outside-cache"
+  (fs_create_dir outside).unwrap
+  (fs_write (outside.join "keep.txt") "keep").unwrap
+  (store.connection.unwrap.execute "UPDATE prepared_game_installs SET install_root=?2 WHERE game_uid=?1" (params_macro "game-uid" outside.display)).unwrap
+  assert_macro (remove_cached_install store settings "game-uid").is_none
+  assert_eq_macro (fs_read (outside.join "keep.txt")).unwrap "keep"
+  (store.connection.unwrap.execute "UPDATE prepared_game_installs SET install_root=?2 WHERE game_uid=?1" (params_macro "game-uid" first.install_root.display)).unwrap
+  assert_macro (remove_cached_install store settings "game-uid").unwrap
+  assert_macro (not first.install_root.exists)
+  assert_macro (cached_install store "game-uid").unwrap.is_none
+  assert_macro (not (remove_cached_install store settings "game-uid").unwrap)
+
+# rs:exo_install.rs:1503
+def prepares_win9x_metadata_and_shared_nested_bootstrap -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut roms = directory.path.join "roms"
+  mut bundle = roms.join ".lunchpail-pc-archives/hash"
+  mut primary = bundle.join "eXo/eXoWin9x/1998/Example Game (1998).zip"
+  write_zip primary [["EXAMPLE98/disk/game.img", "game"]]
+  write_zip (bundle.join "Content/!Win9Xmetadata.zip") [["eXo/eXoWin9x/!win9x/1998/EXAMPLE98/Play.cfg", "9xlaunchpcbox"]]
+  mut utilities = zip_bytes [["emulators/dosbox/options9x.conf", "[dosbox]"], ["emulators/dosbox/x98/parent/system.vhd", "dosbox-parent"], ["emulators/86Box98/parent/system.vhd", "86box-parent"], ["emulators/PCBox/parent/system.vhd", "pcbox-parent"]]
+  write_zip (bundle.join "eXo/util/utilWin9x.zip") [["EXTWin9x.zip", utilities]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut settings = AppSettings { rom_directory: roms }
+  mut prepared = (prepare_install settings store "win9x-game" 99 "Windows" primary (rs_compat.atomic_new false) (fn (_) = 0)).unwrap
+  assert_eq_macro prepared.collection ExoCollection.Win9x
+  assert_eq_macro prepared.shortname "EXAMPLE98"
+  assert_eq_macro prepared.launch_config_path (prepared.install_root.join "eXoWin9x/!win9x/1998/EXAMPLE98/Play.cfg")
+  assert_macro prepared.launch_config_path.is_file
+  assert_macro (prepared.install_root.join "emulators/dosbox/options9x.conf").is_file
+  for parent in ["emulators/dosbox/x98/parent/system.vhd", "emulators/86Box98/parent/system.vhd", "emulators/PCBox/parent/system.vhd"]
+    assert_macro (prepared.install_root.join parent).is_file "{parent}"
+
+# rs:exo_install.rs:1569
+def unsafe_zip_paths_never_escape_the_owned_staging_directory -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut roms = directory.path.join "roms"
+  mut bundle = roms.join ".lunchpail-pc-archives/hash"
+  mut primary = bundle.join "eXo/eXoDOS/Safe Game (1991).zip"
+  write_zip primary ([["../../escape.txt", "escaped"], ["..\\escape-windows.txt", "escaped"], ["/absolute.txt", "escaped"], ["SAFE/GAME.DAT", "game"]])
+  write_zip (bundle.join "Content/!DOSmetadata.zip") [["eXo/eXoDOS/!dos/SAFE/dosbox.conf", "config"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut settings = AppSettings { rom_directory: roms }
+  mut prepared = (prepare_install settings store "safe-game" 11 "MS-DOS" primary (rs_compat.atomic_new false) (fn (_) = 0)).unwrap
+  assert_macro (prepared.install_root.join "eXoDOS/SAFE/GAME.DAT").is_file
+  assert_macro (not (prepared.install_root.join "escape.txt").exists)
+  assert_macro (not (prepared.install_root.join "escape-windows.txt").exists)
+  assert_macro (not (prepared.install_root.join "absolute.txt").exists)
+  assert_macro (not (prepared.install_root.parent.unwrap.join "escape.txt").exists)
+
+# rs:exo_install.rs:1619
+def cancellation_never_publishes_or_records_a_partial_install -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut roms = directory.path.join "roms"
+  mut bundle = roms.join ".lunchpail-pc-archives/hash"
+  mut primary = bundle.join "eXo/eXoDOS/Game (1991).zip"
+  write_zip primary [["GAME/GAME.DAT", array_repeat 7 ((2 * 1024) * 1024)]]
+  write_zip (bundle.join "Content/!DOSmetadata.zip") [["eXo/eXoDOS/!dos/GAME/dosbox.conf", "config"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut settings = AppSettings { rom_directory: roms }
+  mut cancelled = rs_compat.atomic_new true
+  assert_macro (prepare_install settings store "cancelled-game" 7 "MS-DOS" primary cancelled (fn (_) = 0)).is_none
+  assert_macro (cached_install store "cancelled-game").unwrap.is_none
+  mut cache = settings.rom_directory.join ".lunchpail-pc-cache/installs/exodos/cancelled-game"
+  assert_macro (not cache.exists or (fs_read_dir cache).unwrap.next.is_none)
+

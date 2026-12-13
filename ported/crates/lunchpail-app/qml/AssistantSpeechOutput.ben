@@ -1,0 +1,45 @@
+## Auto-ported from AssistantSpeechOutput.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtTextToSpeech
+# qml:AssistantSpeechOutput.qml:4 (Item)
+ui.Box
+  id = output
+  mut config: Any = ({ }
+  mut allowed: bool = true
+  mut queued: bool = false
+  speaking: bool = queued or tts.state == = TextToSpeech.Speaking or tts.state == = TextToSpeech.Paused
+  engines: Any = tts.availableEngines().filter(name => name != = "mock")
+  mut requestedEngine: String = ""
+  mut voiceNames: Any = []
+  mut error: String = ""
+  # signal finished()
+  # qml:AssistantSpeechOutput.qml:15
+  def refreshVoices -> Any
+    { const voices = tts.availableVoices() voiceNames = voices.map(v => v.name) const selected = voices.find(v => v.name == =(config.voice or "")) if(selected) tts.voice = selected if(tts.state == = TextToSpeech.Error) error = "Speech playback unavailable: " + tts.errorString() else if(voices.length) error = "" }
+  # qml:AssistantSpeechOutput.qml:23
+  def say text:Any preview:Any =:Any false:Any -> Any
+    { if(!allowed or(!preview and config.spoken_replies != = true) or !text.trim().length) return error = "" tts.stop() if(!engines.length) { error = "No system speech voice is installed. Captions remain available."; return } queued = true startTimeout.restart() tts.say(text) }
+  # qml:AssistantSpeechOutput.qml:32
+  def test -> Any
+    { say("Hello! I'm Lunchpail. What would you like to play?", true) }
+  # qml:AssistantSpeechOutput.qml:33
+  def stop -> Any
+    { queued = false; startTimeout.stop(); tts.stop() }
+  onAllowedChanged = if(!allowed) stop()
+  onConfigChanged = { const desired = config.voice_engine or "" if(desired != = requestedEngine) { requestedEngine = desired; tts.engine = desired } refreshVoices() if(config.spoken_replies != = true) stop() }
+  Component.onCompleted = refreshVoices()
+  # qml:AssistantSpeechOutput.qml:42 (Timer)
+  ui.Timer
+    id = startTimeout
+    interval = 4000
+    onTriggered = { output.queued = false; if(tts.state != = TextToSpeech.Speaking) output.error = "System voice did not start. Choose another voice or check your speech service." }
+  # qml:AssistantSpeechOutput.qml:43 (TextToSpeech)
+  ui.TextToSpeech
+    id = tts
+    rate = output.config.voice_rate or 0
+    volume = output.config.voice_volume == = undefined ? 0.85 : output.config.voice_volume
+    onEngineChanged = output.refreshVoices()
+    onStateChanged = (state) => { if(state == = TextToSpeech.Ready) output.refreshVoices() if(state == = TextToSpeech.Speaking) { output.queued = false; startTimeout.stop() } if(state == = TextToSpeech.Ready and !output.queued) output.finished() }
+    onErrorOccurred = (reason, message) => { output.queued = false; startTimeout.stop(); output.error = "Speech playback unavailable: " + message; output.finished() }

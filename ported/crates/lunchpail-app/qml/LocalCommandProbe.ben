@@ -1,0 +1,58 @@
+## Auto-ported from LocalCommandProbe.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml:LocalCommandProbe.qml:5 (Item)
+ui.Box
+  id = probe
+  mut app: Any = None
+  mut desktop: Any = None
+  mut view: Any = None
+  mut library: Any = None
+  mut assistant: Any = None
+  mut speech: Any = None
+  mut voice: Any = None
+  mut step: i64 = 0
+  mut couch: bool = false
+  mut phrase: i64 = 0
+  mut phrases: Any = ["let's play some super mario brothers", "open up super mario brothers", "play Super Mario Bros. on NES", "SUPER MARIO BROTHERS", "take me to super mario brothers", "take me to super mario brothers", "let's play super mario bros", "just the original super mario bros for nes", "just the original N ES version", "take me to the original super mario brothers for N ES"]
+  mut calls: Any = []
+  mut launchId: String = ""
+  mut backgroundId: String = ""
+  mut browseQuery: String = ""
+  mut capturing: bool = false
+  mut finished: bool = false
+  mut started: f64 = 0
+  mut routedMs: f64 = 0
+  # qml:LocalCommandProbe.qml:26
+  def fail message:Any -> Any
+    { console.error("LUNCHPAIL_LOCAL_COMMAND_FAILED " + message); Qt.exit(2) }
+  # qml:LocalCommandProbe.qml:27
+  def request text:Any -> Any
+    { calls =[]; launchId = ""; browseQuery = ""; started = Date.now(); routedMs = 0 if(phrase == = 5) { if(couch) { view.openSearch(text, false); view.searchPanel.submit() } else { desktop.open(text); desktop.searchPanel.submit() } } else if(couch) view.acceptVoiceRequest(text) else desktop.acceptVoiceRequest(text) }
+  # qml:LocalCommandProbe.qml:35
+  def nextPhrase -> Any
+    { phrase + + if(phrase != = 7 and phrase != = 8) assistant.clear() if(phrase < phrases.length) { step = 1; return } if(couch) { finished = true console.log("LUNCHPAIL_LOCAL_COMMAND_READY modes=normal,couch phrases=20 input=voice,typed inference=none microphone=off speech=off launches=blocked") Qt.quit(); return } desktop.close(); app.enterCouchMode() couch = true; phrase = 0; step = 1 }
+  # qml:LocalCommandProbe.qml:48
+  def finishSearch -> Any
+    { const output = app.argumentValue("--screenshot-output") if(phrase != = 5 or !output) { nextPhrase(); return } capturing = true const surface = couch ? view : desktop const started = surface.grabToImage(function(result) { if(!result.saveToFile(output +(probe.couch ? "-couch.png" : "-normal.png"))) { probe.fail("Could not capture unified assistant"); return } probe.capturing = false; probe.nextPhrase() }) if(!started) fail("Could not start unified assistant capture") }
+  # qml:LocalCommandProbe.qml:61
+  def verifyAllGames -> Any
+    { const screen = app.assistantScreenContext() const expectedPlatform = phrase == = 9 ? "Nintendo Entertainment System" : "" if(screen.shelf or screen.platform != = expectedPlatform or screen.collection_id) { fail("Search did not leave the previous Favorites/platform scope"); return false } const games = JSON.parse(library.conversation_games_json()) if(!games.some(game => game.title == = "Super Mario Bros." and game.platform == = "Nintendo Entertainment System")) { fail("All Games search did not include the NES Mario result"); return false } return true }
+  # qml:LocalCommandProbe.qml:73 (Connections)
+  ui.Connections
+    target = probe.assistant
+    # qml:LocalCommandProbe.qml:75
+    def onTool_requested id:Any name:Any argumentsJson:Any -> Any
+      { probe.calls = probe.calls.concat([name]) if(name == = "browse_library") probe.browseQuery = JSON.parse(argumentsJson).query if(name == = "play_game") { const args = JSON.parse(argumentsJson) probe.launchId = args.game_id or "" probe.routedMs = Date.now() - probe.started } }
+  # qml:LocalCommandProbe.qml:85 (Timer)
+  ui.Timer
+    interval = 100
+    repeat = true
+    running = !probe.finished
+    onTriggered = { if(probe.speech.listening or probe.voice.speaking) { probe.fail("Unexpected microphone or speech playback"); return } if(probe.capturing or !probe.library.ready or probe.library.loading or probe.library.filtering or probe.assistant.busy or probe.app.assistantScreenContext().filtering) return if(probe.step == = 0) { const config = JSON.parse(probe.assistant.config_json) if(config.provider != = "builtin" or config.spoken_replies or !probe.assistant.ready) { probe.fail("Requires isolated silent profile with an installed bundled model"); return } probe.app.visibility = 2; probe.app.width = 1280; probe.app.height = 900 const background = JSON.parse(probe.library.conversation_resolve_game_json("Faxanadu", "NES")) if(background.total_matches != = 1) { probe.fail("Faxanadu background fixture is not unique"); return } probe.backgroundId = background.games[0].id probe.step = 1 } else if(probe.step == = 1) { if(probe.couch and !probe.view.inputEnabled) return probe.app.assistantBrowse("Faxanadu", "Nintendo Entertainment System", "favorites") probe.step = 2 } else if(probe.step == = 2) { if(probe.couch) probe.view.focusGameById(probe.backgroundId) else probe.app.assistantSelectGame({ id : probe.backgroundId }) probe.step = 3 } else if(probe.step == = 3) { const selected = probe.couch ? probe.view.selectedGameId : probe.app.selectedGameId if(selected != = probe.backgroundId) { probe.fail("Faxanadu was not selected before the command"); return } probe.request(probe.phrases[probe.phrase]) probe.step = 4 } else if(probe.step == = 4) { const result = JSON.parse(probe.assistant.result_json) if(result.error or !result.message) { probe.fail("Command failed: " + result.message); return } if((probe.phrase >= 3 and probe.phrase <= 5) or probe.phrase == = 9) { if(probe.launchId or probe.calls.join(",") != = "get_context,browse_library" or !probe.verifyAllGames()) { probe.fail("Title request did not search All Games directly"); return } if(probe.browseQuery != = "super mario brothers") { probe.fail("Request words leaked into the title filter: " + probe.browseQuery); return } const elapsed = Date.now() - probe.started if(elapsed > 5000) { probe.fail("Search took " + elapsed + " ms"); return } console.log("LUNCHPAIL_LOCAL_COMMAND_SEARCHED mode=" +(probe.couch ? "couch" : "normal") + " input=" +(probe.phrase == = 5 ? "typed" : "voice") + " initial_scope=favorites phrase=" + probe.phrases[probe.phrase] + " all_games=true elapsed_ms=" + elapsed) probe.finishSearch(); return } if(!probe.launchId) { probe.fail("Expected a grounded default without a clarification: " + result.message); return } if(probe.calls.join(",") != = "get_context,resolve_game,play_game") { probe.fail("Unexpected routing: " + probe.calls); return } const title = probe.library.display_title_for_game(probe.launchId) if(title != = "Super Mario Bros." or probe.launchId == = probe.backgroundId) { probe.fail("Wrong game: " + title); return } const nes = JSON.parse(probe.library.conversation_resolve_game_json("Super Mario Bros.", "NES")) if(probe.launchId != = nes.preferred_game_id) { probe.fail("Did not choose the original NES release: " + probe.launchId); return } if(probe.routedMs > 5000) { probe.fail("Simple command took " + probe.routedMs + " ms"); return } console.log("LUNCHPAIL_LOCAL_COMMAND_ROUTED mode=" +(probe.couch ? "couch" : "normal") + " initial_selected=Faxanadu phrase=" + probe.phrases[probe.phrase] + " title=" + title + " id=" + probe.launchId + " platform=NES clarified=false elapsed_ms=" + probe.routedMs) probe.nextPhrase() } }
+  # qml:LocalCommandProbe.qml:147 (Timer)
+  ui.Timer
+    interval = 180000
+    running = !probe.finished
+    onTriggered = probe.fail("Timed out at step " + probe.step)

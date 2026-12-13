@@ -1,0 +1,79 @@
+## Auto-ported from VisibleArtworkPriority.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml:VisibleArtworkPriority.qml:5 (Item)
+ui.Box
+  id = priority
+  mut libraryModel: Any = None
+  mut view: Item = None
+  mut viewId: String = None
+  mut artworkType: String = "box-front"
+  mut topInset: i64 = 0
+  mut lastSnapshot: String = ""
+  mut forcePublish: bool = false
+  # qml:VisibleArtworkPriority.qml:15
+  def schedule force:Any -> Any
+    { forcePublish = forcePublish or force == = true if(!refresh.running) refresh.start() }
+  # qml:VisibleArtworkPriority.qml:22
+  def publish -> Any
+    { if(!libraryModel or !view) return let games =[] if(enabled and view.visible and view.width > 0 and view.height > 0) { const container = view.contentItem or view for(const item of container.children) { if(!item.gameId or !item.visible or item.width <= 0 or item.height <= 0) continue const rect = item.mapToItem(view, 0, 0, item.width, item.height) if(rect.x + rect.width <= 0 or rect.x >= view.width or rect.y + rect.height <= topInset or rect.y >= view.height) continue const dx = rect.x + rect.width / 2 - view.width / 2 const dy = rect.y + rect.height / 2 - view.height / 2 games.push({ id : item.gameId, distance : dx * dx + dy * dy }) } } games.sort((a, b) => a.distance - b.distance or a.id.localeCompare(b.id)) const ids =[... new Set(games.map(game => game.id))] const snapshot = artworkType + ":" + JSON.stringify(ids) if(forcePublish or snapshot != = lastSnapshot) { libraryModel.set_visible_artwork_games(viewId, JSON.stringify(ids), artworkType) lastSnapshot = snapshot } forcePublish = false }
+  # qml:VisibleArtworkPriority.qml:49 (Timer)
+  ui.Timer
+    id = refresh
+    interval = 50
+    onTriggered = priority.publish()
+  # qml:VisibleArtworkPriority.qml:50 (Connections)
+  ui.Connections
+    target = priority.view
+    ignoreUnknownSignals = true
+    # qml:VisibleArtworkPriority.qml:53
+    def onContentXChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:54
+    def onContentYChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:55
+    def onOffsetChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:56
+    def onCurrentIndexChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:57
+    def onCountChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:58
+    def onWidthChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:59
+    def onHeightChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:60
+    def onVisibleChanged -> Any
+      { priority.publish(); priority.schedule() }
+  # qml:VisibleArtworkPriority.qml:62 (Connections)
+  ui.Connections
+    target = priority.view ?(priority.view.contentItem or priority.view) : null
+    # qml:VisibleArtworkPriority.qml:64
+    def onChildrenChanged -> Any
+      { priority.schedule() }
+  # qml:VisibleArtworkPriority.qml:66 (Connections)
+  ui.Connections
+    target = priority.libraryModel
+    ignoreUnknownSignals = true
+    # qml:VisibleArtworkPriority.qml:69
+    def onModelReset -> Any
+      { priority.schedule(true) }
+    # qml:VisibleArtworkPriority.qml:70
+    def onDataChanged -> Any
+      { priority.schedule() }
+    # qml:VisibleArtworkPriority.qml:71
+    def onMedia_loadingChanged -> Any
+      { priority.schedule(true) }
+    # qml:VisibleArtworkPriority.qml:72
+    def onMedia_retrieval_enabledChanged -> Any
+      { priority.schedule(true) }
+  onArtworkTypeChanged = schedule(true)
+  onEnabledChanged = { publish(); schedule() }
+  Component.onCompleted = schedule(true)
+  Component.onDestruction = { if(libraryModel) libraryModel.set_visible_artwork_games(viewId, "[]", artworkType) }

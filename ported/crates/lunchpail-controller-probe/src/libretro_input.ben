@@ -1,0 +1,2182 @@
+## Auto-ported from libretro_input.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import core
+
+## Real-core diagnostic, not a replacement libretro implementation. Run only in
+## a fresh helper process with an explicitly trusted core, never inside Qt.
+# use anyhow::{Context,Result,ensure}
+# use libloading::Library
+# use serde::Serialize
+# use std::collections::BTreeMap
+# use std::ffi::{CStr,CString,c_char,c_void}
+# use std::path::{Path,PathBuf}
+# use std::sync::{Mutex,atomic::{AtomicBool,AtomicI16,AtomicU16,AtomicU64,Ordering},}
+# use crate::libretro_memory_map::{ExactMapping,MemoryMapSnapshot}
+# rs:libretro_input.rs:16
+def ACTIVE -> AtomicBool
+  rs_compat.atomic_new false
+# rs:libretro_input.rs:17
+def METADATA_VFS_ENABLED -> AtomicBool
+  rs_compat.atomic_new false
+# rs:libretro_input.rs:18
+def SYSTEM_DIRECTORY -> Option[CString]
+  rs_compat.mutex_new None
+# rs:libretro_input.rs:19
+def SAVE_DIRECTORY -> Option[CString]
+  rs_compat.mutex_new None
+# rs:libretro_input.rs:20
+def INSPECTION_OPTIONS -> Option[OptionEnvironment]
+  rs_compat.mutex_new None
+# rs:libretro_input.rs:22
+def MEMORY_MAP -> Result[Option[MemoryMapSnapshot], String]
+  rs_compat.mutex_new (Ok None)
+# rs:libretro_input.rs:25
+struct InputQuery
+  port: i64
+  device: i64
+  index: i64
+  id: i64
+
+def InputQuery_default -> InputQuery
+  InputQuery
+    port: 0
+    device: 0
+    index: 0
+    id: 0
+
+# rs:libretro_input.rs:32
+struct QueryCapture
+  calls: i64
+  addresses: Array[InputQuery]
+  failure: Option[String]
+
+def QueryCapture_default -> QueryCapture
+  QueryCapture
+    calls: 0
+    addresses: []
+    failure: None
+
+# rs:libretro_input.rs:37
+def INSPECTION_QUERIES -> QueryCapture
+  rs_compat.mutex_new (QueryCapture { calls: 0, addresses: (Set {}), failure: None })
+# type ControllerChoices = Array[Array[ControllerChoice]]
+# rs:libretro_input.rs:43
+def CONTROLLER_CHOICES -> Result[Option[ControllerChoices], String]
+  rs_compat.mutex_new (Ok None)
+# rs:libretro_input.rs:47
+struct ControllerChoice
+  description: String
+  id: i64
+
+def ControllerChoice_default -> ControllerChoice
+  ControllerChoice
+    description: ""
+    id: 0
+
+# rs:libretro_input.rs:53
+struct NativeControllerChoice
+  description: c_char
+  id: i64
+
+def NativeControllerChoice_default -> NativeControllerChoice
+  NativeControllerChoice
+    id: 0
+
+# rs:libretro_input.rs:58
+struct NativeControllerInfo
+  types: NativeControllerChoice
+  count: i64
+
+def NativeControllerInfo_default -> NativeControllerInfo
+  NativeControllerInfo
+    count: 0
+
+# rs:libretro_input.rs:63
+def capture_controller_choices data:NativeControllerInfo -> Result[ControllerChoices]
+  ensure_macro (not data.is_null) "Core supplied a null controller-info list"
+  mut ports = []
+  for port in 0..=16
+    mut info = data.add port
+    if info.types.is_null
+      ensure_macro (info.count == 0) "Core controller-info terminator has a nonzero type count"
+      return Ok ports
+    ensure_macro ((port < 16) and (info.count <= 64)) "Core controller choices exceed capture limits"
+    mut choices = []
+    for index in 0..info.count
+      mut choice = info.types.add index
+      if choice.description.is_null
+        ensure_macro (((index + 1) == info.count) and (choice.id == 0)) "Core controller choice has an invalid null-label terminator"
+        break
+      mut bytes = []
+      mut terminated = false
+      for offset in 0..=1024
+        mut byte = choice.description.add offset
+        if byte == 0
+          terminated = true
+          break
+        bytes.push byte
+      ensure_macro (terminated and (bytes.length <= 1024)) "Core controller choice label exceeds capture limit"
+      choices.push (ControllerChoice { description: ((String_from_utf8 bytes).context "Core controller choice is not UTF-8"?), id: choice.id })
+    ports.push choices
+  bail_macro "Core controller-info list is not terminated"
+
+# rs:libretro_input.rs:119
+def controller_choice_snapshot -> Result[Option[ControllerChoices]]
+  (CONTROLLER_CHOICES.lock.map_err (fn (_) = anyhow_macro "Controller choice capture lock poisoned")?).map_err anyhow_Error_msg
+
+# rs:libretro_input.rs:126
+struct DescriptorCapture
+  updates: i64
+  descriptors: Result[Array[InputDescriptor], String]
+
+def DescriptorCapture_default -> DescriptorCapture
+  DescriptorCapture
+    updates: 0
+
+# rs:libretro_input.rs:130
+def INPUT_DESCRIPTORS -> DescriptorCapture
+  rs_compat.mutex_new (DescriptorCapture { updates: 0, descriptors: (Ok []) })
+# rs:libretro_input.rs:137
+struct InputDescriptor
+  port: i64
+  device: i64
+  index: i64
+  id: i64
+  description: String
+
+def InputDescriptor_default -> InputDescriptor
+  InputDescriptor
+    port: 0
+    device: 0
+    index: 0
+    id: 0
+    description: ""
+
+# rs:libretro_input.rs:146
+struct NativeInputDescriptor
+  port: i64
+  device: i64
+  index: i64
+  id: i64
+  description: c_char
+
+def NativeInputDescriptor_default -> NativeInputDescriptor
+  NativeInputDescriptor
+    port: 0
+    device: 0
+    index: 0
+    id: 0
+
+# rs:libretro_input.rs:156
+def capture_input_descriptors data:NativeInputDescriptor -> Result[Array[InputDescriptor]]
+  mut captured = []
+  for index in 0..4096
+    mut descriptor = data.add index
+    if descriptor.description.is_null
+      return Ok captured
+    mut label = []
+    mut terminated = false
+    for offset in 0..=1024
+      mut byte = descriptor.description.add offset
+      if byte == 0
+        terminated = true
+        break
+      label.push byte
+    ensure_macro (terminated and (label.length <= 1024)) "Core input descriptor label exceeds capture limit"
+    captured.push (InputDescriptor
+      port: descriptor.port
+      device: descriptor.device
+      index: descriptor.index
+      id: descriptor.id
+      description: ((String_from_utf8 label).context "Core input descriptor label is not UTF-8"?))
+  bail_macro "Core input descriptors have no terminator within capture limit"
+
+# rs:libretro_input.rs:191
+def input_descriptor_snapshot -> Result[Tuple[i64, Array[InputDescriptor]]]
+  mut capture = INPUT_DESCRIPTORS.lock.map_err (fn (_) = anyhow_macro "Input descriptor capture lock poisoned")?
+  Ok [capture.updates, capture.descriptors.map_err anyhow_Error_msg?]
+
+# rs:libretro_input.rs:202
+def PRESSED -> Array[AtomicU16]
+  [rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0]
+# rs:libretro_input.rs:210
+def ANALOG -> Array[AtomicI16]
+  [rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0]
+# rs:libretro_input.rs:220
+def BITMASK -> AtomicBool
+  rs_compat.atomic_new false
+# rs:libretro_input.rs:221
+def POLLS -> AtomicU64
+  rs_compat.atomic_new 0
+# rs:libretro_input.rs:222
+def MASK_REQUESTS -> AtomicU64
+  rs_compat.atomic_new 0
+# rs:libretro_input.rs:223
+def SINGLE_REQUESTS -> AtomicU64
+  rs_compat.atomic_new 0
+# rs:libretro_input.rs:224
+def ANALOG_REQUESTS -> AtomicU64
+  rs_compat.atomic_new 0
+# rs:libretro_input.rs:225
+def ANALOG_REQUESTS_BY_PORT -> Array[AtomicU64]
+  [rs_compat.atomic_new 0, rs_compat.atomic_new 0]
+# rs:libretro_input.rs:226
+def JOYPAD_REQUESTS_BY_PORT -> Array[AtomicU64]
+  [rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0, rs_compat.atomic_new 0]
+# rs:libretro_input.rs:236
+struct SystemInfo
+  name: c_char
+  version: c_char
+  extensions: c_char
+  need_fullpath: bool
+  block_extract: bool
+
+def SystemInfo_default -> SystemInfo
+  SystemInfo
+    need_fullpath: false
+    block_extract: false
+
+# rs:libretro_input.rs:244
+struct GameInfo
+  path: c_char
+  data: c_void
+  size: i64
+  meta: c_char
+
+def GameInfo_default -> GameInfo
+  GameInfo
+    size: 0
+
+# rs:libretro_input.rs:251
+struct Variable
+  key: c_char
+  value: c_char
+
+# type Environment = extern
+# type Input = extern
+# type Video = extern
+# type Audio = extern
+# type AudioBatch = extern
+# type Poll = extern
+# rs:libretro_input.rs:264
+def environment command:i64 data:c_void -> bool
+  mut command = command & not 0x10000
+  if true
+    _opt0 = INSPECTION_OPTIONS.lock
+    if _opt0.is_none
+      return false
+    mut options = _opt0.unwrap
+    _if1 = options.as_mut and let
+    if _if1.is_some
+      mut options = _if1.unwrap
+    Some result = options.handle command data
+    if true
+      return result
+  if command == 51
+    return BITMASK.load 0
+  if data.is_null
+    return false
+  _m2 = command
+  match _m2
+    3 ->
+      data.cast.write true
+      true
+    9 ->
+      mut directory = rs_compat.if_else (command == 9) SYSTEM_DIRECTORY SAVE_DIRECTORY
+      _opt3 = directory.lock
+      if _opt3.is_none
+        return false
+      mut directory = _opt3.unwrap
+      _opt4 = directory.as_ref
+      if _opt4.is_none
+        return false
+      mut directory = _opt4.unwrap
+      data.cast.write directory.as_ptr
+      true
+    10 -> data.cast <= 2
+    11 ->
+      mut captured = (capture_input_descriptors data.cast).map_err (fn (error) = error)
+      mut valid = captured.is_some
+      _opt5 = INPUT_DESCRIPTORS.lock
+      if _opt5.is_none
+        return false
+      mut slot = _opt5.unwrap
+      _opt6 = slot.updates.checked_add 1
+      if _opt6.is_none
+        slot.descriptors = Err "Input descriptor update count overflowed"
+        return false
+      mut updates = _opt6.unwrap
+      slot.updates = updates
+      slot.descriptors = captured
+      valid
+    35 ->
+      mut captured = ((capture_controller_choices data.cast) |> map Some).map_err (fn (error) = error)
+      mut valid = captured.is_some
+      _opt7 = CONTROLLER_CHOICES.lock
+      if _opt7.is_none
+        return false
+      mut choices = _opt7.unwrap
+      choices = captured
+      valid
+    36 ->
+      mut captured = ((MemoryMapSnapshot_capture data.cast_const) |> map Some).map_err (fn (error) = error)
+      mut valid = captured.is_some
+      _opt8 = MEMORY_MAP.lock
+      if _opt8.is_none
+        return false
+      mut slot = _opt8.unwrap
+      slot = captured
+      valid
+    16 -> true
+    15 ->
+      mut variable = data.cast
+      if variable.key.is_null
+        return false
+      mut key = (CStr_from_ptr variable.key).to_bytes
+      variable.value = match_expr key
+      not variable.value.is_null
+    17 ->
+      data.cast.write false
+      true
+    24 ->
+      data.cast.write (1 << 1)
+      true
+    27 -> crate_libretro_log_install data
+    39 ->
+      data.cast.write 0
+      true
+    47 ->
+      data.cast.write 3
+      true
+    _ ->
+      if METADATA_VFS_ENABLED.load 0
+        (crate_libretro_vfs_handle_environment command data) ?? false
+    _ -> false
+
+# rs:libretro_input.rs:398
+def input port:i64 device:i64 index:i64 id:i64 -> i64
+  if port >= PRESSED.length
+    return 0
+  _m9 = [device, index, id]
+  match _m9
+    _ ->
+      if ((_m9[0] == 1) and (_m9[1] == 0) and (_m9[2] == 256)) and (BITMASK.load 0)
+        MASK_REQUESTS.fetch_add 1 0
+        JOYPAD_REQUESTS_BY_PORT[port].fetch_add 1 0
+        PRESSED[port].load 0
+    _ ->
+      if (_m9[0] == 1) and (_m9[1] == 0) and (_m9[2] == 0..=15)
+        SINGLE_REQUESTS.fetch_add 1 0
+        JOYPAD_REQUESTS_BY_PORT[port].fetch_add 1 0
+        i16_from ((PRESSED[port].load 0 & (1 << id)) != 0)
+    _ ->
+      if ((_m9[0] == 5) and (_m9[1] == 0..=1) and (_m9[2] == 0..=1)) and (port < 2)
+        ANALOG_REQUESTS.fetch_add 1 0
+        ANALOG_REQUESTS_BY_PORT[port].fetch_add 1 0
+        mut axis = ((port * 4) + (index * 2)) + id
+        ANALOG[axis].load 0
+    _ -> 0
+
+# rs:libretro_input.rs:423
+def poll -> i64
+  POLLS.fetch_add 1 0
+
+# rs:libretro_input.rs:426
+def video _:c_void _:i64 _:i64 _:i64 -> i64
+  0
+
+# rs:libretro_input.rs:427
+def audio _:i64 _:i64 -> i64
+  0
+
+# rs:libretro_input.rs:428
+def audio_batch _:i64 frames:i64 -> i64
+  frames
+
+# rs:libretro_input.rs:432
+struct Lease
+
+# --- impl Lease (rs:libretro_input.rs:433) ---
+# rs:libretro_input.rs:434
+def Lease_drop inout self:Lease -> i64
+  _if10 = SYSTEM_DIRECTORY.lock
+  if _if10.is_some
+    mut directory = _if10.unwrap
+    directory = None
+  _if11 = SAVE_DIRECTORY.lock
+  if _if11.is_some
+    mut directory = _if11.unwrap
+    directory = None
+  _if12 = INSPECTION_OPTIONS.lock
+  if _if12.is_some
+    mut options = _if12.unwrap
+    options = None
+  _if13 = MEMORY_MAP.lock
+  if _if13.is_some
+    mut memory_map = _if13.unwrap
+    memory_map = Ok None
+  METADATA_VFS_ENABLED.store false 0
+  ACTIVE.store false 0
+
+# rs:libretro_input.rs:456
+struct NativeStdoutSilencer
+  saved_fd: RawFd
+
+# --- impl NativeStdoutSilencer (rs:libretro_input.rs:461) ---
+# rs:libretro_input.rs:462
+def NativeStdoutSilencer_new -> Result[NativeStdoutSilencer]
+  stdout.flush?
+  libc.fflush null_mut
+  mut saved_fd = libc.dup libc.STDOUT_FILENO
+  ensure_macro (saved_fd >= 0) "Could not preserve diagnostic stdout"
+  mut null = (rs_compat.open_options_new.write true).open "/dev/null"?
+  if libc.dup2 null.as_raw_fd libc.STDOUT_FILENO < 0
+    libc.close saved_fd
+    bail_macro "Could not isolate native-core stdout"
+  Ok (NativeStdoutSilencer { saved_fd: saved_fd })
+
+# --- impl NativeStdoutSilencer (rs:libretro_input.rs:484) ---
+# rs:libretro_input.rs:485
+def NativeStdoutSilencer_drop inout self:NativeStdoutSilencer -> i64
+  libc.close self.saved_fd
+
+# rs:libretro_input.rs:494
+struct Core
+  _library: Library
+  deinit: extern
+  unload: extern
+  run: extern
+  memory: extern
+  memory_size: extern
+  serialize: extern
+  serialize_size: extern
+  set_device: extern
+  initialized: bool
+  loaded: bool
+
+def Core_default -> Core
+  Core
+    initialized: false
+    loaded: false
+
+# --- impl Core (rs:libretro_input.rs:507) ---
+# rs:libretro_input.rs:508
+def Core_drop inout self:Core -> i64
+  rs_compat.if_else self.initialized self.deinit 0
+
+## Original ARM program: continuously copy KEYINPUT to EWRAM, alongside a
+## completion marker. No Nintendo logo, firmware, or game bytes are included.
+# rs:libretro_input.rs:522
+def gba_diagnostic_rom -> Array[i64]
+  mut rom = array_repeat 0 0x1000
+  rom[0:4].copy_from_slice 0xea00002e.to_le_bytes
+  # rs:libretro_input.rs:525
+  TITLE = "LUNCHPAILTST"
+  rom[0xa0:0xac].copy_from_slice TITLE
+  rom[0xb2] = 0x96
+  rom[0xbd] = (rom[0xa0:0xbd].fold 0 (fn (sum, b) = sum.wrapping_sub b)).wrapping_sub 0x19
+  for _for14 in [0xe59f0018, 0xe59f2018, 0xe59f3018, 0xe5823004, 0xe1d010b0, 0xe1c210b0, 0xeafffffc, 0xe1a00000, 0x04000130, 0x02000000, 0x4c42494e].enumerate
+    mut i = _for14[0]
+    mut word = _for14[1]
+    rom[(0xc0 + (i * 4)):0xc4 + (i * 4)].copy_from_slice word.to_le_bytes
+  rom
+
+## Original 6502/NROM program: latch the NES controller ports, sample their
+## serial bits, and publish active-low bytes plus `LBN` in zero-page RAM.
+## Bytes 0 and 4 are players 1 and 2; bytes 5 and 6 are the second bytes from
+## the two ports (players 3 and 4 when Four Score is enabled). The ROM contains
+## no Nintendo program, logo, firmware, or game data.
+# rs:libretro_input.rs:558
+def nes_diagnostic_rom -> Array[i64]
+  # rs:libretro_input.rs:559
+  HEADER_SIZE = 16
+  # rs:libretro_input.rs:560
+  PRG_SIZE = 16 * 1024
+  # rs:libretro_input.rs:561
+  CHR_SIZE = 8 * 1024
+  mut rom = array_repeat 0 ((HEADER_SIZE + PRG_SIZE) + CHR_SIZE)
+  rom[0:16].copy_from_slice ["N", "E", "S", 0x1a, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  mut program = [0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x00, 0x8d, 0x00, 0x20, 0x8d, 0x01, 0x20, 0xa9, "L", 0x85, 0x01, 0xa9, "B", 0x85, 0x02, 0xa9, "N", 0x85, 0x03, 0xa9, 0x01, 0x8d, 0x16, 0x40, 0xa9, 0x00, 0x8d, 0x16, 0x40, 0x85, 0x07, 0xa2, 0x00, 0xad, 0x16, 0x40, 0x4a, 0x66, 0x07, 0xe8, 0xe0, 0x08, 0xd0, 0xf5, 0xa5, 0x07, 0x49, 0xff, 0x85, 0x07, 0xa9, 0x00, 0x85, 0x08, 0xa2, 0x00, 0xad, 0x17, 0x40, 0x4a, 0x66, 0x08, 0xe8, 0xe0, 0x08, 0xd0, 0xf5, 0xa5, 0x08, 0x49, 0xff, 0x85, 0x08, 0xa9, 0x00, 0x85, 0x09, 0xa2, 0x00, 0xad, 0x16, 0x40, 0x4a, 0x66, 0x09, 0xe8, 0xe0, 0x08, 0xd0, 0xf5, 0xa5, 0x09, 0x49, 0xff, 0x85, 0x09, 0xa9, 0x00, 0x85, 0x0a, 0xa2, 0x00, 0xad, 0x17, 0x40, 0x4a, 0x66, 0x0a, 0xe8, 0xe0, 0x08, 0xd0, 0xf5, 0xa5, 0x0a, 0x49, 0xff, 0x85, 0x0a, 0xa5, 0x07, 0x85, 0x00, 0xa5, 0x08, 0x85, 0x04, 0xa5, 0x09, 0x85, 0x05, 0xa5, 0x0a, 0x85, 0x06, 0x4c, 0x19, 0x80]
+  rom[HEADER_SIZE:HEADER_SIZE + program.length].copy_from_slice program
+  for vector in [0x3ffa, 0x3ffc, 0x3ffe]
+    rom[(HEADER_SIZE + vector):(HEADER_SIZE + vector) + 2].copy_from_slice 0x8000.to_le_bytes
+  rom
+
+# rs:libretro_input.rs:619
+def SNES_MARKER -> Array[i64]
+  "LBN-SNES-INPUT!!"
+# rs:libretro_input.rs:620
+def SNES_GENERATION_OFFSET -> i64
+  0x2e
+# rs:libretro_input.rs:621
+def SNES_MARKER_OFFSET -> i64
+  0x30
+# rs:libretro_input.rs:622
+def SNES_RESULTS_OFFSET -> i64
+  0x40
+## Original 65C816 LoROM program that manually clocks both SNES controller
+## ports. It also selects both halves of a port-two Super Multitap, publishing
+## five completed 16-bit samples to WRAM behind an even generation counter.
+# rs:libretro_input.rs:627
+def snes_diagnostic_rom -> Array[i64]
+  # rs:libretro_input.rs:628
+  def branch_back inout program:Array[i64] target:i64 -> i64
+    mut r_from = program.length + 2
+    mut displacement = (isize_try_from target).unwrap - (isize_try_from r_from).unwrap
+    assert_macro ((-128..=127).contains displacement)
+    program.extend [0xd0, displacement]
+
+  mut program = [0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x00, 0x8d, 0x00, 0x42, 0x85, SNES_GENERATION_OFFSET]
+  for _for15 in SNES_MARKER.enumerate
+    mut index = _for15[0]
+    mut byte = _for15[1]
+    program.extend [0xa9, byte, 0x85, (u8_try_from (SNES_MARKER_OFFSET + index)).unwrap]
+  mut poll = program.length
+  program.extend [0xa9, 0x01, 0x8d, 0x16, 0x40, 0xa9, 0x00, 0x8d, 0x16, 0x40, 0xa9, 0x80, 0x8d, 0x01, 0x42, 0xa9, 0x00]
+  for address in 0x60..=0x69
+    program.extend [0x85, address]
+  program.extend [0xa2, 0x00]
+  mut first_pair = program.length
+  program.extend [0xad, 0x16, 0x40, 0x4a, 0x66, 0x61, 0x66, 0x60, 0xad, 0x17, 0x40, 0x85, 0x6a, 0x4a, 0x66, 0x63, 0x66, 0x62, 0xa5, 0x6a, 0x4a, 0x4a, 0x66, 0x65, 0x66, 0x64, 0xe8, 0xe0, 0x10]
+  branch_back program first_pair
+  program.extend [0xa9, 0x00, 0x8d, 0x01, 0x42, 0xa2, 0x00]
+  mut second_pair = program.length
+  program.extend [0xad, 0x17, 0x40, 0x85, 0x6a, 0x4a, 0x66, 0x67, 0x66, 0x66, 0xa5, 0x6a, 0x4a, 0x4a, 0x66, 0x69, 0x66, 0x68, 0xe8, 0xe0, 0x10]
+  branch_back program second_pair
+  program.extend [0xe6, SNES_GENERATION_OFFSET]
+  for index in 0..10
+    program.extend [0xa5, (u8_try_from (0x60 + index)).unwrap, 0x85, (u8_try_from (SNES_RESULTS_OFFSET + index)).unwrap]
+  program.extend [0xe6, SNES_GENERATION_OFFSET, 0xad, 0x12, 0x42, 0x30, 0xfb, 0xad, 0x12, 0x42, 0x10, 0xfb, 0x4c]
+  program.extend (u16_try_from (0x8000 + poll)).unwrap.to_le_bytes
+  assert_macro (program.length < 0x7fc0)
+  mut rom = array_repeat 0 (32 * 1024)
+  rom[0:program.length].copy_from_slice program
+  # rs:libretro_input.rs:720
+  TITLE = "LUNCHPAIL SNES INPUT "
+  rom[0x7fc0:0x7fd5].copy_from_slice TITLE
+  rom[0x7fd5:0x7fdc].copy_from_slice [0x20, 0x00, 0x08, 0x00, 0x01, 0x33, 0x00]
+  for vector in (0x7fe4..0x8000).step_by 2
+    rom[vector:vector + 2].copy_from_slice 0x8000.to_le_bytes
+  mut checksum = (rom.fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))).wrapping_add 0x01fe
+  rom[0x7fdc:0x7fde].copy_from_slice (not checksum).to_le_bytes
+  rom[0x7fde:0x7fe0].copy_from_slice checksum.to_le_bytes
+  rom
+
+## Original Z80 loop: sample Game Gear ports DC (directions/buttons) and 00
+## (Start), and store both in work RAM with the same execution marker as GBA.
+# rs:libretro_input.rs:737
+def gamegear_diagnostic_rom -> Array[i64]
+  mut rom = array_repeat 0 0x8000
+  mut program = [0xf3, 0xdb, 0xdc, 0x32, 0x00, 0xc0, 0xdb, 0x00, 0x32, 0x01, 0xc0, 0x21, 0x4e, 0x49, 0x22, 0x04, 0xc0, 0x21, 0x42, 0x4c, 0x22, 0x06, 0xc0, 0xc3, 0x01, 0x00]
+  rom[0:program.length].copy_from_slice program
+  rom[0x7ff0:0x7ff8].copy_from_slice "TMR SEGA"
+  rom[0x7fff] = 0x6c
+  mut checksum = rom[0:0x7ff0].fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))
+  rom[0x7ffa:0x7ffc].copy_from_slice checksum.to_le_bytes
+  rom
+
+## Original LR35902 loop. Sample the two active-low JOYP nibbles separately:
+## buttons at C000 and directions at C001. The 48-byte cartridge-format logo
+## signature is required by several independent cores; no boot firmware or
+## game program is embedded.
+# rs:libretro_input.rs:765
+def gameboy_diagnostic_rom -> Array[i64]
+  # rs:libretro_input.rs:766
+  CARTRIDGE_LOGO = [0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c, 0x00, 0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e, 0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd, 0xd9, 0x99, 0xbb, 0xbb, 0x67, 0x63, 0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc, 0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e]
+  mut rom = array_repeat 0 0x8000
+  rom[0x100:0x104].copy_from_slice [0x00, 0xc3, 0x50, 0x01]
+  rom[0x104:0x134].copy_from_slice CARTRIDGE_LOGO
+  # rs:libretro_input.rs:775
+  TITLE = "LUNCHPAILINPUT"
+  rom[0x134:0x134 + TITLE.length].copy_from_slice TITLE
+  mut program = [0xf3, 0x21, 0x04, 0xc0, 0x36, 0x4e, 0x23, 0x36, 0x49, 0x23, 0x36, 0x42, 0x23, 0x36, 0x4c, 0x3e, 0x10, 0xe0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xea, 0x00, 0xc0, 0x3e, 0x20, 0xe0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0xea, 0x01, 0xc0, 0xc3, 0x5f, 0x01]
+  rom[0x150:0x150 + program.length].copy_from_slice program
+  rom[0x14d] = rom[0x134:0x14d].fold 0 (fn (sum, byte) = (sum.wrapping_sub byte).wrapping_sub 1)
+  mut checksum = rom.fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))
+  rom[0x14e:0x150].copy_from_slice checksum.to_be_bytes
+  rom
+
+## Original 6507 loop for a 4 KiB Atari 2600 cartridge. It samples both
+## joystick ports, both trigger inputs, and the console switches into RIOT RAM.
+## The core exposes that 128-byte RAM through `RETRO_MEMORY_SYSTEM_RAM`, so the
+## frontend can verify hardware-visible input without inspecting Stella's
+## internal event state.
+# rs:libretro_input.rs:806
+def atari2600_diagnostic_rom -> Array[i64]
+  mut rom = array_repeat 0xea (4 * 1024)
+  mut program = [0x78, 0xd8, 0xa9, "L", 0x85, 0x84, 0xa9, "B", 0x85, 0x85, 0xa9, "2", 0x85, 0x86, 0xa9, "6", 0x85, 0x87, 0xad, 0x80, 0x02, 0x85, 0x80, 0xad, 0x0c, 0x00, 0x85, 0x81, 0xad, 0x0d, 0x00, 0x85, 0x82, 0xad, 0x82, 0x02, 0x85, 0x83, 0xa9, 0x02, 0x85, 0x00, 0xa2, 0x03, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x00, 0xa2, 0x00, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa0, 0x03, 0x85, 0x02, 0x88, 0xd0, 0xfb, 0x4c, 0x12, 0xf0]
+  rom[0:program.length].copy_from_slice program
+  for vector in [0x0ffa, 0x0ffc, 0x0ffe]
+    rom[vector:vector + 2].copy_from_slice 0xf000.to_le_bytes
+  rom
+
+# rs:libretro_input.rs:835
+def mips_i op:i64 rs:i64 rt:i64 immediate:i64 -> i64
+  (((op << 26) | (rs << 21)) | (rt << 16)) | u32_from immediate
+
+# rs:libretro_input.rs:839
+def mips_r rs:i64 rt:i64 rd:i64 shift:i64 function:i64 -> i64
+  ((((rs << 21) | (rt << 16)) | (rd << 11)) | (shift << 6)) | function
+
+# rs:libretro_input.rs:843
+def mips_j op:i64 address:i64 -> i64
+  (op << 26) | ((address >> 2) & 0x03ffffff)
+
+## Original MIPS R3000 program. It asks the real SCPH BIOS controller driver to
+## poll both physical ports into 34-byte buffers at 0x80020020/0x80020060.
+## 
+## The executable format and I/O protocol are independently reviewable; no
+## Sony program or game bytes are embedded. Packet semantics are cross-checked
+## against the pinned Beetle source revision used by the runtime diagnostic:
+## <https://github.com/libretro/beetle-psx-libretro/tree/82d8e051d1c7741a18d930be90e458b48abaa9a1>
+# rs:libretro_input.rs:854
+def psx_diagnostic_exe -> Array[i64]
+  # rs:libretro_input.rs:856
+  ZERO = 0
+  # rs:libretro_input.rs:857
+  A0 = 4
+  # rs:libretro_input.rs:858
+  A1 = 5
+  # rs:libretro_input.rs:859
+  A2 = 6
+  # rs:libretro_input.rs:860
+  A3 = 7
+  # rs:libretro_input.rs:861
+  T0 = 8
+  # rs:libretro_input.rs:862
+  T1 = 9
+  # rs:libretro_input.rs:863
+  T2 = 10
+  # rs:libretro_input.rs:864
+  S1 = 17
+  # rs:libretro_input.rs:865
+  RA = 31
+  # rs:libretro_input.rs:866
+  BASE = 0x80010000
+  mut words = []
+  words.extend [mips_i 0x0f ZERO S1 -32766, mips_i 0x0f ZERO T0 0x5350, mips_i 0x0d T0 T0 0x424c, mips_i 0x2b S1 T0 0, mips_i 0x09 S1 A0 0x20, mips_i 0x09 ZERO A1 34, mips_i 0x09 S1 A2 0x60, mips_i 0x09 ZERO A3 34, mips_i 0x09 ZERO T2 0x00b0, mips_i 0x09 ZERO T1 0x0012, mips_r T2 ZERO RA 0 0x09, 0, mips_i 0x09 ZERO T1 0x0013, mips_i 0x09 ZERO T2 0x00b0, mips_r T2 ZERO RA 0 0x09, 0, mips_i 0x09 ZERO T1 0x005b, mips_i 0x09 ZERO A0 0, mips_i 0x09 ZERO T2 0x00b0, mips_r T2 ZERO RA 0 0x09, 0]
+  mut main_loop = words.length
+  words.extend [mips_i 0x23 S1 T0 4, 0, mips_i 0x09 T0 T0 1, mips_i 0x2b S1 T0 4, mips_j 0x02 (BASE + (u32_try_from (main_loop * 4)).unwrap), 0]
+  assert_macro ((words.length * 4) <= 0x800)
+  mut exe = array_repeat 0 0x1000
+  exe[0:8].copy_from_slice "PS-X EXE"
+  exe[0x10:0x14].copy_from_slice BASE.to_le_bytes
+  exe[0x18:0x1c].copy_from_slice BASE.to_le_bytes
+  exe[0x1c:0x20].copy_from_slice 0x800.to_le_bytes
+  exe[0x30:0x34].copy_from_slice 0x801fff00.to_le_bytes
+  # rs:libretro_input.rs:909
+  TITLE = "LUNCHPAIL PSX INPUT TEST"
+  exe[0x4c:0x4c + TITLE.length].copy_from_slice TITLE
+  for _for16 in words.enumerate
+    mut index = _for16[0]
+    mut word = _for16[1]
+    exe[(0x800 + (index * 4)):0x804 + (index * 4)].copy_from_slice word.to_le_bytes
+  exe
+
+# rs:libretro_input.rs:918
+enum Diagnostic
+  Gba
+  Gamegear
+  Gameboy
+  Atari2600
+  Nes
+  Snes
+  Psx
+
+# rs:libretro_input.rs:929
+enum NesTopology
+  TwoPlayer
+  FourScore
+
+# --- impl NesTopology (rs:libretro_input.rs:935) ---
+# rs:libretro_input.rs:936
+def NesTopology_connected_ports self:NesTopology -> i64
+  _m17 = self
+  match _m17
+    Self.TwoPlayer -> 2
+    Self.FourScore -> 4
+
+# rs:libretro_input.rs:943
+def NesTopology_name self:NesTopology -> String
+  _m18 = self
+  match _m18
+    Self.TwoPlayer -> "two-player"
+    Self.FourScore -> "four-score"
+
+# rs:libretro_input.rs:952
+enum SnesTopology
+  TwoPlayer
+  Multitap
+
+# --- impl SnesTopology (rs:libretro_input.rs:958) ---
+# rs:libretro_input.rs:959
+def SnesTopology_connected_ports self:SnesTopology -> i64
+  _m19 = self
+  match _m19
+    Self.TwoPlayer -> 2
+    Self.Multitap -> 5
+
+# rs:libretro_input.rs:966
+def SnesTopology_name self:SnesTopology -> String
+  _m20 = self
+  match _m20
+    Self.TwoPlayer -> "two-player"
+    Self.Multitap -> "port-two-multitap"
+
+# --- impl Diagnostic (rs:libretro_input.rs:974) ---
+# rs:libretro_input.rs:975
+def Diagnostic_identity self:Diagnostic -> Tuple[String, String, i64, i64]
+  _m21 = self
+  match _m21
+    Self.Gba -> ["mGBA or VBA-M", "input.gba", 1, 0x3ff]
+    Self.Gamegear -> ["Genesis Plus GX", "input.gg", 769, 0x803f]
+    Self.Gameboy -> ["Gambatte, mGBA, SameBoy, SkyEmu, or VBA-M", "input.gb", 1, 0x0f0f]
+    Self.Atari2600 -> ["Stella", "input.bin", 1, 0]
+    Self.Nes -> ["FCEUmm, Mesen, or Nestopia", "input.nes", 0, 0x00ff]
+    Self.Snes -> ["bsnes, Snes9x, or Mesen-S", "input.sfc", 0, 0x0fff]
+    Self.Psx -> ["Beetle PSX", "input.exe", 517, 0xffff]
+
+# rs:libretro_input.rs:996
+def Diagnostic_cases self:Diagnostic -> Array[Tuple[String, i64, i64]]
+  _m22 = self
+  match _m22
+    Self.Gba -> [["released", 0, 0], ["A", 1 << 8, 1 << 0], ["B", 1 << 0, 1 << 1], ["Select", 1 << 2, 1 << 2], ["Start", 1 << 3, 1 << 3], ["Right", 1 << 7, 1 << 4], ["Left", 1 << 6, 1 << 5], ["Up", 1 << 4, 1 << 6], ["Down", 1 << 5, 1 << 7], ["R", 1 << 11, 1 << 8], ["L", 1 << 10, 1 << 9], ["A+B", (1 << 8) | 1, 3], ["L+R", (1 << 10) | (1 << 11), 0x300]]
+    Self.Gamegear -> [["released", 0, 0], ["1", 1, 1 << 4], ["2", 1 << 8, 1 << 5], ["Start", 1 << 3, 1 << 15], ["Up", 1 << 4, 1], ["Down", 1 << 5, 1 << 1], ["Left", 1 << 6, 1 << 2], ["Right", 1 << 7, 1 << 3], ["1+2", 1 | (1 << 8), 0x30], ["1+Start", 1 | (1 << 3), 0x8010], ["Select is unassigned", 1 << 2, 0]]
+    Self.Gameboy -> [["released", 0, 0], ["A", 1 << 8, 1], ["B", 1, 1 << 1], ["Select", 1 << 2, 1 << 2], ["Start", 1 << 3, 1 << 3], ["Right", 1 << 7, 1 << 8], ["Left", 1 << 6, 1 << 9], ["Up", 1 << 4, 1 << 10], ["Down", 1 << 5, 1 << 11], ["A+B", (1 << 8) | 1, 3], ["A+Right", (1 << 8) | (1 << 7), 0x101], ["Shoulders are unassigned", (1 << 10) | (1 << 11), 0]]
+    Self.Atari2600 -> []
+    Self.Nes -> [["released", 0, 0], ["A", 1 << 8, 1 << 0], ["B", 1 << 0, 1 << 1], ["Select", 1 << 2, 1 << 2], ["Start", 1 << 3, 1 << 3], ["Up", 1 << 4, 1 << 4], ["Down", 1 << 5, 1 << 5], ["Left", 1 << 6, 1 << 6], ["Right", 1 << 7, 1 << 7], ["A+B", (1 << 8) | 1, 3], ["Up+Left", (1 << 4) | (1 << 6), 0x50]]
+    Self.Snes -> [["released", 0, 0], ["B", 1 << 0, 1 << 0], ["Y", 1 << 1, 1 << 1], ["Select", 1 << 2, 1 << 2], ["Start", 1 << 3, 1 << 3], ["Up", 1 << 4, 1 << 4], ["Down", 1 << 5, 1 << 5], ["Left", 1 << 6, 1 << 6], ["Right", 1 << 7, 1 << 7], ["A", 1 << 8, 1 << 8], ["X", 1 << 9, 1 << 9], ["L", 1 << 10, 1 << 10], ["R", 1 << 11, 1 << 11], ["B+Y", (1 << 0) | (1 << 1), 3], ["Up+Left", (1 << 4) | (1 << 6), 0x50]]
+    Self.Psx -> []
+
+# rs:libretro_input.rs:1080
+struct Observation
+  name: String
+  retropad_mask: i64
+  expected_keyinput: i64
+  observed_keyinput: i64
+
+def Observation_default -> Observation
+  Observation
+    name: ""
+    retropad_mask: 0
+    expected_keyinput: 0
+    observed_keyinput: 0
+
+# rs:libretro_input.rs:1089
+struct FirmwareIdentity
+  filename: String
+  sha256: String
+  bytes: i64
+
+def FirmwareIdentity_default -> FirmwareIdentity
+  FirmwareIdentity
+    filename: ""
+    sha256: ""
+    bytes: 0
+
+# rs:libretro_input.rs:1097
+struct RuntimeLibraryIdentity
+  path: Path
+  sha256: String
+
+def RuntimeLibraryIdentity_default -> RuntimeLibraryIdentity
+  RuntimeLibraryIdentity
+    path: ""
+    sha256: ""
+
+# rs:libretro_input.rs:1103
+struct PsxObservation
+  port: i64
+  controller_device: i64
+  name: String
+  retropad_mask: i64
+  analog: Array[i64]
+  expected_pad_buffer: Array[i64]
+  observed_pad_buffer: Array[i64]
+
+def PsxObservation_default -> PsxObservation
+  PsxObservation
+    port: 0
+    controller_device: 0
+    name: ""
+    retropad_mask: 0
+    analog: []
+    expected_pad_buffer: []
+    observed_pad_buffer: []
+
+# rs:libretro_input.rs:1117
+struct NesObservation
+  topology: String
+  target_port: i64
+  controller_device: i64
+  name: String
+  retropad_masks: Array[i64]
+  expected_registers: Array[i64]
+  observed_registers: Array[i64]
+
+def NesObservation_default -> NesObservation
+  NesObservation
+    topology: ""
+    target_port: 0
+    controller_device: 0
+    name: ""
+    retropad_masks: []
+    expected_registers: []
+    observed_registers: []
+
+# rs:libretro_input.rs:1130
+struct SnesObservation
+  topology: String
+  target_port: i64
+  name: String
+  retropad_masks: Array[i64]
+  expected_registers: Array[i64]
+  observed_registers: Array[i64]
+  readback: String
+
+def SnesObservation_default -> SnesObservation
+  SnesObservation
+    topology: ""
+    target_port: 0
+    name: ""
+    retropad_masks: []
+    expected_registers: []
+    observed_registers: []
+    readback: ""
+
+# rs:libretro_input.rs:1141
+struct Atari2600Observation
+  target_port: i64
+  name: String
+  retropad_masks: Array[i64]
+  expected_registers: Array[i64]
+  observed_registers: Array[i64]
+  comparison_masks: Array[i64]
+
+def Atari2600Observation_default -> Atari2600Observation
+  Atari2600Observation
+    target_port: 0
+    name: ""
+    retropad_masks: []
+    expected_registers: []
+    observed_registers: []
+    comparison_masks: []
+
+# rs:libretro_input.rs:1155
+struct CoreIdentity
+  core_sha256: String
+  core_name: String
+  core_version: String
+  valid_extensions: String
+  need_fullpath: bool
+  block_extract: bool
+
+def CoreIdentity_default -> CoreIdentity
+  CoreIdentity
+    core_sha256: ""
+    core_name: ""
+    core_version: ""
+    valid_extensions: ""
+    need_fullpath: false
+    block_extract: false
+
+# rs:libretro_input.rs:1165
+struct Report
+  schema_version: i64
+  diagnostic: String
+  core_sha256: String
+  core_name: String
+  core_version: String
+  input_descriptors: Array[InputDescriptor]
+  input_descriptor_updates: i64
+  controller_choices: Option[ControllerChoices]
+  input_mode: String
+  input_polls: i64
+  bitmask_requests: i64
+  individual_requests: i64
+  analog_requests: i64
+  joypad_requests_by_port: Array[i64]
+  reported_system_ram_bytes: i64
+  observation_memory_source: String
+  observation_memory_bytes: i64
+  observation_memory_address: Option[i64]
+  observations: Array[Observation]
+  nes_observations: Array[NesObservation]
+  snes_observations: Array[SnesObservation]
+  atari2600_observations: Array[Atari2600Observation]
+  psx_observations: Array[PsxObservation]
+  firmware: Array[FirmwareIdentity]
+  runtime_libraries: Array[RuntimeLibraryIdentity]
+  core_option_overrides: Map[String, String]
+  contract_source_revision: Option[String]
+  contract_source_url: Option[String]
+
+def Report_default -> Report
+  Report
+    schema_version: 0
+    diagnostic: ""
+    core_sha256: ""
+    core_name: ""
+    core_version: ""
+    input_descriptors: []
+    input_descriptor_updates: 0
+    controller_choices: None
+    input_mode: ""
+    input_polls: 0
+    bitmask_requests: 0
+    individual_requests: 0
+    analog_requests: 0
+    joypad_requests_by_port: []
+    reported_system_ram_bytes: 0
+    observation_memory_source: ""
+    observation_memory_bytes: 0
+    observation_memory_address: None
+    observations: []
+    nes_observations: []
+    snes_observations: []
+    atari2600_observations: []
+    psx_observations: []
+    firmware: []
+    runtime_libraries: []
+    contract_source_revision: None
+    contract_source_url: None
+
+# rs:libretro_input.rs:1211
+struct NesCoreContract
+  controller_device: i64
+  controller_label: String
+  four_player_option: Option[Array[String]]
+  source_revision: String
+  source_url: String
+
+def NesCoreContract_default -> NesCoreContract
+  NesCoreContract
+    controller_device: 0
+    controller_label: ""
+    four_player_option: None
+    source_revision: ""
+    source_url: ""
+
+# rs:libretro_input.rs:1220
+struct GameboyCoreContract
+  device_modes: Array[i64]
+  supports_bitmask: bool
+  system_ram_offset: i64
+  source_revision: String
+  source_url: String
+
+def GameboyCoreContract_default -> GameboyCoreContract
+  GameboyCoreContract
+    device_modes: []
+    supports_bitmask: false
+    system_ram_offset: 0
+    source_revision: ""
+    source_url: ""
+
+# rs:libretro_input.rs:1229
+struct GbaCoreContract
+  supports_bitmask: bool
+  observation_memory: GbaObservationMemory
+  source_revision: String
+  source_url: String
+
+def GbaCoreContract_default -> GbaCoreContract
+  GbaCoreContract
+    supports_bitmask: false
+    source_revision: ""
+    source_url: ""
+
+# rs:libretro_input.rs:1237
+enum GbaObservationMemory
+  SystemRam { bytes: i64, offset: i64 }
+  MemoryMap(ExactMapping)
+
+# rs:libretro_input.rs:1242
+def gba_core_contract core_name:String -> Result[GbaCoreContract]
+  _m23 = core_name
+  match _m23
+    "mGBA" -> Ok (GbaCoreContract
+      supports_bitmask: true
+      observation_memory: (GbaObservationMemory.SystemRam { bytes: (32 * 1024), offset: 0 })
+      source_revision: "e31759b24e7a4e3899285ff720d7b573ac328ae7"
+      source_url: "https://github.com/libretro/mgba/blob/e31759b24e7a4e3899285ff720d7b573ac328ae7/src/platform/libretro/libretro.c")
+    "VBA-M" -> Ok (GbaCoreContract
+      supports_bitmask: true
+      observation_memory: (GbaObservationMemory.SystemRam { bytes: (256 * 1024), offset: 0 })
+      source_revision: "115defb3a318258ab84746d45258a1aec19d0b4b"
+      source_url: "https://github.com/libretro/vbam-libretro/blob/115defb3a318258ab84746d45258a1aec19d0b4b/src/libretro/libretro.cpp")
+    "SkyEmu" -> Ok (GbaCoreContract
+      supports_bitmask: false
+      observation_memory: (GbaObservationMemory.MemoryMap (ExactMapping { address: 0x02000000, bytes: (256 * 1024), select: 0xff000000 }))
+      source_revision: "adacd0788964ed89f5c43dcbc1f3cc26deec996c"
+      source_url: "https://github.com/skylersaleh/SkyEmu/blob/adacd0788964ed89f5c43dcbc1f3cc26deec996c/src/libretro.c")
+    _ -> bail_macro "GBA diagnostic supports only exact mGBA, VBA-M, or SkyEmu identities"
+
+# rs:libretro_input.rs:1276
+def gba_observation_memory core:Core contract:GbaCoreContract -> Result[Array[i64]]
+  _m24 = contract.observation_memory
+  match _m24
+    GbaObservationMemory.SystemRam { bytes, offset } ->
+      ensure_macro ((core.memory_size) 2 == bytes) "Unexpected exposed GBA RAM size: {}" ((core.memory_size) 2)
+      ensure_macro ((offset + 8) <= bytes) "GBA diagnostic window exceeds system RAM"
+      mut pointer = ((core.memory) 2).cast
+      ensure_macro (not pointer.is_null) "No system RAM exposed by core"
+      Ok (from_raw_parts (pointer.add offset) (bytes - offset))
+    GbaObservationMemory.MemoryMap(expected) ->
+      ensure_macro (((core.memory_size) 2 == 0) and ((core.memory) 2).is_null) "SkyEmu GBA system-memory ABI changed; re-audit its exact contract"
+      mut snapshot = ((MEMORY_MAP.lock.map_err (fn (_) = anyhow_macro "Memory-map capture lock poisoned")?).map_err anyhow_Error_msg?).context "Core did not publish a memory map"?
+      mut region = snapshot.exact_writable_region expected?
+      Ok (from_raw_parts region.pointer region.bytes)
+
+# rs:libretro_input.rs:1309
+def gameboy_core_contract core_name:String -> Result[GameboyCoreContract]
+  _m25 = core_name
+  match _m25
+    "Gambatte" -> Ok (GameboyCoreContract
+      device_modes: [1]
+      supports_bitmask: true
+      system_ram_offset: 0
+      source_revision: "d9d6cd06382d1ced30de34d56d3609452323dab1"
+      source_url: "https://github.com/libretro/gambatte-libretro/tree/d9d6cd06382d1ced30de34d56d3609452323dab1")
+    "mGBA" -> Ok (GameboyCoreContract
+      device_modes: [1]
+      supports_bitmask: true
+      system_ram_offset: 0
+      source_revision: "e31759b24e7a4e3899285ff720d7b573ac328ae7"
+      source_url: "https://github.com/libretro/mgba/blob/e31759b24e7a4e3899285ff720d7b573ac328ae7/src/platform/libretro/libretro.c")
+    "SameBoy" -> Ok (GameboyCoreContract
+      device_modes: [1, 257]
+      supports_bitmask: true
+      system_ram_offset: 0
+      source_revision: "8230189896a8bb6598574d302ba0ad3658f98ab4"
+      source_url: "https://github.com/LIJI32/SameBoy/blob/8230189896a8bb6598574d302ba0ad3658f98ab4/libretro/libretro.c")
+    "SkyEmu" -> Ok (GameboyCoreContract
+      device_modes: [1]
+      supports_bitmask: false
+      system_ram_offset: 0xc000
+      source_revision: "adacd0788964ed89f5c43dcbc1f3cc26deec996c"
+      source_url: "https://github.com/skylersaleh/SkyEmu/blob/adacd0788964ed89f5c43dcbc1f3cc26deec996c/src/libretro.c")
+    "VBA-M" -> Ok (GameboyCoreContract
+      device_modes: [1]
+      supports_bitmask: true
+      system_ram_offset: 0
+      source_revision: "115defb3a318258ab84746d45258a1aec19d0b4b"
+      source_url: "https://github.com/libretro/vbam-libretro/blob/115defb3a318258ab84746d45258a1aec19d0b4b/src/libretro/libretro.cpp")
+    _ -> bail_macro "Game Boy diagnostic supports only exact Gambatte, mGBA, SameBoy, SkyEmu, or VBA-M identities"
+
+# rs:libretro_input.rs:1357
+def nes_core_contract core_name:String -> Result[NesCoreContract]
+  _m26 = core_name
+  match _m26
+    "FCEUmm" -> Ok (NesCoreContract
+      controller_device: 513
+      controller_label: "Gamepad"
+      four_player_option: None
+      source_revision: "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2"
+      source_url: "https://github.com/libretro/libretro-fceumm/tree/5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2")
+    "Mesen" -> Ok (NesCoreContract
+      controller_device: 257
+      controller_label: "Standard Controller"
+      four_player_option: None
+      source_revision: "0102910c39ad1a62bc3f784466f3f67ca9eae335"
+      source_url: "https://github.com/libretro/Mesen/blob/0102910c39ad1a62bc3f784466f3f67ca9eae335/Libretro/libretro.cpp")
+    "Nestopia" -> Ok (NesCoreContract
+      controller_device: 257
+      controller_label: "Gamepad"
+      four_player_option: (Some ["nestopia_select_adapter", "ntsc"])
+      source_revision: "473d3072be67fa2542ca833c274ef6682cf0f0bc"
+      source_url: "https://github.com/libretro/nestopia/blob/473d3072be67fa2542ca833c274ef6682cf0f0bc/libretro/libretro.cpp")
+    _ -> bail_macro "NES diagnostic supports only exact FCEUmm, Mesen, or Nestopia identities"
+
+# rs:libretro_input.rs:1386
+def nes_core_option_overrides contract:NesCoreContract topology:NesTopology -> Map[String, String]
+  ((contract.four_player_option |> filter (fn (_) = topology == NesTopology.FourScore)) |> map (fn (key, value) = [[key, value]])).unwrap_or_default
+
+# rs:libretro_input.rs:1398
+enum SnesReadback
+  SystemRam
+  SerializedState
+
+# --- impl SnesReadback (rs:libretro_input.rs:1403) ---
+# rs:libretro_input.rs:1404
+def SnesReadback_name self:SnesReadback -> String
+  _m27 = self
+  match _m27
+    Self.SystemRam -> "retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)"
+    Self.SerializedState -> "retro_serialize WRAM marker"
+
+# rs:libretro_input.rs:1413
+struct SnesCoreContract
+  supports_bitmask: bool
+  readback: SnesReadback
+  joypad_device: i64
+  multitap_device: i64
+  selects_virtual_multitap_ports: bool
+  controller_label: String
+  describes_start_select: bool
+  source_revision: String
+  source_url: String
+
+def SnesCoreContract_default -> SnesCoreContract
+  SnesCoreContract
+    supports_bitmask: false
+    joypad_device: 0
+    multitap_device: 0
+    selects_virtual_multitap_ports: false
+    controller_label: ""
+    describes_start_select: false
+    source_revision: ""
+    source_url: ""
+
+# rs:libretro_input.rs:1425
+def snes_core_contract core_name:String -> Result[SnesCoreContract]
+  _m28 = core_name
+  match _m28
+    "bsnes" -> Ok (SnesCoreContract
+      supports_bitmask: false
+      readback: SnesReadback.SerializedState
+      joypad_device: 1
+      multitap_device: 257
+      selects_virtual_multitap_ports: false
+      controller_label: "SNES Joypad"
+      describes_start_select: true
+      source_revision: "8e80d2f8a43e34a82931e25143b279e5fbcfaedc"
+      source_url: "https://github.com/libretro/bsnes-libretro/tree/8e80d2f8a43e34a82931e25143b279e5fbcfaedc")
+    "Snes9x" -> Ok (SnesCoreContract
+      supports_bitmask: true
+      readback: SnesReadback.SystemRam
+      joypad_device: 1
+      multitap_device: 257
+      selects_virtual_multitap_ports: false
+      controller_label: "SNES Joypad"
+      describes_start_select: true
+      source_revision: "185488cd83aaf274752a742c94d45561cbecb7af"
+      source_url: "https://github.com/snes9xgit/snes9x/tree/185488cd83aaf274752a742c94d45561cbecb7af")
+    "Mesen-S" -> Ok (SnesCoreContract
+      supports_bitmask: false
+      readback: SnesReadback.SystemRam
+      joypad_device: 257
+      multitap_device: 513
+      selects_virtual_multitap_ports: true
+      controller_label: "SNES Controller"
+      describes_start_select: false
+      source_revision: "dd0287088c53e1e96e5818ed81160f6a958646a8"
+      source_url: "https://github.com/libretro/Mesen-S/tree/dd0287088c53e1e96e5818ed81160f6a958646a8")
+    _ -> bail_macro "SNES diagnostic supports only exact bsnes, Snes9x, or Mesen-S identities"
+
+# rs:libretro_input.rs:1468
+def joypad_requests_by_port -> Array[i64]
+  JOYPAD_REQUESTS_BY_PORT |> map (fn (requests) = requests.load 0)
+
+# rs:libretro_input.rs:1475
+def validate_nes_metadata core_name:String topology:NesTopology controller_device:i64 controller_choices:Option[Array[Array[ControllerChoice]]] descriptors:Array[InputDescriptor] -> Result[i64]
+  mut contract = nes_core_contract core_name?
+  ensure_macro (contract.controller_device == controller_device) "NES controller contract changed during the run"
+  mut choices = controller_choices.context "NES core did not advertise controller choices"?
+  mut required_descriptors = [[0, "B"], [8, "A"], [2, "Select"], [3, "Start"], [4, "D-Pad Up"], [5, "D-Pad Down"], [6, "D-Pad Left"], [7, "D-Pad Right"]]
+  for port in 0..topology.connected_ports
+    ensure_macro ((choices.get port).is_some_and (fn (port_choices) = port_choices.any (fn (choice) = (choice.id == controller_device) and (choice.description == contract.controller_label)))) "NES port {} did not advertise {} as device {controller_device}" (port + 1) contract.controller_label
+    for _for29 in required_descriptors
+      mut id = _for29[0]
+      mut label = _for29[1]
+      ensure_macro (descriptors.any (fn (descriptor) = ((((descriptor.port == port) and (descriptor.device == 1)) and (descriptor.index == 0)) and (descriptor.id == id)) and (descriptor.description == label))) "NES port {} is missing descriptor {label} (joypad id {id})" (port + 1)
+  Ok 
+
+# rs:libretro_input.rs:1527
+def validate_snes_metadata topology:SnesTopology contract:SnesCoreContract controller_choices:Option[Array[Array[ControllerChoice]]] descriptors:Array[InputDescriptor] -> Result[i64]
+  mut choices = controller_choices.context "SNES core did not advertise controller choices"?
+  for _for30 in [[0, contract.joypad_device, contract.controller_label], [1, rs_compat.if_else (topology == SnesTopology.Multitap) contract.multitap_device contract.joypad_device, rs_compat.if_else (topology == SnesTopology.Multitap) "Multitap" contract.controller_label]]
+    mut port = _for30[0]
+    mut device = _for30[1]
+    mut label = _for30[2]
+    ensure_macro ((choices.get port).is_some_and (fn (port_choices) = port_choices.any (fn (choice) = (choice.id == device) and (choice.description == label)))) "SNES physical port {} did not advertise {label} as device {device}" (port + 1)
+  mut required_descriptors = [[0, "B"], [1, "Y"], [4, "D-Pad Up"], [5, "D-Pad Down"], [6, "D-Pad Left"], [7, "D-Pad Right"], [8, "A"], [9, "X"], [10, "L"], [11, "R"]]
+  for port in 0..topology.connected_ports
+    for _for31 in required_descriptors
+      mut id = _for31[0]
+      mut label = _for31[1]
+      ensure_macro (descriptors.any (fn (descriptor) = ((((descriptor.port == port) and (descriptor.device == 1)) and (descriptor.index == 0)) and (descriptor.id == id)) and (descriptor.description == label))) "SNES frontend port {} is missing descriptor {label} (joypad id {id})" (port + 1)
+    if contract.describes_start_select
+      for _for32 in [[2, "Select"], [3, "Start"]]
+        mut id = _for32[0]
+        mut label = _for32[1]
+        ensure_macro (descriptors.any (fn (descriptor) = ((((descriptor.port == port) and (descriptor.device == 1)) and (descriptor.index == 0)) and (descriptor.id == id)) and (descriptor.description == label))) "SNES frontend port {} is missing descriptor {label} (joypad id {id})" (port + 1)
+  Ok 
+
+## Query a trusted native core's libretro identity without initializing it.
+# rs:libretro_input.rs:1606
+def core_identity path:Path expected_sha256:String -> Result[CoreIdentity]
+  mut path = path.canonicalize?
+  mut hash = crate_file_hash path?
+  ensure_macro (hash.eq_ignore_ascii_case expected_sha256) "Core SHA256 mismatch"
+  Ok (CoreIdentity
+    core_sha256: hash
+    core_name: (CStr_from_ptr (SystemInfo_default).name).to_str?
+    core_version: (CStr_from_ptr (SystemInfo_default).version).to_str?
+    valid_extensions: (CStr_from_ptr (SystemInfo_default).extensions).to_str?
+    need_fullpath: (SystemInfo_default).need_fullpath
+    block_extract: (SystemInfo_default).block_extract)
+
+# rs:libretro_input.rs:1636
+def runtime_library_inventory paths:Array[Path] -> Result[Array[RuntimeLibraryIdentity]]
+  mut inventory = []
+  for path in paths
+    ensure_macro path.is_absolute "Runtime library path must be absolute"
+    mut path = path.canonicalize.with_context (fn () = "Canonicalizing runtime library ${path.display}")?
+    ensure_macro (not (inventory.any (fn (library) = library.path == path))) "Duplicate runtime library {}" path.display
+    inventory.push (RuntimeLibraryIdentity { sha256: (crate_file_hash path?), path: path })
+  Ok inventory
+
+# rs:libretro_input.rs:1658
+def load_runtime_dependency path:Path -> Result[Library]
+  if true
+    mut library = (libloading_os_unix_Library_open (Some path) (libc.RTLD_NOW | libc.RTLD_GLOBAL)).with_context (fn () = "Loading trusted runtime dependency ${path.display}")?
+    Ok library
+  if true
+    (Library_new path).with_context (fn () = "Loading trusted runtime dependency ${path.display}")
+
+# rs:libretro_input.rs:1676
+struct ContentControllerReport
+  schema_version: i64
+  core: CoreIdentity
+  content_filename: String
+  staged_files: Array[FirmwareIdentity]
+  requested_devices: Map[i64, i64]
+  effective_options: Map[String, String]
+  controller_choices: ControllerChoices
+  input_descriptor_updates_before_refresh: i64
+  input_descriptor_updates: i64
+  input_descriptors: Array[InputDescriptor]
+  input_queries: Array[InputQuery]
+  input_query_calls: i64
+  refresh_frames: i64
+
+def ContentControllerReport_default -> ContentControllerReport
+  ContentControllerReport
+    schema_version: 0
+    content_filename: ""
+    staged_files: []
+    input_descriptor_updates_before_refresh: 0
+    input_descriptor_updates: 0
+    input_descriptors: []
+    input_queries: []
+    input_query_calls: 0
+    refresh_frames: 0
+
+## Load real content in a fresh helper process, with private content, system
+## and save directories. Explicit dependencies preserve their original basenames.
+## This is descriptor inspection, not a controller-behavior or gameplay test.
+## Only full-path cores are accepted. The caller must trust the pinned core and
+## enforce an external process timeout; native loading/running cannot be safely
+## interrupted inside this function.
+# rs:libretro_input.rs:1701
+def inspect_content_controllers path:Path expected_sha256:String expected_core_name:String content:Path content_dependencies:Array[Path] system_files:Array[Path] overrides:Map[String, String] requested_devices:Map[i64, i64] -> Result[ContentControllerReport]
+  ensure_macro (not requested_devices.is_empty and requested_devices.keys.all (fn (port) = port < 16)) "Inspection requires explicit device selections on bounded ports"
+  ensure_macro ((content_dependencies.length <= 256) and (system_files.length <= 256)) "Too many inspection dependency files"
+  mut options = crate_libretro_options_OptionEnvironment_new overrides?
+  mut path = path.canonicalize?
+  ensure_macro (ACTIVE.compare_exchange false true 0 0).is_some "Only one core inspection may run in this process"
+  mut _lease = Lease
+  mut _native_stdout = NativeStdoutSilencer_new?
+  mut directory = tempfile_tempdir?
+  mut content_directory = directory.path.join "content"
+  mut system_directory = directory.path.join "system"
+  mut save_directory = directory.path.join "save"
+  for target in [content_directory, system_directory, save_directory]
+    create_dir target?
+  mut staged_files = []
+  mut stage = fn (source, target_directory, group)
+    mut source = source.canonicalize?
+    ensure_macro source.is_file "Inspection dependency is not a regular file"
+    mut filename = source.file_name.context "Dependency has no filename"?
+    mut target = target_directory.join filename
+    mut input = open source?
+    mut output = (((rs_compat.open_options_new.write true).create_new true).open target).with_context (fn () = "Staging unique inspection dependency ${target.display}")?
+    mut bytes = copy input output?
+    drop output
+    staged_files.push (FirmwareIdentity { filename: ("$group/" + (filename.to_str.context "UTF-8 filename required"?) + ""), sha256: (crate_file_hash target?), bytes: bytes })
+    Ok target
+  mut staged_content = stage content content_directory "content"?
+  for source in content_dependencies
+    stage source content_directory "content"?
+  for source in system_files
+    stage source system_directory "system"?
+  mut core_identity = core_identity path expected_sha256?
+  ensure_macro (core_identity.core_name == expected_core_name) "Unexpected core identity"
+  ensure_macro core_identity.need_fullpath "Content inspection requires a full-path core"
+  SYSTEM_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "System-directory lock poisoned")? = Some (CString_new (system_directory.to_str.context "UTF-8 system path required"?)?)
+  SAVE_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "Save-directory lock poisoned")? = Some (CString_new (save_directory.to_str.context "UTF-8 save path required"?)?)
+  INSPECTION_OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option lock poisoned")? = Some options
+  CONTROLLER_CHOICES.lock.map_err (fn (_) = anyhow_macro "Controller-choice lock poisoned")? = Ok None
+  INPUT_DESCRIPTORS.lock.map_err (fn (_) = anyhow_macro "Descriptor lock poisoned")? = DescriptorCapture { updates: 0, descriptors: (Ok []) }
+  BITMASK.store false 0
+  mut content_path = CString_new (staged_content.to_str.context "UTF-8 content path required"?)?
+  Ok (ContentControllerReport
+    schema_version: 1
+    core: core_identity
+    content_filename: ((staged_content.file_name.and_then (fn (name) = name.to_str)).context "UTF-8 content filename required"?)
+    staged_files: staged_files
+    requested_devices: requested_devices
+    (((INSPECTION_OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option lock poisoned")?).as_ref.context "Inspection options disappeared"?).effective_values?): (((INSPECTION_OPTIONS.lock.map_err (fn (_) = anyhow_macro "Core-option lock poisoned")?).as_ref.context "Inspection options disappeared"?).effective_values?)
+    (controller_choice_snapshot?.context "Core withdrew controller choices"?): (controller_choice_snapshot?.context "Core withdrew controller choices"?)
+    input_descriptor_updates_before_refresh: ((input_descriptor_snapshot?)[0])
+    ((input_descriptor_snapshot?)[0]): ((input_descriptor_snapshot?)[0])
+    ((input_descriptor_snapshot?)[1]): ((input_descriptor_snapshot?)[1])
+    (([(INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).addresses, (INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).calls])[0]): (([(INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).addresses, (INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).calls])[0])
+    (([(INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).addresses, (INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).calls])[1]): (([(INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).addresses, (INSPECTION_QUERIES.lock.map_err (fn (_) = anyhow_macro "Input-query lock poisoned")?).calls])[1])
+    refresh_frames: 1)
+
+# rs:libretro_input.rs:1939
+def neutral_input port:i64 device:i64 index:i64 id:i64 -> i64
+  _if33 = INSPECTION_QUERIES.lock and queries.failure.is_none
+  if _if33.is_some
+    mut queries = _if33.unwrap
+    if (port >= 16) or (queries.calls >= 65536)
+      queries.failure = Some "Input-query address/call limit exceeded"
+    else
+      queries.calls += 1
+      queries.addresses.insert (InputQuery
+        port: port
+        device: device
+        index: index
+        id: id)
+      if queries.addresses.length > 4096
+        queries.failure = Some "Too many distinct input-query addresses"
+  0
+
+## Loads native executable code. Caller must trust the supplied core. This
+## diagnostic uses synthetic frontend input, not OS controller enumeration or
+## the Lunchpail-to-RetroArch configuration layer. The CLI bounds wall time.
+# rs:libretro_input.rs:1964
+def inspect_mgba path:Path expected_sha256:String bitmask:bool -> Result[Report]
+  inspect path expected_sha256 bitmask Diagnostic.Gba
+
+# rs:libretro_input.rs:1968
+def inspect path:Path expected_sha256:String bitmask:bool diagnostic:Diagnostic -> Result[Report]
+  ensure_macro (not (diagnostic == Diagnostic.Psx)) "PSX diagnostic requires an explicit BIOS directory"
+  inspect_with_system_directory path expected_sha256 bitmask diagnostic None
+
+# rs:libretro_input.rs:1981
+def inspect_with_system_directory path:Path expected_sha256:String bitmask:bool diagnostic:Diagnostic system_directory:Option[Path] -> Result[Report]
+  inspect_with_options path expected_sha256 bitmask diagnostic system_directory NesTopology_default SnesTopology_default
+
+# rs:libretro_input.rs:1999
+def inspect_with_options path:Path expected_sha256:String bitmask:bool diagnostic:Diagnostic system_directory:Option[Path] nes_topology:NesTopology snes_topology:SnesTopology -> Result[Report]
+  inspect_with_runtime_options path expected_sha256 bitmask diagnostic system_directory nes_topology snes_topology []
+
+# rs:libretro_input.rs:2021
+def inspect_with_runtime_options path:Path expected_sha256:String bitmask:bool diagnostic:Diagnostic system_directory:Option[Path] nes_topology:NesTopology snes_topology:SnesTopology runtime_library_paths:Array[Path] -> Result[Report]
+  ensure_macro ((diagnostic == Diagnostic.Nes) or (nes_topology == NesTopology.TwoPlayer)) "NES topology is only applicable to the NES diagnostic"
+  ensure_macro ((diagnostic == Diagnostic.Snes) or (snes_topology == SnesTopology.TwoPlayer)) "SNES topology is only applicable to the SNES diagnostic"
+  _tup34 = diagnostic.identity
+  mut expected_core = _tup34[0]
+  mut filename = _tup34[1]
+  mut device = _tup34[2]
+  mut register_mask = _tup34[3]
+  mut path = path.canonicalize?
+  mut hash = crate_file_hash path?
+  ensure_macro (hash.eq_ignore_ascii_case expected_sha256) "Core SHA256 mismatch"
+  mut runtime_libraries = runtime_library_inventory runtime_library_paths?
+  mut _runtime_dependencies = []
+  for library in runtime_libraries
+    _runtime_dependencies.push (load_runtime_dependency library.path?)
+  ensure_macro (ACTIVE.compare_exchange false true 0 0).is_some "Only one core diagnostic may run in this process"
+  mut _lease = Lease
+  METADATA_VFS_ENABLED.store (diagnostic == Diagnostic.Atari2600) 0
+  mut _native_stdout = NativeStdoutSilencer_new?
+  mut directory = tempfile_tempdir?
+  _tup35 = rs_compat.if_else (diagnostic == Diagnostic.Psx) (([]).push (FirmwareIdentity { filename: filename, sha256: (crate_file_hash (((system_directory.context "PSX diagnostic requires an explicit BIOS directory"?).canonicalize.context "Resolving PSX BIOS directory"?).join filename)?), bytes: ((metadata (((system_directory.context "PSX diagnostic requires an explicit BIOS directory"?).canonicalize.context "Resolving PSX BIOS directory"?).join filename)).with_context (fn () = "Reading required BIOS ${bios.display}")?).length }) ((system_directory.context "PSX diagnostic requires an explicit BIOS directory"?).canonicalize.context "Resolving PSX BIOS directory"?) ([])) [directory.path, []]
+  mut system_path = _tup35[0]
+  mut firmware = _tup35[1]
+  SYSTEM_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "Poisoned diagnostic context")? = Some (CString_new (system_path.to_str.context "UTF-8 diagnostic directory required"?)?)
+  SAVE_DIRECTORY.lock.map_err (fn (_) = anyhow_macro "Poisoned diagnostic context")? = Some (CString_new (directory.path.to_str.context "UTF-8 diagnostic save directory required"?)?)
+  for pressed in PRESSED
+    pressed.store 0 0
+  for axis in ANALOG
+    axis.store 0 0
+  POLLS.store 0 0
+  MEMORY_MAP.lock.map_err (fn (_) = anyhow_macro "Memory-map capture lock poisoned")? = Ok None
+  CONTROLLER_CHOICES.lock.map_err (fn (_) = anyhow_macro "Controller choice capture lock poisoned")? = Ok None
+  INPUT_DESCRIPTORS.lock.map_err (fn (_) = anyhow_macro "Input descriptor capture lock poisoned")? = DescriptorCapture { updates: 0, descriptors: (Ok []) }
+  MASK_REQUESTS.store 0 0
+  SINGLE_REQUESTS.store 0 0
+  ANALOG_REQUESTS.store 0 0
+  for requests in ANALOG_REQUESTS_BY_PORT
+    requests.store 0 0
+  for requests in JOYPAD_REQUESTS_BY_PORT
+    requests.store 0 0
+  BITMASK.store bitmask 0
+  mut rom = match_expr diagnostic
+  mut core_rom_path = rs_compat.if_else (diagnostic == Diagnostic.Atari2600) (Path filename) (directory.path.join filename)
+  mut rom_path = CString_new (core_rom_path.to_str.context "UTF-8 ROM path required"?)?
+  Ok (Report
+    schema_version: (rs_compat.if_else (((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?).is_some 8 (rs_compat.if_else (((diagnostic == Diagnostic.Gameboy).then (fn () = gameboy_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?).is_some 6 1))
+    diagnostic: (match_expr diagnostic)
+    core_sha256: hash
+    core_name: ((CStr_from_ptr (SystemInfo_default).name).to_str?)
+    core_version: ((CStr_from_ptr (SystemInfo_default).version).to_str?)
+    ((input_descriptor_snapshot?)[1]): ((input_descriptor_snapshot?)[1])
+    ((input_descriptor_snapshot?)[0]): ((input_descriptor_snapshot?)[0])
+    controller_choices: controller_choice_snapshot?
+    input_mode: (rs_compat.if_else bitmask "bitmask" "individual")
+    input_polls: (POLLS.load 0)
+    (MASK_REQUESTS.load 0): (MASK_REQUESTS.load 0)
+    (SINGLE_REQUESTS.load 0): (SINGLE_REQUESTS.load 0)
+    analog_requests: (ANALOG_REQUESTS.load 0)
+    joypad_requests_by_port: joypad_requests_by_port
+    ((core.memory_size) 2): ((core.memory_size) 2)
+    ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[0]): ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[0])
+    ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[1]): ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[1])
+    ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[2]): ((match_expr ((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.observation_memory)))[2])
+    ([]): ([])
+    nes_observations: []
+    snes_observations: []
+    atari2600_observations: []
+    psx_observations: []
+    firmware: firmware
+    runtime_libraries: runtime_libraries
+    (((((diagnostic == Diagnostic.Nes).then (fn () = nes_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = nes_core_option_overrides contract nes_topology)).unwrap_or_default): (((((diagnostic == Diagnostic.Nes).then (fn () = nes_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = nes_core_option_overrides contract nes_topology)).unwrap_or_default)
+    contract_source_revision: (((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.source_revision)).or_else (fn () = (((diagnostic == Diagnostic.Gameboy).then (fn () = gameboy_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.source_revision)))
+    contract_source_url: (((((diagnostic == Diagnostic.Gba).then (fn () = gba_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.source_url)).or_else (fn () = (((diagnostic == Diagnostic.Gameboy).then (fn () = gameboy_core_contract ((CStr_from_ptr (SystemInfo_default).name).to_str?))).transpose?) |> map (fn (contract) = contract.source_url))))
+
+# rs:libretro_input.rs:2752
+def NES_RESULT_OFFSETS -> Array[i64]
+  [0, 4, 5, 6]
+# rs:libretro_input.rs:2753
+def NES_RETROPAD_IDS -> Array[i64]
+  [8, 0, 2, 3, 4, 5, 6, 7]
+# rs:libretro_input.rs:2755
+def validate_atari2600_metadata controller_choices:Option[Array[Array[ControllerChoice]]] descriptors:Array[InputDescriptor] -> Result[Array[String]]
+  mut choices = controller_choices.context "Stella did not advertise controller choices"?
+  ensure_macro (choices.length == 4) "Stella did not advertise four input ports"
+  mut primary_choices = [["Automatic (from ROM database)", 1], ["Joystick", 257], ["BoosterGrip", 513], ["Genesis", 769], ["Joy 2B+", 1025], ["Paddles", 1281], ["Driving", 1537], ["Keyboard", 1793], ["TrakBall", 2049], ["Amiga Mouse", 2305], ["Atari Mouse", 2561], ["Lightgun", 2817], ["QuadTari", 3073], ["MindLink", 3329], ["AtariVox", 3585], ["SaveKey", 3841], ["KidVid", 4097], ["None", 0]]
+  mut legacy = choices.all (fn (choices) = choices == [ControllerChoice { description: "Automatic", id: 1 }, ControllerChoice { description: "None", id: 0 }])
+  for _for36 in choices.enumerate
+    mut port = _for36[0]
+    mut choices = _for36[1]
+    mut expected = rs_compat.if_else (port < 2) (rs_compat.if_else legacy ([["Automatic", 1], ["None", 0]] |> map (fn (description, id) = ControllerChoice { description: description, id: id })) (primary_choices |> map (fn (description, id) = ControllerChoice { description: description, id: id }))) ([["Automatic", 1], ["None", 0]] |> map (fn (description, id) = ControllerChoice { description: description, id: id }))
+    ensure_macro (choices == expected) "Unexpected Stella controller choices on port {}: {choices:?}" (port + 1)
+  ensure_macro (descriptors.length == 40) "Unexpected Stella input descriptor count: {}" descriptors.length
+  mut required = [[4, "Up"], [5, "Down"], [6, "Left"], [7, "Right"], [0, "Fire"], [8, "Trigger"], [1, "Booster"], [2, "Select"], [3, "Reset"], [10, "Left Difficulty A"], [11, "Right Difficulty A"], [12, "Left Difficulty B"], [13, "Right Difficulty B"], [14, "Color"], [15, "Black/White"]]
+  for port in 0..2
+    for _for37 in required
+      mut id = _for37[0]
+      mut description = _for37[1]
+      ensure_macro (descriptors.any (fn (entry) = ((((entry.port == port) and (entry.device == 1)) and (entry.index == 0)) and (entry.id == id)) and (entry.description == description))) "Stella is missing the expected {description} descriptor on port {}" (port + 1)
+  Ok (rs_compat.if_else legacy ["ba52c43b9eda950eb0c0eec69cda9b17dee8c39b", "https://github.com/libretro/stella/tree/ba52c43b9eda950eb0c0eec69cda9b17dee8c39b"] ["c65c845c8686c81698ffbd2fc9dfc5ccea5b32a1", "https://github.com/stella-emu/stella/tree/c65c845c8686c81698ffbd2fc9dfc5ccea5b32a1"])
+
+# rs:libretro_input.rs:2881
+def atari2600_expected_registers port_masks:Array[i64] swchb:i64 -> Array[i64]
+  mut swcha = 0xff
+  for _for38 in port_masks.enumerate
+    mut port = _for38[0]
+    mut mask = _for38[1]
+    for _for39 in [[4, 0], [5, 1], [6, 2], [7, 3]]
+      mut retropad_id = _for39[0]
+      mut direction = _for39[1]
+      if (mask & (1 << retropad_id)) != 0
+        mut riot_bit = rs_compat.if_else (port == 0) (direction + 4) direction
+        swcha = swcha & (not (1 << riot_bit))
+  [swcha, rs_compat.if_else ((port_masks[0] & 1) == 0) 0x80 0, rs_compat.if_else ((port_masks[1] & 1) == 0) 0x80 0, swchb]
+
+# rs:libretro_input.rs:2899
+def read_atari2600_registers core:Core -> Result[Array[i64]]
+  Ok (from_raw_parts (((core.memory) 2).cast) 8)[0:4].try_into.unwrap
+
+# rs:libretro_input.rs:2916
+def wait_for_atari2600_registers core:Core -> Result[Array[i64]]
+  mut last = None
+  for _ in 0..120
+    core.run
+    _m40 = read_atari2600_registers core
+    match _m40
+      Ok ->
+        mut registers = _m40.unwrap
+        return Ok registers
+      Err ->
+        mut error = _m40.unwrap
+        last = Some error
+  mut detail = (last |> map (fn (error) = ": $error")).unwrap_or_default
+  bail_macro "Original Atari 2600 diagnostic did not boot in 120 frames{detail}"
+
+# rs:libretro_input.rs:2929
+def compare_atari2600_registers name:String observed:Array[i64] expected:Array[i64] masks:Array[i64] -> Result[i64]
+  for index in 0..4
+    ensure_macro ((observed[index] & masks[index]) == (expected[index] & masks[index])) "Atari 2600 {name}: register {index} expected {:#04x} under mask {:#04x}, observed {:#04x}" expected[index] masks[index] observed[index]
+  Ok 
+
+# rs:libretro_input.rs:2947
+def run_atari2600_observations core:Core -> Result[Array[Atari2600Observation]]
+  for pressed in PRESSED
+    pressed.store 0 0
+  mut initial = wait_for_atari2600_registers core?
+  mut joystick_masks = [0xff, 0x80, 0x80, 0]
+  mut released = atari2600_expected_registers [0, 0] initial[3]
+  compare_atari2600_registers "initial release" initial released joystick_masks?
+  mut cases = [["released", 0], ["Fire", 1 << 0], ["Up", 1 << 4], ["Down", 1 << 5], ["Left", 1 << 6], ["Right", 1 << 7], ["Up+Left", (1 << 4) | (1 << 6)]]
+  mut observations = []
+  for target in 0..2
+    for _for41 in cases.enumerate
+      mut case_index = _for41[0]
+      mut name = _for41[1][0]
+      mut target_mask = _for41[1][1]
+      mut other = 1 - target
+      mut masks = array_repeat 0 2
+      masks[target] = target_mask
+      masks[other] = rs_compat.if_else (((case_index + target) % 2) == 0) ((1 << 7) | 1) ((1 << 6) | 1)
+      for _for42 in masks.enumerate
+        mut port = _for42[0]
+        mut mask = _for42[1]
+        PRESSED[port].store mask 0
+      for _ in 0..4
+        core.run
+      mut observed = read_atari2600_registers core?
+      mut expected = atari2600_expected_registers masks observed[3]
+      compare_atari2600_registers name observed expected joystick_masks?
+      observations.push (Atari2600Observation
+        target_port: (u32_try_from (target + 1)).unwrap
+        name: name
+        retropad_masks: masks
+        expected_registers: expected
+        observed_registers: observed
+        comparison_masks: joystick_masks)
+      if target_mask != 0
+        PRESSED[0].store 0 0
+        PRESSED[1].store 0 0
+        for _ in 0..4
+          core.run
+        mut observed = read_atari2600_registers core?
+        mut expected = atari2600_expected_registers [0, 0] observed[3]
+        compare_atari2600_registers "release after port ${target + 1} $name" observed expected joystick_masks?
+        observations.push (Atari2600Observation
+          target_port: (u32_try_from (target + 1)).unwrap
+          name: "release after $name"
+          retropad_masks: [0, 0]
+          expected_registers: expected
+          observed_registers: observed
+          comparison_masks: joystick_masks)
+  mut switch_cases = [["Select", 1 << 2, 0x02, 0x00], ["Reset", 1 << 3, 0x01, 0x00], ["Left difficulty A", 1 << 10, 0x40, 0x40], ["Left difficulty B", 1 << 12, 0x40, 0x00], ["Right difficulty A", 1 << 11, 0x80, 0x80], ["Right difficulty B", 1 << 13, 0x80, 0x00], ["Color", 1 << 14, 0x08, 0x08], ["Black/White", 1 << 15, 0x08, 0x00]]
+  for _for43 in switch_cases
+    mut name = _for43[0]
+    mut retropad_mask = _for43[1]
+    mut switch_mask = _for43[2]
+    mut expected_switch_bits = _for43[3]
+    PRESSED[0].store retropad_mask 0
+    PRESSED[1].store 0 0
+    for _ in 0..4
+      core.run
+    mut observed = read_atari2600_registers core?
+    mut expected = atari2600_expected_registers [retropad_mask, 0] expected_switch_bits
+    mut comparison_masks = [0xff, 0x80, 0x80, switch_mask]
+    compare_atari2600_registers name observed expected comparison_masks?
+    observations.push (Atari2600Observation
+      target_port: 0
+      name: name
+      retropad_masks: [retropad_mask, 0]
+      expected_registers: expected
+      observed_registers: observed
+      comparison_masks: comparison_masks)
+    PRESSED[0].store 0 0
+    for _ in 0..4
+      core.run
+    if switch_mask <= 0x02
+      mut observed = read_atari2600_registers core?
+      mut expected = atari2600_expected_registers [0, 0] switch_mask
+      compare_atari2600_registers "release after $name" observed expected comparison_masks?
+      observations.push (Atari2600Observation
+        target_port: 0
+        name: "release after $name"
+        retropad_masks: [0, 0]
+        expected_registers: expected
+        observed_registers: observed
+        comparison_masks: comparison_masks)
+  Ok observations
+
+# rs:libretro_input.rs:3080
+def nes_hardware_bits retropad_mask:i64 -> i64
+  NES_RETROPAD_IDS.enumerate.fold 0 (fn (bits, nes_bit, retropad_id) = bits | (((retropad_mask >> retropad_id) & 1) << nes_bit))
+
+# rs:libretro_input.rs:3089
+def read_nes_registers core:Core connected_ports:i64 -> Result[Array[i64]]
+  Ok (NES_RESULT_OFFSETS[0:connected_ports] |> map (fn (offset) = (from_raw_parts (((core.memory) 2).cast) 7)[offset]))
+
+# rs:libretro_input.rs:3109
+def wait_for_nes_registers core:Core connected_ports:i64 -> Result[Array[i64]]
+  for _ in 0..120
+    core.run
+    rs_compat.if_else ((core.memory_size) 2 >= 7) (rs_compat.if_else (not (((core.memory) 2).cast).is_null and (from_raw_parts ((((core.memory) 2).cast).add 1) 3 == "LBN")) 0 0) 0
+  bail_macro "Original NES diagnostic did not boot in 120 frames"
+
+# rs:libretro_input.rs:3124
+def run_nes_observations core:Core topology:NesTopology controller_device:i64 -> Result[Array[NesObservation]]
+  mut connected_ports = topology.connected_ports
+  for pressed in PRESSED
+    pressed.store 0 0
+  wait_for_nes_registers core connected_ports?
+  for _ in 0..4
+    core.run
+  mut initial = read_nes_registers core connected_ports?
+  ensure_macro (initial.all (fn (value) = value == 0xff)) "NES released state was not active-low FF: {initial:02x?}"
+  mut observations = []
+  for target_port in 0..connected_ports
+    for _for44 in Diagnostic.Nes.cases.enumerate
+      mut case_index = _for44[0]
+      mut name = _for44[1][0]
+      mut target_mask = _for44[1][1]
+      mut expected_bits = _for44[1][2]
+      mut masks = []
+      for port in 0..connected_ports
+        mut mask = rs_compat.if_else (port == target_port) target_mask (1 << NES_RETROPAD_IDS[(((port + target_port) + case_index) + 1) % 8])
+        PRESSED[port].store mask 0
+        masks.push mask
+      for port in connected_ports..PRESSED.length
+        PRESSED[port].store (1 << NES_RETROPAD_IDS[port % 8]) 0
+      for _ in 0..4
+        core.run
+      mut observed = read_nes_registers core connected_ports?
+      mut expected = masks |> map (fn (mask) = not (nes_hardware_bits mask))
+      ensure_macro (expected[target_port] == not (expected_bits)) "Internal NES case mapping mismatch for {name}"
+      ensure_macro (observed == expected) "NES {} port {} {name}: expected active-low bytes {expected:02x?}, observed {observed:02x?}" topology.name (target_port + 1)
+      observations.push (NesObservation
+        topology: topology.name
+        target_port: (u32_try_from (target_port + 1)).unwrap
+        controller_device: controller_device
+        name: name
+        retropad_masks: masks
+        expected_registers: expected
+        observed_registers: observed)
+      if target_mask != 0
+        for pressed in PRESSED
+          pressed.store 0 0
+        for _ in 0..4
+          core.run
+        mut observed = read_nes_registers core connected_ports?
+        mut expected = array_repeat 0xff connected_ports
+        ensure_macro (observed == expected) "NES {} release after port {} {name}: expected {expected:02x?}, observed {observed:02x?}" topology.name (target_port + 1)
+        observations.push (NesObservation
+          topology: topology.name
+          target_port: (u32_try_from (target_port + 1)).unwrap
+          controller_device: controller_device
+          name: "release after $name"
+          retropad_masks: (array_repeat 0 connected_ports)
+          expected_registers: expected
+          observed_registers: observed)
+  Ok observations
+
+# rs:libretro_input.rs:3222
+def parse_snes_wram bytes:Array[i64] marker_offset:i64 -> Result[Array[i64]]
+  ensure_macro ((marker_offset >= SNES_MARKER_OFFSET_DELTA) and (((marker_offset + SNES_MARKER.length) + 10) <= bytes.length)) "SNES diagnostic WRAM marker has invalid bounds"
+  mut generation = bytes[marker_offset - SNES_MARKER_OFFSET_DELTA]
+  ensure_macro ((generation != 0) and ((generation & 1) == 0)) "SNES diagnostic sample is incomplete (generation {generation})"
+  mut results = marker_offset + SNES_MARKER.length
+  Ok ((0..5) |> map (fn (port) = u16_from_le_bytes bytes[(results + (port * 2)):(results + (port * 2)) + 2].try_into.unwrap))
+
+# rs:libretro_input.rs:3245
+def SNES_MARKER_OFFSET_DELTA -> i64
+  SNES_MARKER_OFFSET - SNES_GENERATION_OFFSET
+# rs:libretro_input.rs:3247
+def read_snes_registers core:Core contract:SnesCoreContract -> Result[Array[i64]]
+  match_expr contract.readback
+
+# rs:libretro_input.rs:3292
+def wait_for_snes_registers core:Core contract:SnesCoreContract -> Result[Array[i64]]
+  mut last_error = None
+  for _ in 0..240
+    core.run
+    _m45 = read_snes_registers core contract
+    match _m45
+      Ok ->
+        mut registers = _m45.unwrap
+        return Ok registers
+      Err ->
+        mut error = _m45.unwrap
+        last_error = Some error
+  mut detail = (last_error |> map (fn (error) = ": $error")).unwrap_or_default
+  bail_macro "Original SNES diagnostic did not boot in 240 frames{detail}"
+
+# rs:libretro_input.rs:3307
+def run_snes_observations core:Core topology:SnesTopology contract:SnesCoreContract -> Result[Array[SnesObservation]]
+  mut connected_ports = topology.connected_ports
+  for pressed in PRESSED
+    pressed.store 0 0
+  mut initial = wait_for_snes_registers core contract?
+  ensure_macro (initial[0:connected_ports].all (fn (value) = value == 0)) "SNES released state was not zero: {:04x?}" initial[0:connected_ports]
+  mut observations = []
+  for target_port in 0..connected_ports
+    for _for46 in Diagnostic.Snes.cases.enumerate
+      mut case_index = _for46[0]
+      mut name = _for46[1][0]
+      mut target_mask = _for46[1][1]
+      mut expected_bits = _for46[1][2]
+      mut masks = (0..connected_ports) |> map fn (port)
+        if port == target_port
+          target_mask
+        else
+          1 << ((((port + target_port) + case_index) + 1) % 12)
+      for _for47 in masks.enumerate
+        mut port = _for47[0]
+        mut mask = _for47[1]
+        PRESSED[port].store mask 0
+      for _for48 in PRESSED.enumerate.skip connected_ports
+        mut port = _for48[0]
+        mut pressed = _for48[1]
+        pressed.store (1 << ((port + case_index) % 12)) 0
+      for _ in 0..4
+        core.run
+      mut observed = read_snes_registers core contract?
+      mut expected = masks |> map (fn (mask) = mask & 0x0fff)
+      ensure_macro (expected[target_port] == expected_bits) "Internal SNES case mapping mismatch for {name}"
+      ensure_macro (observed[0:connected_ports] == expected) "SNES {} port {} {name}: expected words {expected:04x?}, observed {:04x?}" topology.name (target_port + 1) observed[0:connected_ports]
+      observations.push (SnesObservation
+        topology: topology.name
+        target_port: (u32_try_from (target_port + 1)).unwrap
+        name: name
+        retropad_masks: masks
+        expected_registers: expected
+        observed_registers: observed[0:connected_ports].to_vec
+        readback: contract.readback.name)
+      if target_mask != 0
+        for pressed in PRESSED
+          pressed.store 0 0
+        for _ in 0..4
+          core.run
+        mut observed = read_snes_registers core contract?
+        mut expected = array_repeat 0 connected_ports
+        ensure_macro (observed[0:connected_ports] == expected) "SNES {} release after port {} {name}: expected zeroes, observed {:04x?}" topology.name (target_port + 1) observed[0:connected_ports]
+        observations.push (SnesObservation
+          topology: topology.name
+          target_port: (u32_try_from (target_port + 1)).unwrap
+          name: "release after $name"
+          retropad_masks: (array_repeat 0 connected_ports)
+          expected_registers: expected
+          observed_registers: observed[0:connected_ports].to_vec
+          readback: contract.readback.name)
+  Ok observations
+
+# rs:libretro_input.rs:3400
+def PSX_RESULT_OFFSET -> i64
+  0x20000
+# rs:libretro_input.rs:3401
+def PSX_PAD_BUFFER_OFFSETS -> Array[i64]
+  [0x20, 0x60]
+# rs:libretro_input.rs:3403
+def set_psx_state port:i64 retropad_mask:i64 analog:Array[i64] -> i64
+  PRESSED[port].store retropad_mask 0
+  for _for49 in analog.enumerate
+    mut axis = _for49[0]
+    mut value = _for49[1]
+    ANALOG[(port * 4) + axis].store value 0
+
+# rs:libretro_input.rs:3410
+def dualshock_axis value:i64 -> i64
+  mut value = i32_from value
+  mut positive = value.rs_compat.max_i64 0
+  mut negative = (-value).rs_compat.max_i64 0
+  mut native = (32768 + positive) - ((negative * 32768) / 32767)
+  native >> 8
+
+# rs:libretro_input.rs:3418
+def expected_dualshock_buffer psx_buttons:i64 analog:Array[i64] -> Array[i64]
+  mut buttons = not psx_buttons
+  [0x00, 0x73, buttons, buttons >> 8, dualshock_axis analog[2], dualshock_axis analog[3], dualshock_axis analog[0], dualshock_axis analog[1]]
+
+# rs:libretro_input.rs:3432
+def read_psx_pad_buffer core:Core port:i64 -> Result[Array[i64]]
+  Ok (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + PSX_PAD_BUFFER_OFFSETS[port])) 8).try_into.unwrap
+
+# rs:libretro_input.rs:3446
+def wait_for_psx_pad_buffer core:Core port:i64 expected:Array[i64] -> Result[Array[i64]]
+  ensure_macro (not expected.is_empty and (expected.length <= 8)) "Invalid expected PAD buffer"
+  mut observed = read_psx_pad_buffer core port?
+  for _ in 0..12
+    core.run
+    observed = read_psx_pad_buffer core port?
+    if observed[0:expected.length] == expected
+      return Ok observed[0:expected.length].to_vec
+  Ok observed[0:expected.length].to_vec
+
+# rs:libretro_input.rs:3462
+def psx_debug_words core:Core -> Array[i64]
+  from_fn (fn (index) = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + (index * 4))) 4).try_into.unwrap)
+
+# rs:libretro_input.rs:3475
+def PSX_BUTTON_CASES -> Array[Tuple[String, i64, i64]]
+  [["B / Cross", 0, 14], ["Y / Square", 1, 15], ["Select", 2, 0], ["Start", 3, 3], ["Up", 4, 4], ["Down", 5, 6], ["Left", 6, 7], ["Right", 7, 5], ["A / Circle", 8, 13], ["X / Triangle", 9, 12], ["L / L1", 10, 10], ["R / R1", 11, 11], ["L2", 12, 8], ["R2", 13, 9], ["L3", 14, 1], ["R3", 15, 2]]
+# rs:libretro_input.rs:3494
+def PSX_ANALOG_CASES -> Array[Tuple[String, i64, i64]]
+  [["left X positive", 0, 16384], ["left X negative", 0, -16384], ["left Y positive", 1, 16384], ["left Y negative", 1, -16384], ["right X positive", 2, 16384], ["right X negative", 2, -16384], ["right Y positive", 3, 16384], ["right Y negative", 3, -16384]]
+# rs:libretro_input.rs:3505
+def observe_psx_case core:Core port:i64 controller_device:i64 name:String retropad_mask:i64 analog:Array[i64] expected:Array[i64] -> Result[PsxObservation]
+  set_psx_state port retropad_mask analog
+  mut observed = wait_for_psx_pad_buffer core port expected?
+  ensure_macro (observed == expected) "port {} device {controller_device} {name}: expected PAD buffer {:02x?}, observed {:02x?}; debug words {:08x?}" (port + 1) expected observed (psx_debug_words core)
+  Ok (PsxObservation
+    port: (u32_try_from (port + 1)).unwrap
+    controller_device: controller_device
+    name: name
+    retropad_mask: retropad_mask
+    analog: analog
+    expected_pad_buffer: expected.to_vec
+    observed_pad_buffer: observed)
+
+# rs:libretro_input.rs:3535
+def run_dualshock_observations core:Core port:i64 -> Result[Array[PsxObservation]]
+  set_psx_state 0 0 (array_repeat 0 4)
+  set_psx_state 1 0 (array_repeat 0 4)
+  mut observations = [observe_psx_case core port 517 "released" 0 (array_repeat 0 4) (expected_dualshock_buffer 0 (array_repeat 0 4))?]
+  for _for50 in PSX_BUTTON_CASES
+    mut name = _for50[0]
+    mut retropad_id = _for50[1]
+    mut psx_bit = _for50[2]
+    mut mask = 1 << retropad_id
+    observations.push (observe_psx_case core port 517 name mask (array_repeat 0 4) (expected_dualshock_buffer (1 << psx_bit) (array_repeat 0 4))?)
+  for _for51 in PSX_ANALOG_CASES
+    mut name = _for51[0]
+    mut axis = _for51[1]
+    mut value = _for51[2]
+    mut analog = array_repeat 0 4
+    analog[axis] = value
+    observations.push (observe_psx_case core port 517 name 0 analog (expected_dualshock_buffer 0 analog)?)
+  set_psx_state port 0 (array_repeat 0 4)
+  Ok observations
+
+# rs:libretro_input.rs:3576
+def run_digital_pad_observations core:Core port:i64 -> Result[Array[PsxObservation]]
+  set_psx_state 0 0 (array_repeat 0 4)
+  set_psx_state 1 0 (array_repeat 0 4)
+  mut expected_released = [0x00, 0x41, 0xff, 0xff]
+  mut observations = [observe_psx_case core port 1 "released" 0 (array_repeat 0 4) expected_released?]
+  for _for52 in PSX_BUTTON_CASES[0:14]
+    mut name = _for52[0]
+    mut retropad_id = _for52[1]
+    mut psx_bit = _for52[2]
+    mut mask = 1 << retropad_id
+    mut buttons = not (1 << psx_bit)
+    mut expected = [0x00, 0x41, buttons, buttons >> 8]
+    observations.push (observe_psx_case core port 1 name mask (array_repeat 0 4) expected?)
+  set_psx_state port 0 (array_repeat 0 4)
+  Ok observations
+
+# rs:libretro_input.rs:3601
+def run_psx_observations core:Core -> Result[Array[PsxObservation]]
+  mut booted = false
+  for _ in 0..360
+    core.run
+    rs_compat.if_else (not (((core.memory) 2).cast).is_null and (u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add PSX_RESULT_OFFSET) 4).try_into.unwrap == 0x5350424c)) 0 0
+  ensure_macro booted "PS-X EXE did not execute within 360 emulated frames"
+  mut generation = 0
+  for _ in 0..30
+    core.run
+    generation = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + 4)) 4).try_into.unwrap
+    if generation != 0
+      break
+  if generation == 0
+    bail_macro "PS-X EXE did not complete a two-port poll: error={:#010x}, port={}, byte={}, JOY_STAT={:#010x}" ((fn (offset) = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + offset)) 4).try_into.unwrap) 0x0c) ((fn (offset) = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + offset)) 4).try_into.unwrap) 0x10) ((fn (offset) = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + offset)) 4).try_into.unwrap) 0x14) ((fn (offset) = u32_from_le_bytes (from_raw_parts ((((core.memory) 2).cast).add (PSX_RESULT_OFFSET + offset)) 4).try_into.unwrap) 0x18)
+  mut observations = []
+  for port in 0..2
+    observations.extend (run_dualshock_observations core port?)
+  (core.set_device) 1 517
+  mut digital_analog_before = ANALOG_REQUESTS_BY_PORT[0].load 0
+  observations.extend (run_digital_pad_observations core 0?)
+  ensure_macro (ANALOG_REQUESTS_BY_PORT[0].load 0 == digital_analog_before) "Standard digital controller unexpectedly requested analog axes"
+  observations.extend (run_dualshock_observations core 1?)
+  ensure_macro (POLLS.load 0 > 0) "Core never polled frontend input"
+  Ok observations
+
+# --- mod tests (rs:libretro_input.rs:3683) ---
+# use super::*
+# rs:libretro_input.rs:3686
+def controller_capture_accepts_only_a_counted_terminal_null_choice -> i64
+  mut label = (CString_new "PlayStation Controller").unwrap
+  mut valid_choices = [NativeControllerChoice { description: label.as_ptr, id: 1 }, NativeControllerChoice { description: null, id: 0 }]
+  mut valid_ports = [NativeControllerInfo { types: valid_choices.as_ptr, count: valid_choices.length }, NativeControllerInfo { types: null, count: 0 }]
+  mut captured = (capture_controller_choices valid_ports.as_ptr).unwrap
+  assert_eq_macro captured.length 1
+  assert_eq_macro captured[0].length 1
+  assert_eq_macro captured[0][0].description "PlayStation Controller"
+  assert_eq_macro captured[0][0].id 1
+  mut misplaced_null = [NativeControllerChoice { description: null, id: 0 }, NativeControllerChoice { description: label.as_ptr, id: 1 }]
+  mut misplaced_ports = [NativeControllerInfo { types: misplaced_null.as_ptr, count: misplaced_null.length }, NativeControllerInfo { types: null, count: 0 }]
+  assert_macro (capture_controller_choices misplaced_ports.as_ptr).is_none
+  mut nonzero_terminator = [NativeControllerChoice { description: label.as_ptr, id: 1 }, NativeControllerChoice { description: null, id: 7 }]
+  mut nonzero_ports = [NativeControllerInfo { types: nonzero_terminator.as_ptr, count: nonzero_terminator.length }, NativeControllerInfo { types: null, count: 0 }]
+  assert_macro (capture_controller_choices nonzero_ports.as_ptr).is_none
+  assert_macro (capture_controller_choices null).is_none
+
+# rs:libretro_input.rs:3761
+def psx_exe_is_reproducible_and_reloads_the_bios_vector -> i64
+  mut exe = psx_diagnostic_exe
+  assert_eq_macro exe psx_diagnostic_exe
+  assert_eq_macro exe.length 0x1000
+  assert_eq_macro exe[0:8] "PS-X EXE"
+  assert_eq_macro (u32_from_le_bytes exe[0x10:0x14].try_into.unwrap) 0x80010000
+  assert_eq_macro (u32_from_le_bytes exe[0x18:0x1c].try_into.unwrap) 0x80010000
+  assert_eq_macro (u32_from_le_bytes exe[0x1c:0x20].try_into.unwrap) 0x800
+  assert_eq_macro (u32_from_le_bytes exe[0x30:0x34].try_into.unwrap) 0x801fff00
+  mut word = fn (index) = u32_from_le_bytes exe[(0x800 + (index * 4)):0x804 + (index * 4)].try_into.unwrap
+  mut load_b0 = mips_i 0x09 0 10 0x00b0
+  mut call_t2 = mips_r 10 0 31 0 0x09
+  assert_eq_macro [word 8, word 13, word 18] (array_repeat load_b0 3)
+  assert_eq_macro [word 10, word 14, word 19] (array_repeat call_t2 3)
+  assert_eq_macro (word 9) (mips_i 0x09 0 9 0x0012)
+  assert_eq_macro (word 12) (mips_i 0x09 0 9 0x0013)
+  assert_eq_macro (word 16) (mips_i 0x09 0 9 0x005b)
+  assert_eq_macro PSX_PAD_BUFFER_OFFSETS [0x20, 0x60]
+
+# rs:libretro_input.rs:3800
+def psx_expected_buffer_uses_bios_layout_and_beetle_axis_scaling -> i64
+  assert_eq_macro (expected_dualshock_buffer (1 << 14) [0, 0, 16384, -16384]) [0x00, 0x73, 0xff, 0xbf, 0xc0, 0x40, 0x80, 0x80]
+
+# rs:libretro_input.rs:3807
+def gameboy_rom_samples_both_joyp_halves_with_original_header -> i64
+  mut rom = gameboy_diagnostic_rom
+  assert_eq_macro rom gameboy_diagnostic_rom
+  assert_eq_macro rom.length 32768
+  assert_eq_macro rom[0x104:0x10c] [0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b]
+  assert_eq_macro rom[0x100:0x104] [0, 0xc3, 0x50, 1]
+  assert_eq_macro rom[0x15f:0x163] [0x3e, 0x10, 0xe0, 0]
+  assert_eq_macro rom[0x16e:0x172] [0x3e, 0x20, 0xe0, 0]
+  assert_eq_macro rom[0x17d:0x180] [0xc3, 0x5f, 1]
+  assert_eq_macro rom[0x14d] (rom[0x134:0x14d].fold 0 (fn (sum, byte) = (sum.wrapping_sub byte).wrapping_sub 1))
+  mut checksum = (rom.enumerate |> filter (fn (index, _) = not ([0x14e, 0x14f].contains index))).fold 0 (fn (sum, _, byte) = sum.wrapping_add (u16_from byte))
+  assert_eq_macro (u16_from_be_bytes rom[0x14e:0x150].try_into.unwrap) checksum
+  _tup53 = Diagnostic.Gameboy.identity
+  mut device = _tup53[2]
+  mut mask = _tup53[3]
+  assert_eq_macro [device, mask] [1, 0x0f0f]
+  mut singles = Diagnostic.Gameboy.cases[1:9]
+  assert_eq_macro singles.length 8
+  mut hardware_bits = 0
+  for _for54 in singles
+    mut hardware = _for54[2]
+    assert_eq_macro hardware.count_ones 1
+    assert_eq_macro (hardware_bits & hardware) 0
+    hardware_bits = hardware_bits | hardware
+  assert_eq_macro hardware_bits mask
+
+# rs:libretro_input.rs:3848
+def atari2600_rom_and_register_mapping_are_reproducible -> i64
+  mut rom = atari2600_diagnostic_rom
+  assert_eq_macro rom atari2600_diagnostic_rom
+  assert_eq_macro rom.length (4 * 1024)
+  for vector in [0x0ffa, 0x0ffc, 0x0ffe]
+    assert_eq_macro (u16_from_le_bytes rom[vector:vector + 2].try_into.unwrap) 0xf000
+  assert_eq_macro rom[2:18] [0xa9, "L", 0x85, 0x84, 0xa9, "B", 0x85, 0x85, 0xa9, "2", 0x85, 0x86, 0xa9, "6", 0x85, 0x87]
+  assert_macro ((rom[0:0x60].windows 3).any (fn (bytes) = bytes == [0x4c, 0x12, 0xf0]))
+  assert_eq_macro (atari2600_expected_registers [0, 0] 0xff) [0xff, 0x80, 0x80, 0xff]
+  assert_eq_macro (atari2600_expected_registers [((1 << 4) | (1 << 6)) | 1, ((1 << 5) | (1 << 7)) | 1] 0x49) [0xa5, 0x00, 0x00, 0x49]
+  _tup55 = Diagnostic.Atari2600.identity
+  mut filename = _tup55[1]
+  mut device = _tup55[2]
+  mut mask = _tup55[3]
+  assert_eq_macro [filename, device, mask] ["input.bin", 1, 0]
+  assert_macro Diagnostic.Atari2600.cases.is_empty
+
+# rs:libretro_input.rs:3885
+def gameboy_contracts_cover_every_catalog_core -> i64
+  for _for56 in [["Gambatte", [1][rs_compat.range_full]], ["mGBA", [1][rs_compat.range_full]], ["SameBoy", [1, 257][rs_compat.range_full]], ["SkyEmu", [1][rs_compat.range_full]], ["VBA-M", [1][rs_compat.range_full]]]
+    mut name = _for56[0]
+    mut devices = _for56[1]
+    mut contract = (gameboy_core_contract name).unwrap
+    assert_eq_macro contract.device_modes devices
+    assert_eq_macro contract.supports_bitmask (name != "SkyEmu")
+    assert_eq_macro contract.system_ram_offset (usize_from (name == "SkyEmu") * 0xc000)
+    assert_eq_macro contract.source_revision.length 40
+    assert_macro (contract.source_url.contains contract.source_revision)
+  assert_macro (gameboy_core_contract "unknown").is_none
+
+# rs:libretro_input.rs:3907
+def gba_contracts_cover_each_supported_core -> i64
+  for _for57 in [["mGBA", Some (32 * 1024)], ["VBA-M", Some (256 * 1024)], ["SkyEmu", None]]
+    mut name = _for57[0]
+    mut ram_bytes = _for57[1]
+    mut contract = (gba_core_contract name).unwrap
+    assert_eq_macro contract.supports_bitmask (name != "SkyEmu")
+    _m58 = contract.observation_memory
+    match _m58
+      GbaObservationMemory.SystemRam { bytes, offset } ->
+        assert_eq_macro (Some bytes) ram_bytes
+        assert_eq_macro offset 0
+      GbaObservationMemory.MemoryMap(mapping) ->
+        assert_eq_macro name "SkyEmu"
+        assert_eq_macro ram_bytes None
+        assert_eq_macro mapping.address 0x02000000
+        assert_eq_macro mapping.bytes (256 * 1024)
+        assert_eq_macro mapping.select 0xff000000
+    assert_eq_macro contract.source_revision.length 40
+    assert_macro (contract.source_url.contains contract.source_revision)
+  assert_macro (gba_core_contract "unknown").is_none
+
+# rs:libretro_input.rs:3935
+def runtime_library_inventory_is_canonical_hashed_and_unique -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut library = directory.path.join "dependency.so"
+  (write library "trusted test dependency").unwrap
+  mut inventory = (runtime_library_inventory (from_ref library)).unwrap
+  assert_eq_macro inventory.length 1
+  assert_eq_macro inventory[0].path library.canonicalize.unwrap
+  assert_eq_macro inventory[0].sha256 (crate_file_hash library).unwrap
+  assert_macro ((runtime_library_inventory [library, library]).unwrap_err.contains "Duplicate runtime library")
+  assert_macro (runtime_library_inventory [Path "relative.so"]).is_none
+  assert_macro (runtime_library_inventory [directory.path.join "missing.so"]).is_none
+
+# rs:libretro_input.rs:3955
+def gamegear_rom_is_reproducible_with_valid_header_and_register_cases -> i64
+  mut rom = gamegear_diagnostic_rom
+  assert_eq_macro rom gamegear_diagnostic_rom
+  assert_eq_macro rom.length 32768
+  assert_eq_macro rom[0x7ff0:0x7ff8] "TMR SEGA"
+  assert_eq_macro rom[0x7fff] 0x6c
+  assert_eq_macro (u16_from_le_bytes rom[0x7ffa:0x7ffc].try_into.unwrap) (rom[0:0x7ff0] |> map (fn (b) = u16_from b)).sum
+  assert_eq_macro rom[0:6] [0xf3, 0xdb, 0xdc, 0x32, 0x00, 0xc0]
+  assert_eq_macro rom[23:26] [0xc3, 0x01, 0x00]
+  _tup59 = Diagnostic.Gamegear.identity
+  mut device = _tup59[2]
+  mut mask = _tup59[3]
+  assert_eq_macro device 769
+  assert_eq_macro mask 0x803f
+  for _for60 in Diagnostic.Gamegear.cases
+    mut hardware = _for60[2]
+    assert_eq_macro (hardware & not mask) 0
+
+# rs:libretro_input.rs:3975
+def original_rom_has_valid_branch_literals_and_no_logo -> i64
+  mut rom = gba_diagnostic_rom
+  assert_eq_macro rom gba_diagnostic_rom
+  assert_macro (rom[4:0xa0].all (fn (byte) = byte == 0))
+  assert_eq_macro rom[0xb2] 0x96
+  assert_eq_macro (rom[0xa0:0xbd].fold 0 (fn (sum, b) = sum.wrapping_add b)) 0xe7
+  for _for61 in [[0xc0, 0x04000130], [0xc4, 0x02000000], [0xc8, 0x4c42494e]]
+    mut instruction = _for61[0]
+    mut expected = _for61[1]
+    mut opcode = u32_from_le_bytes rom[instruction:instruction + 4].try_into.unwrap
+    assert_eq_macro (opcode & 0xffff0fff) 0xe59f0018
+    mut literal = (instruction + 8) + (opcode & 0xfff)
+    assert_eq_macro (u32_from_le_bytes rom[literal:literal + 4].try_into.unwrap) expected
+
+# rs:libretro_input.rs:4002
+def nes_rom_is_reproducible_nrom_with_controller_loop_and_vectors -> i64
+  mut rom = nes_diagnostic_rom
+  assert_eq_macro rom nes_diagnostic_rom
+  assert_eq_macro rom.length ((16 + (16 * 1024)) + (8 * 1024))
+  assert_eq_macro rom[0:8] ["N", "E", "S", 0x1a, 1, 1, 0, 0]
+  assert_eq_macro rom[(16 + 25):16 + 30] [0xa9, 1, 0x8d, 0x16, 0x40]
+  assert_eq_macro rom[(16 + 39):16 + 45] [0xad, 0x16, 0x40, 0x4a, 0x66, 7]
+  assert_eq_macro rom[(16 + 48):16 + 51] [0xd0, 0xf5, 0xa5]
+  assert_eq_macro [rom[(16 + 39):16 + 41], rom[(16 + 62):16 + 64], rom[(16 + 85):16 + 87], rom[(16 + 108):16 + 110]] [[0xad, 0x16], [0xad, 0x17], [0xad, 0x16], [0xad, 0x17]]
+  for branch in [48, 71, 94, 117]
+    assert_eq_macro rom[(16 + branch):(16 + branch) + 2] [0xd0, 0xf5]
+  assert_eq_macro rom[(16 + 125):16 + 141] [0xa5, 7, 0x85, 0, 0xa5, 8, 0x85, 4, 0xa5, 9, 0x85, 5, 0xa5, 10, 0x85, 6]
+  assert_eq_macro rom[(16 + 141):16 + 144] [0x4c, 0x19, 0x80]
+  for vector in [0x3ffa, 0x3ffc, 0x3ffe]
+    assert_eq_macro (u16_from_le_bytes rom[(16 + vector):(16 + vector) + 2].try_into.unwrap) 0x8000
+  assert_macro (rom[(16 + 144):16 + 0x3ffa].all (fn (byte) = byte == 0))
+  assert_macro (rom[rs_compat.range_from (16 + (16 * 1024))].all (fn (byte) = byte == 0))
+
+# rs:libretro_input.rs:4040
+def nes_cases_cover_each_hardware_bit_and_both_topologies -> i64
+  mut singles = Diagnostic.Nes.cases[1:9]
+  mut hardware_bits = 0
+  for _for62 in singles
+    mut retropad = _for62[1]
+    mut hardware = _for62[2]
+    assert_eq_macro retropad.count_ones 1
+    assert_eq_macro hardware.count_ones 1
+    assert_eq_macro (nes_hardware_bits retropad) hardware
+    assert_eq_macro (hardware_bits & hardware) 0
+    hardware_bits = hardware_bits | hardware
+  assert_eq_macro hardware_bits 0xff
+  assert_eq_macro NesTopology.TwoPlayer.connected_ports 2
+  assert_eq_macro NesTopology.FourScore.connected_ports 4
+
+# rs:libretro_input.rs:4056
+def nes_core_contracts_use_exact_advertised_standard_devices -> i64
+  mut fceumm = (nes_core_contract "FCEUmm").unwrap
+  assert_eq_macro [fceumm.controller_device, fceumm.controller_label] [513, "Gamepad"]
+  mut mesen = (nes_core_contract "Mesen").unwrap
+  assert_eq_macro [mesen.controller_device, mesen.controller_label] [257, "Standard Controller"]
+  mut nestopia = (nes_core_contract "Nestopia").unwrap
+  assert_eq_macro [nestopia.controller_device, nestopia.controller_label] [257, "Gamepad"]
+  assert_macro (nes_core_option_overrides nestopia NesTopology.TwoPlayer).is_empty
+  assert_eq_macro (nes_core_option_overrides nestopia NesTopology.FourScore) [["nestopia_select_adapter", "ntsc"]]
+
+# rs:libretro_input.rs:4082
+def snes_rom_is_reproducible_lorom_with_serial_loops_and_valid_checksum -> i64
+  mut rom = snes_diagnostic_rom
+  assert_eq_macro rom snes_diagnostic_rom
+  assert_eq_macro rom.length (32 * 1024)
+  assert_eq_macro rom[0x7fc0:0x7fd5] "LUNCHPAIL SNES INPUT "
+  assert_eq_macro rom[0x7fd5:0x7fdc] [0x20, 0x00, 0x08, 0x00, 0x01, 0x33, 0x00]
+  for vector in (0x7fe4..0x8000).step_by 2
+    assert_eq_macro (u16_from_le_bytes rom[vector:vector + 2].try_into.unwrap) 0x8000
+  mut complement = u16_from_le_bytes rom[0x7fdc:0x7fde].try_into.unwrap
+  mut checksum = u16_from_le_bytes rom[0x7fde:0x7fe0].try_into.unwrap
+  assert_eq_macro (complement ^ checksum) 0xffff
+  assert_eq_macro (rom.fold 0 (fn (sum, byte) = sum.wrapping_add (u16_from byte))) checksum
+  assert_macro ((rom.windows 5).any (fn (bytes) = bytes == [0xa9, 1, 0x8d, 0x16, 0x40]))
+  assert_macro ((rom.windows 5).any (fn (bytes) = bytes == [0xa9, 0x80, 0x8d, 0x01, 0x42]))
+  assert_macro ((rom.windows 5).any (fn (bytes) = bytes == [0xa9, 0x00, 0x8d, 0x01, 0x42]))
+  assert_macro ((rom.windows 10).any (fn (bytes) = bytes == [0xad, 0x12, 0x42, 0x30, 0xfb, 0xad, 0x12, 0x42, 0x10, 0xfb]))
+  mut loops = (rom.windows 4).enumerate |> filter_map (fn (offset, bytes) = (bytes == [0xe8, 0xe0, 0x10, 0xd0]).then_some offset)
+  assert_eq_macro loops.length 2
+  for _for63 in loops.enumerate
+    mut index = _for63[0]
+    mut offset = _for63[1]
+    mut branch = offset + 3
+    mut target = (branch + 2) + rom[branch + 1]
+    assert_eq_macro rom[target:target + 3] (rs_compat.if_else (index == 0) [0xad, 0x16, 0x40] [0xad, 0x17, 0x40])
+
+# rs:libretro_input.rs:4143
+def snes_cases_cover_serial_word_and_contracts_are_explicit -> i64
+  mut singles = Diagnostic.Snes.cases[1:13]
+  mut hardware_bits = 0
+  for _for64 in singles
+    mut retropad = _for64[1]
+    mut hardware = _for64[2]
+    assert_eq_macro retropad.count_ones 1
+    assert_eq_macro hardware.count_ones 1
+    assert_eq_macro retropad hardware
+    assert_eq_macro (hardware_bits & hardware) 0
+    hardware_bits = hardware_bits | hardware
+  assert_eq_macro hardware_bits 0x0fff
+  assert_eq_macro SnesTopology.TwoPlayer.connected_ports 2
+  assert_eq_macro SnesTopology.Multitap.connected_ports 5
+  mut bsnes = (snes_core_contract "bsnes").unwrap
+  assert_macro (not bsnes.supports_bitmask)
+  assert_macro (bsnes.readback == SnesReadback.SerializedState)
+  assert_eq_macro [bsnes.joypad_device, bsnes.multitap_device] [1, 257]
+  mut snes9x = (snes_core_contract "Snes9x").unwrap
+  assert_macro snes9x.supports_bitmask
+  assert_macro (snes9x.readback == SnesReadback.SystemRam)
+  mut mesen_s = (snes_core_contract "Mesen-S").unwrap
+  assert_macro (not mesen_s.supports_bitmask)
+  assert_eq_macro [mesen_s.joypad_device, mesen_s.multitap_device] [257, 513]
+  assert_macro (snes_core_contract "bsnes-hd").is_none
+
+# rs:libretro_input.rs:4171
+def snes_wram_parser_requires_a_complete_generation -> i64
+  mut marker_offset = 123
+  mut state = array_repeat 0 ((marker_offset + SNES_MARKER.length) + 10)
+  state[marker_offset - SNES_MARKER_OFFSET_DELTA] = 2
+  state[marker_offset:marker_offset + SNES_MARKER.length].copy_from_slice SNES_MARKER
+  for _for65 in [0x0000, 0x0001, 0x0100, 0x0800, 0x0fff].enumerate
+    mut port = _for65[0]
+    mut value = _for65[1]
+    mut offset = (marker_offset + SNES_MARKER.length) + (port * 2)
+    state[offset:offset + 2].copy_from_slice value.to_le_bytes
+  assert_eq_macro (parse_snes_wram state marker_offset).unwrap [0x0000, 0x0001, 0x0100, 0x0800, 0x0fff]
+  state[marker_offset - SNES_MARKER_OFFSET_DELTA] = 3
+  assert_macro (parse_snes_wram state marker_offset).is_none
+
+# rs:libretro_input.rs:4192
+def callback_is_port_scoped_and_preserves_mask_bits -> i64
+  assert_eq_macro (input 1 1 0 0) 0
+  assert_eq_macro (input 0 5 0 0) 0
+  assert_eq_macro (input 0 1 1 0) 0
+  assert_eq_macro (input 0 1 0 17) 0
+

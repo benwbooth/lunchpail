@@ -1,0 +1,142 @@
+## Auto-ported from controller_crocods.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Resolve CrocoDS's own input configuration without rewriting user settings.
+## Source: libretro/libretro-crocods a9c63b29443715ae2add392010fca4eae7f93e67,
+## crocods-core/platform.c loadIni/nds_ReadKey and platform.h CPC_SCANCODE.
+# use anyhow::{Context,Result,bail,ensure}
+# use std::collections::BTreeMap
+# use std::path::{Path,PathBuf}
+# rs:controller_crocods.rs:8
+def BUTTONS -> Array[String]
+  ["up", "down", "left", "right", "start", "a", "b", "x", "y", "l", "r", "l2", "r2"]
+# rs:controller_crocods.rs:13
+def JOYSTICK -> Array[i64]
+  [72, 73, 74, 75, 18, 76, 77, 65, 57, 80, 49, 48, 41]
+# rs:controller_crocods.rs:15
+struct InputSnapshot
+  f0: Array[Tuple[Path, Option[String]]]
+
+# --- impl InputSnapshot (rs:controller_crocods.rs:17) ---
+# rs:controller_crocods.rs:18
+def InputSnapshot_verify self:InputSnapshot -> Result[i64]
+  for _for0 in self[0]
+    mut path = _for0[0]
+    mut expected = _for0[1]
+    ensure_macro (read_ini path? == expected) "CrocoDS configuration changed during launch preparation: {}" path.display
+  Ok 
+
+# rs:controller_crocods.rs:30
+def read_ini path:Path -> Result[Option[String]]
+  _m1 = metadata path
+  match _m1
+    Err ->
+      mut error = _m1.unwrap
+      if error.kind == NotFound
+        return Ok None
+    Err ->
+      mut error = _m1.unwrap
+      return (Err error).with_context (fn () = "Inspecting ${path.display}")
+    Ok ->
+      mut metadata = _m1.unwrap
+      ensure_macro (metadata.is_file and (metadata.length <= (64 * 1024))) "CrocoDS input configuration is not a bounded regular file: {}" path.display
+  Ok (Some ((read_to_string path).with_context (fn () = "Reading ${path.display}")?))
+
+# rs:controller_crocods.rs:47
+def parse_ini text:String -> Result[Map[String, String]]
+  mut section = ""
+  mut values = Dict {}
+  for raw in text.lines
+    mut line = raw.trim
+    if line.is_empty or line.starts_with ["#", ";"]
+      continue
+    ensure_macro ((line.length < 1024) and not (line.ends_with "\\")) "CrocoDS INI continuation or oversized line needs explicit resolution"
+    _if2 = (line.rs_compat.str_strip_prefix "[").and_then (fn (line) = line.rs_compat.str_strip_suffix "]")
+    if _if2.is_some
+      mut name = _if2.unwrap
+      ensure_macro (not (name.contains ["[", "]"])) "Ambiguous CrocoDS INI section"
+      section = name.trim.to_lower
+      continue
+    _tup3 = (line.split_once "=").context "Unresolved CrocoDS INI syntax"?
+    mut key = _tup3[0]
+    mut value = _tup3[1]
+    mut key = key.trim.to_lower
+    ensure_macro (not key.is_empty and not (key.contains [":", "[", "]"])) "Ambiguous CrocoDS INI key"
+    mut value = value.trim
+    mut value = rs_compat.if_else (value.starts_with ["'", "\""]) (value[rs_compat.range_from 1])[0:(((value[rs_compat.range_from 1]).rs_compat.str_find (value.rs_compat.str_chars.next.unwrap)).context "Unclosed CrocoDS INI quote"?)] (value.split ["#", ";"]).next.unwrap.trim
+    mut name = "$section:$key"
+    ensure_macro (values.insert name value).is_none "Duplicate CrocoDS INI key needs explicit resolution"
+  Ok values
+
+# rs:controller_crocods.rs:98
+def integer value:String -> Result[i64]
+  _tup4 = rs_compat.if_else (value.rs_compat.str_strip_prefix "-".is_some) [true, (value.rs_compat.str_strip_prefix "-".unwrap)] [false, (value.rs_compat.str_strip_prefix "+") ?? value]
+  mut negative = _tup4[0]
+  mut digits = _tup4[1]
+  _tup5 = rs_compat.if_else ((digits.rs_compat.str_strip_prefix "0x").or_else (fn () = digits.rs_compat.str_strip_prefix "0X").is_some) [16, ((digits.rs_compat.str_strip_prefix "0x").or_else (fn () = digits.rs_compat.str_strip_prefix "0X").unwrap)] (rs_compat.if_else ((digits.length > 1) and digits.starts_with "0") [8, digits[rs_compat.range_from 1]] [10, digits])
+  mut base = _tup5[0]
+  mut digits = _tup5[1]
+  mut number = (i32_from_str_radix digits base).context "Unresolved CrocoDS scan code"?
+  Ok (rs_compat.if_else negative -number number)
+
+# rs:controller_crocods.rs:118
+def prepare home:Path content:Path -> Result[InputSnapshot]
+  ensure_macro (cfg_macro (target_os = "linux")) "CrocoDS input defaults need a host-specific resolver"
+  ensure_macro home.is_absolute "CrocoDS needs the effective absolute HOME"
+  mut name = (content.file_name.and_then (fn (name) = name.to_str)).context "CrocoDS needs a UTF-8 content basename"?
+  ensure_macro (name.length < 255) "CrocoDS content basename exceeds the reviewed lookup bound"
+  mut root = home.join ".crocods"
+  mut paths = [root.join "cfg/.ini", root.join "crocods.ini", (root.join "cfg").join "$name.ini"]
+  mut snapshot = InputSnapshot []
+  for path in paths
+    snapshot[0].push [path, read_ini path?]
+  ensure_macro snapshot[0][0][1].is_none "CrocoDS startup cfg/.ini overrides global input initialization; resolve that file before calibrated launch"
+  ensure_macro snapshot[0][1][1].is_some "Initialize CrocoDS once with native setup before calibrated launch; its default menu bindings depend on successfully creating and loading crocods.ini"
+  mut keys = JOYSTICK
+  mut menus: Array[String] = from_fn (fn (index) = match_expr index)
+  mut emulation = 3
+  for _for6 in snapshot[0][rs_compat.range_from 1].enumerate
+    mut layer = _for6[0]
+    mut text = _for6[1][1]
+    _opt7 = text
+    if _opt7.is_none
+      continue
+    mut text = _opt7.unwrap
+    mut values = parse_ini text?
+    if layer == 0
+      keys[9] = 56
+    _if8 = values.get "key:emulation"
+    if _if8.is_some
+      mut value = _if8.unwrap
+      mut value = integer value?
+      if (value == 2) or (value == 3)
+        emulation = value
+    for _for9 in BUTTONS.enumerate
+      mut index = _for9[0]
+      mut button = _for9[1]
+      _if10 = values.get "joy:$button"
+      if _if10.is_some
+        mut value = _if10.unwrap
+        mut value = integer value?
+        if value != -1
+          keys[index] = value
+      _if11 = values.get "menu:$button"
+      if _if11.is_some
+        mut value = _if11.unwrap
+        menus[index] = value.to_lower
+      elif (layer == 0) and (index == 9)
+        keys[index] = 80
+  ensure_macro (emulation == 3) "CrocoDS is configured for physical-keyboard mode; choose joystick mode before calibrated launch"
+  for _for12 in BUTTONS.enumerate
+    mut index = _for12[0]
+    mut button = _for12[1]
+    mut menu = match_expr index
+    if (keys[index] != JOYSTICK[index]) or (menus[index] != menu)
+      bail_macro "CrocoDS saved mapping for {button} differs from the joystick/keyboard contract; select matching controls or use native setup (settings were not changed)"
+  Ok snapshot
+

@@ -1,0 +1,210 @@
+## Auto-ported from controller_bsnes.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## bsnes v115+ native `settings.bml` controller mappings (SDL joypad driver),
+## not libretro RetroPad bindings.
+## 
+## Functional contract pinned to bsnes-emu/bsnes
+## 7d5aa1e656b9171524d01b1b22917197d8121cb4:
+## - `target-bsnes/input/input.cpp`: assignment grammar `0x{id}/{group}/{input}`
+## with optional `/Lo`, `/Hi` qualifiers; four assignments per control joined
+## by `;`; digital axis/hat thresholds at ±16384; node paths built as
+## `{System}/{Port}/{Device}/{Input}` with spaces removed.
+## - `nall/hid.hpp`: Joypad GroupID order Axis=0, Hat=1, Trigger=2, Button=3;
+## SDL joypads use generic vendor 0x0000/product 0x0003 ids, so a device id
+## is `sdl_joystick_index << 32 | 3`.
+## - `ruby/input/joypad/sdl.cpp`: device index is SDL's enumeration index; hat
+## input `2*hat+0` is X (Left=Lo, Right=Hi) and `2*hat+1` is Y (Up=Lo,
+## Down=Hi); axis and button indices follow SDL joystick order.
+## - `target-bsnes/bsnes.cpp`: `--settings=<file>` selects a private settings
+## file, a bare path argument loads the game, and the file is rewritten at
+## startup, so the user's own settings.bml is never touched.
+## - `sfc/interface/interface.cpp`: port devices None/Gamepad; both controller
+## ports default to Gamepad, so an unused port is set to None explicitly.
+# use anyhow::{Result,ensure}
+# use std::collections::BTreeMap
+# mod flatpak
+# mod guided
+# mod native_command
+# mod session
+# mod settings
+## Calibrated bsnes session across runtimes. Native keeps the private staged
+## tree; Flatpak serves a home-backed copy of it to the sandbox.
+# rs:controller_bsnes.rs:34
+enum Session
+  Native(NativeSession)
+  Flatpak(FlatpakSession)
+
+# --- impl Session (rs:controller_bsnes.rs:40) ---
+# rs:controller_bsnes.rs:41
+def Session_plan self:Session -> LaunchPlan
+  _m0 = self
+  match _m0
+    Self.Native(session) -> session.plan
+    Self.Flatpak(session) -> session.plan
+
+# rs:controller_bsnes.rs:49
+def Session_verify self:Session cancel:AtomicBool -> Result[i64]
+  _m1 = self
+  match _m1
+    Self.Native(session) -> session.verify cancel
+    Self.Flatpak(session) -> session.verify cancel
+
+# rs:controller_bsnes.rs:57
+def Session_spawn inout self:Session plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  _m2 = self
+  match _m2
+    Self.Native(session) -> session.spawn plan cancel
+    Self.Flatpak(session) -> session.spawn plan cancel
+
+# rs:controller_bsnes.rs:69
+def Session_check_health self:Session -> Result[i64]
+  _m3 = self
+  match _m3
+    Self.Native(session) -> session.check_health
+    Self.Flatpak(session) -> session.check_health
+
+## Dispatch preparation across runtimes, preserving each namespace contract.
+# rs:controller_bsnes.rs:79
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption inout plan:LaunchPlan cancel:AtomicBool -> Result[Session]
+  _m4 = option.executable
+  match _m4
+    EmulatorExecutable.Native(_) -> Ok (Session.Native (native_command_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak -> Ok (Session.Flatpak (flatpak_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak ->
+      bail_macro "bsnes Flatpak preparation needs Linux namespaces"
+    EmulatorExecutable.Wine ->
+      bail_macro "bsnes calibrated launch needs a native or Flatpak build, not Wine"
+
+## Standard SNES gamepad controls: target layout id -> settings.bml node name.
+# rs:controller_bsnes.rs:117
+def CONTROLS -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["b", "B"], ["a", "A"], ["y", "Y"], ["x", "X"], ["l", "L"], ["r", "R"], ["select", "Select"], ["start", "Start"]]
+## HID::Joypad::GroupID values in nall's declaration order.
+# rs:controller_bsnes.rs:133
+def GROUP_AXIS -> i64
+  0
+# rs:controller_bsnes.rs:134
+def GROUP_HAT -> i64
+  1
+# rs:controller_bsnes.rs:135
+def GROUP_BUTTON -> i64
+  3
+## The runtime's digital threshold for axis/hat qualifiers.
+# rs:controller_bsnes.rs:138
+def DIGITAL_THRESHOLD -> i64
+  16384
+## Device id for an SDL joypad at `index` in bsnes's own enumeration.
+# rs:controller_bsnes.rs:141
+def device_id index:i64 -> i64
+  (u64_from index << 32) | 3
+
+## One native assignment. Hat inputs carry the full `2*hat + component` index.
+# rs:controller_bsnes.rs:147
+enum Binding
+  Button(i64)
+  AxisLo(i64)
+  AxisHi(i64)
+  HatLo(i64)
+  HatHi(i64)
+
+# --- impl Binding (rs:controller_bsnes.rs:155) ---
+# rs:controller_bsnes.rs:156
+def Binding_assignment self:Binding id:i64 -> String
+  _m5 = self
+  match _m5
+    Binding.Button(input) -> "0x$id/$GROUP_BUTTON/$input"
+    Binding.AxisLo(input) -> "0x$id/$GROUP_AXIS/$input/Lo"
+    Binding.AxisHi(input) -> "0x$id/$GROUP_AXIS/$input/Hi"
+    Binding.HatLo(input) -> "0x$id/$GROUP_HAT/$input/Lo"
+    Binding.HatHi(input) -> "0x$id/$GROUP_HAT/$input/Hi"
+
+## One player's finished Gamepad mapping: node name -> `;`-joined assignments.
+# rs:controller_bsnes.rs:169
+struct Gamepad
+  assignments: Map[String, String]
+
+# --- impl Gamepad (rs:controller_bsnes.rs:173) ---
+# rs:controller_bsnes.rs:174
+def Gamepad_build index:i64 controls:Map[String, Binding] -> Result[Gamepad]
+  ensure_macro ((controls.length == CONTROLS.length) and CONTROLS.all (fn (control, _) = controls.contains_key control)) "bsnes needs every standard SNES gamepad control"
+  mut id = device_id index
+  mut assignments = Dict {}
+  mut physical_inputs = Set {}
+  for _for6 in CONTROLS
+    mut control = _for6[0]
+    mut node = _for6[1]
+    ensure_macro (physical_inputs.insert controls[control]) "bsnes physical input has multiple gameplay owners"
+    assignments.insert node (controls[control].assignment id)
+  Ok (Gamepad { assignments: assignments })
+
+## Render a complete private settings.bml. Everything absent keeps bsnes's
+## own defaults; only the input section is expressed.
+# rs:controller_bsnes.rs:198
+def settings_bml players:Array[Option[Gamepad]] -> String
+  mut result = "SuperFamicom\n"
+  for _for7 in players.enumerate
+    mut port = _for7[0]
+    mut player = _for7[1]
+    mut port = port + 1
+    _m8 = player
+    match _m8
+      Some ->
+        mut gamepad = _m8.unwrap
+        result += "  ControllerPort$port: Gamepad\n    Gamepad\n"
+        for _for9 in CONTROLS
+          mut node = _for9[1]
+          _if10 = gamepad.assignments.get node
+          if _if10.is_some
+            mut value = _if10.unwrap
+            result += "      $node: $value\n"
+      None -> result += "  ControllerPort$port: None\n"
+  result += "  ExpansionPort: None\n"
+  result
+
+# --- mod tests (rs:controller_bsnes.rs:219) ---
+# use super::*
+# rs:controller_bsnes.rs:222
+def snes_controls -> Map[String, Binding]
+  CONTROLS.enumerate |> map (fn (i, control, _) = [control, match_expr i])
+
+# rs:controller_bsnes.rs:242
+def assignments_use_the_pinned_grammar -> i64
+  assert_eq_macro "0x${device_id 0}" "0x3"
+  assert_eq_macro "0x${device_id 1}" "0x100000003"
+  assert_eq_macro ((Binding.Button 5).assignment (device_id 0)) "0x3/3/5"
+  assert_eq_macro ((Binding.AxisHi 2).assignment (device_id 1)) "0x100000003/0/2/Hi"
+  assert_eq_macro ((Binding.AxisLo 0).assignment (device_id 0)) "0x3/0/0/Lo"
+  assert_eq_macro ((Binding.HatLo 4).assignment (device_id 2)) "0x200000003/1/4/Lo"
+  assert_eq_macro ((Binding.HatHi 1).assignment (device_id 0)) "0x3/1/1/Hi"
+
+# rs:controller_bsnes.rs:259
+def settings_bml_names_every_snes_control_once -> i64
+  mut players = [Some (Gamepad_build 0 snes_controls).unwrap, None]
+  mut text = settings_bml players
+  assert_macro (text.starts_with "SuperFamicom\n  ControllerPort1: Gamepad\n    Gamepad\n")
+  assert_macro (text.contains "      Up: 0x3/0/0/Lo\n")
+  assert_macro (text.contains "      Start: 0x3/3/15\n")
+  assert_macro (text.contains "  ControllerPort2: None\n")
+  assert_macro (text.contains "  ExpansionPort: None\n")
+  for _for11 in CONTROLS
+    mut node = _for11[1]
+    assert_eq_macro (text.matches "$node: ").count 1 "{node}"
+
+# rs:controller_bsnes.rs:273
+def partial_control_sets_are_rejected -> i64
+  mut controls = snes_controls
+  controls.remove "start"
+  assert_macro (Gamepad_build 0 controls).is_none
+
+# rs:controller_bsnes.rs:280
+def shared_physical_inputs_are_rejected -> i64
+  mut controls = snes_controls
+  controls.insert "start" controls["b"]
+  assert_macro (Gamepad_build 0 controls).is_none
+

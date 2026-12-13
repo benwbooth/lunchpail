@@ -1,0 +1,114 @@
+## Auto-ported from controller_ep128emu.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## ep128emu default input prerequisites; never rewrite native configuration.
+# use anyhow::{Context,Result,ensure}
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# rs:controller_ep128emu.rs:6
+struct InputSnapshot
+  content: Path
+  header: Array[i64]
+  absent: Array[Path]
+  system: Path
+
+def InputSnapshot_default -> InputSnapshot
+  InputSnapshot
+    content: ""
+    header: []
+    absent: []
+    system: ""
+
+# rs:controller_ep128emu.rs:13
+def header path:Path -> Result[Array[i64]]
+  mut metadata = (metadata path).with_context (fn () = "Inspecting ep128emu media: ${path.display}")?
+  ensure_macro (metadata.is_file and (metadata.length >= 64)) "ep128emu input resolution requires regular media containing at least 64 header bytes: {}" path.display
+  mut bytes = array_repeat 0 64
+  ((open path?).read_exact bytes).with_context (fn () = "Reading ep128emu media header: ${path.display}")?
+  Ok bytes
+
+# rs:controller_ep128emu.rs:28
+def require_absent path:Path -> Result[i64]
+  _m0 = symlink_metadata path
+  match _m0
+    Err ->
+      mut error = _m0.unwrap
+      if error.kind == NotFound
+        Ok 
+    Err ->
+      mut error = _m0.unwrap
+      (Err error).with_context (fn () = "Inspecting ${path.display}")
+    Ok -> bail_macro "ep128emu default controller mode requires configuration resolution for {}; use native setup until custom configuration mapping is supported" path.display
+
+# --- impl InputSnapshot (rs:controller_ep128emu.rs:39) ---
+# rs:controller_ep128emu.rs:40
+def InputSnapshot_verify self:InputSnapshot -> Result[i64]
+  ensure_macro (header self.content? == self.header) "ep128emu content header changed during launch preparation"
+  ensure_macro self.system.is_dir "ep128emu system directory disappeared"
+  for path in self.absent
+    require_absent path?
+  Ok 
+
+# rs:controller_ep128emu.rs:55
+def InputSnapshot_append_config self:InputSnapshot -> Result[String]
+  mut path = self.system.to_str.context "ep128emu system directory must be UTF-8"?
+  ensure_macro (not (path.rs_compat.str_chars.any (fn (c) = c.is_control or "\"\\".contains c))) "ep128emu system directory cannot be represented in RetroArch configuration"
+  Ok "system_directory = \"$path\"\n"
+
+# rs:controller_ep128emu.rs:68
+def prepare_cpc system:Path content:Path -> Result[InputSnapshot]
+  ensure_macro ((system.is_absolute and system.is_dir) and content.is_absolute) "ep128emu needs existing absolute system and content paths"
+  mut bytes = header content?
+  mut extension = ((content.extension.and_then (fn (value) = value.to_str)) ?? "").to_lower
+  mut cpc_disk = (extension == "dsk") and (bytes.starts_with "MV - CPCEMU" or bytes.starts_with "EXTENDED CPC DSK File")
+  mut cpc_tape = (extension == "cdt") and bytes.starts_with "ZXTape!\x1a\x01"
+  ensure_macro (cpc_disk or cpc_tape) "ep128emu CPC joystick mode requires a CPC DSK header or a CDT tape with TZX v1 signature"
+  snapshot system content bytes "cpc"
+
+# rs:controller_ep128emu.rs:91
+def prepare_enterprise system:Path content:Path -> Result[InputSnapshot]
+  ensure_macro ((system.is_absolute and system.is_dir) and content.is_absolute) "ep128emu needs existing absolute system and content paths"
+  mut bytes = header content?
+  ensure_macro ((content.extension.and_then (fn (value) = value.to_str)).is_some_and (fn (extension) = extension.eq_ignore_ascii_case "tap") and bytes.starts_with "\x02\x75\xcd\x72\x1c\x44\x51\x26") "ep128emu Enterprise default mode requires a native ep128emu TAP signature"
+  snapshot system content bytes "enterprise"
+
+# rs:controller_ep128emu.rs:108
+def prepare_zx system:Path content:Path -> Result[InputSnapshot]
+  ensure_macro ((system.is_absolute and system.is_dir) and content.is_absolute) "ep128emu needs existing absolute system and content paths"
+  mut bytes = header content?
+  mut extension = ((content.extension.and_then (fn (value) = value.to_str)) ?? "").to_lower
+  mut tzx = (extension == "tzx") and bytes.starts_with "ZXTape!\x1a\x01"
+  mut tap = ((((extension == "tap") and (bytes[0] > 0x0e)) and (bytes[0] < 0x22)) and (bytes[1] == 0)) and rs_compat.matches_pat bytes[2]
+  ensure_macro (tzx or tap) "ep128emu ZX default mode requires TZX v1 content or a TAP header matching the core's ZX detection"
+  snapshot system content bytes "zx"
+
+# rs:controller_ep128emu.rs:134
+def prepare_tvc system:Path content:Path -> Result[InputSnapshot]
+  ensure_macro ((system.is_absolute and system.is_dir) and content.is_absolute) "ep128emu needs existing absolute system and content paths"
+  mut bytes = header content?
+  mut extension = ((content.extension.and_then (fn (value) = value.to_str)) ?? "").to_lower
+  mut tape = ((extension == "tvcwav") and bytes.starts_with "RIFF") and (bytes[8:12] == "WAVE")
+  mut cartridge = (extension == "crt") and bytes.starts_with "MOPS"
+  ensure_macro (tape or cartridge) "ep128emu TVC default mode requires RIFF/WAVE TVCWAV tape or MOPS CRT cartridge content"
+  snapshot system content bytes "tvc"
+
+# rs:controller_ep128emu.rs:154
+def snapshot system:Path content:Path bytes:Array[i64] family:String -> Result[InputSnapshot]
+  mut parent = content.parent.context "ep128emu content directory is missing"?
+  mut absent = [content.with_extension "ep128cfg", system.join "ep128emu/config/$family.ep128cfg"]
+  for name in ["tvc", "cpc", "zx", "enterprise"]
+    absent.push (parent.join "$name.ep128cfg")
+  for path in absent
+    require_absent path?
+  mut snapshot = InputSnapshot
+    content: content.to_path_buf
+    header: bytes
+    absent: absent
+    system: system.to_path_buf
+  snapshot.append_config?
+  Ok snapshot
+

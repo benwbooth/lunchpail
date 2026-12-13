@@ -1,0 +1,70 @@
+## Auto-ported from discovery.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Modern native settings order; legacy migration is deliberately not triggered.
+# use super::{layers::Snapshot,paths::{self,MissingOverride},}
+# use anyhow::{Result,ensure}
+# use std::path::{Path,PathBuf}
+# rs:discovery.rs:9
+struct Discovered
+  snapshot: Snapshot
+  missing: Array[MissingOverride]
+
+def Discovered_default -> Discovered
+  Discovered
+    missing: []
+
+# rs:discovery.rs:14
+def include path:Path inout files:Array[Path] inout missing:Array[MissingOverride] -> Result[i64]
+  _m0 = symlink_metadata path
+  match _m0
+    Ok -> files.push path
+    Err ->
+      mut error = _m0.unwrap
+      if error.kind == NotFound
+        missing.push (MissingOverride_capture path?)
+    Err ->
+      mut error = _m0.unwrap
+      return Err error
+  Ok 
+
+# --- impl Discovered (rs:discovery.rs:29) ---
+# rs:discovery.rs:30
+def Discovered_effective self:Discovered -> Result[Map[String, String]]
+  self.verify?
+  self.snapshot.effective
+
+# rs:discovery.rs:35
+def Discovered_replacements self:Discovered assignments:Map[String, String] -> Result[Array[Tuple[Path, String]]]
+  self.verify?
+  self.snapshot.replacements assignments
+
+# rs:discovery.rs:45
+def Discovered_capture base:Path system:String file_base:String -> Result[Discovered]
+  mut files = [base.join "mednafen.cfg"]
+  mut global = Snapshot_capture files?
+  ensure_macro (not (global.first_line.contains ";VERSION 0.")) "Mednafen legacy settings migration must be completed before calibrated launch"
+  mut missing = []
+  include (paths_module base system?) files missing?
+  mut module = Snapshot_capture files?
+  mut effective = module.effective?
+  mut directory = ((effective.get "filesys.path_pgconfig") |> map String_as_str) ?? "pgconfig"
+  include (paths_game base system file_base (Path_new directory)?) files missing?
+  mut snapshot = Snapshot_capture files?
+  global.verify?
+  module.verify?
+  mut result = Discovered { snapshot: snapshot, missing: missing }
+  result.verify?
+  Ok result
+
+# rs:discovery.rs:73
+def Discovered_verify self:Discovered -> Result[i64]
+  self.snapshot.verify?
+  for missing in self.missing
+    missing.verify?
+  Ok 
+

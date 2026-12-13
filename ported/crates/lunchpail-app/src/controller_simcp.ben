@@ -1,0 +1,192 @@
+## Auto-ported from controller_simcp.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import core
+
+## Integrity checks for the opt-in SimCoupe controller core.
+## A matching sidecar is a local package declaration, not a trusted signature
+## or proof that this core has passed runtime validation.
+# use anyhow::{Context,Result,ensure}
+# use serde::Deserialize
+# use sha2::{Digest,Sha256}
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# rs:controller_simcp.rs:12
+struct Receipt
+  schema_version: i64
+  contract: String
+  source_revision: String
+  library_name: String
+  library_version: String
+  core_sha256: String
+
+def Receipt_default -> Receipt
+  Receipt
+    schema_version: 0
+    contract: ""
+    source_revision: ""
+    library_name: ""
+    library_version: ""
+    core_sha256: ""
+
+# rs:controller_simcp.rs:22
+struct FileStamp
+  canonical: Path
+  digest: Array[i64]
+
+def FileStamp_default -> FileStamp
+  FileStamp
+    canonical: ""
+    digest: []
+
+# rs:controller_simcp.rs:27
+def inspect path:Path maximum:i64 retain:bool -> Result[Tuple[FileStamp, Array[i64]]]
+  mut canonical = path.canonicalize.with_context (fn () = "Resolving SimCoupe artifact ${path.display}")?
+  mut file = open canonical?
+  mut length = file.metadata?
+  ensure_macro ((length.is_file and (length.length > 0)) and (length.length <= maximum)) "SimCoupe artifact must be a nonempty bounded regular file: {}" path.display
+  mut digest = Sha256_new
+  mut bytes = []
+  mut total = 0
+  mut buffer = array_repeat 0 65536
+  while true
+    mut count = file.read buffer?
+    if count == 0
+      break
+    total += count
+    ensure_macro (total <= maximum) "SimCoupe artifact grew beyond its size limit"
+    digest.update buffer[0:count]
+    if retain
+      bytes.extend_from_slice buffer[0:count]
+  ensure_macro ((total == length.length) and (path.canonicalize? == canonical)) "SimCoupe artifact changed during preparation"
+  Ok [FileStamp { canonical: canonical, digest: digest.finalize }, bytes]
+
+# rs:controller_simcp.rs:70
+struct ArtifactSnapshot
+  core_path: Path
+  receipt_path: Path
+  core: FileStamp
+  receipt: FileStamp
+
+def ArtifactSnapshot_default -> ArtifactSnapshot
+  ArtifactSnapshot
+    core_path: ""
+    receipt_path: ""
+
+# rs:controller_simcp.rs:78
+enum JoystickInterface
+  SamOne
+  SamTwo
+  Kempston
+
+# rs:controller_simcp.rs:84
+struct ConfigSnapshot
+  home: Path
+  canonical_home: Path
+  path: Path
+  stamp: FileStamp
+
+def ConfigSnapshot_default -> ConfigSnapshot
+  ConfigSnapshot
+    home: ""
+    canonical_home: ""
+    path: ""
+
+# rs:controller_simcp.rs:91
+struct PreparedInput
+  artifact: ArtifactSnapshot
+  config: ConfigSnapshot
+
+# --- impl PreparedInput (rs:controller_simcp.rs:96) ---
+# rs:controller_simcp.rs:97
+def PreparedInput_verify self:PreparedInput -> Result[i64]
+  self.artifact.verify?
+  self.config.verify
+
+# rs:controller_simcp.rs:103
+def prepare_input core:Path home:Path interface:JoystickInterface -> Result[PreparedInput]
+  mut prepared = PreparedInput { artifact: (prepare core?), config: (prepare_config home interface?) }
+  prepared.verify?
+  Ok prepared
+
+# --- impl ConfigSnapshot (rs:controller_simcp.rs:116) ---
+# rs:controller_simcp.rs:117
+def ConfigSnapshot_verify self:ConfigSnapshot -> Result[i64]
+  ensure_macro (self.home.is_dir and (self.home.canonicalize? == self.canonical_home)) "SimCoupe HOME changed during controller preparation"
+  ensure_macro ((inspect self.path (1024 * 1024) false?)[0] == self.stamp) "SimCoupe native configuration changed during controller preparation"
+  Ok 
+
+# rs:controller_simcp.rs:130
+def prepare_config home:Path interface:JoystickInterface -> Result[ConfigSnapshot]
+  ensure_macro (home.is_absolute and home.is_dir) "SimCoupe requires an existing absolute HOME"
+  mut path = home.join ".simcoupe/SimCoupe.cfg"
+  _tup0 = (inspect path (1024 * 1024) true).context "Initialize SimCoupe using native setup before applying controller mappings"?
+  mut stamp = _tup0[0]
+  mut bytes = _tup0[1]
+  mut text = (from_utf8 bytes).context "SimCoupe native configuration must be UTF-8"?
+  ensure_macro (not (text.starts_with "\u{feff}") and not (text.contains "\0")) "Ambiguous SimCoupe native configuration"
+  mut version = None
+  mut first = None
+  mut second = None
+  mut drive = None
+  for line in text.split_inclusive "\n"
+    ensure_macro (line.length < 255) "SimCoupe config line exceeds the core parser's supported size"
+    _opt1 = line.split_once "="
+    if _opt1.is_none
+      continue
+    _tu2 = _opt1.unwrap
+    mut key = _tu2[0]
+    mut value = _tu2[1]
+    mut key = key.trim_matches (fn (c) = c.is_ascii_whitespace)
+    ensure_macro (not key.is_empty and not (key.rs_compat.str_chars.any (fn (c) = c.is_ascii_whitespace))) "Ambiguous SimCoupe configuration key"
+    mut target = rs_compat.if_else (key.eq_ignore_ascii_case "CfgVersion") version (rs_compat.if_else (key.eq_ignore_ascii_case "JoyType1") first (rs_compat.if_else (key.eq_ignore_ascii_case "JoyType2") second (rs_compat.if_else (key.eq_ignore_ascii_case "Drive1") drive 0)))
+    mut value = value.trim_matches (fn (c) = c.is_ascii_whitespace)
+    mut parsed = value.parse.context "SimCoupe input settings require plain integers"?
+    ensure_macro target.is_none "Repeated SimCoupe input setting requires native configuration cleanup"
+    target = Some parsed
+  ensure_macro (version == Some 4) "SimCoupe requires CfgVersion = 4; other versions reset native settings"
+  ensure_macro (drive == Some 1) "SimCoupe requires Drive1 = 1 (floppy) for this disk contract"
+  ensure_macro ((first == Some interface) and (second == Some 0)) "SimCoupe JoyType1 must match the selected interface and JoyType2 must be 0; native settings were not changed"
+  mut snapshot = ConfigSnapshot
+    home: home
+    canonical_home: home.canonicalize?
+    path: path
+    stamp: stamp
+  snapshot.verify?
+  Ok snapshot
+
+# --- impl ArtifactSnapshot (rs:controller_simcp.rs:204) ---
+# rs:controller_simcp.rs:205
+def ArtifactSnapshot_verify self:ArtifactSnapshot -> Result[i64]
+  ensure_macro ((inspect self.core_path ((256 * 1024) * 1024) false?)[0] == self.core) "SimCoupe core changed after controller preparation"
+  ensure_macro ((inspect self.receipt_path (16 * 1024) false?)[0] == self.receipt) "SimCoupe controller contract metadata changed after preparation"
+  Ok 
+
+# rs:controller_simcp.rs:218
+def prepare core_path:Path -> Result[ArtifactSnapshot]
+  ensure_macro core_path.is_absolute "SimCoupe core path must be absolute"
+  mut receipt_name = core_path.as_os_str
+  receipt_name.push ".controller.json"
+  mut receipt_path = Path receipt_name
+  _tup3 = (inspect receipt_path (16 * 1024) true).context "This mode requires the opt-in lunchbox-simcp-controller1 package; the upstream core lacks fire-button forwarding"?
+  mut receipt = _tup3[0]
+  mut bytes = _tup3[1]
+  mut parsed = (serde_json_from_slice bytes).context "Invalid SimCoupe controller contract metadata"?
+  ensure_macro (((((parsed.schema_version == 1) and (parsed.contract == "lunchbox-simcp-controller1")) and (parsed.source_revision == "c28046241ac6a4d79e55326b6e354dc02f92fa34")) and (parsed.library_name == "SimCoupe")) and (parsed.library_version == "v1-lunchbox-controller1")) "Unsupported SimCoupe controller artifact contract"
+  ensure_macro ((parsed.core_sha256.length == 64) and parsed.core_sha256.bytes.all (fn (byte) = byte.is_ascii_digit or ("a"..="f").contains byte)) "SimCoupe artifact hash must be a lowercase SHA-256 digest"
+  _tup4 = inspect core_path ((256 * 1024) * 1024) false?
+  mut core = _tup4[0]
+  mut actual = core.digest |> map (fn (byte) = "$byte")
+  ensure_macro (actual == parsed.core_sha256) "SimCoupe library does not match its controller package metadata"
+  mut snapshot = ArtifactSnapshot
+    core_path: core_path
+    receipt_path: receipt_path
+    core: core
+    receipt: receipt
+  snapshot.verify?
+  Ok snapshot
+

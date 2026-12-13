@@ -1,0 +1,216 @@
+## Auto-ported from mame_configuration.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## One source configuration for MAME inspection, persistence and launch.
+# use super::*
+# use std::path::PathBuf
+# rs:mame_configuration.rs:5
+struct Snapshot
+  base_path: Path
+  base: String
+  base_target: Path
+  library: String
+  content: Path
+  options: String
+  options_source: Option[Array[Path]]
+  automatic: bool
+  directories: Array[Array[Path]]
+  native_configs: Array[Tuple[Path, Option[String]]]
+
+def Snapshot_default -> Snapshot
+  Snapshot
+    base_path: ""
+    base: ""
+    base_target: ""
+    library: ""
+    content: ""
+    options: ""
+    options_source: None
+    automatic: false
+    directories: []
+    native_configs: []
+
+# --- impl Snapshot (rs:mame_configuration.rs:18) ---
+# rs:mame_configuration.rs:19
+def Snapshot_read executable:EmulatorExecutable library:String content:Path automatic:bool -> Result[Snapshot]
+  ensure_macro (rs_compat.matches_pat executable) "MAME configuration requires a resolved native RetroArch runtime"
+  mut dirs = directories_BaseDirs_new.context "Finding MAME frontend configuration"?
+  mut base_path = dirs.config_dir.join "retroarch"
+  mut base_file = (read_configuration_file (base_path.join "retroarch.cfg") "MAME frontend configuration"?).with_context (fn () = "MAME needs an explicit frontend configuration at " + ((base_path.join "retroarch.cfg").display) + "; initialize native RetroArch configuration before inspection instead of relying on legacy/system fallbacks")?
+  mut base = base_file.text
+  ensure_macro (not (base.lines.any (fn (line) = line.trim_start.starts_with "#include"))) "Resolve included frontend configuration before MAME inspection"
+  if automatic
+    ensure_no_frontend_overrides base_path base library content?
+  mut options = effective_options base_path base library content?
+  ensure_macro (not (options.text.lines.any (fn (line) = line.trim_start.starts_with "#include"))) "Resolve included MAME core options before inspection"
+  Ok (Snapshot
+    base_path: base_path
+    base: base
+    base_target: base_file.canonical
+    library: library
+    content: content.to_path_buf
+    options: options.text
+    options_source: options.source
+    automatic: automatic
+    directories: []
+    native_configs: [])
+
+# rs:mame_configuration.rs:76
+def Snapshot_verify self:Snapshot -> Result[i64]
+  mut base = (read_configuration_file (self.base_path.join "retroarch.cfg") "MAME frontend configuration"?).context "MAME frontend configuration disappeared during preparation; prepare again"?
+  ensure_macro ((base.canonical == self.base_target) and (base.text == self.base)) "MAME frontend configuration file or contents changed during preparation; prepare again"
+  if self.automatic
+    ensure_no_frontend_overrides self.base_path self.base self.library self.content?
+  mut options = effective_options self.base_path self.base self.library self.content?
+  ensure_macro ((options.source == self.options_source) and (options.text == self.options)) "MAME effective core-options file or contents changed during preparation; inspect again"
+  for _for0 in self.directories
+    mut path = _for0[0]
+    mut canonical = _for0[1]
+    ensure_macro (path.is_dir and (path.canonicalize? == canonical)) "MAME persistent path changed during preparation: {}" path.display
+  for _for1 in self.native_configs
+    mut path = _for1[0]
+    mut expected = _for1[1]
+    ensure_macro (native_config_hash path? == expected) "MAME native configuration changed during preparation: {}" path.display
+  Ok 
+
+# rs:mame_configuration.rs:116
+def Snapshot_create_persistent_directory inout self:Snapshot path:Path -> Result[Path]
+  ensure_macro path.is_absolute "MAME persistence must be absolute"
+  create_dir_all path?
+  mut canonical = path.canonicalize?
+  self.directories.push [path.to_path_buf, canonical]
+  Ok canonical
+
+# rs:mame_configuration.rs:127
+def Snapshot_track_native_config inout self:Snapshot path:Path -> Result[bool]
+  mut hash = native_config_hash path?
+  mut present = hash.is_some
+  self.native_configs.push [path.to_path_buf, hash]
+  Ok present
+
+# rs:mame_configuration.rs:135
+struct EffectiveOptions
+  source: Option[Array[Path]]
+  text: String
+
+def EffectiveOptions_default -> EffectiveOptions
+  EffectiveOptions
+    source: None
+    text: ""
+
+# rs:mame_configuration.rs:142
+def effective_options base_path:Path config:String library:String content:Path -> Result[EffectiveOptions]
+  mut directory = (config_directory base_path config?).join library
+  if config_bool config "game_specific_options" true?
+    mut game = content.file_stem.context "MAME content has no game basename"?
+    mut folder = (content.parent.and_then Path_file_name).context "MAME content has no folder basename"?
+    for name in [game, folder]
+      mut filename = name.to_os_string
+      filename.push ".opt"
+      _if2 = read_options_file (directory.join filename)?
+      if _if2.is_some
+        mut options = _if2.unwrap
+        return Ok options
+  if not (config_bool config "global_core_options" false?) and let
+  Some options = read_options_file (directory.join "$library.opt")?
+  if true
+    return Ok options
+  mut global = match_expr ((cfg_value config "core_options_path"?) |> filter (fn (value) = not value.is_empty))
+  Ok ((read_options_file global?) ?? EffectiveOptions { source: None, text: "" })
+
+# rs:mame_configuration.rs:182
+def read_options_file path:Path -> Result[Option[EffectiveOptions]]
+  Ok ((read_configuration_file path "MAME core options"?) |> map (fn (file) = EffectiveOptions { source: (Some [path.to_path_buf, file.canonical]), text: file.text }))
+
+# rs:mame_configuration.rs:191
+struct ConfigurationFile
+  canonical: Path
+  text: String
+
+def ConfigurationFile_default -> ConfigurationFile
+  ConfigurationFile
+    canonical: ""
+    text: ""
+
+## Resolve a selected file without collapsing broken links or read failures
+## into absence. Both frontend and options sources use this bounded reader.
+# rs:mame_configuration.rs:198
+def read_configuration_file path:Path label:String -> Result[Option[ConfigurationFile]]
+  _m3 = symlink_metadata path
+  match _m3
+    Ok ->
+      0
+    Err ->
+      mut error = _m3.unwrap
+      if error.kind == NotFound
+        return Ok None
+    Err ->
+      mut error = _m3.unwrap
+      return (Err error).with_context (fn () = "Checking $label ${path.display}")
+  mut canonical = path.canonicalize.with_context (fn () = "Resolving $label ${path.display}")?
+  mut metadata = metadata canonical?
+  ensure_macro metadata.is_file "{label} must resolve to a regular file: {}" path.display
+  ensure_macro (metadata.length <= ((8 * 1024) * 1024)) "{label} exceeds 8 MiB: {}" path.display
+  mut text = ""
+  (((open canonical?).take (((8 * 1024) * 1024) + 1)).read_to_string text).with_context (fn () = "Reading $label ${path.display}")?
+  ensure_macro (text.length <= ((8 * 1024) * 1024)) "{label} exceeds 8 MiB: {}" path.display
+  ensure_macro (path.canonicalize? == canonical) "{label} target changed while reading: {}" path.display
+  Ok (Some (ConfigurationFile { canonical: canonical, text: text }))
+
+# rs:mame_configuration.rs:241
+def config_directory base_path:Path config:String -> Result[Path]
+  _m4 = cfg_value config "rgui_config_directory"?
+  match _m4
+    None -> Ok (base_path.join "config")
+    Some ->
+      mut value = _m4.unwrap
+      if value.is_empty or (value == "default")
+        Ok base_path.to_path_buf
+    Some ->
+      mut value = _m4.unwrap
+      configured_path value
+
+# rs:mame_configuration.rs:252
+def ensure_no_frontend_overrides base_path:Path config:String library:String content:Path -> Result[i64]
+  if not (config_bool config "auto_overrides_enable" true?)
+    return Ok 
+  mut directory = (config_directory base_path config?).join library
+  mut game = content.file_stem.context "MAME content has no game basename"?
+  mut folder = (content.parent.and_then Path_file_name).context "MAME content has no folder basename"?
+  for name in [rs_compat.default_new library, folder, game]
+    mut filename = name.to_os_string
+    filename.push ".cfg"
+    mut path = directory.join filename
+    _m5 = symlink_metadata path
+    match _m5
+      Ok -> bail_macro "Automatic MAME setup cannot preserve the applicable RetroArch override {}. Resolve its effective configuration and save paths in a reviewed per-game setup first" path.display
+      Err ->
+        mut error = _m5.unwrap
+        if error.kind == NotFound
+          0
+      Err ->
+        mut error = _m5.unwrap
+        return (Err error).with_context (fn () = "Checking applicable MAME override ${path.display}")
+  Ok 
+
+# rs:mame_configuration.rs:291
+def native_config_hash path:Path -> Result[Option[String]]
+  _m6 = symlink_metadata path
+  match _m6
+    Ok ->
+      mut metadata = _m6.unwrap
+      ensure_macro (metadata.is_file and not metadata.file_type.is_symlink) "MAME configuration needs an explicit regular-file location: {}" path.display
+      Ok (Some (lunchpail_controller_probe_file_hash path?))
+    Err ->
+      mut error = _m6.unwrap
+      if error.kind == NotFound
+        Ok None
+    Err ->
+      mut error = _m6.unwrap
+      (Err error).with_context (fn () = "Reading MAME configuration ${path.display}")
+

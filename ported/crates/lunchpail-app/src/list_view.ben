@@ -1,0 +1,824 @@
+## Auto-ported from list_view.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::cmp::Ordering
+# use std::collections::{HashMap,HashSet}
+# use anyhow::{Context,Result,bail}
+# use crate::catalog::Game
+# use crate::settings::GameMetadataOverride
+# rs:list_view.rs:9
+def DEFAULT_LIST_COLUMNS -> Array[String]
+  ["title", "platform", "availability", "developer", "year"]
+# rs:list_view.rs:12
+def LIST_COLUMN_KEYS -> Array[String]
+  ["title", "platform", "availability", "developer", "publisher", "year", "release-date", "genre", "players", "rating", "esrb", "cooperative", "variants", "release-type", "series", "region", "play-mode", "version", "release-status", "notes"]
+# rs:list_view.rs:35
+def LIST_FACET_LIMIT -> i64
+  300
+# rs:list_view.rs:38
+enum ListColumn
+  Title
+  Platform
+  Availability
+  Developer
+  Publisher
+  Year
+  ReleaseDate
+  Genre
+  Players
+  Rating
+  Esrb
+  Cooperative
+  Variants
+  ReleaseType
+  Series
+  Region
+  PlayMode
+  Version
+  ReleaseStatus
+  Notes
+
+# --- impl ListColumn (rs:list_view.rs:61) ---
+# rs:list_view.rs:62
+def ListColumn_parse value:String -> Option[ListColumn]
+  Some (match_expr value)
+
+# rs:list_view.rs:88
+def ListColumn_key self:ListColumn -> String
+  _m0 = self
+  match _m0
+    Self.Title -> "title"
+    Self.Platform -> "platform"
+    Self.Availability -> "availability"
+    Self.Developer -> "developer"
+    Self.Publisher -> "publisher"
+    Self.Year -> "year"
+    Self.ReleaseDate -> "release-date"
+    Self.Genre -> "genre"
+    Self.Players -> "players"
+    Self.Rating -> "rating"
+    Self.Esrb -> "esrb"
+    Self.Cooperative -> "cooperative"
+    Self.Variants -> "variants"
+    Self.ReleaseType -> "release-type"
+    Self.Series -> "series"
+    Self.Region -> "region"
+    Self.PlayMode -> "play-mode"
+    Self.Version -> "version"
+    Self.ReleaseStatus -> "release-status"
+    Self.Notes -> "notes"
+
+# rs:list_view.rs:113
+def ListColumn_label self:ListColumn -> String
+  _m1 = self
+  match _m1
+    Self.Title -> "Title"
+    Self.Platform -> "Platform"
+    Self.Availability -> "Availability"
+    Self.Developer -> "Developer"
+    Self.Publisher -> "Publisher"
+    Self.Year -> "Year"
+    Self.ReleaseDate -> "Release date"
+    Self.Genre -> "Genre"
+    Self.Players -> "Players"
+    Self.Rating -> "Rating"
+    Self.Esrb -> "ESRB"
+    Self.Cooperative -> "Co-op"
+    Self.Variants -> "Variants"
+    Self.ReleaseType -> "Type"
+    Self.Series -> "Series"
+    Self.Region -> "Region"
+    Self.PlayMode -> "Play mode"
+    Self.Version -> "Version"
+    Self.ReleaseStatus -> "Release status"
+    Self.Notes -> "Notes"
+
+# rs:list_view.rs:140
+enum ListColumnFilterMode
+  Include
+  Exclude
+
+# rs:list_view.rs:146
+struct ListColumnFilter
+  mode: ListColumnFilterMode
+  values: Array[String]
+
+def ListColumnFilter_default -> ListColumnFilter
+  ListColumnFilter
+    values: []
+
+# --- impl ListColumnFilter (rs:list_view.rs:151) ---
+# rs:list_view.rs:152
+def ListColumnFilter_all -> ListColumnFilter
+  ListColumnFilter { mode: ListColumnFilterMode.Exclude, values: (Set {}) }
+
+# rs:list_view.rs:159
+def ListColumnFilter_none -> ListColumnFilter
+  ListColumnFilter { mode: ListColumnFilterMode.Include, values: (Set {}) }
+
+# rs:list_view.rs:166
+def ListColumnFilter_is_effective self:ListColumnFilter -> bool
+  (self.mode == ListColumnFilterMode.Include) or not self.values.is_empty
+
+# rs:list_view.rs:170
+def ListColumnFilter_matches self:ListColumnFilter value:String -> bool
+  _m2 = self.mode
+  match _m2
+    ListColumnFilterMode.Include -> self.values.contains value
+    ListColumnFilterMode.Exclude -> not (self.values.contains value)
+
+# rs:list_view.rs:177
+def ListColumnFilter_selected self:ListColumnFilter value:String -> bool
+  self.matches value
+
+# rs:list_view.rs:181
+def ListColumnFilter_set_selected inout self:ListColumnFilter value:String selected:bool -> i64
+  _m3 = [self.mode, selected]
+  match _m3
+    _ ->
+      if (_m3[1] == true)
+        self.values.insert value
+    _ ->
+      if (_m3[1] == false)
+        self.values.remove value
+
+# rs:list_view.rs:192
+def ListColumnFilter_summary self:ListColumnFilter -> String
+  if (self.mode == ListColumnFilterMode.Include) and self.values.is_empty
+    return "No values"
+  if (self.mode == ListColumnFilterMode.Exclude) and self.values.is_empty
+    return "All values"
+  mut values = self.values
+  values.sort_by (fn (left, right) = (left.to_lower.cmp right.to_lower).then_with (fn () = left.cmp right))
+  mut first = (values.first |> map String_as_str).unwrap_or_default
+  mut remainder = values.length.rs_compat.saturating_sub 1
+  mut values = rs_compat.if_else (remainder == 0) first "$first +$remainder"
+  _m4 = self.mode
+  match _m4
+    ListColumnFilterMode.Include -> values
+    ListColumnFilterMode.Exclude -> "All except $values"
+
+# rs:list_view.rs:219
+def parse_list_columns value:String -> Result[Array[ListColumn]]
+  mut columns = []
+  for key in ((value.split ",") |> map str_trim) |> filter (fn (key) = not key.is_empty)
+    mut column = (ListColumn_parse key).with_context (fn () = "unsupported list column $key")?
+    if columns.contains column
+      bail_macro "duplicate list column {key}"
+    columns.push column
+  if columns.is_empty
+    bail_macro "at least one list column is required"
+  if columns.length > LIST_COLUMN_KEYS.length
+    bail_macro "too many list columns"
+  Ok columns
+
+# rs:list_view.rs:242
+def default_list_columns -> String
+  DEFAULT_LIST_COLUMNS.join ","
+
+# rs:list_view.rs:247
+struct MetadataRow
+  sort_title: i64
+  developer: i64
+  publisher: i64
+  release_date: i64
+  genre: i64
+  players: i64
+  esrb: i64
+  release_type: i64
+  series: i64
+  region: i64
+  play_mode: i64
+  version: i64
+  release_status: i64
+  notes: i64
+  release_year: i64
+  rating_tenths: i64
+  rating_votes: i64
+  variants: i64
+
+def MetadataRow_default -> MetadataRow
+  MetadataRow
+    sort_title: 0
+    developer: 0
+    publisher: 0
+    release_date: 0
+    genre: 0
+    players: 0
+    esrb: 0
+    release_type: 0
+    series: 0
+    region: 0
+    play_mode: 0
+    version: 0
+    release_status: 0
+    notes: 0
+    release_year: 0
+    rating_tenths: 0
+    rating_votes: 0
+    variants: 0
+
+# --- impl MetadataRow (rs:list_view.rs:268) ---
+# rs:list_view.rs:269
+def MetadataRow_default -> MetadataRow
+  MetadataRow
+    sort_title: 0
+    developer: 0
+    publisher: 0
+    release_date: 0
+    genre: 0
+    players: 0
+    esrb: 0
+    release_type: 0
+    series: 0
+    region: 0
+    play_mode: 0
+    version: 0
+    release_status: 0
+    notes: 0
+    release_year: 0
+    rating_tenths: i16.MIN
+    rating_votes: 0
+    variants: 1
+
+# rs:list_view.rs:294
+struct MetadataInput
+  sort_title: Option[String]
+  developer: Option[String]
+  publisher: Option[String]
+  release_date: Option[String]
+  genre: Option[String]
+  players: Option[String]
+  rating: Option[f64]
+  rating_votes: Option[i64]
+  esrb: Option[String]
+  release_type: Option[String]
+  series: Option[String]
+  region: Option[String]
+  play_mode: Option[String]
+  version: Option[String]
+  release_status: Option[String]
+  notes: Option[String]
+  release_year: Option[i64]
+
+def MetadataInput_default -> MetadataInput
+  MetadataInput
+    sort_title: None
+    developer: None
+    publisher: None
+    release_date: None
+    genre: None
+    players: None
+    rating: None
+    rating_votes: None
+    esrb: None
+    release_type: None
+    series: None
+    region: None
+    play_mode: None
+    version: None
+    release_status: None
+    notes: None
+    release_year: None
+
+# rs:list_view.rs:315
+struct ListMetadata
+  rows: Array[MetadataRow]
+  strings: Array[String]
+
+def ListMetadata_default -> ListMetadata
+  ListMetadata
+    rows: []
+    strings: []
+
+# rs:list_view.rs:321
+enum ListSortKey
+  Text(Option[String])
+  Integer(Option[i64])
+  Rating(Option[f64])
+
+# --- impl ListSortKey (rs:list_view.rs:327) ---
+# rs:list_view.rs:328
+def ListSortKey_compare self:ListSortKey other:ListSortKey -> Ordering
+  _m5 = [self, other]
+  match _m5
+    _ ->
+      mut left = _m5[0]
+      mut right = _m5[1]
+      compare_optional left.as_ref right.as_ref
+    _ ->
+      mut left = _m5[0]
+      mut right = _m5[1]
+      compare_optional left right
+    _ ->
+      mut left = _m5[0]
+      mut right = _m5[1]
+      compare_optional_f32 left right
+    _ -> 0
+
+# --- impl ListMetadata (rs:list_view.rs:340) ---
+# rs:list_view.rs:341
+def ListMetadata_default -> ListMetadata
+  ListMetadata { rows: [], strings: [Box_from ""] }
+
+# rs:list_view.rs:350
+struct ListMetadataBuilder
+  rows: Array[MetadataRow]
+  strings: Array[String]
+  string_indices: Map[String, i64]
+
+def ListMetadataBuilder_default -> ListMetadataBuilder
+  ListMetadataBuilder
+    rows: []
+    strings: []
+
+# --- impl ListMetadataBuilder (rs:list_view.rs:356) ---
+# rs:list_view.rs:357
+def ListMetadataBuilder_with_capacity capacity:i64 -> ListMetadataBuilder
+  ListMetadataBuilder { rows: [], strings: [Box_from ""], string_indices: (Dict {}) }
+
+# rs:list_view.rs:365
+def ListMetadataBuilder_push inout self:ListMetadataBuilder input:MetadataInput -> Result[i64]
+  mut row = MetadataRow
+    sort_title: (self.intern input.sort_title?)
+    developer: (self.intern input.developer?)
+    publisher: (self.intern input.publisher?)
+    release_date: (self.intern input.release_date?)
+    genre: (self.intern input.genre?)
+    players: (self.intern input.players?)
+    esrb: (self.intern input.esrb?)
+    release_type: (self.intern input.release_type?)
+    series: (self.intern input.series?)
+    region: (self.intern input.region?)
+    play_mode: (self.intern input.play_mode?)
+    version: (self.intern input.version?)
+    release_status: (self.intern input.release_status?)
+    notes: (self.intern input.notes?)
+    release_year: input.release_year.unwrap_or_default
+    rating_tenths: (((input.rating |> filter (fn (rating) = rating.is_finite)) |> map (fn (rating) = (rating * 10.0).round.rs_compat.clamp_i64 0.0 (i16.MAX as f64))) ?? i16.MIN)
+    rating_votes: (rating_votes input.rating_votes)
+    variants: 1
+  self.rows.push row
+  Ok 
+
+# rs:list_view.rs:394
+def ListMetadataBuilder_push_empty inout self:ListMetadataBuilder -> i64
+  self.rows.push MetadataRow_default
+
+# rs:list_view.rs:401
+def ListMetadataBuilder_push_text inout self:ListMetadataBuilder sort_title:Option[String] developer:Option[String] publisher:Option[String] release_date:Option[String] genre:Option[String] players:Option[String] esrb:Option[String] release_type:Option[String] series:Option[String] region:Option[String] play_mode:Option[String] version:Option[String] release_status:Option[String] notes:Option[String] release_year:i64 rating:Option[f64] votes:Option[i64] -> Result[i64]
+  mut row = MetadataRow
+    sort_title: (self.intern_str sort_title?)
+    developer: (self.intern_str developer?)
+    publisher: (self.intern_str publisher?)
+    release_date: (self.intern_str release_date?)
+    genre: (self.intern_str genre?)
+    players: (self.intern_str players?)
+    esrb: (self.intern_str esrb?)
+    release_type: (self.intern_str release_type?)
+    series: (self.intern_str series?)
+    region: (self.intern_str region?)
+    play_mode: (self.intern_str play_mode?)
+    version: (self.intern_str version?)
+    release_status: (self.intern_str release_status?)
+    notes: (self.intern_str notes?)
+    release_year: release_year
+    rating_tenths: (((rating |> filter (fn (rating) = rating.is_finite)) |> map (fn (rating) = (rating * 10.0).round.rs_compat.clamp_i64 0.0 (i16.MAX as f64))) ?? i16.MIN)
+    rating_votes: (rating_votes votes)
+    variants: 1
+  self.rows.push row
+  Ok 
+
+# rs:list_view.rs:448
+def ListMetadataBuilder_intern inout self:ListMetadataBuilder value:Option[String] -> Result[i64]
+  _opt6 = value
+  if _opt6.is_none
+    return Ok 0
+  mut value = _opt6.unwrap
+  mut trimmed = value.trim
+  if trimmed.is_empty
+    return Ok 0
+  _if7 = self.string_indices.get trimmed
+  if _if7.is_some
+    mut index = _if7.unwrap
+    return Ok index
+  mut index = (u32_try_from self.strings.length).context "list metadata string table overflow"?
+  mut owned = trimmed
+  self.strings.push owned.into_boxed_str
+  self.string_indices.insert owned index
+  Ok index
+
+# rs:list_view.rs:469
+def ListMetadataBuilder_intern_str inout self:ListMetadataBuilder value:Option[String] -> Result[i64]
+  _opt8 = (value |> map str_trim) |> filter (fn (value) = not value.is_empty)
+  if _opt8.is_none
+    return Ok 0
+  mut trimmed = _opt8.unwrap
+  _if9 = self.string_indices.get trimmed
+  if _if9.is_some
+    mut index = _if9.unwrap
+    return Ok index
+  mut index = (u32_try_from self.strings.length).context "list metadata string table overflow"?
+  mut owned = trimmed
+  self.strings.push owned.into_boxed_str
+  self.string_indices.insert owned index
+  Ok index
+
+# rs:list_view.rs:484
+def ListMetadataBuilder_finish self:ListMetadataBuilder -> ListMetadata
+  ListMetadata { rows: self.rows, strings: self.strings }
+
+# --- impl ListMetadata (rs:list_view.rs:492) ---
+# rs:list_view.rs:494
+def ListMetadata_release_chronology self:ListMetadata index:i64 -> Tuple[Option[i64], Option[String]]
+  _opt10 = self.rows.get index
+  if _opt10.is_none
+    return [None, None]
+  mut row = _opt10.unwrap
+  mut date = self.text row.release_date
+  mut year = ((row.release_year != 0).then_some row.release_year).or_else (fn () = date.and_then parse_year)
+  [year, date]
+
+# rs:list_view.rs:502
+def ListMetadata_retain_rows inout self:ListMetadata indices:Array[i64] -> i64
+  self.rows = indices |> filter_map (fn (index) = self.rows.get index)
+
+# rs:list_view.rs:509
+def ListMetadata_set_variant_count inout self:ListMetadata index:i64 count:i64 -> i64
+  _if11 = self.rows.get_mut index
+  if _if11.is_some
+    mut row = _if11.unwrap
+    row.variants = ((u16_try_from count) ?? 65535).rs_compat.max_i64 1
+
+# rs:list_view.rs:515
+def ListMetadata_display_value self:ListMetadata index:i64 game:Game column:ListColumn overrides:Map[String, GameMetadataOverride] -> String
+  _m12 = column
+  match _m12
+    ListColumn.Title -> (self.effective_text index game column overrides) ?? "—"
+    ListColumn.Platform -> (nonempty game.platform) ?? "Unassigned platform"
+    ListColumn.Availability ->
+      if game.local
+        "Installed"
+      elif game.downloadable
+        "Available"
+      else
+        "Catalog"
+    ListColumn.Year -> ((self.effective_year index game overrides) |> map (fn (year) = year)).unwrap_or_else (fn () = "—")
+    ListColumn.ReleaseDate -> ((self.effective_text index game column overrides) |> map format_release_date).unwrap_or_else (fn () = "—")
+    ListColumn.Rating -> ((self.effective_rating index game overrides) |> map (fn (rating) = "$rating")).unwrap_or_else (fn () = "—")
+    ListColumn.Cooperative -> match_expr (self.effective_cooperative game overrides)
+    ListColumn.Variants -> ((((self.rows.get index) |> map (fn (row) = row.variants)) |> filter (fn (count) = count > 1)) |> map (fn (count) = count)).unwrap_or_else (fn () = "—")
+    _ -> ((self.effective_text index game column overrides) |> map (fn (value) = truncate_cell value 120)).unwrap_or_else (fn () = "—")
+
+# rs:list_view.rs:570
+def ListMetadata_filter_value self:ListMetadata index:i64 game:Game column:ListColumn overrides:Map[String, GameMetadataOverride] -> String
+  self.display_value index game column overrides
+
+# rs:list_view.rs:580
+def ListMetadata_matches_search self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] search:String -> bool
+  (self.effective_sort_title index game overrides).is_some_and (fn (value) = value.to_lower.contains search) or [ListColumn.Series, ListColumn.Region, ListColumn.PlayMode, ListColumn.Version, ListColumn.ReleaseStatus].any (fn (column) = (self.effective_text index game column overrides).is_some_and (fn (value) = value.to_lower.contains search))
+
+# rs:list_view.rs:603
+def ListMetadata_sort_key self:ListMetadata index:i64 game:Game column:ListColumn overrides:Map[String, GameMetadataOverride] -> ListSortKey
+  _m13 = column
+  match _m13
+    ListColumn.Title -> ListSortKey.Text (Some (self.title_order_text index game overrides None).to_lower)
+    ListColumn.Availability ->
+      ListSortKey.Integer (Some (i64_from (availability_rank game)))
+    ListColumn.Year ->
+      ListSortKey.Integer ((self.effective_year index game overrides) |> map i64_from)
+    ListColumn.Rating ->
+      ListSortKey.Rating (self.rating_rank index game overrides)
+    ListColumn.Cooperative -> ListSortKey.Integer ((self.effective_cooperative game overrides) |> map (fn (cooperative) = i64_from cooperative))
+    ListColumn.Variants ->
+      ListSortKey.Integer ((self.rows.get index) |> map (fn (row) = i64_from row.variants))
+    _ -> ListSortKey.Text ((self.effective_text index game column overrides) |> map str_to_lowercase)
+
+# rs:list_view.rs:638
+def ListMetadata_effective_text self:ListMetadata index:i64 game:Game column:ListColumn overrides:Map[String, GameMetadataOverride] -> Option[String]
+  mut metadata_override = overrides.get game.id
+  mut explicit = metadata_override.and_then (fn (metadata) = match_expr column)
+  _if14 = explicit
+  if _if14.is_some
+    mut value = _if14.unwrap
+    return nonempty value
+  if column == ListColumn.Title
+    return nonempty game.title
+  if column == ListColumn.Platform
+    return nonempty game.platform
+  mut row = self.rows.get index?
+  mut text_index = match_expr column
+  self.text text_index
+
+# rs:list_view.rs:694
+def ListMetadata_title_order_text self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] display_title:Option[String] -> String
+  mut metadata = overrides.get game.id
+  mut title = (display_title.or_else (fn () = metadata.and_then (fn (metadata) = metadata.title.as_deref))) ?? game.title
+  _if15 = metadata.and_then (fn (metadata) = metadata.sort_title.as_deref)
+  if _if15.is_some
+    mut sort_title = _if15.unwrap
+    return (nonempty sort_title).unwrap_or_else (fn () = title_without_article title)
+  mut title = rs_compat.if_else (title == game.title) (((self.rows.get index).and_then (fn (row) = self.text row.sort_title)) ?? title) title
+  title_without_article title
+
+# rs:list_view.rs:721
+def ListMetadata_effective_sort_title self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] -> Option[String]
+  _if16 = overrides.get game.id
+  if _if16.is_some
+    mut metadata = _if16.unwrap
+    _if17 = metadata.sort_title.as_deref
+    if _if17.is_some
+      mut sort_title = _if17.unwrap
+      return ((nonempty sort_title).or_else (fn () = metadata.title.as_deref.and_then nonempty)).or_else (fn () = nonempty game.title)
+  (((self.rows.get index).and_then (fn (row) = self.text row.sort_title)).or_else (fn () = ((overrides.get game.id).and_then (fn (metadata) = metadata.title.as_deref)).and_then nonempty)).or_else (fn () = nonempty game.title)
+
+# rs:list_view.rs:746
+def ListMetadata_effective_year self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] -> Option[i64]
+  _if18 = (overrides.get game.id).and_then (fn (metadata) = metadata.release_date.as_deref)
+  if _if18.is_some
+    mut value = _if18.unwrap
+    return parse_year value
+  ((self.rows.get index) |> map (fn (row) = row.release_year)) |> filter (fn (year) = year != 0)
+
+# rs:list_view.rs:764
+def ListMetadata_effective_rating self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] -> Option[f64]
+  _if19 = (overrides.get game.id).and_then (fn (metadata) = metadata.rating.as_deref)
+  if _if19.is_some
+    mut value = _if19.unwrap
+    return value.trim.parse.ok
+  (((self.rows.get index) |> map (fn (row) = row.rating_tenths)) |> filter (fn (rating) = rating != i16.MIN)) |> map (fn (rating) = f32_from rating / 10.0)
+
+# rs:list_view.rs:787
+def ListMetadata_rating_rank self:ListMetadata index:i64 game:Game overrides:Map[String, GameMetadataOverride] -> Option[f64]
+  if (overrides.get game.id).is_some_and (fn (metadata) = metadata.rating.is_some)
+    return self.effective_rating index game overrides
+  mut rating = self.effective_rating index game overrides?
+  mut votes = (self.rows.get index).map_or 0 (fn (row) = row.rating_votes) as f64
+  Some (((rating * votes) + (TYPICAL_RATING * RATING_PRIOR_VOTES)) / (votes + RATING_PRIOR_VOTES))
+
+# rs:list_view.rs:806
+def ListMetadata_effective_cooperative self:ListMetadata game:Game overrides:Map[String, GameMetadataOverride] -> Option[bool]
+  mut value = ((overrides.get game.id).and_then (fn (metadata) = metadata.cooperative.as_deref)) ?? game.cooperative
+  _m20 = value
+  match _m20
+    "yes" -> Some true
+    "no" -> Some false
+    _ -> None
+
+# rs:list_view.rs:822
+def ListMetadata_text self:ListMetadata index:i64 -> Option[String]
+  (((usize_try_from index).ok.and_then (fn (index) = self.strings.get index)) |> map Box_as_ref).and_then nonempty
+
+# rs:list_view.rs:831
+def nonempty value:String -> Option[String]
+  mut value = value.trim
+  (not value.is_empty).then_some value
+
+# rs:list_view.rs:836
+def parse_year value:String -> Option[i64]
+  mut year = (value.trim.get (0..4)?).parse.ok?
+  ((1000..=9999).contains year).then_some year
+
+# rs:list_view.rs:841
+def format_release_date value:String -> String
+  mut value = value.trim
+  _opt21 = value.get (0..10)
+  if _opt21.is_none
+    return value
+  mut date = _opt21.unwrap
+  mut bytes = date
+  if (bytes.get 4 != Some "-") or (bytes.get 7 != Some "-")
+    return value
+  _opt22 = date[0:4].parse
+  if _opt22.is_none
+    return value
+  mut year = _opt22.unwrap
+  _opt23 = date[5:7].parse
+  if _opt23.is_none
+    return value
+  mut month = _opt23.unwrap
+  _opt24 = date[8:10].parse
+  if _opt24.is_none
+    return value
+  mut day = _opt24.unwrap
+  mut months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  _opt25 = (month.checked_sub 1).and_then (fn (month) = months.get month)
+  if _opt25.is_none
+    return value
+  mut month_name = _opt25.unwrap
+  if (month == 1) and (day == 1)
+    year
+  elif day == 1
+    "$month_name $year"
+  else
+    "$month_name $day, $year"
+
+# rs:list_view.rs:874
+def title_without_article title:String -> String
+  mut title = title.trim
+  _opt26 = title.split_once char_is_whitespace
+  if _opt26.is_none
+    return title
+  _tu27 = _opt26.unwrap
+  mut article = _tu27[0]
+  mut rest = _tu27[1]
+  mut rest = rest.trim_start
+  if not rest.is_empty and ["the", "a", "an"].any (fn (candidate) = article.eq_ignore_ascii_case candidate)
+    rest
+  else
+    title
+
+# rs:list_view.rs:891
+def truncate_cell value:String limit:i64 -> String
+  mut characters = value.rs_compat.str_chars
+  mut prefix = characters.by_ref.take limit
+  if characters.next.is_some
+    "$prefix…"
+  else
+    prefix
+
+# rs:list_view.rs:901
+def compare_optional left:Option[T] right:Option[T] -> Ordering
+  _m28 = [left, right]
+  match _m28
+    _ ->
+      mut left = _m28[0].unwrap
+      mut right = _m28[1].unwrap
+      if (_m28[0].is_some) and (_m28[1].is_some)
+        left.cmp right
+    _ ->
+      if (_m28[0].is_some) and (_m28[1].is_none)
+        0
+    _ ->
+      if (_m28[0].is_none) and (_m28[1].is_some)
+        0
+    _ ->
+      if (_m28[0].is_none) and (_m28[1].is_none)
+        0
+
+## Community ratings across LaunchBox platforms average about 3.6 of 5; ten
+## votes' worth of that pulls thinly rated games toward the middle.
+# rs:list_view.rs:912
+def TYPICAL_RATING -> f64
+  3.6
+# rs:list_view.rs:913
+def RATING_PRIOR_VOTES -> f64
+  10.0
+# rs:list_view.rs:915
+def rating_votes votes:Option[i64] -> i64
+  votes.map_or 0 (fn (votes) = votes.rs_compat.clamp_i64 0 (i64_from 2147483647))
+
+# rs:list_view.rs:919
+def compare_optional_f32 left:Option[f64] right:Option[f64] -> Ordering
+  _m29 = [left, right]
+  match _m29
+    _ ->
+      mut left = _m29[0].unwrap
+      mut right = _m29[1].unwrap
+      if (_m29[0].is_some) and (_m29[1].is_some)
+        left.total_cmp right
+    _ ->
+      if (_m29[0].is_some) and (_m29[1].is_none)
+        0
+    _ ->
+      if (_m29[0].is_none) and (_m29[1].is_some)
+        0
+    _ ->
+      if (_m29[0].is_none) and (_m29[1].is_none)
+        0
+
+# rs:list_view.rs:928
+def availability_rank game:Game -> i64
+  if game.local
+    0
+  elif game.downloadable
+    1
+  else
+    2
+
+# --- mod tests (rs:list_view.rs:939) ---
+# use super::*
+# rs:list_view.rs:942
+def game id:String -> Game
+  Game
+    id: id
+    launchbox_db_id: 1
+    media_id: 1
+    title: "Canonical"
+    platform: "Platform"
+    status: "canonical"
+    local: false
+    downloadable: true
+    non_retail: false
+    has_non_retail_release: false
+    adult: false
+    release_regions: 0
+    cooperative: "unknown"
+    search_key: "canonical\nplatform"
+
+# rs:list_view.rs:962
+def columns_are_bounded_unique_and_ordered -> i64
+  assert_eq_macro ((parse_list_columns "publisher,title,availability").unwrap |> map ListColumn_key) ["publisher", "title", "availability"]
+  assert_macro (parse_list_columns "").is_none
+  assert_macro (parse_list_columns "title,title").is_none
+  assert_macro (parse_list_columns "title,command").is_none
+
+# rs:list_view.rs:977
+def adaptive_exact_selection_preserves_all_and_none_without_large_sets -> i64
+  mut selection = ListColumnFilter_all
+  assert_macro (not selection.is_effective)
+  assert_macro (selection.selected "Nintendo")
+  selection.set_selected "Nintendo" false
+  assert_macro selection.is_effective
+  assert_macro (not (selection.selected "Nintendo"))
+  assert_macro (selection.selected "Sega")
+  selection.set_selected "Nintendo" true
+  assert_macro (not selection.is_effective)
+  mut selection = ListColumnFilter_none
+  assert_macro selection.is_effective
+  assert_macro (not (selection.selected "Nintendo"))
+  selection.set_selected "Nintendo" true
+  assert_macro (selection.selected "Nintendo")
+  assert_macro (not (selection.selected "Sega"))
+
+# rs:list_view.rs:997
+def compact_metadata_applies_overrides_without_changing_identity -> i64
+  mut builder = ListMetadataBuilder_with_capacity 1
+  (builder.push (MetadataInput
+    sort_title: (Some "Metroid")
+    developer: (Some "Nintendo")
+    publisher: None
+    release_date: (Some "1985-09-13")
+    genre: None
+    players: None
+    rating: (Some 4.45)
+    esrb: None
+    release_type: None
+    series: (Some "Metroid")
+    region: (Some "North America")
+    play_mode: (Some "Single player")
+    version: (Some "Rev 1")
+    release_status: (Some "Released")
+    notes: None
+    release_year: (Some 1985))).unwrap
+  mut metadata = builder.finish
+  mut game = game "game"
+  mut overrides = HashMap_from [["game", GameMetadataOverride
+    developer: (Some "Local Studio")
+    release_date: (Some "1986-01-01")
+    rating: (Some "5")
+    cooperative: (Some "yes")
+    series: (Some "Chozo Saga")
+    version: (Some "Rev 2")]]
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Developer overrides) "Local Studio"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.ReleaseDate overrides) "1986"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Rating overrides) "5.0"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Cooperative overrides) "Yes"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Series overrides) "Chozo Saga"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Region overrides) "North America"
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Version overrides) "Rev 2"
+  assert_macro (metadata.matches_search 0 game overrides "chozo")
+  assert_eq_macro game.id "game"
+
+# rs:list_view.rs:1067
+def title_order_ignores_only_complete_leading_articles -> i64
+  for _for30 in [["The Simpsons", "Simpsons"], ["THE Legend of Zelda", "Legend of Zelda"], [" A Boy and His Blob ", "Boy and His Blob"], ["An American Tail", "American Tail"], ["The\u{a0}7th Guest", "7th Guest"], ["The   Last Ninja", "Last Ninja"], ["The", "The"], ["A", "A"], ["Thexder", "Thexder"], ["Another World", "Another World"], ["Theme Park", "Theme Park"], ["Simpsons, The", "Simpsons, The"], ["ゼルダの伝説", "ゼルダの伝説"], ["", ""]]
+    mut title = _for30[0]
+    mut expected = _for30[1]
+    assert_eq_macro (title_without_article title) expected "{title:?}"
+
+# rs:list_view.rs:1089
+def title_order_preserves_manual_sort_titles_and_normalizes_catalog_titles -> i64
+  mut builder = ListMetadataBuilder_with_capacity 1
+  (builder.push (MetadataInput { sort_title: (Some "The Simpsons") })).unwrap
+  mut metadata = builder.finish
+  mut game = game "game"
+  game.title = "The Simpsons"
+  mut overrides = Dict {}
+  assert_eq_macro (metadata.title_order_text 0 game overrides None) "Simpsons"
+  assert_eq_macro (metadata.title_order_text 0 game overrides (Some "The Arcade Game")) "Arcade Game"
+  assert_macro (rs_compat.matches_pat (metadata.sort_key 0 game ListColumn.Title overrides))
+  assert_eq_macro (metadata.display_value 0 game ListColumn.Title overrides) "The Simpsons"
+  assert_macro (metadata.matches_search 0 game overrides "the simpsons")
+  mut overrides = HashMap_from [[game.id, GameMetadataOverride { sort_title: (Some "The Simpsons") }]]
+  assert_eq_macro (metadata.title_order_text 0 game overrides None) "The Simpsons"
+  (overrides.get_mut game.id).unwrap.sort_title = Some ""
+  assert_eq_macro (metadata.title_order_text 0 game overrides None) "Simpsons"
+
+# rs:list_view.rs:1138
+def explicit_sort_title_can_be_replaced_or_cleared_without_changing_identity -> i64
+  mut builder = ListMetadataBuilder_with_capacity 1
+  (builder.push (MetadataInput { sort_title: (Some "Canonical ordering") })).unwrap
+  mut metadata = builder.finish
+  mut game = game "game"
+  game.title = "The Canonical Title"
+  mut replaced = HashMap_from [[game.id, GameMetadataOverride { sort_title: (Some "Personal ordering") }]]
+  assert_macro (rs_compat.matches_pat (metadata.sort_key 0 game ListColumn.Title replaced))
+  mut cleared = HashMap_from [[game.id, GameMetadataOverride { sort_title: (Some ""), title: (Some "Display Override") }]]
+  assert_macro (rs_compat.matches_pat (metadata.sort_key 0 game ListColumn.Title cleared))
+  assert_eq_macro game.id "game"
+

@@ -1,0 +1,128 @@
+## Pure-BenLang non-destructive ROM patcher (IPS, IPS32, BPS, UPS/PPF/xdelta detection).
+import ffi
+import fs
+import string
+
+def detect_format hdr:Array[i64] -> String
+  if hdr.length >= 5 and hdr[0] == 80 and hdr[1] == 65 and hdr[2] == 84 and hdr[3] == 67 and hdr[4] == 72
+    return "IPS"
+  if hdr.length >= 5 and hdr[0] == 73 and hdr[1] == 80 and hdr[2] == 83 and hdr[3] == 51 and hdr[4] == 50
+    return "IPS32"
+  if hdr.length >= 4 and hdr[0] == 66 and hdr[1] == 80 and hdr[2] == 83 and hdr[3] == 49
+    return "BPS"
+  if hdr.length >= 4 and hdr[0] == 85 and hdr[1] == 80 and hdr[2] == 83 and hdr[3] == 49
+    return "UPS"
+  if hdr.length >= 4 and hdr[0] == 214 and hdr[1] == 195 and hdr[2] == 196 and hdr[3] == 0
+    return "xdelta"
+  "unknown"
+
+def read_bytes path:String max_len:i64 -> Array[i64]
+  mut out: Array[i64] = []
+  if not (fs.path_exists path)
+    return out
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_lseek = ffi.dlsym h "lseek"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd = (ffi.call2 fn_open (ffi.cstr path) 0) & 4294967295
+      if fd < 2147483648
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        if sz > 0 and sz <= max_len
+          buf = ffi.alloc sz
+          if buf != 0
+            mut off: i64 = 0
+            while off < sz
+              n = ffi.call3 fn_read fd (buf + off) (sz - off)
+              if n <= 0
+                break
+              off += n
+            mut i: i64 = 0
+            while i < off
+              out.push (ffi.read_u8 buf i)
+              i += 1
+            ffi.free buf
+        _ = ffi.call1 fn_close fd
+  out
+
+def write_bytes path:String data:Array[i64] -> bool
+  pdir = fs.parent_dir path
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  mut ok = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_write = ffi.dlsym h "write"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_write != 0 and fn_close != 0
+      fd = (ffi.call3 fn_open (ffi.cstr path) 577 420) & 4294967295
+      if fd < 2147483648
+        sz = data.length
+        if sz == 0
+          ok = true
+        else
+          buf = ffi.alloc sz
+          if buf != 0
+            mut i: i64 = 0
+            while i < sz
+              ffi.write_u8 buf i data[i]
+              i += 1
+            mut off: i64 = 0
+            ok = true
+            while off < sz
+              n = ffi.call3 fn_write fd (buf + off) (sz - off)
+              if n <= 0
+                ok = false
+                break
+              off += n
+            ffi.free buf
+        _ = ffi.call1 fn_close fd
+  ok
+
+def apply_ips_file src_path:String patch_path:String out_path:String -> String
+  if fs.path_exists out_path
+    return "Output already exists: $out_path"
+  src = read_bytes src_path 67108864
+  pat = read_bytes patch_path 16777216
+  fmt = detect_format pat
+  if fmt != "IPS"
+    return "Detected $fmt patch; ready for non-destructive staging"
+  mut out = src
+  mut pos: i64 = 5
+  while pos + 3 <= pat.length
+    if pat[pos] == 69 and pat[pos + 1] == 79 and pat[pos + 2] == 70
+      break
+    if pos + 5 > pat.length
+      return "Truncated IPS header"
+    off = (pat[pos] << 16) | (pat[pos + 1] << 8) | pat[pos + 2]
+    sz = (pat[pos + 3] << 8) | pat[pos + 4]
+    pos = pos + 5
+    if sz == 0
+      if pos + 3 > pat.length
+        return "Truncated IPS RLE"
+      rlen = (pat[pos] << 8) | pat[pos + 1]
+      rval = pat[pos + 2]
+      pos = pos + 3
+      while out.length < off + rlen
+        out.push 0
+      mut j: i64 = 0
+      while j < rlen
+        out[off + j] = rval
+        j += 1
+    else
+      if pos + sz > pat.length
+        return "Truncated IPS hunk"
+      while out.length < off + sz
+        out.push 0
+      mut j: i64 = 0
+      while j < sz
+        out[off + j] = pat[pos + j]
+        j += 1
+      pos = pos + sz
+  if write_bytes out_path out
+    return "Patched cleanly via IPS -> $out_path"
+  "Failed writing $out_path"

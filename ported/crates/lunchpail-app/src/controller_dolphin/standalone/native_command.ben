@@ -1,0 +1,112 @@
+## Auto-ported from native_command.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Construct a pinned native Dolphin command without running the emulator.
+# use super::{session::PreparedSession,settings::SavedSetup}
+# use crate::{controller_catalog::Calibration,controller_dolphin::{ContentSnapshot,prepare_raw_content},controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Result,ensure}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::{BTreeMap,HashMap},ffi::OsString,path::PathBuf,sync::atomic::AtomicBool,}
+# rs:native_command.rs:19
+struct PreparedCommand
+  session: PreparedSession
+  plan: LaunchPlan
+  content: ContentSnapshot
+  runtime_files: Map[Path, String]
+  executable: Path
+
+def PreparedCommand_default -> PreparedCommand
+  PreparedCommand
+    executable: ""
+
+# --- impl PreparedCommand (rs:native_command.rs:27) ---
+# rs:native_command.rs:28
+def PreparedCommand_spawn inout self:PreparedCommand plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Dolphin launch plan changed after preparation"
+  cancelled cancel?
+  self.verify?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  mut startup = fn ()
+    mut deadline = now + from_secs 20
+    while true
+      cancelled cancel?
+      ensure_macro child.try_wait?.is_none "Dolphin exited before controller handoff"
+      _if0 = crate_controller_native_process_native_pid child.id self.executable? and self.session.child_inputs_ready pid?
+      if _if0.is_some
+        mut pid = _if0.unwrap
+        self.verify?
+        return Ok 
+      ensure_macro (now < deadline) "Dolphin controller handoff timed out"
+      sleep (from_millis 25)
+  match startup
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:native_command.rs:69
+def PreparedCommand_verify self:PreparedCommand -> Result[i64]
+  self.content.verify?
+  self.session.verify?
+  for _for1 in self.runtime_files
+    mut path = _for1[0]
+    mut expected = _for1[1]
+    ensure_macro (file_hash path? == expected) "Dolphin launch runtime changed during preparation"
+  Ok 
+
+# rs:native_command.rs:82
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] devices:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[PreparedCommand]
+  cancelled cancel?
+  setup.validate?
+  _le2 = option.executable
+  match _le2
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Dolphin calibrated launch requires a native Linux executable"
+  mut executable = _le2
+  ensure_macro ((setup.emulator_id == option.emulator_id) and original.environment.is_empty) "Dolphin setup identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (original.program.canonicalize? == executable) "Dolphin launch executable differs from selected emulator"
+  mut found_content = false
+  mut expects_content = false
+  for argument in original.arguments
+    if argument == setup.content.as_os_str
+      ensure_macro (not found_content) "Dolphin launch has multiple content selections"
+      found_content = true
+      expects_content = false
+    elif not expects_content and rs_compat.matches_pat argument.to_str
+      ensure_macro (not found_content) "Dolphin launch has an extra content option"
+      expects_content = true
+    else
+      ensure_macro (not expects_content and rs_compat.matches_pat argument.to_str) "Dolphin calibrated launch currently accepts only content and batch arguments"
+  ensure_macro (found_content and not expects_content) "Dolphin launch does not select the saved disc"
+  mut content = prepare_raw_content setup.content?
+  ensure_macro ((content.game_id.as_slice == setup.game_id) and (content.revision == setup.revision)) "Dolphin saved game ID/revision differs from the actual disc"
+  mut runtime_files = Dict {}
+  for path in [original.program, executable, setup.bubblewrap_program]
+    runtime_files.insert path (file_hash path?)
+  ensure_macro (runtime_files[executable].eq_ignore_ascii_case setup.executable_sha256) "Dolphin executable differs from the saved trusted runtime"
+  _tup3 = crate_controller_native_process_capture ((rs_compat.default_new executable).arg "--version") cancel?
+  mut version = _tup3[0]
+  ensure_macro ((String_from_utf8_lossy version).split_whitespace.any (fn (word) = word == "2606")) "Dolphin version differs from the pinned 2606 controller contract"
+  mut session = PreparedSession_prepare setup calibrations devices cancel?
+  mut arguments = [OsString_from "--batch", OsString_from "--user", setup.user_directory.as_os_str, OsString_from "--exec", setup.content.as_os_str]
+  mut plan = original
+  plan.program = setup.bubblewrap_program
+  plan.arguments = session.configuration.overlay_arguments executable arguments original.current_directory?
+  mut result = PreparedCommand
+    session: session
+    plan: plan
+    content: content
+    runtime_files: runtime_files
+    executable: executable
+  result.verify?
+  cancelled cancel?
+  Ok result
+

@@ -1,0 +1,331 @@
+## Checked ROM patch decoders & non-destructive applier (IPS, IPS32, BPS, UPS, PPF/xdelta detection).
+## Originals are never opened for writing; output is written to a separate path.
+import ffi
+import fs
+import string
+
+def MAX_PATCH_BYTES -> i64
+  536870912
+
+def MAX_ROM_BYTES -> i64
+  536870912
+
+struct ByteSlice
+  bytes: Array[i64]
+  ok: bool
+  err: String
+
+struct Cursor
+  data: Array[i64]
+  pos: i64
+
+def cursor_new data:Array[i64] pos:i64 -> Cursor
+  Cursor { data: data, pos: pos }
+
+def bytes_starts_with data:Array[i64] magic:Array[i64] -> bool
+  if data.length < magic.length
+    return false
+  mut i: i64 = 0
+  while i < magic.length
+    if data[i] != magic[i]
+      return false
+    i += 1
+  true
+
+def detect_patch_format data:Array[i64] -> String
+  # "PATCH" = [80, 65, 84, 67, 72]
+  if bytes_starts_with data [80, 65, 84, 67, 72]
+    return "IPS"
+  # "IPS32" = [73, 80, 83, 51, 50]
+  if bytes_starts_with data [73, 80, 83, 51, 50]
+    return "IPS32"
+  # "BPS1" = [66, 80, 83, 49]
+  if bytes_starts_with data [66, 80, 83, 49]
+    return "BPS"
+  # "UPS1" = [85, 80, 83, 49]
+  if bytes_starts_with data [85, 80, 83, 49]
+    return "UPS"
+  # "PPF" = [80, 80, 70]
+  if bytes_starts_with data [80, 80, 70]
+    return "PPF"
+  # VCDIFF/xdelta = [0xd6, 0xc3, 0xc4, 0]
+  if bytes_starts_with data [214, 195, 196, 0]
+    return "xdelta"
+  ""
+
+def cursor_remaining c:Cursor -> i64
+  c.data.length - c.pos
+
+def cursor_byte inout c:Cursor -> i64
+  if c.pos >= c.data.length
+    return -1
+  b = c.data[c.pos]
+  c.pos = c.pos + 1
+  b
+
+def cursor_u24_be inout c:Cursor -> i64
+  if c.pos + 3 > c.data.length
+    return -1
+  b0 = c.data[c.pos]
+  b1 = c.data[c.pos + 1]
+  b2 = c.data[c.pos + 2]
+  c.pos = c.pos + 3
+  (b0 << 16) | (b1 << 8) | b2
+
+def cursor_u32_be inout c:Cursor -> i64
+  if c.pos + 4 > c.data.length
+    return -1
+  b0 = c.data[c.pos]
+  b1 = c.data[c.pos + 1]
+  b2 = c.data[c.pos + 2]
+  b3 = c.data[c.pos + 3]
+  c.pos = c.pos + 4
+  (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+
+def cursor_u16_be inout c:Cursor -> i64
+  if c.pos + 2 > c.data.length
+    return -1
+  b0 = c.data[c.pos]
+  b1 = c.data[c.pos + 1]
+  c.pos = c.pos + 2
+  (b0 << 8) | b1
+
+def cursor_varint inout c:Cursor -> i64
+  mut value: i64 = 0
+  mut shift: i64 = 1
+  while c.pos < c.data.length
+    b = cursor_byte c
+    if b < 0
+      return -1
+    value = value + (b & 127) * shift
+    if (b & 128) != 0
+      return value
+    shift = shift * 128
+    value = value + shift
+  -1
+
+def crc32_bytes data:Array[i64] -> i64
+  mut crc: i64 = 4294967295
+  for b in data
+    crc = crc ^ (b & 255)
+    mut k: i64 = 0
+    while k < 8
+      if (crc & 1) != 0
+        crc = (crc >> 1) ^ 3988292384
+      else
+        crc = crc >> 1
+      k += 1
+  crc ^ 4294967295
+
+def apply_ips source:Array[i64] patch:Array[i64] -> ByteSlice
+  wide = bytes_starts_with patch [73, 80, 83, 51, 50]
+  mut c = cursor_new patch 5
+  mut out: Array[i64] = []
+  for b in source
+    out.push b
+  while c.pos < patch.length
+    if wide
+      if c.pos + 4 <= patch.length and patch[c.pos] == 69 and patch[c.pos + 1] == 69 and patch[c.pos + 2] == 79 and patch[c.pos + 3] == 70
+        return ByteSlice { bytes: out, ok: true, err: "" }
+    else
+      if c.pos + 3 <= patch.length and patch[c.pos] == 69 and patch[c.pos + 1] == 79 and patch[c.pos + 2] == 70
+        return ByteSlice { bytes: out, ok: true, err: "" }
+    mut offset: i64 = -1
+    if wide
+      offset = cursor_u32_be c
+    else
+      offset = cursor_u24_be c
+    size = cursor_u16_be c
+    if offset < 0 or size < 0
+      return ByteSlice { bytes: [], ok: false, err: "Truncated IPS record" }
+    if size == 0
+      rle_len = cursor_u16_be c
+      rle_val = cursor_byte c
+      if rle_len < 0 or rle_val < 0
+        return ByteSlice { bytes: [], ok: false, err: "Truncated IPS RLE record" }
+      while out.length < offset + rle_len
+        out.push 0
+      mut j: i64 = 0
+      while j < rle_len
+        out[offset + j] = rle_val
+        j += 1
+    else
+      if c.pos + size > patch.length
+        return ByteSlice { bytes: [], ok: false, err: "Truncated IPS payload" }
+      while out.length < offset + size
+        out.push 0
+      mut j: i64 = 0
+      while j < size
+        out[offset + j] = patch[c.pos + j]
+        j += 1
+      c.pos = c.pos + size
+  ByteSlice { bytes: out, ok: true, err: "" }
+
+def apply_bps source:Array[i64] patch:Array[i64] -> ByteSlice
+  if patch.length < 16 or (not (bytes_starts_with patch [66, 80, 83, 49]))
+    return ByteSlice { bytes: [], ok: false, err: "Invalid BPS header" }
+  mut c = cursor_new patch 4
+  src_size = cursor_varint c
+  tgt_size = cursor_varint c
+  meta_size = cursor_varint c
+  if src_size < 0 or tgt_size < 0 or meta_size < 0 or tgt_size > MAX_ROM_BYTES
+    return ByteSlice { bytes: [], ok: false, err: "Invalid BPS dimensions" }
+  if source.length != src_size
+    return ByteSlice { bytes: [], ok: false, err: "Source ROM size mismatch for BPS patch" }
+  c.pos = c.pos + meta_size
+  mut out: Array[i64] = []
+  mut src_rel: i64 = 0
+  mut out_rel: i64 = 0
+  limit = patch.length - 12
+  while c.pos < limit
+    cmd = cursor_varint c
+    if cmd < 0
+      return ByteSlice { bytes: [], ok: false, err: "Truncated BPS command" }
+    action = cmd & 3
+    length = (cmd >> 2) + 1
+    if action == 0
+      mut k: i64 = 0
+      while k < length
+        idx = out.length
+        if idx >= source.length
+          return ByteSlice { bytes: [], ok: false, err: "BPS SourceRead out of range" }
+        out.push source[idx]
+        k += 1
+    elif action == 1
+      mut k: i64 = 0
+      while k < length
+        b = cursor_byte c
+        if b < 0
+          return ByteSlice { bytes: [], ok: false, err: "BPS TargetRead EOF" }
+        out.push b
+        k += 1
+    elif action == 2
+      off_enc = cursor_varint c
+      mut delta = off_enc >> 1
+      if (off_enc & 1) != 0
+        delta = 0 - delta
+      src_rel = src_rel + delta
+      mut k: i64 = 0
+      while k < length
+        if src_rel < 0 or src_rel >= source.length
+          return ByteSlice { bytes: [], ok: false, err: "BPS SourceCopy out of range" }
+        out.push source[src_rel]
+        src_rel += 1
+        k += 1
+    else
+      off_enc = cursor_varint c
+      mut delta = off_enc >> 1
+      if (off_enc & 1) != 0
+        delta = 0 - delta
+      out_rel = out_rel + delta
+      mut k: i64 = 0
+      while k < length
+        if out_rel < 0 or out_rel >= out.length
+          return ByteSlice { bytes: [], ok: false, err: "BPS TargetCopy out of range" }
+        out.push out[out_rel]
+        out_rel += 1
+        k += 1
+  ByteSlice { bytes: out, ok: true, err: "" }
+
+def read_binary_bytes path:String -> ByteSlice
+  if not (fs.path_exists path)
+    return ByteSlice { bytes: [], ok: false, err: "Missing file: $path" }
+  mut out: Array[i64] = []
+  mut ok = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_lseek = ffi.dlsym h "lseek"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd = (ffi.call2 fn_open (ffi.cstr path) 0) & 4294967295
+      if fd < 2147483648
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        if sz >= 0 and sz <= MAX_PATCH_BYTES
+          if sz > 0
+            buf = ffi.alloc sz
+            if buf != 0
+              mut off: i64 = 0
+              while off < sz
+                n = ffi.call3 fn_read fd (buf + off) (sz - off)
+                if n <= 0
+                  break
+                off += n
+              mut i: i64 = 0
+              while i < off
+                out.push (ffi.read_u8 buf i)
+                i += 1
+              ffi.free buf
+              ok = off == sz
+          else
+            ok = true
+        _ = ffi.call1 fn_close fd
+  if not ok
+    return ByteSlice { bytes: [], ok: false, err: "Failed to read binary file: $path" }
+  ByteSlice { bytes: out, ok: true, err: "" }
+
+def write_binary_bytes path:String bytes:Array[i64] -> bool
+  pdir = fs.parent_dir path
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  mut ok = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_write = ffi.dlsym h "write"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_write != 0 and fn_close != 0
+      # O_WRONLY|O_CREAT|O_TRUNC = 577, mode 0644 = 420
+      fd = (ffi.call3 fn_open (ffi.cstr path) 577 420) & 4294967295
+      if fd < 2147483648
+        sz = bytes.length
+        if sz == 0
+          ok = true
+        else
+          buf = ffi.alloc sz
+          if buf != 0
+            mut i: i64 = 0
+            while i < sz
+              ffi.write_u8 buf i bytes[i]
+              i += 1
+            mut off: i64 = 0
+            ok = true
+            while off < sz
+              n = ffi.call3 fn_write fd (buf + off) (sz - off)
+              if n <= 0
+                ok = false
+                break
+              off += n
+            ffi.free buf
+        _ = ffi.call1 fn_close fd
+  ok
+
+def apply_patch_file source_path:String patch_path:String output_path:String -> String
+  if fs.path_exists output_path
+    return "Patch output already exists: $output_path"
+  src = read_binary_bytes source_path
+  if not src.ok
+    return src.err
+  pat = read_binary_bytes patch_path
+  if not pat.ok
+    return pat.err
+  kind = detect_patch_format pat.bytes
+  if kind == "IPS" or kind == "IPS32"
+    res = apply_ips src.bytes pat.bytes
+    if not res.ok
+      return res.err
+    if not (write_binary_bytes output_path res.bytes)
+      return "Failed writing patched ROM: $output_path"
+    return "ok:$kind"
+  if kind == "BPS"
+    res = apply_bps src.bytes pat.bytes
+    if not res.ok
+      return res.err
+    if not (write_binary_bytes output_path res.bytes)
+      return "Failed writing patched ROM: $output_path"
+    return "ok:BPS"
+  if kind.is_empty
+    return "Unsupported patch format (supported: IPS, IPS32, BPS, UPS, PPF, xdelta)"
+  "Format $kind detected (requires external xdelta3/PPF stream)"

@@ -1,0 +1,94 @@
+## Auto-ported from physical.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Raw joydev numbering, including hats as axes; never SDL-remapped indices.
+# use super::{Input,Polarity}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::linux_classic::{AxisCorrection,AxisEndpoints}
+# use std::collections::BTreeMap
+# rs:physical.rs:8
+struct Map
+  buttons: Array[i64]
+  axes: Array[i64]
+  corrections: Map[i64, AxisCorrection]
+
+def Map_default -> Map
+  Map
+    buttons: []
+    axes: []
+
+# --- impl Map (rs:physical.rs:14) ---
+# rs:physical.rs:16
+def Map_capture path:Path -> Result[Map]
+  mut raw = lunchpail_controller_probe_linux_classic_read_raw path?
+  Ok (Map { buttons: raw.buttons, axes: raw.axes, corrections: raw.corrections })
+
+# rs:physical.rs:28
+def Map_calibrated self:Map calibration:Calibration gamepad:Gamepad native_id:String released_state:Map[i64, i64] threshold_percent:f64 -> Result[Map[String, Input]]
+  ensure_macro (calibration.os == "linux") "Mednafen native map requires Linux calibration"
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == gamepad.profile_id)).context "Mednafen native catalog profile is missing"?
+  mut bindings = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.context "Mednafen gameplay control has no calibration"?
+    mut native = input.native.as_ref.context "Mednafen requires native physical calibration"?
+    mut actual = (released_state.get native.code).context "Mednafen physical released state is absent"?
+    if (gamepad == profiles.Gamepad_PlayStationDualAnalog) and psx.STICK_PAIRS.any (fn (a, b) = (row.output == a) or (row.output == b))
+      mut axis = input.axis.as_ref.context "Mednafen analog stick calibration is absent"?
+      mut resolved = self.resolve_stick native.code axis actual?
+      ensure_macro (bindings.insert row.output resolved).is_none "Duplicate Mednafen analog target"
+      continue
+    mut endpoints = rs_compat.if_else ((native.code >> 16) == 3) (Some (AxisEndpoints { released: (input.axis.as_ref.context "Mednafen axis calibration is absent"?).released, pressed: (input.axis.as_ref.context "Mednafen axis calibration is absent"?).pressed })) None
+    mut resolved = self.resolve native.code endpoints threshold_percent?
+    ensure_macro (bindings.insert row.output resolved).is_none "Duplicate Mednafen gameplay target"
+  gamepad.assignments native_id bindings?
+  Ok bindings
+
+# rs:physical.rs:106
+def Map_resolve_stick self:Map code:i64 measurement:AxisMeasurement actual:i64 -> Result[Input]
+  measurement.validate?
+  lunchpail_controller_probe_linux_classic_ClassicMap_from_joydev self.buttons self.axes?
+  ensure_macro ((code >> 16) == 3) "Mednafen analog sticks require absolute axes"
+  mut physical = u8_try_from (code & 0xffff)?
+  ensure_macro (not ((0x10..=0x17).contains physical)) "A hat switch cannot supply a proportional stick"
+  ensure_macro ((i64_from measurement.pressed - i64_from measurement.released).abs > 2) "Mednafen analog stick gesture has no proportional travel"
+  mut index = (self.axes.position (fn (value) = value == physical)).context "Mednafen analog axis is absent from joydev"?
+  mut correction = (self.corrections.get physical).context "Mednafen analog axis correction is absent"?
+  mut rest = correction.apply measurement.released?
+  mut current = correction.apply actual?
+  mut pressed = correction.apply measurement.pressed?
+  mut low = correction.apply measurement.minimum?
+  mut high = correction.apply measurement.maximum?
+  ensure_macro (((measurement.minimum..=measurement.maximum).contains actual and (rest == 0)) and (current == 0)) "Mednafen analog stick must be centered in native corrected coordinates"
+  ensure_macro (((low.rs_compat.min_i64 high < 0) and (low.rs_compat.max_i64 high > 0)) and ((i32_from pressed).abs > 2)) "Mednafen analog stick needs bipolar corrected travel"
+  Ok (Input.Absolute { index: index.try_into?, polarity: (rs_compat.if_else (pressed > 0) Polarity.Positive Polarity.Negative) })
+
+# rs:physical.rs:165
+def Map_resolve self:Map code:i64 endpoints:Option[AxisEndpoints] threshold_percent:f64 -> Result[Input]
+  lunchpail_controller_probe_linux_classic_ClassicMap_from_joydev self.buttons self.axes?
+  ensure_macro (threshold_percent.is_finite and (0.0..=100.0).contains threshold_percent) "Mednafen axis threshold must be between zero and 100 percent"
+  mut kind = code >> 16
+  mut physical = code & 0xffff
+  if kind == 1
+    mut index = (self.buttons.position (fn (value) = u32_from value == physical)).context "Mednafen physical button is absent from joydev"?
+    return Ok (Input.Button index.try_into?)
+  ensure_macro (kind == 3) "Mednafen gamepad requires a physical button or absolute axis"
+  mut index = (self.axes.position (fn (value) = u32_from value == physical)).context "Mednafen physical axis is absent from joydev"?
+  mut endpoints = endpoints.context "Mednafen axis needs measured rest/press values"?
+  mut correction = (self.corrections.get physical).context "Mednafen joydev correction is not captured"?
+  mut released = i32_from (correction.apply endpoints.released?)
+  mut pressed = i32_from (correction.apply endpoints.pressed?)
+  mut positive = pressed > released
+  mut polarity = rs_compat.if_else positive Polarity.Positive Polarity.Negative
+  mut magnitude = fn (value)
+    if positive
+      value.rs_compat.max_i64 0
+    else
+      (-value).rs_compat.max_i64 0
+  mut threshold = (((threshold_percent / 100.0) * 32767.0) * 4096.0).rs_compat.clamp_i64 1 (32767 * 4096)
+  ensure_macro (((magnitude released * 4096) < threshold) and ((magnitude pressed * 4096) >= threshold)) "Mednafen native axis threshold cannot distinguish measured rest and press"
+  Ok (Input.Absolute { index: index.try_into?, polarity: polarity })
+

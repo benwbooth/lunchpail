@@ -1,0 +1,102 @@
+## Auto-ported from AlphabetRail.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml:AlphabetRail.qml:4 (Item)
+ui.Box
+  id = root
+  mut libraryModel: Any = None
+  mut currentRow: i64 = - 1
+  mut ink: String = "#f4f7fb"
+  mut muted: String = "#8e99aa"
+  mut accent: String = "#ffb84d"
+  mut accentCool: String = "#58d6c7"
+  mut panel: String = "#171f2b"
+  mut line: String = "#2a3546"
+  # signal jumpRequested(int row)
+  labels: Any = ["#", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+  revision: i64 = libraryModel ? libraryModel.alphabet_revision : 0
+  navigationAvailable: bool = { revision return libraryModel and libraryModel.alphabet_navigation_available }
+  activeLabel: String = { revision return libraryModel and currentRow >= 0 ? libraryModel.alphabet_label_for_row(currentRow) : "" }
+  preferredButtonHeight: i64 = 18
+  implicitWidth = 34
+  implicitHeight = 12 + labels.length * preferredButtonHeight
+  Accessible.role = Accessible.List
+  Accessible.name = "Game title alphabet"
+  # qml:AlphabetRail.qml:39
+  def targetRow label:Any -> Any
+    { revision return libraryModel ? libraryModel.alphabet_target_row(label) : - 1 }
+  # qml:AlphabetRail.qml:44
+  def activateLabel label:Any -> Any
+    { const row = targetRow(label) if(navigationAvailable and row >= 0) { jumpRequested(row) return true } return false }
+  # qml:AlphabetRail.qml:53
+  def focusAdjacent fromIndex:Any direction:Any -> Any
+    { let index = fromIndex for(let checked = 0; checked < labels.length; + + checked) { index =(index + direction + labels.length) % labels.length const button = buttons.itemAt(index) if(button and button.actionable) { button.forceActiveFocus() return } } }
+  # qml:AlphabetRail.qml:65 (Rectangle)
+  ui.Rect
+    anchors.fill = parent
+    radius = 12
+    color = root.panel
+    opacity = 0.96
+    border.color = root.navigationAvailable ? root.line : Qt.darker(root.line, 1.18)
+  # qml:AlphabetRail.qml:73 (HoverHandler)
+  ui.HoverHandler
+    id = railHover
+  ToolTip.visible = railHover.hovered and !root.navigationAvailable
+  ToolTip.delay = 450
+  ToolTip.text = "Sort by Title to use alphabet navigation"
+  # qml:AlphabetRail.qml:78 (Column)
+  ui.Column
+    anchors.fill = parent
+    anchors.topMargin = 6
+    anchors.bottomMargin = 6
+    # qml:AlphabetRail.qml:83 (Repeater)
+    ui.List
+      id = buttons
+      model = root.labels
+      delegate:
+        # qml:AlphabetRail.qml:87 (LbButton)
+        ui.LbButton
+          id = letterButton
+          mut index: i64 = None
+          mut modelData: String = None
+          targetRow: i64 = root.targetRow(modelData)
+          actionable: bool = root.navigationAvailable and targetRow >= 0
+          activeLetter: bool = modelData == = root.activeLabel
+          width = root.width
+          height = (root.height - 12) / root.labels.length
+          padding = 0
+          text = modelData
+          flat = true
+          opacity = actionable ? 1 : 0.3
+          focusPolicy = Qt.StrongFocus
+          Accessible.name = actionable ? "Jump to " + modelData : "No games beginning with " + modelData
+          Accessible.description = !root.navigationAvailable ?
+          Sort the library by title to enable this control = ""
+          onClicked = root.activateLabel(modelData)
+          Keys.onPressed = event => { if(event.key == = Qt.Key_Up) { root.focusAdjacent(index, - 1) event.accepted = true } else if(event.key == = Qt.Key_Down) { root.focusAdjacent(index, 1) event.accepted = true } else if(event.key == = Qt.Key_Home) { root.focusAdjacent(root.labels.length, 1) event.accepted = true } else if(event.key == = Qt.Key_End) { root.focusAdjacent(0, - 1) event.accepted = true } }
+          ToolTip.visible = hovered and root.navigationAvailable
+          ToolTip.delay = 450
+          ToolTip.text = actionable ? "Jump to " + modelData : "No matching titles"
+          contentItem:
+            # qml:AlphabetRail.qml:131 (Text)
+            ui.Label
+              text = letterButton.text
+              color = letterButton.activeLetter ? "#11161d" : letterButton.actionable ?
+              root.ink = root.muted
+              font.pixelSize = Math.max(8, Math.min(11, letterButton.height - 2))
+              font.weight = letterButton.activeLetter ? Font.Black : Font.DemiBold
+              horizontalAlignment = Text.AlignHCenter
+              verticalAlignment = Text.AlignVCenter
+          background:
+            # qml:AlphabetRail.qml:142 (Rectangle)
+            ui.Rect
+              anchors.horizontalCenter = parent.horizontalCenter
+              width = parent.width - 6
+              height = Math.max(10, parent.height - 1)
+              radius = Math.min(6, height / 2)
+              color = letterButton.activeLetter ? root.accent : letterButton.activeFocus ?
+              #304052 = letterButton.hovered and letterButton.actionable ? "#273445" : "transparent"
+              border.width = letterButton.activeFocus ? 1 : 0
+              border.color = root.accentCool

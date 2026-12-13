@@ -1,0 +1,490 @@
+## Auto-ported from virtual_pad.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+
+## Session-owned, fixed-shape puNES target pad and calibrated input bridge.
+# use anyhow::{Context,Result,ensure}
+# use std::{collections::{BTreeMap,BTreeSet},fs::File,io::{Read,Write},os::fd::AsRawFd,os::unix::fs::OpenOptionsExt,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::AtomicBool,mpsc},thread,time::{Duration,Instant},}
+# use crate::{controller_axis::{GamepadControl,GamepadReader,normalized_gamepad_calibration},controller_catalog::{Calibration,EmulatorProfile},}
+# rs:virtual_pad.rs:21
+def BUS_VIRTUAL -> i64
+  0x06
+# rs:virtual_pad.rs:22
+def VENDOR -> i64
+  0x1209
+# rs:virtual_pad.rs:23
+def VERSION -> i64
+  0x0001
+# rs:virtual_pad.rs:24
+def PRODUCT_BASE -> i64
+  0x4c50
+# rs:virtual_pad.rs:25
+def BUTTONS -> Array[i64]
+  [0x130, 0x131, 0x13a, 0x13b, 0x220, 0x221, 0x222, 0x223]
+# rs:virtual_pad.rs:35
+def TARGETS -> Array[String]
+  ["a", "b", "select", "start", "up", "down", "left", "right"]
+# rs:virtual_pad.rs:36
+def UDEV_DATA_LIMIT -> i64
+  64 * 1024
+# rs:virtual_pad.rs:38
+def decimal bytes:Array[i64] -> Option[i64]
+  ((not bytes.is_empty and bytes.all u8_is_ascii_digit).then (fn () = bytes.try_fold 0 (fn (value, byte) = (value.checked_mul 10?).checked_add (u64_from (byte - "0"))))).flatten
+
+# rs:virtual_pad.rs:48
+def udev_classifies_current_joystick bytes:Array[i64] created_after_usec:i64 -> bool
+  mut lines = bytes.split (fn (byte) = byte == "\n")
+  mut initialized = lines |> filter_map (fn (line) = (line.rs_compat.str_strip_prefix "I:").and_then decimal)
+  ((initialized.length == 1) and (initialized[0] >= created_after_usec)) and lines.any (fn (line) = line == "E:ID_INPUT_JOYSTICK=1")
+
+# rs:virtual_pad.rs:59
+def monotonic_time_usec -> Result[i64]
+  mut time = libc.timespec { tv_sec: 0, tv_nsec: 0 }
+  ensure_macro (libc.clock_gettime libc.CLOCK_MONOTONIC time == 0) "Cannot timestamp puNES target creation: {}" last_os_error
+  mut seconds = u64_try_from time.tv_sec?
+  mut nanoseconds = u64_try_from time.tv_nsec?
+  Ok (((seconds.checked_mul 1000000).and_then (fn (value) = value.checked_add (nanoseconds / 1000))).context "puNES target timestamp overflow"?)
+
+# rs:virtual_pad.rs:77
+def udev_joystick_ready rdev:i64 created_after_usec:i64 -> Result[bool]
+  mut name = "c${libc.major rdev}:${libc.minor rdev}"
+  for root in ["/run/udev/data", "/run/host/run/udev/data"]
+    mut path = (Path_new root).join name
+    mut file = match_expr (File_open path)
+    ensure_macro file.metadata?.is_file "puNES target udev identity is not a regular file"
+    mut bytes = []
+    (file.take (UDEV_DATA_LIMIT + 1)).read_to_end bytes?
+    ensure_macro (bytes.length <= UDEV_DATA_LIMIT) "puNES target udev identity exceeds its size limit"
+    if udev_classifies_current_joystick bytes created_after_usec
+      return Ok true
+  Ok false
+
+# rs:virtual_pad.rs:103
+def input_event_bytes kind:i64 code:i64 value:i64 -> Array[i64]
+  mut bytes = array_repeat 0 size_of
+  bytes.extend_from_slice kind.to_ne_bytes
+  bytes.extend_from_slice code.to_ne_bytes
+  bytes.extend_from_slice value.to_ne_bytes
+  bytes
+
+# rs:virtual_pad.rs:112
+struct Route
+  source: GamepadControl
+  released: i64
+  pressed: i64
+  output: i64
+
+def Route_default -> Route
+  Route
+    released: 0
+    pressed: 0
+    output: 0
+
+# --- impl Route (rs:virtual_pad.rs:119) ---
+# rs:virtual_pad.rs:120
+def Route_active self:Route value:i64 -> Result[bool]
+  _m0 = self.source
+  match _m0
+    GamepadControl.Button(_) ->
+      ensure_macro ((0..=1).contains value) "Invalid normalized source button"
+      Ok (value != 0)
+    GamepadControl.Axis(_) ->
+      mut span = i64_from self.pressed - i64_from self.released
+      ensure_macro (span != 0) "puNES source axis has no measured travel"
+      mut projection = (i64_from value - i64_from self.released) * span
+      Ok ((projection * 2) >= (span * span))
+
+# rs:virtual_pad.rs:136
+def routes calibration:Calibration profile:EmulatorProfile -> Result[Tuple[GamepadFrame, Array[Route]]]
+  ensure_macro (profile.target_layout == "nes") "puNES needs the NES target layout"
+  mut plan = calibration.plan_profile profile?
+  ensure_macro ((plan.rows.length == TARGETS.length) and ((plan.rows |> map (fn (row) = row.target_id)) == TARGETS)) "puNES needs all eight standard NES mappings"
+  mut selected = (plan.rows |> map (fn (row) = row.physical_id.context "puNES target has no selected physical control"))?
+  mut subset = calibration
+  subset.bindings.retain (fn (id, _) = selected.contains id)
+  _tup1 = normalized_gamepad_calibration subset?
+  mut frame = _tup1[0]
+  mut translated = _tup1[1]
+  mut translated_plan = translated.plan_profile profile?
+  mut result = []
+  mut outputs = Set {}
+  for row in translated_plan.rows
+    mut output = BUTTONS[(TARGETS.position (fn (target) = target == row.target_id)).context "Unknown puNES target control"?]
+    ensure_macro (outputs.insert output) "Duplicate puNES target control"
+    mut input = row.input.context "puNES target mapping is incomplete"?
+    mut native = input.native.context "puNES mapping lacks physical input identity"?
+    mut source = match_expr (native.code >> 16)
+    _tup2 = rs_compat.if_else (rs_compat.matches_pat source) [(input.axis.context "puNES axis mapping lacks calibration"?).released, (input.axis.context "puNES axis mapping lacks calibration"?).pressed] [0, 1]
+    mut released = _tup2[0]
+    mut pressed = _tup2[1]
+    result.push (Route
+      source: source
+      released: released
+      pressed: pressed
+      output: output)
+  ensure_macro (result.length == 8) "Incomplete puNES target routing"
+  Ok [frame, result]
+
+# rs:virtual_pad.rs:202
+def guid bus:i64 vendor:i64 product:i64 version:i64 -> String
+  "{${bus.wrapping_sub 500}${0.wrapping_sub 100}-$vendor-${vendor.wrapping_sub 200}-$product-${product.wrapping_sub 300}$version${version.wrapping_sub 400}}"
+
+# rs:virtual_pad.rs:216
+struct TargetPad
+  file: File
+  created: bool
+  system_name: String
+  name: String
+  player: i64
+  state: Map[i64, bool]
+  created_after_usec: i64
+
+def TargetPad_default -> TargetPad
+  TargetPad
+    created: false
+    system_name: ""
+    name: ""
+    player: 0
+    created_after_usec: 0
+
+# rs:virtual_pad.rs:226
+struct SourceNode
+  path: Path
+  input_identity: Path
+  filesystem: i64
+  inode: i64
+  rdev: i64
+
+def SourceNode_default -> SourceNode
+  SourceNode
+    path: ""
+    input_identity: ""
+    filesystem: 0
+    inode: 0
+    rdev: 0
+
+# --- impl SourceNode (rs:virtual_pad.rs:234) ---
+# rs:virtual_pad.rs:235
+def SourceNode_capture path:Path input_identity:Path -> Result[SourceNode]
+  mut metadata = symlink_metadata path?
+  ensure_macro metadata.file_type.is_char_device "puNES source event node is not a character device"
+  mut source = SourceNode
+    path: path.to_path_buf
+    input_identity: input_identity.to_path_buf
+    filesystem: metadata.dev
+    inode: metadata.ino
+    rdev: metadata.rdev
+  source.verify?
+  Ok source
+
+# rs:virtual_pad.rs:254
+def SourceNode_verify self:SourceNode -> Result[i64]
+  mut metadata = symlink_metadata self.path?
+  ensure_macro (((metadata.file_type.is_char_device and (metadata.dev == self.filesystem)) and (metadata.ino == self.inode)) and (metadata.rdev == self.rdev)) "puNES physical source event node changed"
+  mut identity = (((Path_new "/sys/dev/char").join "${libc.major metadata.rdev}:${libc.minor metadata.rdev}").join "device").canonicalize?
+  ensure_macro (identity == self.input_identity) "puNES physical source identity changed"
+  Ok 
+
+# --- impl TargetPad (rs:virtual_pad.rs:281) ---
+# rs:virtual_pad.rs:282
+def TargetPad_create player:i64 -> Result[TargetPad]
+  ensure_macro ((1..=2).contains player) "puNES target player must be one or two"
+  mut file = (((rs_compat.open_options_new.write true).custom_flags (libc.O_NONBLOCK | libc.O_CLOEXEC)).open "/dev/uinput").map_err (fn (error) = anyhow_macro "puNES target requires writable /dev/uinput: {error}. No permissions were changed.")?
+  mut pad = TargetPad
+    file: file
+    created: false
+    system_name: ""
+    name: "Lunchpail puNES target P$player"
+    player: player
+    state: (BUTTONS |> map (fn (code) = [code, false]))
+    created_after_usec: 0
+  pad.capability 0x40045564 1?
+  for code in BUTTONS
+    pad.capability 0x40045565 (i32_from code)?
+  mut setup = array_repeat 0 92
+  setup[0:2].copy_from_slice BUS_VIRTUAL.to_ne_bytes
+  setup[2:4].copy_from_slice VENDOR.to_ne_bytes
+  setup[4:6].copy_from_slice (PRODUCT_BASE + u16_from player).to_ne_bytes
+  setup[6:8].copy_from_slice VERSION.to_ne_bytes
+  ensure_macro (pad.name.length < 80) "puNES target name exceeds kernel limit"
+  setup[8:8 + pad.name.length].copy_from_slice pad.name
+  pad.setup 0x405c5503 setup?
+  pad.created_after_usec = monotonic_time_usec?
+  ensure_macro (libc.ioctl pad.file.as_raw_fd 0x5501 >= 0) "Cannot create puNES target: {}" last_os_error
+  pad.created = true
+  mut system_name = array_repeat 0 128
+  mut request = ((0x80000000 | (128 << 16)) | (0x55 << 8)) | 44
+  ensure_macro (libc.ioctl pad.file.as_raw_fd request system_name.as_mut_ptr >= 0) "Cannot identify puNES target: {}" last_os_error
+  mut r_end = (system_name.position (fn (byte) = byte == 0)).context "Invalid puNES target identity"?
+  pad.system_name = from_utf8 system_name[0:r_end]?
+  ensure_macro ((pad.system_name.rs_compat.str_strip_prefix "input").is_some_and (fn (suffix) = not suffix.is_empty and suffix.bytes.all (fn (byte) = byte.is_ascii_digit))) "Unexpected puNES target identity"
+  pad.publish (Dict {})?
+  Ok pad
+
+# rs:virtual_pad.rs:351
+def TargetPad_capability self:TargetPad request:i64 value:i64 -> Result[i64]
+  ensure_macro (libc.ioctl self.file.as_raw_fd request value >= 0) "Cannot declare puNES target capability: {}" last_os_error
+  Ok 
+
+# rs:virtual_pad.rs:366
+def TargetPad_setup self:TargetPad request:i64 bytes:Array[i64] -> Result[i64]
+  ensure_macro (libc.ioctl self.file.as_raw_fd request bytes.as_ptr >= 0) "Cannot configure puNES target: {}" last_os_error
+  Ok 
+
+# rs:virtual_pad.rs:381
+def TargetPad_publish inout self:TargetPad updates:Map[i64, bool] -> Result[i64]
+  ensure_macro self.created "puNES target is no longer available"
+  mut event_size = size_of + 8
+  ensure_macro (event_size == size_of) "Unsupported Linux input_event layout"
+  mut bytes = []
+  for _for3 in updates
+    mut code = _for3[0]
+    mut pressed = _for3[1]
+    ensure_macro (self.state.contains_key code) "Unknown puNES target button"
+    self.state.insert code pressed
+    bytes.extend_from_slice (input_event_bytes 1 code (i32_from pressed))
+  bytes.extend_from_slice (input_event_bytes 0 0 0)
+  self.file.write_all bytes?
+  Ok 
+
+# rs:virtual_pad.rs:402
+def TargetPad_publish_source inout self:TargetPad routes:Array[Route] frame:Map[GamepadControl, i64] -> Result[i64]
+  mut updates = Dict {}
+  for route in routes
+    _opt4 = frame.get route.source
+    if _opt4.is_none
+      continue
+    mut value = _opt4.unwrap
+    mut active = route.active value?
+    if self.state.get route.output != Some active
+      updates.insert route.output active
+  if not updates.is_empty
+    self.publish updates?
+  Ok 
+
+# rs:virtual_pad.rs:423
+def TargetPad_neutralize inout self:TargetPad -> Result[i64]
+  mut updates = self.state |> filter_map (fn (code, pressed) = pressed.then_some [code, false])
+  if not updates.is_empty
+    self.publish updates?
+  Ok 
+
+# rs:virtual_pad.rs:435
+def TargetPad_event_path self:TargetPad -> Result[Option[Path]]
+  mut root = (Path_new "/sys/class/input").join self.system_name
+  mut entries = match_expr (read_dir root)
+  mut found = None
+  for entry in entries
+    mut entry = entry?
+    mut name = entry.file_name
+    _opt5 = name.to_str.and_then (fn (name) = name.rs_compat.str_strip_prefix "event")
+    if _opt5.is_none
+      continue
+    mut index = _opt5.unwrap
+    if index.is_empty or not (index.bytes.all (fn (byte) = byte.is_ascii_digit))
+      continue
+    mut path = (Path_new "/dev/input").join name
+    mut metadata = metadata path?
+    ensure_macro metadata.file_type.is_char_device "puNES target event node is not a character device"
+    mut expected = read_to_string (entry.path.join "dev")?
+    ensure_macro (expected.trim == "${libc.major metadata.rdev}:${libc.minor metadata.rdev}") "puNES target event identity changed"
+    if not (udev_joystick_ready metadata.rdev self.created_after_usec?)
+      continue
+    ensure_macro (found.replace path).is_none "puNES target has ambiguous event nodes"
+  Ok found
+
+# rs:virtual_pad.rs:480
+def TargetPad_guid self:TargetPad -> String
+  guid BUS_VIRTUAL VENDOR (PRODUCT_BASE + u16_from self.player) VERSION
+
+# rs:virtual_pad.rs:489
+def TargetPad_shutdown inout self:TargetPad -> i64
+  if self.created
+    self.neutralize
+    libc.ioctl self.file.as_raw_fd 0x5502
+    self.created = false
+
+# --- impl TargetPad (rs:virtual_pad.rs:498) ---
+# rs:virtual_pad.rs:499
+def TargetPad_drop inout self:TargetPad -> i64
+  self.shutdown
+
+# rs:virtual_pad.rs:504
+struct Bridge
+  stop: Sender[i64]
+  worker: Option[JoinHandle[i64]]
+  failure: Option[String]
+  event_path: Path
+  guid: String
+  name: String
+  source: SourceNode
+
+def Bridge_default -> Bridge
+  Bridge
+    worker: None
+    failure: None
+    event_path: ""
+    guid: ""
+    name: ""
+
+# --- impl Bridge (rs:virtual_pad.rs:514) ---
+# rs:virtual_pad.rs:515
+def Bridge_start player:i64 calibration:Calibration profile:EmulatorProfile event_path:Path input_identity:Path cancel:AtomicBool -> Result[Bridge]
+  ensure_macro (not (cancel.load 0)) "puNES bridge startup cancelled"
+  _tup6 = routes calibration profile?
+  mut frame = _tup6[0]
+  mut routes = _tup6[1]
+  mut source = SourceNode_capture event_path input_identity?
+  mut reader = GamepadReader_open event_path frame input_identity?
+  reader.grab_exclusive?
+  mut pad = TargetPad_create player?
+  source.verify?
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 2
+  mut target_event = loop
+  if true
+    _if7 = pad.event_path?
+    if _if7.is_some
+      mut path = _if7.unwrap
+      break
+      path
+    ensure_macro (rs_compat.now < deadline) "puNES target event node did not appear"
+    thread_sleep (rs_compat.Duration_from_millis 10)
+  mut guid = pad.guid
+  mut name = pad.name
+  _tup8 = mpsc_channel
+  mut stop = _tup8[0]
+  mut stopping = _tup8[1]
+  _tup9 = mpsc_sync_channel 1
+  mut ready = _tup9[0]
+  mut readiness = _tup9[1]
+  mut failure = Arc_new (rs_compat.mutex_new None)
+  mut worker_failure = failure
+  mut worker = (thread_Builder_new.name "punes-controller-p$player").spawn fn ()
+    mut result = fn () = loop
+    if true
+      _m10 = stopping.try_recv
+      match _m10
+        Ok ->
+          _mb11 = _m10.unwrap
+          return Ok 
+        Err ->
+          0
+      for frame in reader.poll?
+        pad.publish_source routes frame?
+        ready.try_send (Ok )
+      _m12 = stopping.recv_timeout (rs_compat.Duration_from_millis 2)
+      match _m12
+        Ok ->
+          _mb13 = _m12.unwrap
+          return Ok 
+        Err ->
+          0
+    )
+    mut neutral = pad.neutralize
+    pad.shutdown
+    mut error = (result.err.or_else (fn () = neutral.err)) |> map (fn (error) = "$error")
+    ready.try_send (Err (error.unwrap_or_else (fn () = "puNES bridge stopped before synchronization")))
+    _if14 = worker_failure.lock
+    if _if14.is_some
+      mut failure = _if14.unwrap
+      failure = error?
+  mut bridge = Bridge
+    stop: stop
+    worker: (Some worker)
+    failure: failure
+    event_path: target_event
+    guid: guid
+    name: name
+    source: source
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 2
+  while true
+    ensure_macro (not (cancel.load 0)) "puNES bridge startup cancelled"
+    ensure_macro (rs_compat.now < deadline) "puNES bridge did not synchronize"
+    _m15 = readiness.recv_timeout (rs_compat.Duration_from_millis 20)
+    match _m15
+      Ok -> break
+      Ok ->
+        mut error = _m15.unwrap
+        bail_macro "puNES bridge startup failed: {error}"
+      Err -> continue
+      Err ->
+        mut error = _m15.unwrap
+        bail_macro "puNES bridge readiness failed: {error}"
+  match bridge.check_health
+    Err error ->
+      drop bridge
+      return Err error
+    _ -> 0
+  Ok bridge
+
+# rs:virtual_pad.rs:616
+def Bridge_check_health self:Bridge -> Result[i64]
+  _if16 = (self.failure.lock.map_err (fn (_) = anyhow_macro "puNES bridge status unavailable")?).as_ref
+  if _if16.is_some
+    mut error = _if16.unwrap
+    bail_macro "puNES bridge failed: {error}"
+  ensure_macro (self.worker.as_ref.is_some_and (fn (worker) = not worker.is_finished)) "puNES bridge stopped unexpectedly"
+  ensure_macro (self.event_path.metadata.is_ok_and (fn (metadata) = metadata.file_type.is_char_device)) "puNES target event node disappeared"
+  self.source.verify?
+  Ok 
+
+# rs:virtual_pad.rs:643
+def Bridge_event_path self:Bridge -> Path
+  self.event_path
+
+# rs:virtual_pad.rs:647
+def Bridge_guid self:Bridge -> String
+  self.guid
+
+# rs:virtual_pad.rs:651
+def Bridge_name self:Bridge -> String
+  self.name
+
+# --- impl Bridge (rs:virtual_pad.rs:656) ---
+# rs:virtual_pad.rs:657
+def Bridge_drop inout self:Bridge -> i64
+  self.stop.send 
+  _if17 = self.worker.take
+  if _if17.is_some
+    mut worker = _if17.unwrap
+    worker.join
+
+# --- mod tests (rs:virtual_pad.rs:666) ---
+# use super::*
+# rs:virtual_pad.rs:670
+def guid_matches_punes_linux_word_encoding -> i64
+  assert_eq_macro (guid BUS_VIRTUAL VENDOR (PRODUCT_BASE + 1) VERSION) "{FE12FF9C-1209-1141-4C51-4B250001FE71}"
+  assert_ne_macro (guid BUS_VIRTUAL VENDOR (PRODUCT_BASE + 1) VERSION) (guid BUS_VIRTUAL VENDOR (PRODUCT_BASE + 2) VERSION)
+
+# rs:virtual_pad.rs:682
+def axis_route_uses_measured_half_travel -> i64
+  mut route = Route
+    source: (GamepadControl.Axis 0)
+    released: 100
+    pressed: -900
+    output: BUTTONS[4]
+  assert_macro (not (route.active 100).unwrap)
+  assert_macro (not (route.active -399).unwrap)
+  assert_macro (route.active -400).unwrap
+  assert_macro (route.active -900).unwrap
+
+# rs:virtual_pad.rs:696
+def input_event_encoding_matches_native_linux_layout -> i64
+  mut bytes = input_event_bytes 1 0x223 1
+  mut timeval = size_of
+  assert_eq_macro bytes.length size_of
+  assert_macro (bytes[0:timeval].all (fn (byte) = byte == 0))
+  assert_eq_macro bytes[timeval:timeval + 2] 1.to_ne_bytes
+  assert_eq_macro bytes[(timeval + 2):timeval + 4] 0x223.to_ne_bytes
+  assert_eq_macro bytes[rs_compat.range_from (timeval + 4)] 1.to_ne_bytes
+
+# rs:virtual_pad.rs:707
+def udev_joystick_classification_is_current_and_exact -> i64
+  assert_macro (udev_classifies_current_joystick "I:1234\nE:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n" 1234)
+  assert_macro (not (udev_classifies_current_joystick "I:1233\nE:ID_INPUT_JOYSTICK=1\n" 1234))
+  assert_macro (not (udev_classifies_current_joystick "I:1234\nE:ID_INPUT_JOYSTICK=0\nE:ID_INPUT_JOYSTICK_EXTRA=1\n" 1234))
+

@@ -1,0 +1,102 @@
+## Auto-ported from config_copy.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Private copies of MAME's default.cfg and current machine basename cfg.
+# use super::settings::SavedSetup
+# use anyhow::{Result,ensure}
+# use std::{collections::BTreeSet,ffi::OsString,io::Read,path::{Path,PathBuf},}
+# rs:config_copy.rs:11
+struct Source
+  path: Path
+  canonical: Option[Path]
+  bytes: Option[Array[i64]]
+
+def Source_default -> Source
+  Source
+    path: ""
+    canonical: None
+    bytes: None
+
+# rs:config_copy.rs:17
+def read path:Path -> Result[Option[Array[i64]]]
+  mut file = match_expr (open path)
+  ensure_macro file.metadata?.is_file "MAME configuration is not a regular file"
+  mut bytes = []
+  (file.take (((16 * 1024) * 1024) + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= ((16 * 1024) * 1024)) "MAME configuration exceeds size limit"
+  Ok (Some bytes)
+
+# rs:config_copy.rs:36
+struct PreparedConfigs
+  directory: TempDir
+  sources: Array[Source]
+  copies: Array[Tuple[Path, Array[i64]]]
+
+def PreparedConfigs_default -> PreparedConfigs
+  PreparedConfigs
+    sources: []
+    copies: []
+
+# --- impl PreparedConfigs (rs:config_copy.rs:42) ---
+# rs:config_copy.rs:45
+def PreparedConfigs_copies self:PreparedConfigs -> Array[Tuple[Path, Array[i64]]]
+  self.copies
+
+# rs:config_copy.rs:50
+def PreparedConfigs_directory self:PreparedConfigs -> Path
+  self.directory.path
+
+# rs:config_copy.rs:53
+def PreparedConfigs_create setup:SavedSetup source_directory:Path machine_basename:String -> Result[PreparedConfigs]
+  setup.validate?
+  ensure_macro source_directory.is_absolute "MAME cfg directory must be resolved to an absolute path"
+  ensure_macro ((not machine_basename.is_empty and (machine_basename != "default")) and machine_basename.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or (byte == "_"))) "MAME configuration needs an exact machine basename"
+  mut types = Set {}
+  for player in setup.players
+    for direction in ["UP", "DOWN", "LEFT", "RIGHT"]
+      types.insert "P${player.player}_JOYSTICK_$direction"
+    for button in 1..=player.panel.buttons
+      types.insert "P${player.player}_BUTTON$button"
+    types.insert "START${player.player}"
+    types.insert "COIN${player.player}"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-mame-cfg-").tempdir?
+  mut sources = []
+  mut copies = []
+  for name in ["default.cfg", "$machine_basename.cfg"]
+    mut path = source_directory.join name
+    mut bytes = read path?
+    mut canonical = rs_compat.if_else bytes.is_some (Some path.canonicalize?) None
+    _if0 = bytes
+    if _if0.is_some
+      mut bytes = _if0.unwrap
+      mut filtered = overrides.without_panel_overrides bytes types?
+      mut copy = directory.path.join name
+      write copy filtered?
+      copies.push [copy, filtered]
+    sources.push (Source { path: path, canonical: canonical, bytes: bytes })
+  mut prepared = PreparedConfigs { directory: directory, sources: sources, copies: copies }
+  prepared.verify_before_launch?
+  Ok prepared
+
+# rs:config_copy.rs:118
+def PreparedConfigs_verify_before_launch self:PreparedConfigs -> Result[i64]
+  for source in self.sources
+    ensure_macro (read source.path? == source.bytes) "MAME source configuration changed during preparation"
+    _if1 = source.canonical
+    if _if1.is_some
+      mut canonical = _if1.unwrap
+      ensure_macro (source.path.canonicalize? == canonical) "MAME source configuration was redirected"
+  for _for2 in self.copies
+    mut path = _for2[0]
+    mut bytes = _for2[1]
+    ensure_macro ((symlink_metadata path?).is_file and (read path? == bytes)) "MAME private configuration changed before startup"
+  Ok 
+
+# rs:config_copy.rs:140
+def PreparedConfigs_arguments self:PreparedConfigs -> Array[String]
+  ["-cfg_directory", self.directory.path.as_os_str]
+

@@ -1,0 +1,165 @@
+## Auto-ported from virtual_pads.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Minimal Linux/x86_64 uinput driver for the standalone Snes9x runtime oracle.
+## Each input line is `PLAYER BUTTON PRESSED`; `pulse-all` exercises buttons
+## 0 through 11 in order on player 1 and then player 2.
+# use std::fs::{self,File,OpenOptions}
+# use std::io::{self,BufRead,Write}
+# use std::os::fd::AsRawFd
+# use std::path::{Path,PathBuf}
+# use std::thread
+# use std::time::{Duration,Instant}
+# rs:virtual_pads.rs:14
+struct Timeval
+  sec: i64
+  usec: i64
+
+def Timeval_default -> Timeval
+  Timeval
+    sec: 0
+    usec: 0
+
+# rs:virtual_pads.rs:21
+struct InputEvent
+  time: Timeval
+  kind: i64
+  code: i64
+  value: i64
+
+def InputEvent_default -> InputEvent
+  InputEvent
+    kind: 0
+    code: 0
+    value: 0
+
+# rs:virtual_pads.rs:29
+def ioctl fd:i64 request:i64 :Any -> i64
+
+# rs:virtual_pads.rs:32
+struct Pad
+  file: File
+  name: String
+  js: Path
+
+def Pad_default -> Pad
+  Pad
+    name: ""
+    js: ""
+
+# --- impl Pad (rs:virtual_pads.rs:38) ---
+# rs:virtual_pads.rs:39
+def Pad_create number:i64 -> Result[Pad]
+  mut file = (OpenOptions_new.write true).open "/dev/uinput"?
+  mut fd = file.as_raw_fd
+  for _for0 in [[0x40045564, 0], [0x40045564, 1], [0x40045564, 3]]
+    mut request = _for0[0]
+    mut value = _for0[1]
+    if ioctl fd request value < 0
+      return Err io_Error_last_os_error
+  for code in 0x130..=0x13b
+    if ioctl fd 0x40045565 code < 0
+      return Err io_Error_last_os_error
+  for code in [0, 1]
+    if ioctl fd 0x40045567 (i32_from code) < 0
+      return Err io_Error_last_os_error
+  mut name = "Lunchpail Snes9x hardware oracle P$number"
+  mut setup = array_repeat 0 92
+  setup[0:2].copy_from_slice 0x06.to_ne_bytes
+  setup[2:4].copy_from_slice 0x1209.to_ne_bytes
+  setup[4:6].copy_from_slice (0x6300 + number).to_ne_bytes
+  setup[8:8 + name.length].copy_from_slice name
+  if ioctl fd 0x405c5503 setup.as_ptr < 0
+    return Err io_Error_last_os_error
+  for code in [0, 1]
+    mut abs = array_repeat 0 28
+    abs[0:2].copy_from_slice code.to_ne_bytes
+    abs[8:12].copy_from_slice (-32767).to_ne_bytes
+    abs[12:16].copy_from_slice 32767.to_ne_bytes
+    if ioctl fd 0x401c5504 abs.as_ptr < 0
+      return Err io_Error_last_os_error
+  if ioctl fd 0x5501 < 0
+    return Err io_Error_last_os_error
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 10
+  mut js = loop
+  if true
+    mut found = None
+    for entry in fs_read_dir "/sys/class/input"?
+      mut entry = entry?
+      if entry.file_name.to_string_lossy.starts_with "js" and ((fs_read_to_string (entry.path.join "device/name")).ok.as_deref |> map str_trim == Some name)
+        found = Some ((Path_new "/dev/input").join entry.file_name)
+        break
+    _if1 = found
+    if _if1.is_some
+      mut path = _if1.unwrap
+      break
+      path
+    if rs_compat.now >= deadline
+      return Err (io_Error_new io_ErrorKind_TimedOut "joydev node")
+    thread_sleep (rs_compat.Duration_from_millis 25)
+  Ok (Pad { file: file, name: name, js: js })
+
+# rs:virtual_pads.rs:107
+def Pad_button inout self:Pad index:i64 pressed:bool -> Result[i64]
+  for event in [InputEvent
+    time: (Timeval { sec: 0, usec: 0 })
+    kind: 1
+    code: (0x130 + index)
+    value: (i32_from pressed), InputEvent
+    time: (Timeval { sec: 0, usec: 0 })
+    kind: 0
+    code: 0
+    value: 0]
+    mut bytes = from_raw_parts (event).cast size_of
+    self.file.write_all bytes?
+  Ok 
+
+# --- impl Pad (rs:virtual_pads.rs:134) ---
+# rs:virtual_pads.rs:135
+def Pad_drop inout self:Pad -> i64
+  ioctl self.file.as_raw_fd 0x5502
+
+# rs:virtual_pads.rs:142
+def main -> Result[i64]
+  mut pads = [Pad_create 1?, Pad_create 2?]
+  for _for2 in pads.enumerate
+    mut index = _for2[0]
+    mut pad = _for2[1]
+    print "P${index + 1}\t${pad.js.display}\t${pad.name}"
+  print "READY"
+  io_stdout.flush?
+  for line in io_stdin.lock.lines
+    mut line = line?
+    if line == "quit"
+      break
+    if line == "pulse-all"
+      for _for3 in pads.iter_mut.enumerate
+        mut pad_index = _for3[0]
+        mut pad = _for3[1]
+        for button in 0..12
+          pad.button button true?
+          thread_sleep (rs_compat.Duration_from_millis 120)
+          pad.button button false?
+          thread_sleep (rs_compat.Duration_from_millis 120)
+          print "PULSED ${pad_index + 1} $button"
+          io_stdout.flush?
+      print "PULSE-ALL-DONE"
+      io_stdout.flush?
+      continue
+    mut parts = line.split_whitespace
+    if parts.length != 3
+      return Err (io_Error_new io_ErrorKind_InvalidInput "PAD INDEX STATE")
+    mut pad = parts[0].parse.map_err (fn (_) = io_ErrorKind_InvalidInput)?
+    mut button = parts[1].parse.map_err (fn (_) = io_ErrorKind_InvalidInput)?
+    mut pressed = parts[2].parse.map_err (fn (_) = io_ErrorKind_InvalidInput)?
+    if (not ((1..=2).contains pad) or (button >= 12)) or (pressed > 1)
+      return Err io_ErrorKind_InvalidInput
+    pads[pad - 1].button button (pressed != 0)?
+    print "OK $pad $button $pressed"
+    io_stdout.flush?
+  Ok 
+

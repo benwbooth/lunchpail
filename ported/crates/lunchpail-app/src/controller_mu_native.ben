@@ -1,0 +1,76 @@
+## Auto-ported from controller_mu_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Mu (Palm emulator) Qt key-binding writer.
+## 
+## Pinned source: meepingsnesroms/Mu@4ac406874ccdc33ca3282299fda412f15ec544ad.
+## The desktop Qt frontend uses QSettings IniFormat at ~/MuCfg.txt and stores
+## eleven Palm hardware-button bindings as palmButton0Key..palmButton10Key.
+# use anyhow::{Context,Result,ensure}
+# rs:controller_mu_native.rs:9
+def SOURCE_COMMIT -> String
+  "4ac406874ccdc33ca3282299fda412f15ec544ad"
+# rs:controller_mu_native.rs:10
+def PROFILE_ID -> String
+  "mu:qt-palm-key-bindings-v1"
+# rs:controller_mu_native.rs:11
+def BUTTONS -> i64
+  11
+## Patch the exact QSettings keys used by Mu's SettingsManager. Unknown keys,
+## comments, ordering and line endings are retained; a complete baseline is
+## required so QSettings defaults cannot silently replace a requested bind.
+# rs:controller_mu_native.rs:16
+def patch_config baseline:Array[i64] keycodes:Array[i64] -> Result[String]
+  mut text = (from_utf8 baseline).context "Mu config is not UTF-8"?
+  ensure_macro (not (text.contains "\0")) "Mu config contains a NUL byte"
+  ensure_macro (keycodes.all (fn (key) = key >= 0)) "Mu keycodes must be nonnegative"
+  mut newline = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut out = String_with_capacity (text.length + 256)
+  mut seen = array_repeat false BUTTONS
+  for raw in text.split_inclusive "\n"
+    mut line = (((raw.rs_compat.str_strip_suffix "\n") ?? raw).rs_compat.str_strip_suffix "\r") ?? raw
+    mut found = (line.split_once "=").and_then fn (k, _)
+      mut k = k.trim
+      (0..BUTTONS).rs_compat.str_find (fn (i) = k.eq_ignore_ascii_case "palmButton${i}Key")
+    _if0 = found
+    if _if0.is_some
+      mut index = _if0.unwrap
+      ensure_macro (not seen[index]) "Mu config contains duplicate palm button key"
+      out += "palmButton${index}Key=${keycodes[index]}$newline"
+      seen[index] = true
+    else
+      out += raw
+  ensure_macro (seen.all (fn (v) = v)) "Mu config is missing a Palm button key"
+  Ok out
+
+# rs:controller_mu_native.rs:54
+def source_boundary -> String
+  "Mu's native desktop profile stores Palm button-to-host-key Qt keycodes in ~/MuCfg.txt; it is keyboard binding, not a gamepad identity contract. Preserve ROM/RAM/SD roots and named state directories, and verify the executable reads the isolated QSettings file before claiming runtime success."
+
+# --- mod tests (rs:controller_mu_native.rs:59) ---
+# use super::*
+# rs:controller_mu_native.rs:62
+def patches_all_source_button_keys -> i64
+  mut baseline = "unknown=yes\n"
+  for i in 0..BUTTONS
+    baseline += "palmButton${i}Key=0\n"
+  mut out = (patch_config baseline [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).unwrap
+  assert_macro (out.contains "palmButton0Key=1\n")
+  assert_macro (out.contains "palmButton10Key=11\n")
+  assert_macro (out.contains "unknown=yes\n")
+
+# rs:controller_mu_native.rs:73
+def rejects_incomplete_or_negative_profiles -> i64
+  assert_macro (patch_config "palmButton0Key=0\n" (array_repeat 0 BUTTONS)).is_none
+  mut baseline = ""
+  for i in 0..BUTTONS
+    baseline += "palmButton${i}Key=0\n"
+  mut keys = array_repeat 0 BUTTONS
+  keys[3] = -1
+  assert_macro (patch_config baseline keys).is_none
+

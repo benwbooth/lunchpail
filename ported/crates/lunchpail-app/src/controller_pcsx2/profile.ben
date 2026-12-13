@@ -1,0 +1,62 @@
+## Auto-ported from profile.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Standalone, complete controller-profile INI; do not append to user settings.
+# use super::{BindingKind,sdl::Input}
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:profile.rs:6
+struct Player
+  player: i64
+  sdl_player: i64
+  controls: Map[String, Input]
+
+def Player_default -> Player
+  Player
+    player: 0
+    sdl_player: 0
+
+# rs:profile.rs:14
+def native_slots multitaps:Array[bool] -> Array[i64]
+  mut slots = [0]
+  if multitaps[0]
+    slots.extend [2, 3, 4]
+  slots.push 1
+  if multitaps[1]
+    slots.extend [5, 6, 7]
+  slots
+
+# rs:profile.rs:26
+def controller_profile multitaps:Array[bool] players:Array[Player] -> Result[String]
+  mut slots = native_slots multitaps
+  ensure_macro (not players.is_empty and (players.length <= slots.length)) "PCSX2 player count exceeds selected ports"
+  mut known = bindings
+  mut required = visual_routes.into_values
+  mut sections = Dict {}
+  mut devices = Set {}
+  for player in players
+    ensure_macro ((player.player > 0) and (usize_from player.player <= slots.length)) "PCSX2 player is outside multitap capacity"
+    mut slot = slots[usize_from (player.player - 1)]
+    ensure_macro (not (sections.contains_key slot) and devices.insert player.sdl_player) "PCSX2 player ports and SDL devices must be distinct"
+    ensure_macro (required.all (fn (name) = player.controls.contains_key name)) "PCSX2 DualShock2 needs every standard control mapping"
+    mut inputs = Set {}
+    mut lines = "Type = DualShock2\nInvertL = 0\nInvertR = 0\nDeadzone = 0.00\nAxisScale = 1.00\nButtonDeadzone = 0.00\nPressureModifier = 0.50\n"
+    for _for0 in player.controls
+      mut name = _for0[0]
+      mut input = _for0[1]
+      mut kind = (known.get name).ok_or_else (fn () = anyhow_macro "Unknown PCSX2 DualShock2 binding: {name}")?
+      ensure_macro ((kind == BindingKind.Motor) == input.is_motor) "PCSX2 motor and control bindings cannot be interchanged"
+      if not input.is_motor
+        ensure_macro (inputs.insert input) "PCSX2 physical input is assigned to multiple controls"
+      lines += "$name = ${input.token player.sdl_player?}\n"
+    sections.insert slot lines
+  mut ini = "[InputSources]\nSDL = true\n\n[Pad]\nMultitapPort1 = ${multitaps[0]}\nMultitapPort2 = ${multitaps[1]}\n"
+  for slot in 0..8
+    ini += "\n[${section slot?}]\n"
+    ini += ((sections.get slot) |> map String_as_str) ?? "Type = None\n"
+  Ok ini
+

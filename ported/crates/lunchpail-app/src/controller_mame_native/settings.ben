@@ -1,0 +1,140 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Saved standard-panel declarations. No native discovery is inferred from JSON.
+# use super::{DeviceSlot,Panel,Player,tokens::Item}
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,}
+# rs:settings.rs:12
+struct SavedPlayer
+  player: i64
+  controller_id: String
+  native_device_id: String
+  panel: Panel
+  controls: Map[String, Item]
+  source_controls: Map[String, String]
+
+def SavedPlayer_default -> SavedPlayer
+  SavedPlayer
+    player: 0
+    controller_id: ""
+    native_device_id: ""
+
+# rs:settings.rs:26
+struct SavedSetup
+  emulator_id: String
+  resolve_inputs_at_launch: bool
+  executable: Path
+  executable_sha256: String
+  joystick_provider: String
+  threshold_basis_points: i64
+  cfg_directory: Option[Path]
+  runtime: Option[Runtime]
+  players: Array[SavedPlayer]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    resolve_inputs_at_launch: false
+    executable: ""
+    executable_sha256: ""
+    joystick_provider: ""
+    threshold_basis_points: 0
+    cfg_directory: None
+    runtime: None
+    players: []
+
+# rs:settings.rs:49
+struct Runtime
+  probe_program: Path
+  sdl_library: Path
+
+def Runtime_default -> Runtime
+  Runtime
+    probe_program: ""
+    sdl_library: ""
+
+# --- impl SavedSetup (rs:settings.rs:54) ---
+# rs:settings.rs:55
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  ensure_macro (not self.resolve_inputs_at_launch) "MAME native inputs have not been resolved yet"
+  mut maps = self.token_maps?
+  mut players = ((self.players.zip maps) |> map fn (player, tokens)
+    mut calibration = calibrations.get player.controller_id
+    mut layout = calibration.and_then (fn (saved) = crate_controller_catalog_catalog.layout saved.layout)
+    mut labels = Dict {}
+    if not player.source_controls.is_empty
+      mut saved = calibration.context "MAME source links require saved physical calibration"?
+      saved.validate?
+      mut layout = layout.context "MAME source layout is absent"?
+      for physical in player.source_controls.values
+        mut control = (layout.controls.rs_compat.str_find (fn (control) = control.id == physical)).context "MAME source control is absent from the saved layout"?
+        ensure_macro (saved.bindings.contains_key physical) "MAME source control has no saved calibration"
+        labels.insert physical control.label
+    Ok (json_macro tokens))?
+  Ok (json_macro "Partial native raw SDL dispatch is connected. Review only checks saved declarations; launch verifies device paths, GUIDs and physical item correspondence. Runtime compatibility and internal MAME routing remain unverified. No devices were opened.")
+
+# rs:settings.rs:93
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (self.runtime.as_ref.is_none_or (fn (runtime) = runtime.probe_program.is_absolute and runtime.sdl_library.is_absolute)) "MAME probe and SDL library paths must be absolute"
+  ensure_macro (self.cfg_directory.as_ref.is_none_or (fn (path) = path.is_absolute)) "MAME source cfg directory must be absolute"
+  ensure_macro (self.threshold_basis_points <= 10000) "MAME threshold must be between 0 and 10000 basis points"
+  ensure_macro (not self.emulator_id.trim.is_empty and self.executable.is_absolute) "MAME setup requires emulator identity and absolute executable path"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "MAME setup requires a trusted executable SHA-256"
+  ensure_macro ((((not self.joystick_provider.is_empty and (self.joystick_provider.length <= 64)) and self.joystick_provider.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or rs_compat.matches_pat byte)) and (self.joystick_provider != "auto")) and (self.joystick_provider != "none")) "MAME setup requires an explicit joystick provider"
+  mut physical = Set {}
+  mut native = Set {}
+  mut ports = Set {}
+  ensure_macro (not self.players.is_empty and (self.players.length <= 8)) "Invalid MAME player count"
+  for player in self.players
+    ensure_macro ((1..=8).contains player.player and ports.insert player.player) "Invalid or duplicate MAME player"
+    ensure_macro (not player.controller_id.trim.is_empty and physical.insert player.controller_id) "MAME players require distinct physical controllers"
+    mut source_owners = Set {}
+    if self.resolve_inputs_at_launch
+      mut routes = player.panel.routes player.player
+      ensure_macro (((self.joystick_provider == "sdl") and player.native_device_id.is_empty) and player.controls.is_empty) "Guided MAME sources cannot contain predeclared native identities or items"
+      ensure_macro (((player.source_controls.length == routes.length) and routes.keys.all (fn (key) = player.source_controls.contains_key key)) and player.source_controls.values.all (fn (source) = not source.is_empty and source_owners.insert source)) "Guided MAME panel needs distinct sources for directions, Start, Coin and all buttons"
+      continue
+    ensure_macro (player.source_controls.all (fn (target, source) = (player.controls.contains_key target and not source.is_empty) and source_owners.insert source)) "MAME source links contain unknown targets or duplicate physical controls"
+    ensure_macro (((not player.native_device_id.trim.is_empty and (player.native_device_id.length <= 4096)) and player.native_device_id.rs_compat.str_chars.all (fn (ch) = (not ch.is_control and (ch != "\u{fffe}")) and (ch != "\u{ffff}"))) and native.insert player.native_device_id) "MAME players require distinct full native device IDs"
+  if self.resolve_inputs_at_launch
+    return Ok 
+  mut maps = self.token_maps?
+  controller_xml (self.player_refs maps)?
+  Ok 
+
+# rs:settings.rs:199
+def SavedSetup_token_maps self:SavedSetup -> Result[Array[Map[String, String]]]
+  self.players |> map (fn (player) = joystick_tokens player.player player.controls)
+
+# rs:settings.rs:206
+def SavedSetup_player_refs self:SavedSetup maps:Array[Map[String, String]] -> Array[Player]
+  (self.players.zip maps) |> map (fn (player, tokens) = Player { number: player.player, panel: player.panel, tokens: tokens })
+
+# rs:settings.rs:220
+def SavedSetup_render self:SavedSetup observed_joystick_ids:Array[String] -> Result[String]
+  self.validate?
+  ensure_macro (not self.resolve_inputs_at_launch) "Resolve MAME native inputs before rendering"
+  mut maps = self.token_maps?
+  mut devices = self.players |> map (fn (player) = DeviceSlot { native_id: player.native_device_id, number: player.player })
+  mapped_controller_xml (self.player_refs maps) devices observed_joystick_ids
+
+# rs:settings.rs:239
+def default_threshold -> i64
+  3000
+
+# rs:settings.rs:243
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many standalone MAME setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert setup.emulator_id) "Duplicate standalone MAME emulator setup"
+  Ok 
+

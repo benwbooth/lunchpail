@@ -1,0 +1,233 @@
+## Auto-ported from SaveCloudSettings.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:SaveCloudSettings.qml:5 (ColumnLayout)
+ui.Column
+  id = root
+  mut providerModel: Any = None
+  mut ink: String = None
+  mut muted: String = None
+  mut line: String = None
+  mut accent: String = None
+  # signal manualSyncRequested()
+  spacing = 9
+  # qml:SaveCloudSettings.qml:17
+  def focusPrimary -> Any
+    { provider.forceActiveFocus() }
+  # qml:SaveCloudSettings.qml:21
+  def clearDraftSecrets -> Any
+    { accessToken.text = "" refreshToken.text = "" clientId.text = "" clientSecret.text = "" }
+  # qml:SaveCloudSettings.qml:28 (Text)
+  ui.Label
+    text = "SAVE & STATE SYNCHRONIZATION"
+    color = root.accent
+    font.pixelSize = 10
+    font.weight = Font.Bold
+    font.letterSpacing = 1.2
+  # qml:SaveCloudSettings.qml:36 (Text)
+  ui.Label
+    Layout.fillWidth = true
+    text = "Synchronize the captured save and save-state folders for the exact emulator runtime before launch and after exit. Content hashes and a shared ancestor determine changes; timestamps are shown for review but never pick a winner automatically."
+    color = root.muted
+    font.pixelSize = 11
+    wrapMode = Text.WordWrap
+  # qml:SaveCloudSettings.qml:44 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    spacing = 9
+    # qml:SaveCloudSettings.qml:48 (Text)
+    ui.Label
+      text = "Provider"
+      color = root.ink
+      font.pixelSize = 11
+    # qml:SaveCloudSettings.qml:49 (LbComboBox)
+    ui.LbComboBox
+      id = provider
+      Layout.fillWidth = true
+      textRole = "label"
+      valueRole = "value"
+      enabled = !root.providerModel.busy
+      model = [{ label : "Local folder", value : "local_folder" }
+      ,:
+        label = "Google Drive", value : "google_drive"
+      ,:
+        label = "Dropbox", value : "dropbox"
+      ,:
+        label = "OneDrive", value : "one_drive"
+      currentIndex = root.providerModel.provider == = "google_drive" ? 1 : root.providerModel.provider == = "dropbox" ?
+      2 = root.providerModel.provider == = "one_drive" ? 3 : 0
+    # qml:SaveCloudSettings.qml:65 (LbComboBox)
+    ui.LbComboBox
+      id = authMode
+      Layout.preferredWidth = 190
+      visible = provider.currentValue != = "local_folder"
+      textRole = "label"
+      valueRole = "value"
+      enabled = !root.providerModel.busy
+      model = [{ label : "Refresh token", value : "refresh" }
+      ,:
+        label = "Access token", value : "access"
+  # qml:SaveCloudSettings.qml:79 (Text)
+  ui.Label
+    Layout.fillWidth = true
+    visible = provider.currentValue != = "local_folder"
+    text = authMode.currentValue == = "refresh" ?
+    Use credentials from a registered desktop OAuth application. Google Drive and Dropbox require its client secret; OneDrive permits a public-client refresh token without one. = "Access tokens are useful for short-lived testing and usually expire. Lunchpail stores the token only in the operating-system credential store."
+    color = root.muted
+    font.pixelSize = 9
+    wrapMode = Text.WordWrap
+  # qml:SaveCloudSettings.qml:90 (SecretField)
+  ui.SecretField
+    id = accessToken
+    Layout.fillWidth = true
+    visible = provider.currentValue != = "local_folder" and authMode.currentValue == = "access"
+    placeholderText = "OAuth access token"
+    enabled = !root.providerModel.busy
+    ink = root.ink
+    muted = root.muted
+    line = root.line
+    accent = root.accent
+  # qml:SaveCloudSettings.qml:103 (SecretField)
+  ui.SecretField
+    id = refreshToken
+    Layout.fillWidth = true
+    visible = provider.currentValue != = "local_folder" and authMode.currentValue == = "refresh"
+    placeholderText = "OAuth refresh token"
+    enabled = !root.providerModel.busy
+    ink = root.ink
+    muted = root.muted
+    line = root.line
+    accent = root.accent
+  # qml:SaveCloudSettings.qml:116 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    visible = provider.currentValue != = "local_folder" and authMode.currentValue == = "refresh"
+    spacing = 8
+    # qml:SaveCloudSettings.qml:122 (LbTextField)
+    ui.LbTextField
+      id = clientId
+      Layout.fillWidth = true
+      placeholderText = "OAuth client ID"
+      enabled = !root.providerModel.busy
+    # qml:SaveCloudSettings.qml:128 (SecretField)
+    ui.SecretField
+      id = clientSecret
+      Layout.fillWidth = true
+      placeholderText = provider.currentValue == = "one_drive" ?
+      Client secret (optional for public client) = "OAuth client secret"
+      enabled = !root.providerModel.busy
+      ink = root.ink
+      muted = root.muted
+      line = root.line
+      accent = root.accent
+  # qml:SaveCloudSettings.qml:142 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    visible = provider.currentValue == = "local_folder"
+    spacing = 8
+    # qml:SaveCloudSettings.qml:147 (LbTextField)
+    ui.LbTextField
+      id = localFolderRoot
+      Layout.fillWidth = true
+      text = root.providerModel.local_folder_root
+      placeholderText = "Absolute folder used by Syncthing, Nextcloud, rsync, or another tool"
+      enabled = !root.providerModel.busy
+      onTextEdited = root.providerModel.local_folder_root = text
+    # qml:SaveCloudSettings.qml:155 (LbButton)
+    ui.LbButton
+      text = "Choose…"
+      enabled = !root.providerModel.busy
+      onClicked = root.providerModel.choose_local_folder()
+  # qml:SaveCloudSettings.qml:162 (Text)
+  ui.Label
+    Layout.fillWidth = true
+    visible = provider.currentValue == = "local_folder"
+    text = "RetroArch writes playable .srm and .state files to Lunchpail's local data folder. After play, Lunchpail backs them up here under lunchpail/saves/v1/{emulator}/{runtime}, keeping readable filenames and version history. This folder is a sync backup, not RetroArch's live save path. The selected folder must already exist and be an absolute path."
+    color = root.muted
+    font.pixelSize = 9
+    wrapMode = Text.WordWrap
+  # qml:SaveCloudSettings.qml:171 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    spacing = 8
+    # qml:SaveCloudSettings.qml:175 (LbSwitch)
+    ui.LbSwitch
+      text = "Synchronize automatically around game sessions"
+      checked = root.providerModel.automatic_enabled
+      enabled = root.providerModel.credentials_saved and !root.providerModel.busy
+      onToggled = root.providerModel.set_automatic(checked)
+    # qml:SaveCloudSettings.qml:182 (Item)
+    ui.Box
+      Layout.fillWidth = true
+    # qml:SaveCloudSettings.qml:183 (LbButton)
+    ui.LbButton
+      text = "Sync selected emulator now"
+      enabled = root.providerModel.credentials_saved and !root.providerModel.busy
+      onClicked = root.manualSyncRequested()
+  # qml:SaveCloudSettings.qml:191 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    spacing = 8
+    # qml:SaveCloudSettings.qml:194 (BusyIndicator)
+    ui.BusyIndicator
+      visible = root.providerModel.busy
+      running = visible
+      Layout.preferredWidth = 20
+      Layout.preferredHeight = 20
+    # qml:SaveCloudSettings.qml:200 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      text = root.providerModel.message
+      color = root.providerModel.status == = "error" ? "#f29a91" : root.muted
+      font.pixelSize = 10
+      wrapMode = Text.WordWrap
+  # qml:SaveCloudSettings.qml:209 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    spacing = 8
+    # qml:SaveCloudSettings.qml:212 (LbButton)
+    ui.LbButton
+      text = "Test saved connection"
+      visible = root.providerModel.credentials_saved
+      enabled = !root.providerModel.busy
+      onClicked = root.providerModel.test_saved_connection()
+    # qml:SaveCloudSettings.qml:218 (LbButton)
+    ui.LbButton
+      text = "Remove saved connection"
+      visible = root.providerModel.credentials_saved
+      enabled = !root.providerModel.busy
+      onClicked = { root.clearDraftSecrets() root.providerModel.clear_credentials() }
+    # qml:SaveCloudSettings.qml:227 (Item)
+    ui.Box
+      Layout.fillWidth = true
+    # qml:SaveCloudSettings.qml:228 (LbButton)
+    ui.LbButton
+      text = root.providerModel.busy ? "Verifying…" : provider.currentValue == = "local_folder" ?
+      Save && verify folder = "Save && verify connection"
+      enabled = !root.providerModel.busy and((provider.currentValue == = "local_folder" and localFolderRoot.text.length > 0) or(authMode.currentValue == = "access" and accessToken.text.length > 0) or(authMode.currentValue == = "refresh" and refreshToken.text.length > 0 and clientId.text.length > 0 and(provider.currentValue == = "one_drive" or clientSecret.text.length > 0)))
+      onClicked = root.providerModel.save_and_test_credentials(provider.currentValue, authMode.currentValue == = "access" ? accessToken.text : "", authMode.currentValue == = "refresh" ? refreshToken.text : "", authMode.currentValue == = "refresh" ? clientId.text : "", authMode.currentValue == = "refresh" ? clientSecret.text : "", provider.currentValue == = "local_folder" ? localFolderRoot.text : "")
+  # qml:SaveCloudSettings.qml:252 (RowLayout)
+  ui.Row
+    Layout.fillWidth = true
+    spacing = 2
+    # qml:SaveCloudSettings.qml:255 (Text)
+    ui.Label
+      Layout.fillWidth = true
+      text = "Provider transport is implemented with Apache OpenDAL. Local folders need no account credentials and can be managed by Syncthing, Nextcloud, rsync, or another sync tool. Save blobs and manifests are content-addressed; each installation owns its device pointer, and local replacements retain a recovery copy."
+      color = root.muted
+      font.pixelSize = 9
+      wrapMode = Text.WordWrap
+    # qml:SaveCloudSettings.qml:262 (LbButton)
+    ui.LbButton
+      text = "OpenDAL ↗"
+      flat = true
+      onClicked = Qt.openUrlExternally("https://opendal.apache.org/")
+  # qml:SaveCloudSettings.qml:269 (Connections)
+  ui.Connections
+    target = root.providerModel
+    # qml:SaveCloudSettings.qml:271
+    def onRevisionChanged -> Any
+      { if(root.providerModel.credentials_saved and root.providerModel.status == = "idle") root.clearDraftSecrets() }

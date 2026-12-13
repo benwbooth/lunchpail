@@ -1,0 +1,339 @@
+## Auto-ported from local_collection.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::BTreeSet
+# use std::fs::{self,File}
+# use std::io::{BufReader,Read}
+# use std::path::Path
+# use std::time::UNIX_EPOCH
+# use anyhow::{Context,Result,bail}
+# use crc32fast::HasherasCrc32
+# use md5::Md5
+# use rusqlite::{Connection,params}
+# use serde::Serialize
+# use sha1::Sha1
+# use sha2::{Digest,Sha256}
+# use walkdir::WalkDir
+# use crate::ids::{normalize_key,sha256_bytes,stable_id}
+# rs:local_collection.rs:18
+def PROVIDER_SLUG -> String
+  "lunchbox-local"
+# rs:local_collection.rs:21
+struct LocalScanStats
+  root_id: String
+  files_seen: i64
+  files_filtered: i64
+  bytes_hashed: i64
+  files_with_libretro_strong_match: i64
+  platforms_inferred_from_hash: i64
+  ambiguous_hash_platforms: i64
+  files_without_platform: i64
+  present_files: i64
+  missing_files: i64
+
+def LocalScanStats_default -> LocalScanStats
+  LocalScanStats
+    root_id: ""
+    files_seen: 0
+    files_filtered: 0
+    bytes_hashed: 0
+    files_with_libretro_strong_match: 0
+    platforms_inferred_from_hash: 0
+    ambiguous_hash_platforms: 0
+    files_without_platform: 0
+    present_files: 0
+    missing_files: 0
+
+# rs:local_collection.rs:35
+struct EncodedPath
+  encoding: String
+  bytes: Array[i64]
+  display: String
+  key: String
+
+def EncodedPath_default -> EncodedPath
+  EncodedPath
+    encoding: ""
+    bytes: []
+    display: ""
+    key: ""
+
+# rs:local_collection.rs:43
+struct FileDigests
+  crc32: String
+  md5: String
+  sha1: String
+  sha256: String
+  md5_bytes: Array[i64]
+  sha1_bytes: Array[i64]
+
+def FileDigests_default -> FileDigests
+  FileDigests
+    crc32: ""
+    md5: ""
+    sha1: ""
+    sha256: ""
+    md5_bytes: []
+    sha1_bytes: []
+
+# rs:local_collection.rs:53
+struct LibretroMatches
+  records: i64
+  platforms: Array[String]
+
+def LibretroMatches_default -> LibretroMatches
+  LibretroMatches
+    records: 0
+    platforms: []
+
+# rs:local_collection.rs:58
+def scan inout connection:Connection database_path:Path root:Path platform_selector:Option[String] extensions:Array[String] scan_timestamp:String -> Result[LocalScanStats]
+  if not root.is_dir
+    bail_macro "local collection root is not a directory: {}" root.display
+  mut canonical_root = (fs_canonicalize root).with_context (fn () = "resolving collection root ${root.display}")?
+  mut canonical_database = (fs_canonicalize database_path).ok
+  mut encoded_root = encode_path canonical_root
+  mut root_id = stable_id "collection-root" encoded_root.key
+  mut provider_id = (connection.query_row "SELECT id FROM providers WHERE slug=?1" [PROVIDER_SLUG] (fn (row) = row.get 0)).context "local collection provider is not registered; initialize the schema first"?
+  mut explicit_platform = (platform_selector |> map (fn (selector) = resolve_one_platform connection selector)).transpose?
+  mut extension_filter = (extensions |> map (fn (extension) = (extension.trim.trim_start_matches ".").to_lower)) |> filter (fn (extension) = not extension.is_empty)
+  mut transaction = connection.transaction?
+  transaction.execute "INSERT INTO collection_roots\n         (id, path_key, path_display, path_bytes, path_encoding, platform_id, recursive,\n          last_scan_started_at, created_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)\n         ON CONFLICT(path_key) DO UPDATE SET\n           path_display=excluded.path_display,\n           path_bytes=excluded.path_bytes,\n           path_encoding=excluded.path_encoding,\n           platform_id=excluded.platform_id,\n           recursive=excluded.recursive,\n           last_scan_started_at=excluded.last_scan_started_at" (params_macro root_id encoded_root.key encoded_root.display encoded_root.bytes encoded_root.encoding explicit_platform scan_timestamp)?
+  transaction.execute "UPDATE local_files SET availability='missing' WHERE root_id=?1" [root_id]?
+  mut stats = LocalScanStats { root_id: root_id }
+  for entry in ((WalkDir_new canonical_root).follow_links false).sort_by_file_name
+    mut entry = entry.with_context (fn () = "walking local collection root ${canonical_root.display}")?
+    if not entry.file_type.is_file
+      continue
+    if canonical_database.as_ref.is_some_and (fn (database) = entry.path == database)
+      continue
+    if not extension_filter.is_empty and not (has_extension entry.path extension_filter)
+      stats.files_filtered += 1
+      continue
+    mut relative_path = (entry.path.rs_compat.str_strip_prefix canonical_root).with_context (fn () = "making ${entry.path.display} relative to ${canonical_root.display}")?
+    mut encoded_relative = encode_path relative_path
+    mut metadata = entry.metadata.with_context (fn () = "reading file metadata for ${entry.path.display}")?
+    mut byte_size = metadata.length
+    mut byte_size_i64 = (i64_try_from byte_size).with_context (fn () = "file is too large: ${entry.path.display}")?
+    mut modified_unix_ns = metadata.modified.ok.and_then (fn (modified) = (modified.duration_since UNIX_EPOCH).ok.and_then (fn (duration) = (i64_try_from duration.as_nanos).ok))
+    mut digests = hash_file entry.path?
+    stats.files_seen += 1
+    stats.bytes_hashed = stats.bytes_hashed.rs_compat.saturating_add byte_size
+    mut artifact_id = stable_id "artifact" "sha256:${digests.sha256}"
+    mut file_name = entry.file_name.to_string_lossy.into_owned
+    transaction.execute "INSERT INTO artifacts\n             (id, artifact_type, file_name, byte_size, status, created_at)\n             VALUES (?1, ?2, ?3, ?4, 'provisional', ?5)\n             ON CONFLICT(id) DO UPDATE SET byte_size=excluded.byte_size" (params_macro artifact_id (artifact_type entry.path) file_name byte_size_i64 scan_timestamp)?
+    for _for0 in [["crc32", digests.crc32], ["md5", digests.md5], ["sha1", digests.sha1], ["sha256", digests.sha256]]
+      mut algorithm = _for0[0]
+      mut digest = _for0[1]
+      transaction.execute "INSERT OR IGNORE INTO artifact_hashes (artifact_id, algorithm, digest)\n                 VALUES (?1, ?2, ?3)" (params_macro artifact_id algorithm digest)?
+    mut matches = find_libretro_strong_matches transaction digests?
+    if matches.records > 0
+      stats.files_with_libretro_strong_match += 1
+    mut inferred_platform = rs_compat.if_else (explicit_platform.is_none and (matches.platforms.length == 1)) matches.platforms.next None
+    if matches.platforms.length > 1
+      stats.ambiguous_hash_platforms += 1
+    mut selected_platform = explicit_platform.r_or inferred_platform
+    if selected_platform.is_none
+      stats.files_without_platform += 1
+    mut external_id = "$root_id:${encoded_relative.key}"
+    mut source_record_id = stable_id PROVIDER_SLUG "artifact\0$external_id"
+    mut local_file_id = stable_id "local-file" external_id
+    mut game_id = stable_id "game" "local\0$source_record_id"
+    remove_replaced_links_and_releases transaction source_record_id?
+    mut payload = serde_json_to_string (json_macro ,)?
+    transaction.execute "INSERT INTO source_records\n             (id, provider_id, source_path, record_type, external_id, payload_json,\n              payload_sha256, imported_at)\n             VALUES (?1, ?2, ?3, 'artifact', ?4, ?5, ?6, ?7)\n             ON CONFLICT(provider_id, record_type, external_id) DO UPDATE SET\n               source_path=excluded.source_path,\n               payload_json=excluded.payload_json,\n               payload_sha256=excluded.payload_sha256,\n               imported_at=excluded.imported_at" (params_macro source_record_id provider_id encoded_relative.display external_id payload (sha256_bytes payload) scan_timestamp)?
+    transaction.execute "INSERT INTO local_files\n             (id, root_id, source_record_id, artifact_id, relative_path_key,\n              relative_path_display, relative_path_bytes, path_encoding, archive_member,\n              byte_size, modified_unix_ns, availability, first_seen_at, last_seen_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, 'present', ?11, ?11)\n             ON CONFLICT(root_id, relative_path_key, archive_member) DO UPDATE SET\n               source_record_id=excluded.source_record_id,\n               artifact_id=excluded.artifact_id,\n               relative_path_display=excluded.relative_path_display,\n               relative_path_bytes=excluded.relative_path_bytes,\n               path_encoding=excluded.path_encoding,\n               byte_size=excluded.byte_size,\n               modified_unix_ns=excluded.modified_unix_ns,\n               availability='present',\n               last_seen_at=excluded.last_seen_at" (params_macro local_file_id root_id source_record_id artifact_id encoded_relative.key encoded_relative.display encoded_relative.bytes encoded_relative.encoding byte_size_i64 modified_unix_ns scan_timestamp)?
+    insert_source_link transaction source_record_id "artifact" artifact_id "exact_hash" "accepted" (Some scan_timestamp)?
+    mut title = game_title relative_path
+    transaction.execute "INSERT INTO games\n             (id, canonical_title, sort_title, status, created_at, updated_at)\n             VALUES (?1, ?2, ?2, 'provisional', ?3, ?3)\n             ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at" (params_macro game_id title scan_timestamp)?
+    insert_source_link transaction source_record_id "game" game_id "source_native" "accepted" (Some scan_timestamp)?
+    for candidate in matches.platforms
+      if selected_platform.as_ref == Some candidate
+        continue
+      insert_source_link transaction source_record_id "platform" candidate "exact_hash" "pending" None?
+    _if1 = selected_platform
+    if _if1.is_some
+      mut platform_id = _if1.unwrap
+      mut platform_method = rs_compat.if_else explicit_platform.is_some "source_native" "exact_hash"
+      insert_source_link transaction source_record_id "platform" platform_id platform_method "accepted" (Some scan_timestamp)?
+      mut release_id = stable_id "release" "local\0$source_record_id\0$platform_id"
+      transaction.execute "INSERT INTO releases\n                 (id, game_id, platform_id, release_title, status, created_at, updated_at)\n                 VALUES (?1, ?2, ?3, ?4, 'provisional', ?5, ?5)" (params_macro release_id game_id platform_id title scan_timestamp)?
+      transaction.execute "INSERT INTO release_artifacts (release_id, artifact_id, role)\n                 VALUES (?1, ?2, 'primary')" (params_macro release_id artifact_id)?
+      insert_source_link transaction source_record_id "release" release_id "source_native" "accepted" (Some scan_timestamp)?
+    update_platform_quality_issue transaction game_id source_record_id explicit_platform.as_deref selected_platform.as_deref matches.platforms scan_timestamp?
+  transaction.execute "UPDATE collection_roots SET last_scan_completed_at=?2 WHERE id=?1" (params_macro root_id scan_timestamp)?
+  stats.present_files = transaction.query_row "SELECT count(*) FROM local_files WHERE root_id=?1 AND availability='present'" [root_id] (fn (row) = row.get 0)?
+  stats.missing_files = transaction.query_row "SELECT count(*) FROM local_files WHERE root_id=?1 AND availability='missing'" [root_id] (fn (row) = row.get 0)?
+  transaction.commit?
+  Ok stats
+
+# rs:local_collection.rs:404
+def hash_file path:Path -> Result[FileDigests]
+  mut file = (File_open path).with_context (fn () = "opening ${path.display}")?
+  mut reader = BufReader_with_capacity (1024 * 1024) file
+  mut crc32 = Crc32_new
+  mut md5 = Md5_new
+  mut sha1 = Sha1_new
+  mut sha256 = Sha256_new
+  mut buffer = array_repeat 0 (1024 * 1024)
+  while true
+    mut read = (reader.read buffer).with_context (fn () = "hashing ${path.display}")?
+    if read == 0
+      break
+    mut bytes = buffer[0:read]
+    crc32.update bytes
+    md5.update bytes
+    sha1.update bytes
+    sha256.update bytes
+  mut md5_bytes = md5.finalize.to_vec
+  mut sha1_bytes = sha1.finalize.to_vec
+  Ok (FileDigests
+    crc32: "${crc32.finalize}"
+    md5: (hex_encode md5_bytes)
+    sha1: (hex_encode sha1_bytes)
+    sha256: (hex_encode sha256.finalize)
+    md5_bytes: md5_bytes
+    sha1_bytes: sha1_bytes)
+
+# rs:local_collection.rs:437
+def find_libretro_strong_matches connection:Connection digests:FileDigests -> Result[LibretroMatches]
+  mut statement = connection.prepare "SELECT DISTINCT h.record_id, d.platform_id\n         FROM libretro_hashes h\n         JOIN libretro_records r ON r.id=h.record_id\n         JOIN libretro_databases d ON d.id=r.database_id\n         WHERE (h.algorithm='sha1' AND h.digest=?1)\n            OR (h.algorithm='md5' AND h.digest=?2)\n         ORDER BY h.record_id, d.platform_id"?
+  mut rows = statement.query_map (params_macro digests.sha1_bytes digests.md5_bytes) (fn (row) = Ok [row.get 0?, row.get 1?])?
+  mut record_ids = Set {}
+  mut platforms = Set {}
+  for row in rows
+    _tup2 = row?
+    mut record_id = _tup2[0]
+    mut platform_id = _tup2[1]
+    record_ids.insert record_id
+    platforms.insert platform_id
+  Ok (LibretroMatches { records: record_ids.length, platforms: platforms })
+
+# rs:local_collection.rs:466
+def remove_replaced_links_and_releases connection:Connection source_record_id:String -> Result[i64]
+  mut statement = connection.prepare "SELECT entity_id FROM source_links\n         WHERE source_record_id=?1 AND entity_type='release'"?
+  mut release_ids = (statement.query_map [source_record_id] (fn (row) = row.get 0)?)?
+  connection.execute "DELETE FROM source_links\n         WHERE source_record_id=?1 AND entity_type IN ('artifact','platform','release')" [source_record_id]?
+  for release_id in release_ids
+    connection.execute "DELETE FROM releases WHERE id=?1" [release_id]?
+  Ok 
+
+# rs:local_collection.rs:488
+def update_platform_quality_issue connection:Connection game_id:String source_record_id:String explicit_platform:Option[String] selected_platform:Option[String] candidates:Array[String] timestamp:String -> Result[i64]
+  connection.execute "DELETE FROM data_quality_issues\n         WHERE entity_type='game' AND entity_id=?1\n           AND issue_type IN (\n             'local_platform_unresolved',\n             'local_platform_hash_ambiguous',\n             'local_platform_hash_disagreement'\n           )" [game_id]?
+  mut issue_type = rs_compat.if_else ((explicit_platform.is_some and not candidates.is_empty) and explicit_platform.is_some_and (fn (platform) = not (candidates.contains platform))) "local_platform_hash_disagreement" (rs_compat.if_else selected_platform.is_some 0 (rs_compat.if_else (candidates.length > 1) "local_platform_hash_ambiguous" "local_platform_unresolved"))
+  mut details = json_macro ,
+  connection.execute "INSERT INTO data_quality_issues\n         (id, severity, issue_type, entity_type, entity_id, details_json, created_at)\n         VALUES (?1, 'warning', ?2, 'game', ?3, ?4, ?5)" (params_macro (stable_id "quality-issue" "$issue_type\0$source_record_id") issue_type game_id details timestamp)?
+  Ok 
+
+# rs:local_collection.rs:541
+def insert_source_link connection:Connection source_record_id:String entity_type:String entity_id:String method:String status:String decided_at:Option[String] -> Result[i64]
+  connection.execute "INSERT INTO source_links\n         (source_record_id, entity_type, entity_id, confidence, method, status, decided_at)\n         VALUES (?1, ?2, ?3, 1000, ?4, ?5, ?6)\n         ON CONFLICT(source_record_id, entity_type, entity_id) DO UPDATE SET\n           confidence=excluded.confidence,\n           method=excluded.method,\n           status=excluded.status,\n           decided_at=excluded.decided_at" (params_macro source_record_id entity_type entity_id method status decided_at)?
+  Ok 
+
+# rs:local_collection.rs:571
+def resolve_one_platform connection:Connection selector:String -> Result[String]
+  mut key = normalize_key selector
+  if key.is_empty
+    bail_macro "platform selector has no usable identity characters"
+  mut statement = connection.prepare "SELECT id FROM platforms WHERE normalized_name=?1\n         UNION\n         SELECT platform_id FROM platform_aliases WHERE normalized_alias=?1\n         ORDER BY 1"?
+  mut matches = (statement.query_map [key] (fn (row) = row.get 0)?)?
+  _m3 = matches.as_slice
+  match _m3
+    [platform_id] -> Ok platform_id
+    [] -> bail_macro "platform selector did not match exactly: {selector}"
+    _ -> bail_macro "platform selector is ambiguous: {selector}"
+
+# rs:local_collection.rs:592
+def has_extension path:Path extensions:Array[String] -> bool
+  (path.extension.and_then (fn (extension) = extension.to_str)).is_some_and (fn (extension) = extensions.contains extension.to_lower)
+
+# rs:local_collection.rs:598
+def game_title path:Path -> String
+  (((path.file_stem.or_else (fn () = path.file_name)) |> map (fn (name) = name.to_string_lossy.trim)) |> filter (fn (name) = not name.is_empty)).unwrap_or_else (fn () = "Untitled local game")
+
+# rs:local_collection.rs:606
+def artifact_type path:Path -> String
+  mut extension = (path.extension.and_then (fn (extension) = extension.to_str)).unwrap_or_default.to_lower
+  _m4 = extension
+  match _m4
+    "7z" -> "archive"
+    "ccd" ->
+      "disc"
+    "3ds" -> "rom"
+    "appimage" -> "executable"
+    _ -> "other"
+
+# rs:local_collection.rs:625
+def encode_path path:Path -> EncodedPath
+  _tup5 = native_path_bytes path
+  mut encoding = _tup5[0]
+  mut bytes = _tup5[1]
+  mut key = sha256_bytes [encoding, "\0", bytes].concat
+  EncodedPath
+    encoding: encoding
+    bytes: bytes
+    display: path.to_string_lossy.into_owned
+    key: key
+
+# rs:local_collection.rs:637
+def native_path_bytes path:Path -> Tuple[String, Array[i64]]
+  ["unix_bytes", path.as_os_str.to_vec]
+
+# rs:local_collection.rs:644
+def native_path_bytes path:Path -> Tuple[String, Array[i64]]
+  mut bytes = path.as_os_str.encode_wide.flat_map u16_to_le_bytes
+  ["windows_utf16le", bytes]
+
+# rs:local_collection.rs:656
+def native_path_bytes path:Path -> Tuple[String, Array[i64]]
+  ["utf8", path.to_string_lossy.to_vec]
+
+# --- mod tests (rs:local_collection.rs:661) ---
+# use tempfile::tempdir
+# use super::*
+# use crate::database
+# rs:local_collection.rs:668
+def scan_is_idempotent_and_tracks_missing_files -> Result[i64]
+  mut workspace = tempdir?
+  mut root = workspace.path.join "roms"
+  fs_create_dir root?
+  mut rom = root.join "Example.GB"
+  fs_write rom "abc"?
+  fs_write (root.join "notes.txt") "ignored"?
+  mut database_path = workspace.path.join "collection.db"
+  database_initialize_path database_path?
+  mut connection = database_open_existing database_path?
+  mut platform_id = stable_id "platform" "nintendo-game-boy"
+  connection.execute "INSERT INTO platforms\n             (id, canonical_name, normalized_name, status, created_at, updated_at)\n             VALUES (?1, 'Nintendo Game Boy', 'nintendo-game-boy', 'canonical', ?2, ?2)" (params_macro platform_id "1970-01-01T00:00:00Z")?
+  mut extensions = ["gb"]
+  mut first = scan connection database_path root (Some "Nintendo Game Boy") extensions "1970-01-01T00:00:00Z"?
+  mut second = scan connection database_path root (Some "Nintendo Game Boy") extensions "1970-01-01T00:00:00Z"?
+  assert_eq_macro first.files_seen 1
+  assert_eq_macro first.files_filtered 1
+  assert_eq_macro second.present_files 1
+  for table in ["games", "releases", "artifacts", "local_files"]
+    assert_eq_macro (connection.query_row "SELECT count(*) FROM $table" [] (fn (row) = row.get 0)?) 1
+  assert_eq_macro (connection.query_row "SELECT digest FROM artifact_hashes WHERE algorithm='sha256'" [] (fn (row) = row.get 0)?) "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  fs_remove_file rom?
+  mut missing = scan connection database_path root (Some "Nintendo Game Boy") extensions "1970-01-01T00:00:00Z"?
+  assert_eq_macro missing.present_files 0
+  assert_eq_macro missing.missing_files 1
+  Ok 
+
+# rs:local_collection.rs:737
+def hash_file_calculates_all_identity_digests_in_one_pass -> Result[i64]
+  mut workspace = tempdir?
+  mut path = workspace.path.join "sample.bin"
+  fs_write path "abc"?
+  mut digests = hash_file path?
+  assert_eq_macro digests.crc32 "352441c2"
+  assert_eq_macro digests.md5 "900150983cd24fb0d6963f7d28e17f72"
+  assert_eq_macro digests.sha1 "a9993e364706816aba3e25717850c26c9cd0d89d"
+  assert_eq_macro digests.sha256 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  Ok 
+

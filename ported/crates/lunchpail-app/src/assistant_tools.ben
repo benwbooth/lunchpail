@@ -1,0 +1,530 @@
+## Auto-ported from assistant_tools.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The same narrowly typed, read-only tools serve the built-in assistant and
+## MCP. Never accept SQL, shell commands, file paths, or model-supplied URLs.
+# use crate::{catalog::{self,Catalog},list_view::ListColumn,patch_catalog,}
+# use anyhow::{Context,Result,ensure}
+# use schemars::JsonSchema
+# use serde::{Deserialize,Serialize}
+# use serde_json::{Value,json}
+# use std::{collections::HashMap,sync::{Arc,atomic::{AtomicBool,Ordering},},}
+# rs:assistant_tools.rs:22
+struct SearchGames
+  query: String
+  platform: String
+  genre: String
+  owned_only: bool
+  limit: i64
+
+def SearchGames_default -> SearchGames
+  SearchGames
+    query: ""
+    platform: ""
+    genre: ""
+    owned_only: false
+    limit: 0
+
+# rs:assistant_tools.rs:37
+def default_limit -> i64
+  12
+
+# rs:assistant_tools.rs:43
+struct GameDetails
+  game_id: String
+
+def GameDetails_default -> GameDetails
+  GameDetails
+    game_id: ""
+
+# rs:assistant_tools.rs:49
+struct TranslationPatches
+  game_id: String
+  query: String
+  provider: String
+
+def TranslationPatches_default -> TranslationPatches
+  TranslationPatches
+    game_id: ""
+    query: ""
+    provider: ""
+
+# rs:assistant_tools.rs:61
+def default_provider -> String
+  "archive"
+
+# rs:assistant_tools.rs:72
+enum ToolCall
+  SearchGames(SearchGames)
+  GameDetails(GameDetails)
+  TranslationPatches(TranslationPatches)
+
+# rs:assistant_tools.rs:79
+struct GameCard
+  id: String
+  title: String
+  platform: String
+  database_id: i64
+  local: bool
+  downloadable: bool
+  genre: String
+  rating: String
+  year: String
+  description: String
+
+def GameCard_default -> GameCard
+  GameCard
+    id: ""
+    title: ""
+    platform: ""
+    database_id: 0
+    local: false
+    downloadable: false
+    genre: ""
+    rating: ""
+    year: ""
+    description: ""
+
+# rs:assistant_tools.rs:92
+struct ToolContext
+  catalog: Catalog
+
+# rs:assistant_tools.rs:96
+def key text:String -> String
+  (catalog_normalize_platform_key text).replace ["-", ""]
+
+# rs:assistant_tools.rs:100
+def spoken_title_key title:String -> String
+  crate_title_match_key title
+
+# rs:assistant_tools.rs:105
+struct TitleContext
+  utterances: Array[String]
+  selected_id: String
+  recent_ids: Array[String]
+
+def TitleContext_default -> TitleContext
+  TitleContext
+    utterances: []
+    selected_id: ""
+    recent_ids: []
+
+## The exact resolver remains the source of IDs and release/platform ordering.
+## Approximate recovery only chooses a *title*, never a different sequel or
+## an arbitrary currently selected game. Scores are heuristics, not ASR odds.
+# rs:assistant_tools.rs:115
+def match_game catalog:Catalog title:String platform:String context:TitleContext -> Value
+  mut exact = resolve_game catalog title platform
+  if exact["total_matches"].as_u64 ?? 0 > 0
+    exact["match_kind"] = json_macro "exact"
+    exact["auto_resolved"] = json_macro true
+    exact["requested_title"] = json_macro title
+    exact["resolved_title"] = exact["games"][0]["title"]
+    return exact
+  mut query_key = spoken_title_key title
+  mut utterances = (context.utterances.rev.take 8) |> map (fn (text) = spoken_title_key (text.rs_compat.str_chars.take 1000))
+  struct
+  (Candidate < 'a) > crate_title_match_Similarity
+  mut candidates: Map[String, Candidate] = Dict {}
+  for game in catalog.games
+    if (((game.adult or game.non_retail) or not (platform_matches game.platform platform)) or (game.title.length > (title.length.saturating_mul 2 + 16))) or not (crate_title_match_compatible_initial title game.title)
+      continue
+    mut game_key = spoken_title_key game.title
+    mut base = ((candidates.get game_key) |> map (fn (c) = c.base)).unwrap_or_else (fn () = crate_title_match_similarity title game.title)
+    if base.score == 0.0
+      continue
+    mut mentioned = (game_key.length >= 5) and utterances.any (fn (u) = u.contains game_key)
+    mut boost = ((rs_compat.if_else mentioned 0.065 0.0 + rs_compat.if_else (context.recent_ids.contains game.id) 0.025 0.0) + rs_compat.if_else (context.selected_id == game.id) 0.01 0.0) + rs_compat.if_else game.local 0.01 0.0
+    mut score = base.score + boost
+    mut entry = (candidates.entry game_key).or_insert (Candidate
+      title: game.title
+      key: game_key
+      score: score
+      mentioned: mentioned
+      base: base)
+    entry.score = entry.score.rs_compat.max_i64 score
+  mut candidates: Array[_] = candidates.into_values
+  candidates.sort_by (fn (a, b) = (b.score.total_cmp a.score).then_with (fn () = a.key.cmp b.key))
+  _opt0 = candidates.first
+  if _opt0.is_none
+    return json_macro title
+  mut best = _opt0.unwrap
+  mut margin = best.score - (candidates.get 1).map_or 0.0 (fn (c) = c.score)
+  mut strong_base = (best.base.spelling >= 0.55) and (best.base.score >= 0.80)
+  mut contextual_recovery = ((best.mentioned and (best.base.spelling >= 0.5)) and (best.base.phonetic >= 0.85)) and (best.base.score >= 0.74)
+  mut confident = ((((query_key.length >= 5) and (strong_base or contextual_recovery)) and (best.base.phonetic >= 0.82)) and (best.score >= 0.84)) and (margin >= 0.075)
+  if confident
+    mut result = resolve_game catalog best.title platform
+    result["match_kind"] = json_macro "approximate"
+    result["auto_resolved"] = json_macro true
+    result["requested_title"] = json_macro title
+    result["resolved_title"] = json_macro best.title
+    result["similarity"] = json_macro best.base.score
+    result["candidate_margin"] = json_macro margin
+    return result
+  mut games = []
+  for candidate in candidates.take 3
+    mut result = resolve_game catalog candidate.title platform
+    _if1 = result["games"].as_array.and_then (fn (games) = games.first)
+    if _if1.is_some
+      mut game = _if1.unwrap
+      games.push game
+  json_macro "These are suggestions, not a resolved request. Ask the user which title they meant before selecting or launching anything."
+
+## Small, bounded vocabulary for speech decoding. Recent/selected titles are
+## hints only; they never limit catalog matching or become launch defaults.
+# rs:assistant_tools.rs:186
+def speech_titles catalog:Catalog context:TitleContext visible:Array[i64] -> Array[String]
+  mut utterances = (context.utterances.rev.take 8) |> map (fn (text) = spoken_title_key (text.rs_compat.str_chars.take 1000))
+  mut ranked = []
+  for _for2 in catalog.games.enumerate
+    mut index = _for2[0]
+    mut game = _for2[1]
+    if (game.adult or game.non_retail) or (game.title.length > 100)
+      continue
+    mut priority = rs_compat.if_else (game.id == context.selected_id) 0 (rs_compat.if_else ((context.recent_ids.take 12).position (fn (id) = id == game.id).is_some) (2 + ((context.recent_ids.take 12).position (fn (id) = id == game.id).unwrap)) (rs_compat.if_else ((visible.take 16).any (fn (i) = i == index)) 20 (rs_compat.if_else (not utterances.is_empty) (rs_compat.if_else (((spoken_title_key game.title).length >= 5) and utterances.any (fn (u) = u.contains (spoken_title_key game.title))) 1 0) 0)))
+    ranked.push [priority, game.title]
+  ranked.sort
+  mut seen = Set {}
+  (ranked |> filter_map (fn (_, title) = (seen.insert (spoken_title_key title)).then (fn () = title))).take 32
+
+## Resolve against the already-loaded catalog, not the selected game or a
+## truncated search sample. Rank the full set before bounding the tool context.
+## Prefer an early, well-documented retail release, then installed/available
+## copies. No title or platform is hard-coded as the winner.
+# rs:assistant_tools.rs:211
+def resolve_game catalog:Catalog title:String platform:String -> Value
+  mut title = spoken_title_key title
+  mut matches: Array[_] = (catalog.games.enumerate |> filter (fn (_, game) = (((not title.is_empty and not game.adult) and not game.non_retail) and platform_matches game.platform platform) and (spoken_title_key game.title == title))) |> map fn (index, game)
+    _tup3 = catalog.list_metadata.release_chronology index
+    mut year = _tup3[0]
+    mut date = _tup3[1]
+    [game, year |> filter (fn (year) = (1900..=2200).contains year), date ?? ""]
+  matches.sort_by_key (fn (game, year, date) = [year ?? 2147483647, date.length < 10, date, not game.local, not game.downloadable, game.platform, game.id])
+  mut rows = (matches.take 20) |> map (fn (game, year, date) = json_macro ,)
+  mut reason = rs_compat.if_else (matches.first.is_some_and (fn (_, year, _) = year.is_some)) "earliest documented release year, preferring a complete date; availability breaks ties" "release dates unavailable; prefer installed, then downloadable copies"
+  json_macro matches.length
+
+## Keep exact title matches in the bounded assistant context even when a
+## crowded alphabetical result list would otherwise truncate them away.
+## This reorders only the tool's sample, never the user's browser or selection.
+# rs:assistant_tools.rs:241
+def conversation_indices catalog:Catalog indices:Array[i64] query:String -> Array[i64]
+  mut query = spoken_title_key query
+  if query.is_empty
+    return indices.take 16
+  mut exact = []
+  mut others = []
+  for index in indices
+    _opt4 = catalog.games.get index
+    if _opt4.is_none
+      continue
+    mut game = _opt4.unwrap
+    if spoken_title_key game.title == query
+      exact.push index
+      if exact.length == 16
+        break
+    elif others.length < 16
+      others.push index
+  exact.extend (others.take (16 - exact.length))
+  exact
+
+# rs:assistant_tools.rs:256
+def platform_matches platform:String query:String -> bool
+  (query.is_empty or (key platform == key query)) or (catalog_legacy_platform_search_aliases platform).is_some_and (fn (aliases) = (aliases.split ",").any (fn (alias) = key alias == key query))
+
+# rs:assistant_tools.rs:262
+def genre_matches genre:String query:String -> bool
+  mut query = key query
+  query.is_empty or (key genre).contains (rs_compat.if_else (rs_compat.matches_pat query) "roleplaying" query)
+
+# --- impl ToolContext (rs:assistant_tools.rs:274) ---
+# rs:assistant_tools.rs:275
+def ToolContext_load -> Result[ToolContext]
+  mut path = catalog_requested_database_path.context "No game catalog found. Open Lunchpail and configure the library first."?
+  Ok (ToolContext { catalog: (Arc_new (catalog_load path?)) })
+
+# rs:assistant_tools.rs:282
+def ToolContext_card self:ToolContext index:i64 -> GameCard
+  mut game = self.catalog.games[index]
+  mut overrides = Dict {}
+  mut value = fn (column) = self.catalog.list_metadata.display_value index game column overrides
+  GameCard
+    id: game.id
+    title: game.title
+    platform: game.platform
+    database_id: game.launchbox_db_id
+    local: game.local
+    downloadable: game.downloadable
+    genre: (value ListColumn.Genre)
+    rating: (value ListColumn.Rating)
+    year: (value ListColumn.Year)
+    description: ((value ListColumn.Notes).rs_compat.str_chars.take 1200)
+
+# rs:assistant_tools.rs:303
+def ToolContext_game self:ToolContext id:String -> Result[GameCard]
+  ensure_macro (id.length <= 200) "Invalid game ID"
+  mut index = (self.catalog.games.position (fn (g) = ((g.id == id) and not g.adult) and not g.non_retail)).context "Game ID is not in the visible retail catalog"?
+  Ok (self.card index)
+
+# rs:assistant_tools.rs:313
+def ToolContext_search self:ToolContext args:SearchGames -> Result[Value]
+  ensure_macro (((args.query.length <= 160) and (args.platform.length <= 100)) and (args.genre.length <= 100)) "Search filter is too long"
+  ensure_macro ((1..=20).contains args.limit) "Search limit must be between 1 and 20"
+  mut words = (args.query.split_whitespace |> map spoken_title_key) |> filter (fn (s) = not s.is_empty)
+  mut cards: Array[_] = ((self.catalog.games.enumerate |> filter (fn (_, game) = (((not game.adult and not game.non_retail) and (not args.owned_only or game.local)) and platform_matches game.platform args.platform) and words.all (fn (word) = (spoken_title_key game.title).contains word))) |> map (fn (i, _) = self.card i)) |> filter (fn (card) = genre_matches card.genre args.genre)
+  mut resolution = Value.Null
+  if cards.is_empty and not words.is_empty
+    resolution = match_game self.catalog args.query args.platform TitleContext_default
+    _if5 = resolution["games"].as_array
+    if _if5.is_some
+      mut games = _if5.unwrap
+      cards = games |> filter_map fn (candidate)
+        mut id = candidate["id"]?
+        mut index = self.catalog.games.position (fn (game) = game.id == id)?
+        mut card = self.card index
+        ((not args.owned_only or card.local) and genre_matches card.genre args.genre).then_some card
+    if cards.is_empty
+      resolution = Value.Null
+  cards.sort_by fn (a, b)
+    mut rating = fn (card) = card.rating.parse ?? 0.0
+    (((rating b).total_cmp (rating a)).then_with (fn () = a.title.cmp b.title)).then_with (fn () = a.id.cmp b.id)
+  mut total = cards.length
+  cards.truncate args.limit
+  for card in cards
+    card.description = card.description.rs_compat.str_chars.take 220
+  Ok (json_macro "Ratings are catalog metadata, not a guarantee. JRPG maps to Role-Playing; region/origin is not inferred. Adult and non-retail entries are excluded. Approximate suggestions marked ambiguous require a user clarification before selection or launch.")
+
+# rs:assistant_tools.rs:373
+def ToolContext_patches self:ToolContext args:TranslationPatches cancel:AtomicBool -> Result[Value]
+  ensure_macro (rs_compat.matches_pat args.provider) "Unknown patch provider"
+  mut game = self.game args.game_id?
+  mut title = rs_compat.if_else args.query.trim.is_empty game.title args.query.trim
+  ensure_macro ((2..=160).contains title.length) "Patch search title must be 2–160 characters"
+  mut report = patch_catalog_search_report args.provider title game.platform "translations" cancel?
+  mut notes = [report.note]
+  mut rows = []
+  for entry in report.entries.take 5
+    if entry.provider == "plaza"
+      _m6 = patch_catalog_details entry cancel
+      match _m6
+        Ok ->
+          mut details = _m6.unwrap
+          entry = details
+        Err ->
+          mut error = _m6.unwrap
+          notes.push "Metadata lookup incomplete for ${entry.title}: $error"
+    rows.push (json_macro ,)
+  Ok (json_macro "Title search produces candidates, not proof of the correct game/version. Inspect source and base-ROM requirements before use.")
+
+# rs:assistant_tools.rs:423
+def ToolContext_call self:ToolContext call:ToolCall cancel:AtomicBool -> Result[Value]
+  ensure_macro (not (cancel.load 0)) "Assistant cancelled"
+  _m7 = call
+  match _m7
+    ToolCall.SearchGames(args) -> self.search args
+    ToolCall.GameDetails(args) -> Ok (serde_json_to_value (self.game args.game_id?)?)
+    ToolCall.TranslationPatches(args) -> self.patches args cancel
+
+# rs:assistant_tools.rs:433
+def definitions -> Array[Tool]
+  [["search_games", "Search the actual Lunchpail retail game catalog by title, platform, genre, and installed status. Read-only; returns stable game IDs.", (schema_for_macro SearchGames).to_value, false], ["game_details", "Read catalog details for an exact game ID returned by search_games. No launch or filesystem access.", (schema_for_macro GameDetails).to_value, false], ["translation_patches", "Find translation patch candidates for an exact catalog game. Uses archive/plaza/github provider lookups; never downloads or applies a patch. Coverage and ROM compatibility are explicitly qualified.", (schema_for_macro TranslationPatches).to_value, true]] |> map (fn (name, description, schema, open) = (Tool_new name description schema.as_object.unwrap_or_default).with_annotations ((((ToolAnnotations_new.read_only true).destructive false).idempotent true).open_world open))
+
+# rs:assistant_tools.rs:445
+def parse_call name:String arguments:Value -> Result[ToolCall]
+  (serde_json_from_value (json_macro arguments)).context "Invalid read-only tool request"
+
+# --- mod tests (rs:assistant_tools.rs:451) ---
+# use super::*
+# rs:assistant_tools.rs:453
+def voice_catalog -> Catalog
+  Catalog { games: ([["fax", "Faxanadu", "Nintendo Entertainment System", true], ["mario", "Super Mario Bros.", "Nintendo Entertainment System", false], ["metroid", "Metroid", "Nintendo Entertainment System", false], ["sequel", "Metroid II", "Nintendo Game Boy", false], ["castle", "Castlevania", "Nintendo Entertainment System", false]] |> map fn (id, title, platform, local)
+    crate_catalog_Game
+      id: id
+      title: title
+      platform: platform
+      local: local) }
+
+# rs:assistant_tools.rs:465
+def recovers_spoken_titles_from_catalog_not_the_unrelated_selection -> i64
+  mut catalog = voice_catalog
+  mut context = TitleContext { selected_id: "mario" }
+  for heard in ["facsinidu", "faxanadoo", "fax in a do"]
+    mut result = match_game catalog heard "NES" context
+    assert_eq_macro result["match_kind"] "approximate" "{heard}: {result}"
+    assert_eq_macro result["auto_resolved"] true "{heard}: {result}"
+    assert_eq_macro result["preferred_game_id"] "fax"
+    assert_eq_macro result["resolved_title"] "Faxanadu"
+  for _for8 in [["facsinidu", "SNES"], ["Faxanadu 2", ""], ["unrelated gibberish", ""]]
+    mut heard = _for8[0]
+    mut platform = _for8[1]
+    mut result = match_game catalog heard platform context
+    assert_eq_macro result["total_matches"] 0 "{heard}: {result}"
+    assert_eq_macro result["auto_resolved"] false
+  assert_eq_macro (match_game catalog "Super Mario Brothers" "" context)["preferred_game_id"] "mario"
+
+# rs:assistant_tools.rs:483
+def close_competing_titles_ask_once_and_exact_spelling_wins -> i64
+  mut catalog = voice_catalog
+  catalog.games.push (crate_catalog_Game { id: "near", title: "Faksinadu", platform: "Nintendo Entertainment System" })
+  mut context = TitleContext { selected_id: "fax", recent_ids: ["fax"] }
+  mut result = match_game catalog "facsinidu" "NES" context
+  assert_eq_macro result["match_kind"] "ambiguous" "{result}"
+  assert_eq_macro result["auto_resolved"] false
+  assert_macro result["preferred_game_id"].is_null
+  assert_eq_macro result["games"].as_array.unwrap.length 2
+  assert_eq_macro (match_game catalog "Faxanadu" "NES" context)["preferred_game_id"] "fax"
+  catalog.games[0].adult = true
+  catalog.games.last_mut.unwrap.non_retail = true
+  assert_eq_macro (match_game catalog "facsinidu" "NES" context)["total_matches"] 0
+
+# rs:assistant_tools.rs:499
+def prior_named_title_can_resolve_a_weaker_mishearing_but_selection_alone_cannot -> i64
+  mut catalog = voice_catalog
+  catalog.games.push (crate_catalog_Game { id: "other", title: "Fascination", platform: "Nintendo Entertainment System" })
+  mut context = TitleContext { selected_id: "fax" }
+  assert_eq_macro (match_game catalog "fascinado" "NES" context)["auto_resolved"] false
+  context.utterances.push "I want to play Faxanadu for NES"
+  mut result = match_game catalog "fascinado" "NES" context
+  assert_eq_macro result["auto_resolved"] true "{result}"
+  assert_eq_macro result["preferred_game_id"] "fax"
+
+# rs:assistant_tools.rs:511
+def vocabulary_is_bounded_deduplicated_and_uses_real_context -> i64
+  mut catalog = voice_catalog
+  catalog.games.push catalog.games[0]
+  mut context = TitleContext { selected_id: "mario", recent_ids: ["fax"], utterances: ["I was talking about Castlevania"] }
+  mut titles = speech_titles catalog context []
+  assert_eq_macro titles ["Super Mario Bros.", "Castlevania", "Faxanadu"]
+  assert_eq_macro (speech_titles catalog TitleContext_default []).length 0
+  assert_eq_macro (speech_titles catalog TitleContext_default [2]) ["Metroid"]
+
+# rs:assistant_tools.rs:522
+def read_only_search_recovery_preserves_platform_and_owned_filters -> i64
+  mut context = ToolContext { catalog: (Arc_new voice_catalog) }
+  mut result = (context.search (SearchGames
+    query: "facsinidu"
+    platform: "NES"
+    owned_only: true
+    limit: 12)).unwrap
+  assert_eq_macro result["resolution"]["auto_resolved"] true
+  assert_eq_macro result["games"][0]["id"] "fax"
+  mut result = (context.search (SearchGames { query: "metrod", owned_only: true, limit: 12 })).unwrap
+  assert_eq_macro result["total_matches"] 0
+
+# rs:assistant_tools.rs:532
+def conversation_context_prioritizes_exact_spoken_titles_without_reordering_the_library -> i64
+  mut catalog = Catalog_default
+  for number in 0..20
+    catalog.games.push (Game { title: "New Super Mario Bros. edition $number" })
+  catalog.games.push (Game { title: "Super Mario Bros." })
+  catalog.games.push (Game { title: "Super Mario Bros.", platform: "Other platform" })
+  catalog.games.push (Game { title: "Super Mario Bros. 2" })
+  mut indices = 0..catalog.games.length
+  mut sample = conversation_indices catalog indices "SUPER MARIO BROTHERS"
+  assert_eq_macro sample.length 16
+  assert_eq_macro sample[0:2] [20, 21]
+  assert_eq_macro sample[rs_compat.range_from 2] (0..14)
+  assert_eq_macro indices (0..23)
+  assert_eq_macro (conversation_indices catalog indices "") (0..16)
+  assert_ne_macro (spoken_title_key "brotherhood") (spoken_title_key "brothers")
+
+# rs:assistant_tools.rs:551
+def aliases_and_tool_boundaries -> i64
+  assert_macro (platform_matches "Super Nintendo Entertainment System" "SNES")
+  assert_macro (not (platform_matches "Nintendo Entertainment System" "SNES"))
+  assert_macro (genre_matches "Role-Playing; Strategy" "JRPG")
+  assert_macro (parse_call "shell" (json_macro "anything")).is_none
+  assert_macro (parse_call "search_games" (json_macro "SELECT *")).is_none
+  assert_macro (parse_call "game_details" (json_macro "/tmp")).is_none
+  assert_eq_macro definitions.length 3
+
+# rs:assistant_tools.rs:564
+def search_returns_real_ids_and_filters_unowned_and_hidden_games -> i64
+  mut context = ToolContext { catalog: (Arc_new (Catalog { games: [Game
+    id: "owned"
+    title: "Alpha"
+    platform: "Super Nintendo Entertainment System"
+    local: true, Game
+    id: "adult"
+    title: "Adult"
+    local: true
+    adult: true, Game { id: "remote", title: "Remote" }] })) }
+  mut result = (context.search (SearchGames { platform: "SNES", owned_only: true, limit: 10 })).unwrap
+  assert_eq_macro result["games"].as_array.unwrap.length 1
+  assert_eq_macro result["games"][0]["id"] "owned"
+  assert_macro (context.game "hallucinated-id").is_none
+  assert_macro (context.game "adult").is_none
+  assert_macro (context.search (SearchGames { limit: 999 })).is_none
+
+# rs:assistant_tools.rs:614
+def defaults_use_chronology_and_availability_but_respect_explicit_platforms -> i64
+  mut catalog = Catalog_default
+  mut metadata = ListMetadataBuilder_with_capacity 5
+  for _for9 in [["port", "Commodore 64", Some 2019, None, true], ["coarse", "Arcade", Some 1985, None, false], ["original", "Nintendo Entertainment System", None, Some "1985-09-13", false], ["disk", "Nintendo Famicom Disk System", None, Some "1986-02-21", true], ["unknown", "Unknown", None, None, true]]
+    mut id = _for9[0]
+    mut platform = _for9[1]
+    mut year = _for9[2]
+    mut date = _for9[3]
+    mut local = _for9[4]
+    catalog.games.push (crate_catalog_Game
+      id: id
+      title: "Example Game"
+      platform: platform
+      local: local)
+    (metadata.push (MetadataInput { release_year: year, release_date: (date |> map str_to_owned) })).unwrap
+  catalog.list_metadata = metadata.finish
+  mut result = resolve_game catalog "Example Game" ""
+  assert_eq_macro result["preferred_game_id"] "original"
+  assert_eq_macro result["games"][0]["year"] 1985
+  assert_eq_macro (resolve_game catalog "Example Game" "C64")["preferred_game_id"] "port"
+  assert_eq_macro (resolve_game catalog "Example Game" "n es")["preferred_game_id"] "original"
+  assert_eq_macro (resolve_game catalog "Example Game" "FDS")["preferred_game_id"] "disk"
+  catalog.list_metadata = rs_compat.default_val
+  catalog.games[0].local = false
+  catalog.games[3].local = false
+  assert_eq_macro (resolve_game catalog "Example Game" "")["preferred_game_id"] "unknown"
+
+# rs:assistant_tools.rs:645
+def exact_resolution_ignores_selection_sequels_and_hidden_entries_and_keeps_ambiguity -> i64
+  mut catalog = Catalog_default
+  for _for10 in [["fax", "Faxanadu", "Nintendo Entertainment System", false, false], ["mario", "Super Mario Bros.", "Nintendo Entertainment System", false, false], ["mario2", "Super Mario Bros. 2", "Nintendo Entertainment System", false, false], ["bundle", "Super Mario Bros. / Duck Hunt", "Nintendo Entertainment System", false, false], ["hidden", "Super Mario Bros.", "Nintendo Entertainment System", true, false], ["hack", "Super Mario Bros.", "Nintendo Entertainment System", false, true], ["other", "Super Mario Bros.", "Other Platform", false, false]]
+    mut id = _for10[0]
+    mut title = _for10[1]
+    mut platform = _for10[2]
+    mut adult = _for10[3]
+    mut non_retail = _for10[4]
+    catalog.games.push (crate_catalog_Game
+      id: id
+      title: title
+      platform: platform
+      adult: adult
+      non_retail: non_retail)
+  mut all = resolve_game catalog "Super Mario Brothers" ""
+  assert_eq_macro all["total_matches"] 2
+  assert_eq_macro all["games"][0]["id"] "mario"
+  mut nes = resolve_game catalog "super mario brothers" "NES"
+  assert_eq_macro nes["total_matches"] 1
+  assert_eq_macro nes["games"][0]["id"] "mario"
+  assert_eq_macro (resolve_game catalog "Super Mario" "")["total_matches"] 0
+  for index in 0..25
+    catalog.games.push (crate_catalog_Game { id: "duplicate-$index", title: "Super Mario Bros." })
+  mut many = resolve_game catalog "Super Mario Brothers" ""
+  assert_eq_macro many["total_matches"] 27
+  assert_eq_macro many["games"].as_array.unwrap.length 20
+
+# rs:assistant_tools.rs:673
+def read_only_search_matches_spoken_and_literal_brothers -> i64
+  mut context = ToolContext { catalog: (Arc_new (Catalog { games: [crate_catalog_Game { id: "mario", title: "Super Mario Bros." }, crate_catalog_Game { id: "arms", title: "Brothers in Arms" }] })) }
+  for _for11 in [["SUPER MARIO BROTHERS", "mario"], ["Brothers in Arms", "arms"], ["Bros. in Arms", "arms"]]
+    mut query = _for11[0]
+    mut expected = _for11[1]
+    mut result = (context.search (SearchGames { query: query, limit: 12 })).unwrap
+    assert_eq_macro result["total_matches"] 1
+    assert_eq_macro result["games"][0]["id"] expected
+

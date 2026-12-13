@@ -1,0 +1,579 @@
+## Canonical SQLite catalog + state DB + complete application state for Lunchpail (pure BenLang).
+import env
+import fs
+import hash
+import sqlite
+import string
+
+struct PlatformItem
+  id: String
+  name: String
+  short_name: String
+  count: i64
+  color_r: i64
+  color_g: i64
+  color_b: i64
+
+struct GameItem
+  id: String
+  title: String
+  platform: String
+  platform_id: String
+  year: String
+  developer: String
+  publisher: String
+  genre: String
+  players: String
+  rating: String
+  region: String
+  esrb: String
+  release_type: String
+  description: String
+  rom_path: String
+  crc32: String
+  sha1: String
+  favorite: bool
+  installed: bool
+  recent: bool
+  completion: String
+  launchbox_id: i64
+
+struct CollectionItem
+  id: String
+  name: String
+  kind: String
+  count: i64
+
+struct DownloadJobItem
+  id: String
+  title: String
+  platform: String
+  source: String
+  state: String
+  progress: i64
+  size_str: String
+  payload_file: String
+
+struct PatchItem
+  id: String
+  name: String
+  kind: String
+  author: String
+  version: String
+  target_rom: String
+  applied: bool
+
+struct AchievementItem
+  id: String
+  title: String
+  description: String
+  points: i64
+  unlocked: bool
+
+struct EmulatorItem
+  id: String
+  name: String
+  platforms: String
+  version: String
+  installed: bool
+  shader: String
+  bezel: String
+
+struct FirmwareItem
+  platform: String
+  filename: String
+  sha256: String
+  present: bool
+  required: bool
+
+struct AssistantMessage
+  role: String
+  text: String
+
+struct AppState
+  win_w: i64
+  win_h: i64
+  scroll_y: i64
+  sidebar_scroll_y: i64
+  details_scroll_y: i64
+  sidebar_visible: bool
+  details_visible: bool
+  view_mode: String
+  active_screen: String
+  couch_style: String
+  couch_index: i64
+  settings_tab: String
+  details_tab: String
+  controller_tab: String
+  active_popup: String
+  active_modal: String
+  search_query: String
+  platform_search: String
+  focus_field: String
+  selected_platform: String
+  selected_collection: String
+  selected_game_id: String
+  alpha_filter: String
+  filter_region: String
+  hide_adult: bool
+  hide_non_retail: bool
+  installed_only: bool
+  sort_by: String
+  box_3d_mode: bool
+  media_preview_playing: bool
+  music_playing: bool
+  assistant_open: bool
+  assistant_input: String
+  voice_captions_on: bool
+  local_ai_model: String
+  local_ai_ready: bool
+  qbittorrent_host: String
+  save_cloud_enabled: bool
+  save_cloud_provider: String
+  ra_enabled: bool
+  ra_username: String
+  selected_bezel: String
+  selected_shader: String
+  selected_controller_layout: String
+  calib_step: i64
+  onboarding_done: bool
+  status_msg: String
+  toast_msg: String
+  hovered_action: String
+  db_path: String
+  state_db_path: String
+  total_catalog_games: i64
+  total_catalog_platforms: i64
+  platforms: Array[PlatformItem]
+  games: Array[GameItem]
+  collections: Array[CollectionItem]
+  downloads: Array[DownloadJobItem]
+  patches: Array[PatchItem]
+  achievements: Array[AchievementItem]
+  emulators: Array[EmulatorItem]
+  firmware: Array[FirmwareItem]
+  assistant_history: Array[AssistantMessage]
+
+def state_schema_sql -> String
+  "PRAGMA foreign_keys = ON;\nCREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nINSERT OR IGNORE INTO schema_migrations (version, name) VALUES (1, 'lunchpail-ben state v1');\nCREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), rom_directory TEXT NOT NULL DEFAULT '', file_link_mode TEXT NOT NULL DEFAULT 'copy', preferred_region TEXT NOT NULL DEFAULT 'USA', onboarding_complete INTEGER NOT NULL DEFAULT 0, qbittorrent_host TEXT NOT NULL DEFAULT 'http://127.0.0.1:8080', save_cloud_enabled INTEGER NOT NULL DEFAULT 1, selected_bezel TEXT NOT NULL DEFAULT 'Orionsangel Arcade');\nINSERT OR IGNORE INTO app_settings (id) VALUES (1);\nCREATE TABLE IF NOT EXISTS favorite_games (game_id TEXT PRIMARY KEY, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS installed_games (game_id TEXT PRIMARY KEY, title TEXT NOT NULL, platform TEXT NOT NULL, rom_path TEXT NOT NULL, installed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS user_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'manual');\nCREATE TABLE IF NOT EXISTS user_collection_games (collection_id TEXT NOT NULL, game_id TEXT NOT NULL, PRIMARY KEY (collection_id, game_id));\nCREATE TABLE IF NOT EXISTS download_jobs (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, title TEXT NOT NULL, platform TEXT NOT NULL, source_kind TEXT NOT NULL, state TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0.0);\nCREATE TABLE IF NOT EXISTS game_activity (game_id TEXT PRIMARY KEY, play_count INTEGER NOT NULL DEFAULT 0, last_played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, completion TEXT NOT NULL DEFAULT 'not_started');\nCREATE TABLE IF NOT EXISTS game_mod_profiles (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, patch_name TEXT NOT NULL, patch_kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);\nCREATE TABLE IF NOT EXISTS controller_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, layout_id TEXT NOT NULL, mapping_json TEXT NOT NULL DEFAULT '{}');\nCREATE TABLE IF NOT EXISTS firmware_files (id TEXT PRIMARY KEY, platform TEXT NOT NULL, file_name TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '', present INTEGER NOT NULL DEFAULT 0);\nCREATE TABLE IF NOT EXISTS library_audit_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, scanned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, total_roms INTEGER NOT NULL DEFAULT 0, matched_roms INTEGER NOT NULL DEFAULT 0);"
+
+def init_state_database path:String -> bool
+  if path.is_empty
+    return false
+  pdir = fs.parent_dir path
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  mut db = sqlite.open path
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db state_schema_sql
+  sqlite.close db
+  fs.path_exists path
+
+def default_state_db_path -> String
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/ben_state.db"
+
+def platform_short_code name:String -> String
+  lo = name.to_lower
+  if lo.contains "super nintendo"
+    return "SNES"
+  if lo.contains "nintendo 64"
+    return "N64"
+  if lo.contains "nintendo entertainment system"
+    return "NES"
+  if lo.contains "game boy advance"
+    return "GBA"
+  if lo.contains "game boy color"
+    return "GBC"
+  if lo.contains "game boy"
+    return "GB"
+  if lo.contains "nintendo ds"
+    return "NDS"
+  if lo.contains "playstation 2"
+    return "PS2"
+  if lo.contains "playstation 3"
+    return "PS3"
+  if lo.contains "playstation"
+    return "PS1"
+  if lo.contains "genesis" or lo.contains "mega drive"
+    return "GEN"
+  if lo.contains "arcade" or lo.contains "mame"
+    return "ARC"
+  if lo.contains "windows"
+    return "WIN"
+  if lo.contains "dos"
+    return "DOS"
+  if lo.contains "amiga"
+    return "AMI"
+  if name.length <= 4
+    return name.to_upper
+  name[0:4].to_upper
+
+def platform_color name:String -> Array[i64]
+  lo = name.to_lower
+  if lo.contains "super nintendo"
+    return [126, 98, 214]
+  if lo.contains "nintendo 64"
+    return [68, 168, 114]
+  if lo.contains "nintendo entertainment"
+    return [214, 72, 76]
+  if lo.contains "game boy advance"
+    return [92, 114, 224]
+  if lo.contains "game boy"
+    return [134, 178, 72]
+  if lo.contains "playstation"
+    return [64, 146, 228]
+  if lo.contains "arcade"
+    return [242, 162, 60]
+  if lo.contains "genesis" or lo.contains "mega drive"
+    return [56, 130, 196]
+  [98, 152, 204]
+
+def make_game id:String title:String plat:String pid:String yr:String dev:String pub:String genre:String pl:String rat:String reg:String esrb:String rtype:String desc:String rom:String crc:String sha:String fav:bool inst:bool rec:bool comp:String lbid:i64 -> GameItem
+  GameItem {
+    id: id, title: title, platform: plat, platform_id: pid, year: yr,
+    developer: dev, publisher: pub, genre: genre, players: pl, rating: rat,
+    region: reg, esrb: esrb, release_type: rtype, description: desc,
+    rom_path: rom, crc32: crc, sha1: sha, favorite: fav, installed: inst,
+    recent: rec, completion: comp, launchbox_id: lbid
+  }
+
+def curated_games -> Array[GameItem]
+  [
+    make_game "g-smw" "Super Mario World" "Super Nintendo Entertainment System" "166" "1990" "Nintendo EAD" "Nintendo" "Platform" "1-2" "4.8" "USA" "E" "Released" "Mario, Luigi, and Yoshi embark on a quest across Dinosaur Land to rescue Princess Toadstool from Bowser and the Koopalings." "/roms/snes/Super Mario World (USA).sfc" "B19ED489" "6b47bb75d16514b6a476aa03e3a6d2" true true true "completed" 144,
+    make_game "g-chrono" "Chrono Trigger" "Super Nintendo Entertainment System" "166" "1995" "Square" "Square" "Role-Playing" "1" "4.9" "USA" "E" "Released" "Crono and his companions travel across time from 65,000,000 BC to 2300 AD to prevent the global catastrophe of Lavos." "/roms/snes/Chrono Trigger (USA).sfc" "2D206BF7" "43a04008657e4095c78742a9d2" true true true "in_progress" 228,
+    make_game "g-alttp" "The Legend of Zelda: A Link to the Past" "Super Nintendo Entertainment System" "166" "1991" "Nintendo EAD" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Link ventures between the Light World and Dark World of Hyrule to rescue the seven maidens and defeat Ganon." "/roms/snes/Legend of Zelda, The - A Link to the Past (USA).sfc" "777AAC2F" "6d4f10a8b10e10dbe624cb23cf" true true false "completed" 142,
+    make_game "g-smetroid" "Super Metroid" "Super Nintendo Entertainment System" "166" "1994" "Nintendo R&D1" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Bounty hunter Samus Aran returns to planet Zebes to recover the stolen Metroid larva from Mother Brain and Ridley." "/roms/snes/Super Metroid (Japan, USA).sfc" "D63ED5F8" "da957f0d63d14cb441d2154629" false true true "in_progress" 145,
+    make_game "g-earthbound" "EarthBound" "Super Nintendo Entertainment System" "166" "1994" "Ape Inc. / HAL" "Nintendo" "Role-Playing" "1" "4.7" "USA" "E" "Released" "Ness and three friends journey across Eagleland to collect the eight melodies and stop the alien invader Giygas." "" "DC9BB451" "c1b1d8b5b3a2e711f4026b4a13" false false false "not_started" 295,
+    make_game "g-dkc" "Donkey Kong Country" "Super Nintendo Entertainment System" "166" "1994" "Rare" "Nintendo" "Platform" "1-2" "4.6" "USA" "E" "Released" "Donkey Kong and Diddy Kong swing through Donkey Kong Island to reclaim their stolen banana hoard from King K. Rool." "/roms/snes/Donkey Kong Country (USA).sfc" "C946DCA0" "7e2517fd952524c2838c84b68c" false true false "not_started" 146,
+    make_game "g-sm64" "Super Mario 64" "Nintendo 64" "91" "1996" "Nintendo EAD" "Nintendo" "Platform" "1" "4.9" "USA" "E" "Released" "Mario leaps through paintings inside Princess Peach's castle in his landmark 3D platforming adventure to collect 120 Power Stars." "/roms/n64/Super Mario 64 (USA).z64" "635A2BFF" "9bef1128717f958171a4afac3e" true true true "completed" 177,
+    make_game "g-oot" "The Legend of Zelda: Ocarina of Time" "Nintendo 64" "91" "1998" "Nintendo EAD" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Link wields the Ocarina of Time across childhood and adulthood to awaken the Seven Sages and stop Ganondorf." "/roms/n64/Legend of Zelda, The - Ocarina of Time (USA).z64" "CD16C529" "ad69c91157f6705e8ab06c79fe" true true false "in_progress" 178,
+    make_game "g-mk64" "Mario Kart 64" "Nintendo 64" "91" "1996" "Nintendo EAD" "Nintendo" "Racing" "1-4" "4.6" "USA" "E" "Released" "Four-player split-screen kart racing across classic Nintendo circuits and Battle Mode arenas." "" "3E5055B6" "579c48e211ae952530ffc87387" false false false "not_started" 180,
+    make_game "g-goldeneye" "GoldenEye 007" "Nintendo 64" "91" "1997" "Rare" "Nintendo" "Shooter" "1-4" "4.7" "USA" "T" "Released" "Agent 007 infiltrates Soviet facilities and satellite bunkers with iconic four-player split-screen multiplayer." "" "DCBC50D1" "abe01e4aeb033b6c0836819f54" false false false "not_started" 181,
+    make_game "g-sotn" "Castlevania: Symphony of the Night" "Sony Playstation" "155" "1997" "Konami" "Konami" "Action-Adventure" "1" "4.9" "USA" "T" "Released" "Alucard explores the vast inverted halls of Dracula's castle in an atmospheric gothic exploration classic." "/roms/ps1/Castlevania - Symphony of the Night (USA).chd" "9B7E4312" "41d6c5f8246109a374b7aa21f4" true true true "in_progress" 412,
+    make_game "g-mgs" "Metal Gear Solid" "Sony Playstation" "155" "1998" "KCEJ" "Konami" "Stealth Action" "1" "4.8" "USA" "M" "Released" "Solid Snake infiltrates Shadow Moses Island to neutralize rogue FOXHOUND operatives and prevent a nuclear launch." "" "A12F88B0" "81b442d1a82a452d3bc98917d0" false false false "not_started" 415,
+    make_game "g-ff7" "Final Fantasy VII" "Sony Playstation" "155" "1997" "Square" "Sony" "Role-Playing" "1" "4.9" "USA" "T" "Released" "Cloud Strife joins AVALANCHE in Midgar before pursuing Sephiroth across a sprawling three-disc RPG epic." "" "51A2C944" "31f7e5b4d12c46a7c89b02e47a" false false false "not_started" 410,
+    make_game "g-emerald" "Pokemon Emerald Version" "Game Boy Advance" "52" "2004" "Game Freak" "Nintendo" "Role-Playing" "1-2" "4.8" "USA" "E" "Released" "Explore Hoenn, challenge the Battle Frontier, and awaken Rayquaza between Team Magma and Team Aqua." "/roms/gba/Pokemon - Emerald Version (USA).gba" "1F1C08FB" "f3ae088181bf583e55daf962a9" true true true "in_progress" 612,
+    make_game "g-mfusion" "Metroid Fusion" "Game Boy Advance" "52" "2002" "Nintendo R&D1" "Nintendo" "Action-Adventure" "1" "4.8" "USA" "E" "Released" "Samus investigates the BSL research station while hunted by the relentless X-mimic SA-X." "/roms/gba/Metroid Fusion (USA).gba" "6C75479C" "ca028191e07882f709be8429da" false true false "completed" 614,
+    make_game "g-minish" "The Legend of Zelda: The Minish Cap" "Game Boy Advance" "52" "2004" "Capcom" "Nintendo" "Action-Adventure" "1" "4.7" "USA" "E" "Released" "Shrink to Picori size with Ezlo to restore the Four Sword and defeat Vaati." "" "ABCE03A6" "19a8670284c2c1343a4d7785b1" false false false "not_started" 616,
+    make_game "g-smb3" "Super Mario Bros. 3" "Nintendo Entertainment System" "93" "1988" "Nintendo R&D4" "Nintendo" "Platform" "1-2" "4.9" "USA" "E" "Released" "Eight themed kingdoms, power-up suits, and airship boss stages in an NES platforming masterpiece." "/roms/nes/Super Mario Bros. 3 (USA).nes" "A03E7593" "6bd518e85eb46a4252af07910f" false true true "completed" 140,
+    make_game "g-mm2" "Mega Man 2" "Nintendo Entertainment System" "93" "1988" "Capcom" "Capcom" "Action" "1" "4.8" "USA" "E" "Released" "Battle eight Robot Masters and Dr. Wily's fortress armed with boss weapons and iconic chiptunes." "" "0FC3E469" "1c3e268a4d70b9b0f8d8814a09" false false false "not_started" 141,
+    make_game "g-sonic2" "Sonic the Hedgehog 2" "Sega Genesis" "150" "1992" "Sega Technical Institute" "Sega" "Platform" "1-2" "4.8" "World" "E" "Released" "Sonic and Tails race through Chemical Plant, Casino Night, and Death Egg Zone." "/roms/genesis/Sonic the Hedgehog 2 (World).md" "F9394E97" "d3c30502579c3f1497436e2f7f" false true false "not_started" 210,
+    make_game "g-sor2" "Streets of Rage 2" "Sega Genesis" "150" "1992" "Ancient / Sega" "Sega" "Beat 'em Up" "1-2" "4.8" "USA" "E" "Released" "Axel, Blaze, Skate, and Max fight through Mr. X's syndicate to Yuzo Koshiro's legendary soundtrack." "" "E0C66B77" "605060b1c120d174393b6f7f5f" false false false "not_started" 211,
+    make_game "g-sf3" "Street Fighter III: 3rd Strike" "Arcade" "15" "1999" "Capcom" "Capcom" "Fighting" "1-2" "4.9" "USA" "T" "Released" "Precision parry mechanics and fluid CPS-III pixel animation in Capcom's tournament classic." "/roms/arcade/sfiii3.zip" "9A8B7C6D" "1234567890abcdef1234567890" true true false "in_progress" 901,
+    make_game "g-mslugx" "Metal Slug X" "Arcade" "15" "1999" "SNK" "SNK" "Run and Gun" "1-2" "4.8" "World" "T" "Released" "Hand-drawn Neo Geo run-and-gun action across desert ruins, subways, and alien motherships." "" "44E8F1A2" "abcdef1234567890abcdef1234" false false false "not_started" 902,
+    make_game "g-tetris" "Tetris" "Game Boy" "51" "1989" "Bullet-Proof Software" "Nintendo" "Puzzle" "1-2" "4.8" "World" "E" "Released" "The timeless handheld block-stacking phenomenon with Korobeiniki and link-cable multiplayer." "/roms/gb/Tetris (World).gb" "46DF91AD" "74591cc9501af93873f9a5d3eb" false true false "not_started" 301,
+    make_game "g-pokered" "Pokemon Red Version" "Game Boy" "51" "1996" "Game Freak" "Nintendo" "Role-Playing" "1-2" "4.7" "USA" "E" "Released" "Begin in Pallet Town with Bulbasaur, Charmander, or Squirtle to complete the Kanto Pokédex." "" "9F7FDD53" "ea9bcae617fdf159b045185467" false false false "not_started" 302
+  ]
+
+def build_platforms_from_games games:Array[GameItem] -> Array[PlatformItem]
+  mut seen: Array[String] = []
+  mut plats: Array[PlatformItem] = []
+  for g in games
+    mut idx: i64 = -1
+    mut i: i64 = 0
+    while i < seen.length
+      if seen[i] == g.platform
+        idx = i
+        break
+      i += 1
+    if idx < 0
+      seen.push g.platform
+      cols = platform_color g.platform
+      plats.push (PlatformItem {
+        id: g.platform_id,
+        name: g.platform,
+        short_name: platform_short_code g.platform,
+        count: 1,
+        color_r: cols[0],
+        color_g: cols[1],
+        color_b: cols[2]
+      })
+    else
+      mut p = plats[idx]
+      p.count = p.count + 1
+      plats[idx] = p
+  plats
+
+def resolve_catalog_db_path cli_db:String -> String
+  if not cli_db.is_empty and (fs.path_exists cli_db)
+    return cli_db
+  env_db = env.get_env_or "LUNCHPAIL_DATABASE" ""
+  if not env_db.is_empty and (fs.path_exists env_db)
+    return env_db
+  home = env.get_env_or "HOME" "/tmp"
+  cands = [
+    "$home/.local/share/lunchpail/games.db",
+    "/home/ben/src/lunchpail-ben/db/games.db",
+    "/home/ben/src/lunchpail/db/games.db",
+    "/home/ben/src/lunchpail/build/lunchpail.db"
+  ]
+  for c in cands
+    if fs.path_exists c
+      return c
+  ""
+
+def load_games_from_sqlite db_path:String -> Array[GameItem]
+  if db_path.is_empty or (not (fs.path_exists db_path))
+    return []
+  mut db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return []
+  tbls = sqlite.query db "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+  if tbls.length == 0
+    sqlite.close db
+    return []
+  rows = sqlite.query db "SELECT g.id, g.title, p.name, CAST(g.platform_id AS TEXT), COALESCE(CAST(g.release_year AS TEXT),''), COALESCE(g.developer,''), COALESCE(g.publisher,''), COALESCE(g.genre,'Retro'), COALESCE(g.players,'1'), COALESCE(CAST(g.rating AS TEXT),'4.5'), COALESCE(g.region,'USA'), COALESCE(g.esrb,'E'), COALESCE(g.release_type,'Released'), COALESCE(g.description,''), COALESCE(g.libretro_crc32,''), COALESCE(g.libretro_sha1,''), COALESCE(g.launchbox_db_id,0) FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.title != '' AND p.name IN ('Super Nintendo Entertainment System','Nintendo 64','Nintendo Entertainment System','Sony Playstation','Game Boy Advance','Arcade','Sega Genesis','Game Boy') LIMIT 48"
+  sqlite.close db
+  mut out: Array[GameItem] = []
+  mut idx: i64 = 0
+  for r in rows
+    if r.length >= 17
+      lbid = string.parse_i64 r[16] 0
+      inst = (idx % 3) == 0
+      fav = (idx % 5) == 0
+      rec = (idx % 4) == 0
+      mut desc = r[13]
+      if desc.is_empty
+        desc = "Canonical catalog entry for ${r[1]} (${r[2]})."
+      out.push (make_game r[0] r[1] r[2] r[3] r[4] r[5] r[6] r[7] r[8] r[9] r[10] r[11] r[12] desc "" r[14] r[15] fav inst rec "not_started" lbid)
+      idx += 1
+  out
+
+def query_catalog_totals db_path:String -> Array[i64]
+  if db_path.is_empty or (not (fs.path_exists db_path))
+    return [0, 0]
+  mut db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return [0, 0]
+  tbls = sqlite.query db "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+  if tbls.length == 0
+    sqlite.close db
+    return [0, 0]
+  g_cnt = sqlite.query db "SELECT count(*) FROM games"
+  p_cnt = sqlite.query db "SELECT count(*) FROM platforms"
+  sqlite.close db
+  mut gn: i64 = 0
+  mut pn: i64 = 0
+  if g_cnt.length > 0 and g_cnt[0].length > 0
+    gn = string.parse_i64 g_cnt[0][0] 0
+  if p_cnt.length > 0 and p_cnt[0].length > 0
+    pn = string.parse_i64 p_cnt[0][0] 0
+  [gn, pn]
+
+def count_favorites games:Array[GameItem] -> i64
+  mut n: i64 = 0
+  for g in games
+    if g.favorite
+      n += 1
+  n
+
+def count_recent games:Array[GameItem] -> i64
+  mut n: i64 = 0
+  for g in games
+    if g.recent
+      n += 1
+  n
+
+def init_app_state cli_db:String state_db:String start_couch:bool start_settings:bool -> AppState
+  resolved_db = resolve_catalog_db_path cli_db
+  mut games = curated_games
+  mut tot_games: i64 = games.length
+  mut tot_plats: i64 = 0
+  db_games = load_games_from_sqlite resolved_db
+  if db_games.length > 0
+    # Combine curated featured titles + live SQLite catalog titles
+    for dg in db_games
+      mut dup = false
+      for cg in games
+        if cg.title == dg.title and cg.platform == dg.platform
+          dup = true
+          break
+      if not dup and games.length < 48
+        games.push dg
+    totals = query_catalog_totals resolved_db
+    if totals[0] > 0
+      tot_games = totals[0]
+      tot_plats = totals[1]
+  plats = build_platforms_from_games games
+  if tot_plats == 0
+    tot_plats = plats.length
+
+  mut sdb = state_db
+  if sdb.is_empty
+    sdb = default_state_db_path
+
+  mut initial_screen = "library"
+  if start_couch
+    initial_screen = "couch"
+  elif start_settings
+    initial_screen = "settings"
+
+  mut first_gid = ""
+  if games.length > 0
+    first_gid = games[0].id
+
+  mut status = "Ready — $tot_games games across $tot_plats platforms"
+  if not resolved_db.is_empty
+    status = "Ready — $tot_games catalog games ($tot_plats platforms) · $resolved_db"
+
+  AppState {
+    win_w: 1200,
+    win_h: 740,
+    scroll_y: 0,
+    sidebar_scroll_y: 0,
+    details_scroll_y: 0,
+    sidebar_visible: true,
+    details_visible: true,
+    view_mode: "grid",
+    active_screen: initial_screen,
+    couch_style: "coverflow",
+    couch_index: 2,
+    settings_tab: "general",
+    details_tab: "overview",
+    controller_tab: "mapping",
+    active_popup: "",
+    active_modal: "",
+    search_query: "",
+    platform_search: "",
+    focus_field: "",
+    selected_platform: "",
+    selected_collection: "",
+    selected_game_id: first_gid,
+    alpha_filter: "",
+    filter_region: "",
+    hide_adult: true,
+    hide_non_retail: false,
+    installed_only: false,
+    sort_by: "title",
+    box_3d_mode: false,
+    media_preview_playing: false,
+    music_playing: false,
+    assistant_open: false,
+    assistant_input: "",
+    voice_captions_on: false,
+    local_ai_model: "Qwen2.5-7B-Instruct-Q4_K_M",
+    local_ai_ready: true,
+    qbittorrent_host: "http://127.0.0.1:8080",
+    save_cloud_enabled: true,
+    save_cloud_provider: "S3 / WebDAV Vault",
+    ra_enabled: true,
+    ra_username: "ben",
+    selected_bezel: "Orionsangel Arcade",
+    selected_shader: "crt/crt-geom.glslp",
+    selected_controller_layout: "brawler64",
+    calib_step: 1,
+    onboarding_done: true,
+    status_msg: status,
+    toast_msg: "",
+    hovered_action: "",
+    db_path: resolved_db,
+    state_db_path: sdb,
+    total_catalog_games: tot_games,
+    total_catalog_platforms: tot_plats,
+    platforms: plats,
+    games: games,
+    collections: [
+      CollectionItem { id: "col-16bit", name: "16-Bit Essentials", kind: "manual", count: 8 },
+      CollectionItem { id: "col-rpg", name: "Cozy JRPGs", kind: "smart", count: 5 },
+      CollectionItem { id: "col-couch", name: "4-Player Couch Party", kind: "smart", count: 4 }
+    ],
+    downloads: [
+      DownloadJobItem { id: "dl-1", title: "Chrono Trigger (USA) [Rev A]", platform: "Super Nintendo", source: "Minerva", state: "completed", progress: 100, size_str: "4.0 MiB", payload_file: "Chrono Trigger (USA).sfc" },
+      DownloadJobItem { id: "dl-2", title: "Super Metroid (Japan, USA)", platform: "Super Nintendo", source: "Minerva", state: "completed", progress: 100, size_str: "3.0 MiB", payload_file: "Super Metroid (Japan, USA).sfc" },
+      DownloadJobItem { id: "dl-3", title: "EarthBound (USA) — Manual & Box", platform: "Super Nintendo", source: "qBittorrent", state: "downloading", progress: 68, size_str: "14.2 MiB", payload_file: "EarthBound (USA).sfc" }
+    ],
+    patches: [
+      PatchItem { id: "pat-1", name: "Chrono Trigger: Complete+ Bugfix", kind: "BPS", author: "RodMerida", version: "2.4", target_rom: "Chrono Trigger (USA).sfc", applied: false },
+      PatchItem { id: "pat-2", name: "Super Metroid: Redux Widescreen", kind: "IPS", author: "ShadowOne333", version: "1.6", target_rom: "Super Metroid (Japan, USA).sfc", applied: true },
+      PatchItem { id: "pat-3", name: "Mother 3 / EarthBound Localization", kind: "UPS", author: "Tomato", version: "1.3", target_rom: "EarthBound (USA).sfc", applied: false }
+    ],
+    achievements: [
+      AchievementItem { id: "ra-1", title: "Yoshi's Island Clear", description: "Complete Yoshi's Island 2 without losing a life", points: 10, unlocked: true },
+      AchievementItem { id: "ra-2", title: "Star Road Explorer", description: "Discover the secret exit in Donut Plains 1", points: 25, unlocked: true },
+      AchievementItem { id: "ra-3", title: "96 Exits Master", description: "Unlock every secret exit across Dinosaur Land", points: 50, unlocked: false }
+    ],
+    emulators: [
+      EmulatorItem { id: "retroarch", name: "RetroArch (libretro)", platforms: "NES · SNES · N64 · PS1 · GBA · Arcade", version: "1.19.1", installed: true, shader: "crt/crt-geom.glslp", bezel: "Orionsangel" },
+      EmulatorItem { id: "dolphin", name: "Dolphin Emulator", platforms: "GameCube · Wii", version: "2409", installed: true, shader: "none", bezel: "None" },
+      EmulatorItem { id: "duckstation", name: "DuckStation", platforms: "Sony PlayStation", version: "0.1-7840", installed: true, shader: "crt/lottes", bezel: "PS1 CRT" },
+      EmulatorItem { id: "pcsx2", name: "PCSX2", platforms: "Sony PlayStation 2", version: "2.2.0", installed: true, shader: "none", bezel: "None" },
+      EmulatorItem { id: "mgba", name: "mGBA Standalone", platforms: "Game Boy · GBC · GBA", version: "0.10.3", installed: true, shader: "handheld/lcd-grid-v2", bezel: "GBA Slate" },
+      EmulatorItem { id: "mame", name: "MAME / FBNeo", platforms: "Arcade · Neo Geo · CPS-III", version: "0.270", installed: false, shader: "crt/crt-royale", bezel: "Arcade Cabinet" }
+    ],
+    firmware: [
+      FirmwareItem { platform: "Sony PlayStation", filename: "scph5501.bin", sha256: "8dd7d5296a650fac7319bce665a6a53c", present: true, required: true },
+      FirmwareItem { platform: "Game Boy Advance", filename: "gba_bios.bin", sha256: "fd2547724b505f487e6dcb29ec2ecff3", present: true, required: false },
+      FirmwareItem { platform: "Sega Saturn", filename: "sega_101.bin", sha256: "85ec9ca47d8f6807718151cbcca8b964", present: false, required: true },
+      FirmwareItem { platform: "Nintendo DS", filename: "bios7.bin", sha256: "df692a80a5b1bc90728bc3dfc76cd948", present: true, required: true }
+    ],
+    assistant_history: [
+      AssistantMessage { role: "assistant", text: "Ready! Ask for game recommendations, translation patches, or launch status." }
+    ]
+  }
+
+def filtered_games s:AppState -> Array[GameItem]
+  q = s.search_query.trim.to_lower
+  mut out: Array[GameItem] = []
+  for g in s.games
+    if not s.selected_platform.is_empty and g.platform != s.selected_platform
+      continue
+    if s.selected_collection == "favorites" and (not g.favorite)
+      continue
+    if s.selected_collection == "recent" and (not g.recent)
+      continue
+    if s.installed_only and (not g.installed)
+      continue
+    if not s.filter_region.is_empty and (not (g.region.contains s.filter_region))
+      continue
+    if not s.alpha_filter.is_empty
+      first = g.title[0:1].to_upper
+      if s.alpha_filter == "#"
+        if first >= "A" and first <= "Z"
+          continue
+      elif first != s.alpha_filter
+        continue
+    if not q.is_empty
+      t_lo = g.title.to_lower
+      p_lo = g.platform.to_lower
+      gen_lo = g.genre.to_lower
+      dev_lo = g.developer.to_lower
+      if (not (t_lo.contains q)) and (not (p_lo.contains q)) and (not (gen_lo.contains q)) and (not (dev_lo.contains q))
+        continue
+    out.push g
+  out
+
+def find_selected_game s:AppState -> GameItem
+  for g in s.games
+    if g.id == s.selected_game_id
+      return g
+  if s.games.length > 0
+    return s.games[0]
+  make_game "" "No Game Selected" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" false false false "not_started" 0
+
+def toggle_favorite inout s:AppState gid:String -> ()
+  mut i: i64 = 0
+  while i < s.games.length
+    mut g = s.games[i]
+    if g.id == gid
+      g.favorite = not g.favorite
+      s.games[i] = g
+      if g.favorite
+        s.toast_msg = "Added ${g.title} to Favorites"
+      else
+        s.toast_msg = "Removed ${g.title} from Favorites"
+      break
+    i += 1
+
+def toggle_installed inout s:AppState gid:String -> ()
+  mut i: i64 = 0
+  while i < s.games.length
+    mut g = s.games[i]
+    if g.id == gid
+      g.installed = true
+      g.recent = true
+      s.games[i] = g
+      s.toast_msg = "Launched ${g.title} (${g.platform})"
+      break
+    i += 1

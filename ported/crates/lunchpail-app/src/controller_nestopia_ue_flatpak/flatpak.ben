@@ -1,0 +1,326 @@
+## Auto-ported from flatpak.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Exact target-runtime bridge for the audited Nestopia UE 1.53.2 Flatpak.
+# use super::{isolation::PreparedConfig,settings::SavedSetup}
+# use crate::{controller_native_process::{cancelled,capture},emulator::{LaunchPlan,RomEmulatorOption},platform_process::{host_command,is_flatpak},}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{file_hash,nestopia_supervisor::{Receipt,Request},sdl2::Snapshot,}
+# use std::{ffi::OsString,fs::OpenOptions,io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt},path::{Path,PathBuf},sync::atomic::AtomicBool,}
+# rs:flatpak.rs:24
+def APP_ID -> String
+  "ca._0ldsk00l.Nestopia"
+# rs:flatpak.rs:25
+def APP_COMMIT -> String
+  "0f3d30d71419cee53f903b77944821d919fcfbe98aa3648bf8d12765bddd6169"
+# rs:flatpak.rs:27
+def APP_EXECUTABLE_SHA256 -> String
+  "1b63638f9e19e007900ac7c81451dbaa734661f79e3033d7013dbec2509543ea"
+# rs:flatpak.rs:29
+def RUNTIME_REF -> String
+  "org.freedesktop.Platform/x86_64/25.08"
+# rs:flatpak.rs:30
+def RUNTIME_COMMIT -> String
+  "d27f7a6a974e40b061070bec1be9e1b52a7a6872b271e6a45c2c34a48bf6fedf"
+# rs:flatpak.rs:32
+def SDL_RELATIVE -> String
+  "lib/x86_64-linux-gnu/libSDL2-2.0.so.0.3200.70"
+# rs:flatpak.rs:33
+def SDL_SHA256 -> String
+  "6a2edbdfb43cea4c8e8d44033f05a626336123e426793f34a43d8d9576f9068d"
+# rs:flatpak.rs:35
+def LOADER_RELATIVE -> String
+  "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+# rs:flatpak.rs:36
+def LOADER_SHA256 -> String
+  "5e78d59b8fafd94184e7d7eaea12d260a8cf09bfd7adb082759a4acd38147f94"
+# rs:flatpak.rs:37
+def OUTPUT_LIMIT -> i64
+  (8 * 1024) * 1024
+# rs:flatpak.rs:40
+struct Deployment
+  commit: String
+  location: Path
+  runtime: Option[String]
+
+def Deployment_default -> Deployment
+  Deployment
+    commit: ""
+    location: ""
+    runtime: None
+
+# rs:flatpak.rs:46
+struct Supervisor
+  request_path: Path
+  request_bytes: Array[i64]
+  receipt_path: Path
+  expected_receipt: Receipt
+
+def Supervisor_default -> Supervisor
+  Supervisor
+    request_path: ""
+    request_bytes: []
+    receipt_path: ""
+
+# rs:flatpak.rs:53
+struct PreparedFlatpak
+  command: Path
+  app: Deployment
+  runtime: Deployment
+  executable: Path
+  sdl_library: Path
+  loader: Path
+  probe_source: Path
+  probe_sha256: String
+  staged_probe: Path
+  data_home: Path
+  _probe_directory: TempDir
+  supervisor: Option[Supervisor]
+
+def PreparedFlatpak_default -> PreparedFlatpak
+  PreparedFlatpak
+    command: ""
+    executable: ""
+    sdl_library: ""
+    loader: ""
+    probe_source: ""
+    probe_sha256: ""
+    staged_probe: ""
+    data_home: ""
+    supervisor: None
+
+# rs:flatpak.rs:68
+def text_output command:Path target:String flag:String cancel:AtomicBool -> Result[String]
+  mut process = host_command command
+  ((process.arg "info").arg flag).arg target
+  _tup0 = capture process cancel?
+  mut output = _tup0[0]
+  ensure_macro (output.length <= 4096) "Nestopia Flatpak deployment field is oversized"
+  mut text = (from_utf8 output?).trim
+  ensure_macro (not text.is_empty and not (text.contains ["\0", "\r", "\n"])) "Nestopia Flatpak deployment field is malformed"
+  Ok text
+
+# rs:flatpak.rs:84
+def deployment command:Path target:String include_runtime:bool cancel:AtomicBool -> Result[Deployment]
+  mut commit = text_output command target "--show-commit" cancel?
+  ensure_macro ((commit.length == 64) and commit.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Nestopia Flatpak deployment commit is malformed"
+  mut location = Path (text_output command target "--show-location" cancel?)
+  ensure_macro location.is_absolute "Nestopia Flatpak deployment location is not absolute"
+  mut runtime = (include_runtime.then (fn () = text_output command target "--show-runtime" cancel)).transpose?
+  Ok (Deployment { commit: commit, location: location, runtime: runtime })
+
+# rs:flatpak.rs:110
+def current_path_for_host path:Path -> Path
+  if is_flatpak
+    mut bridged = (Path_new "/run/host").join ((path.rs_compat.str_strip_prefix "/") ?? path)
+    if bridged.try_exists ?? false
+      return bridged
+  path.to_path_buf
+
+# rs:flatpak.rs:120
+def logical_host_path path:Path -> Path
+  if is_flatpak and let
+  Ok relative = path.rs_compat.str_strip_prefix "/run/host"
+  if true
+    return (Path_new "/").join relative
+  path.to_path_buf
+
+# rs:flatpak.rs:129
+def same_program left:Path right:Path -> bool
+  (left == right) or (left.canonicalize.ok.zip right.canonicalize.ok).is_some_and (fn (left, right) = left == right)
+
+# rs:flatpak.rs:138
+def parse_original setup:SavedSetup original:LaunchPlan -> Result[Path]
+  ensure_macro ((((original.environment.is_empty and original.retroarch_content.is_none) and (original.arguments.length == 4)) and (original.arguments[0] == "run")) and (original.arguments[2] == APP_ID)) "Nestopia Flatpak launch requires the ordinary one-ROM argument plan"
+  mut grant = (original.arguments[1].to_str.and_then (fn (value) = value.rs_compat.str_strip_prefix "--filesystem=")).context "Nestopia Flatpak launch is missing its ROM-directory grant"?
+  ensure_macro (not (grant.contains ":") and ((Path_new grant).canonicalize? == original.current_directory.canonicalize?)) "Nestopia Flatpak launch grants a directory other than its exact launch directory"
+  mut content = Path_new original.arguments[3]
+  ensure_macro ((content.canonicalize? == setup.content.canonicalize?) and content.parent.is_some_and (fn (parent) = parent.canonicalize.ok.as_ref == original.current_directory.canonicalize.ok.as_ref)) "Nestopia Flatpak launch does not select the saved ROM exactly once"
+  Ok content
+
+# rs:flatpak.rs:168
+def controller_cache -> Result[Path]
+  mut home = (directories_BaseDirs_new.context "Finding the user home for Nestopia controller staging"?).home_dir.to_path_buf
+  mut cache = home.join ".cache/lunchpail/controller-launch"
+  create_dir_all cache?
+  Ok cache
+
+## Nix-built probes resolve their own libraries from the host store, which the
+## reset sandbox hides, so the audited sandbox loader cannot start them.
+## Re-expose the world-readable store read-only for probe commands; hosts
+## without one skip the mount and non-Nix probes ignore it.
+# rs:flatpak.rs:182
+def store_mounts -> Array[String]
+  if (Path_new "/nix/store").is_dir
+    [OsString_from "--filesystem=/nix/store:ro"]
+  else
+    []
+
+## The audited SDL2 is sdl2-compat, which resolves its SDL3 library with a
+## bare dlopen. A direct loader invocation does not inherit the Flatpak
+## runtime library path, so name it explicitly. The reference is pinned to
+## the audited x86_64 runtime layout; host probe library directories are
+## prepended by the caller (see `sandbox_library_path`).
+# rs:flatpak.rs:195
+def SANDBOX_RUNTIME_LIBDIR -> String
+  "/usr/lib/x86_64-linux-gnu"
+# --- impl PreparedFlatpak (rs:flatpak.rs:197) ---
+# rs:flatpak.rs:198
+def PreparedFlatpak_prepare setup:SavedSetup option:RomEmulatorOption original:LaunchPlan command:Path app_id:String cancel:AtomicBool -> Result[PreparedFlatpak]
+  cancelled cancel?
+  setup.validate?
+  ensure_macro ((app_id == APP_ID) and (setup.emulator_id == option.emulator_id)) "Nestopia adapter supports only the audited Flathub application"
+  ensure_macro (same_program command original.program) "Nestopia Flatpak command differs from selection"
+  parse_original setup original?
+  mut profile = ((directories_BaseDirs_new.context "Finding the Nestopia Flatpak profile"?).home_dir.join ".var/app").join APP_ID
+  mut expected_config = profile.join "config/nestopia"
+  ensure_macro (((expected_config.join "nestopia.conf").canonicalize? == setup.source_main_config.canonicalize?) and ((expected_config.join "input.conf").canonicalize? == setup.source_input_config.canonicalize?)) "Nestopia saved configs differ from the target Flatpak profile"
+  mut data_home = logical_host_path (profile.join "data").canonicalize?
+  mut app = deployment command APP_ID true cancel?
+  ensure_macro ((app.commit == APP_COMMIT) and (app.runtime.as_deref == Some RUNTIME_REF)) "Nestopia Flatpak application is outside the audited deployment"
+  mut runtime = deployment command RUNTIME_REF false cancel?
+  ensure_macro (runtime.commit == RUNTIME_COMMIT) "Nestopia Flatpak runtime is outside the audited deployment"
+  mut app_files = (current_path_for_host app.location).canonicalize?.join "files"
+  mut executable = (app_files.join "bin/nestopia").canonicalize?
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case APP_EXECUTABLE_SHA256 and setup.executable_sha256.eq_ignore_ascii_case APP_EXECUTABLE_SHA256) "Nestopia executable differs from the audited runtime"
+  mut runtime_files = (current_path_for_host runtime.location).canonicalize?.join "files"
+  mut sdl_library = (runtime_files.join SDL_RELATIVE).canonicalize?
+  mut loader = (runtime_files.join LOADER_RELATIVE).canonicalize?
+  ensure_macro (((setup.sdl_library.canonicalize? == sdl_library) and (file_hash sdl_library?).eq_ignore_ascii_case SDL_SHA256) and (file_hash loader?).eq_ignore_ascii_case LOADER_SHA256) "Nestopia SDL2 or loader differs from the audited target runtime"
+  mut probe_source = setup.probe_program.canonicalize?
+  ensure_macro (metadata probe_source?).is_file "Nestopia controller probe is not a regular file"
+  mut probe_sha256 = file_hash probe_source?
+  mut probe_directory = (tempfile_Builder_new.prefix "nestopia-flatpak-probe-").tempdir_in controller_cache??
+  set_permissions probe_directory.path (from_mode 0o700)?
+  mut staged_probe = probe_directory.path.join "lunchpail-controller-probe"
+  copy probe_source staged_probe?
+  set_permissions staged_probe (from_mode 0o500)?
+  ensure_macro (file_hash staged_probe? == probe_sha256) "Staged Nestopia probe differs from its source"
+  mut prepared = PreparedFlatpak
+    command: command.to_path_buf
+    app: app
+    runtime: runtime
+    executable: executable
+    sdl_library: sdl_library
+    loader: loader
+    probe_source: probe_source
+    probe_sha256: probe_sha256
+    staged_probe: staged_probe
+    data_home: data_home
+    _probe_directory: probe_directory
+    supervisor: None
+  prepared.verify cancel?
+  Ok prepared
+
+# rs:flatpak.rs:306
+def PreparedFlatpak_executable self:PreparedFlatpak -> Path
+  self.executable
+
+# rs:flatpak.rs:310
+def PreparedFlatpak_observe self:PreparedFlatpak path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  self.verify cancel?
+  mut probe_root = self.staged_probe.parent.context "Staged Nestopia probe has no directory"?
+  mut command = host_command self.command
+  (((((((((((((((((command.arg "run").arg "--die-with-parent").arg "--nofilesystem=host:reset").arg "--nofilesystem=home").arg "--nosocket=wayland").arg "--socket=x11").args store_mounts).arg "--filesystem=${probe_root.display}:ro").arg "--env=FLTK_BACKEND=x11").arg "--env=SDL_LINUX_JOYSTICK_CLASSIC=1").arg "--env=SDL_JOYSTICK_LINUX_CLASSIC=1").arg "--env=LD_LIBRARY_PATH=${(crate_controller_native_process_sandbox_library_path self.staged_probe SANDBOX_RUNTIME_LIBDIR).to_string_lossy}").arg "--command=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").arg APP_ID).arg self.staged_probe).arg "--sdl2-inventory").arg "--sdl-library").arg "/usr/$SDL_RELATIVE"
+  _if1 = path
+  if _if1.is_some
+    mut path = _if1.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup2 = capture command cancel?
+  mut output = _tup2[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid target Nestopia SDL capture"?
+  ensure_macro (((((snapshot.version[0] == 2) and (snapshot.library == Path_new "/usr/$SDL_RELATIVE")) and snapshot.library_sha256.eq_ignore_ascii_case SDL_SHA256) and (snapshot.devices.length <= 12)) and snapshot.devices.enumerate.all (fn (index, device) = device.device_index == index)) "Nestopia helper did not capture a complete audited SDL2 routing"
+  self.verify cancel?
+  Ok snapshot
+
+# rs:flatpak.rs:365
+def PreparedFlatpak_prepare_launch inout self:PreparedFlatpak setup:SavedSetup configuration:PreparedConfig inventory:Snapshot runtime_paths:Array[String] original:LaunchPlan -> Result[Array[String]]
+  ensure_macro self.supervisor.is_none "Nestopia Flatpak launch was already staged"
+  mut content = parse_original setup original?
+  configuration.verify?
+  mut request_path = configuration.root.join "supervisor.json"
+  mut receipt_path = configuration.root.join "ready.json"
+  ensure_macro (not request_path.try_exists? and not receipt_path.try_exists?) "Nestopia supervisor staging already exists"
+  mut request = Request
+    schema_version: 1
+    executable: "/app/bin/nestopia"
+    executable_sha256: APP_EXECUTABLE_SHA256
+    sdl_library: "/usr/$SDL_RELATIVE"
+    sdl_library_sha256: SDL_SHA256
+    private_root: configuration.root.to_path_buf
+    main_config_sha256: (file_hash configuration.main_path?)
+    input_config_sha256: (file_hash configuration.input_path?)
+    data_home: self.data_home
+    content: content.to_path_buf
+    current_directory: (content.parent.context "Nestopia ROM has no parent"?).to_path_buf
+    runtime_paths: runtime_paths.to_vec
+    inventory: inventory
+    receipt: receipt_path
+  mut request_bytes = serde_json_to_vec request?
+  ensure_macro (request_bytes.length <= OUTPUT_LIMIT) "Nestopia supervisor request is oversized"
+  mut request_file = (((OpenOptions_new.write true).create_new true).mode 0o600).open request_path?
+  request_file.set_permissions (from_mode 0o600)?
+  request_file.write_all request_bytes?
+  request_file.sync_all?
+  self.supervisor = Some (Supervisor
+    request_path: request_path
+    request_bytes: request_bytes
+    receipt_path: receipt_path
+    expected_receipt: request.expected_receipt)
+  mut probe_root = self.staged_probe.parent.context "Staged Nestopia probe has no directory"?
+  mut arguments = [original.arguments[0], "--die-with-parent", "--nofilesystem=host:reset", "--nofilesystem=home", "--nosocket=wayland", "--socket=x11", original.arguments[1]]
+  arguments.extend store_mounts
+  arguments.push "--env=LD_LIBRARY_PATH=${(crate_controller_native_process_sandbox_library_path self.staged_probe SANDBOX_RUNTIME_LIBDIR).to_string_lossy}"
+  arguments.extend ["--filesystem=${probe_root.display}:ro", "--filesystem=${configuration.root.display}", "--env=FLTK_BACKEND=x11", "--env=SDL_LINUX_JOYSTICK_CLASSIC=1", "--env=SDL_JOYSTICK_LINUX_CLASSIC=1", "--command=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", APP_ID, self.staged_probe.as_os_str, "--nestopia-supervise", request_path.into_os_string]
+  Ok arguments
+
+# rs:flatpak.rs:464
+def PreparedFlatpak_receipt_ready self:PreparedFlatpak -> Result[bool]
+  mut supervisor = self.supervisor.as_ref.context "Nestopia supervisor was not staged"?
+  if not supervisor.receipt_path.try_exists?
+    return Ok false
+  mut file = open supervisor.receipt_path?
+  ensure_macro (file.metadata?.is_file and ((file.metadata?.mode & 0o7777) == 0o600)) "Nestopia readiness receipt is not a private regular file"
+  mut bytes = []
+  (file.take (OUTPUT_LIMIT + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= OUTPUT_LIMIT) "Nestopia readiness receipt is oversized"
+  mut receipt = (serde_json_from_slice bytes).context "Invalid Nestopia readiness receipt"?
+  ensure_macro (receipt == supervisor.expected_receipt) "Nestopia readiness receipt differs from prepared routing"
+  Ok true
+
+# rs:flatpak.rs:492
+def PreparedFlatpak_verify self:PreparedFlatpak cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (((deployment self.command APP_ID true cancel? == self.app) and (self.app.commit == APP_COMMIT)) and (self.app.runtime.as_deref == Some RUNTIME_REF)) "Nestopia Flatpak application deployment changed"
+  ensure_macro ((deployment self.command RUNTIME_REF false cancel? == self.runtime) and (self.runtime.commit == RUNTIME_COMMIT)) "Nestopia Flatpak runtime deployment changed"
+  ensure_macro (((((file_hash self.executable?).eq_ignore_ascii_case APP_EXECUTABLE_SHA256 and (file_hash self.sdl_library?).eq_ignore_ascii_case SDL_SHA256) and (file_hash self.loader?).eq_ignore_ascii_case LOADER_SHA256) and (file_hash self.probe_source? == self.probe_sha256)) and (file_hash self.staged_probe? == self.probe_sha256)) "Nestopia target runtime or staged probe changed"
+  mut metadata = symlink_metadata self.staged_probe.parent.unwrap?
+  ensure_macro (metadata.is_dir and ((metadata.mode & 0o7777) == 0o700)) "Nestopia probe directory is not private"
+  mut metadata = symlink_metadata self.staged_probe?
+  ensure_macro (metadata.is_file and ((metadata.mode & 0o7777) == 0o500)) "Nestopia staged probe mode changed"
+  _if3 = self.supervisor
+  if _if3.is_some
+    mut supervisor = _if3.unwrap
+    mut metadata = symlink_metadata supervisor.request_path?
+    ensure_macro ((metadata.is_file and ((metadata.mode & 0o7777) == 0o600)) and (read supervisor.request_path? == supervisor.request_bytes)) "Nestopia supervisor request or mode changed"
+    if supervisor.receipt_path.try_exists?
+      self.receipt_ready?
+  Ok 
+
+# --- mod tests (rs:flatpak.rs:540) ---
+# use super::*
+# rs:flatpak.rs:544
+def audited_runtime_identity_is_exact -> i64
+  assert_eq_macro APP_ID "ca._0ldsk00l.Nestopia"
+  assert_eq_macro APP_COMMIT.length 64
+  assert_eq_macro RUNTIME_REF "org.freedesktop.Platform/x86_64/25.08"
+  assert_eq_macro RUNTIME_COMMIT.length 64
+  assert_eq_macro SDL_SHA256.length 64
+  assert_eq_macro APP_EXECUTABLE_SHA256.length 64
+  assert_macro (not (SDL_RELATIVE.contains ".."))
+

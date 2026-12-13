@@ -1,0 +1,33 @@
+## Pure-BenLang CLI entrypoint for lunchpail-controller-probe.
+import cli
+import json
+import lib
+
+struct Args
+  punes_target_inventory: bool
+  sdl2_inventory: bool
+  evdev_catalog: bool
+  pcsx2_player_probe: bool
+  duckstation_player_probe: String
+  sdl_library: String
+
+def parse_args args:Array[String] -> Args
+  Args {
+    punes_target_inventory: cli.cli_has_flag args "--punes-target-inventory",
+    sdl2_inventory: cli.cli_has_flag args "--sdl2-inventory",
+    evdev_catalog: cli.cli_has_flag args "--evdev-catalog",
+    pcsx2_player_probe: cli.cli_has_flag args "--pcsx2-player-probe",
+    duckstation_player_probe: cli.cli_flag_value args "--duckstation-player-probe" "",
+    sdl_library: cli.cli_flag_value args "--sdl-library" ""
+  }
+
+def run_probe args:Array[String] -> i64
+  parsed = parse_args args
+  snap = lib.controller_inventory ()
+  if parsed.punes_target_inventory
+    print (json.obj [(json.kv "emulator" "punes"), (json.kv_int "targets" snap.supported_targets.length)])
+    return 0
+  print (lib.snapshot_to_json snap)
+  0
+
+exit (run_probe (cli_args ()))

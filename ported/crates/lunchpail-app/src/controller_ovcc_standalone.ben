@@ -1,0 +1,188 @@
+## Auto-ported from controller_ovcc_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## OVCC standalone-native Vcc.ini controller writer.
+## 
+## Pinned source: `WallyZambotti/OVCC` at
+## `cc936b25be3da2c03b21a9bf1cc2ff4a494a5f09`.  `CoCo/config.c` reads and
+## writes the exact `Misc/KeyMapIndex`, `LeftJoyStick`, and `RightJoyStick`
+## INI entries.  Device numbers are SDL enumeration indices, so callers must
+## measure them in the same runtime before launching OVCC.
+# use anyhow::{Context,Result,ensure}
+# rs:controller_ovcc_standalone.rs:11
+def SOURCE_COMMIT -> String
+  "cc936b25be3da2c03b21a9bf1cc2ff4a494a5f09"
+# rs:controller_ovcc_standalone.rs:12
+def PROFILE_ID -> String
+  "ovcc:standalone-vcc-ini-input-v1"
+# rs:controller_ovcc_standalone.rs:15
+struct JoystickInput
+  use_mouse: i64
+  left: i64
+  right: i64
+  up: i64
+  down: i64
+  fire1: i64
+  fire2: i64
+  device: i64
+  hires: i64
+
+def JoystickInput_default -> JoystickInput
+  JoystickInput
+    use_mouse: 0
+    left: 0
+    right: 0
+    up: 0
+    down: 0
+    fire1: 0
+    fire2: 0
+    device: 0
+    hires: 0
+
+# rs:controller_ovcc_standalone.rs:30
+def fields keymap:i64 left:JoystickInput right:JoystickInput -> Array[Array[String]]
+  mut values = []
+  values.push ["Misc", "KeyMapIndex", keymap]
+  for _for0 in [["LeftJoyStick", left], ["RightJoyStick", right]]
+    mut section = _for0[0]
+    mut input = _for0[1]
+    values.extend ([[section, "UseMouse", input.use_mouse], [section, "Left", input.left], [section, "Right", input.right], [section, "Up", input.up], [section, "Down", input.down], [section, "Fire1", input.fire1], [section, "Fire2", input.fire2], [section, "DiDevice", input.device], [section, "HiResDevice", input.hires]] |> map (fn (section, key, value) = [section, key, value]))
+  values
+
+# rs:controller_ovcc_standalone.rs:57
+def patch_section text:String section:String replacements:Array[Array[String]] newline:String -> Tuple[String, bool]
+  mut output = String_with_capacity (text.length + (replacements.length * 20))
+  mut active = false
+  mut found = false
+  mut written = array_repeat false replacements.length
+  for raw in text.split_inclusive "\n"
+    mut line = (((raw.rs_compat.str_strip_suffix "\n") ?? raw).rs_compat.str_strip_suffix "\r") ?? raw
+    _if1 = (line.trim.rs_compat.str_strip_prefix "[").and_then (fn (s) = s.rs_compat.str_strip_suffix "]")
+    if _if1.is_some
+      mut header = _if1.unwrap
+      if active
+        for _for2 in replacements.zip written
+          mut key = _for2[0][0]
+          mut value = _for2[0][1]
+          mut did_write = _for2[1]
+          if not did_write
+            output += key
+            output.push "="
+            output += value
+            output += newline
+      active = header.trim.eq_ignore_ascii_case section
+      found = found | active
+      output += raw
+      continue
+    if active
+      _if3 = line.split_once "="
+      if _if3.is_some
+        _tu4 = _if3.unwrap
+        mut key = _tu4[0]
+        _if5 = replacements.position (fn (candidate, _) = candidate.eq_ignore_ascii_case key.trim)
+        if _if5.is_some
+          mut index = _if5.unwrap
+          output += "${replacements[index][0]}=${replacements[index][1]}" + (rs_compat.if_else (raw.ends_with "\r\n") "\r\n" newline) + ""
+          written[index] = true
+          continue
+    output += raw
+  if active
+    if not (output.ends_with ["\n", "\r"])
+      output += newline
+    for _for6 in replacements.zip written
+      mut key = _for6[0][0]
+      mut value = _for6[0][1]
+      mut did_write = _for6[1]
+      if not did_write
+        output += key
+        output.push "="
+        output += value
+        output += newline
+  [output, found]
+
+## Patch OVCC's source-defined joystick and keyboard entries while retaining
+## all other Vcc.ini text. Missing owned sections are appended exactly as the
+## source's INI writer would create them.
+# rs:controller_ovcc_standalone.rs:135
+def patch_config baseline:Array[i64] keymap:i64 left:JoystickInput right:JoystickInput -> Result[String]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "OVCC Vcc.ini is too large"
+  ensure_macro (keymap < 3) "OVCC keyboard layout must be 0, 1, or 2"
+  ensure_macro ((left.use_mouse <= 3) and (right.use_mouse <= 3)) "OVCC joystick input mode must be 0 (audio), 1 (joystick), 2 (mouse), or 3 (keyboard)"
+  ensure_macro ((left.hires <= 2) and (right.hires <= 2)) "OVCC joystick emulation must be 0 (standard), 1 (Tandy hi-res), or 2 (CC-MAX)"
+  mut source = (from_utf8 baseline).context "OVCC Vcc.ini is not UTF-8"?
+  ensure_macro (not (source.contains "\0")) "OVCC Vcc.ini contains a NUL byte"
+  mut newline = rs_compat.if_else (source.contains "\r\n") "\r\n" "\n"
+  mut all = fields keymap left right
+  mut output = source
+  for section in ["Misc", "LeftJoyStick", "RightJoyStick"]
+    mut replacements = (all |> filter (fn (s, _, _) = s == section)) |> map (fn (_, key, value) = [key, value])
+    _tup7 = patch_section output section replacements newline
+    mut patched = _tup7[0]
+    mut found = _tup7[1]
+    output = patched
+    if not found
+      if not output.is_empty and not (output.ends_with ["\n", "\r"])
+        output += newline
+      output.push "["
+      output += section
+      output.push "]"
+      output += newline
+      for _for8 in replacements
+        mut key = _for8[0]
+        mut value = _for8[1]
+        output += "$key=$value$newline"
+  Ok output
+
+# rs:controller_ovcc_standalone.rs:187
+def source_boundary -> String
+  "OVCC writes AGAR scan-code values and SDL joystick enumeration indices to Vcc.ini; the device index is not a stable identity. Preserve Vcc.ini, ROMs, disk images, and module-library paths, and verify the same native frontend before launch."
+
+# --- mod tests (rs:controller_ovcc_standalone.rs:192) ---
+# use super::*
+# rs:controller_ovcc_standalone.rs:195
+def INPUT -> JoystickInput
+  JoystickInput
+  use_mouse: 0
+  left: 1
+  right: 2
+  up: 3
+  down: 4
+  fire1: 5
+  fire2: 6
+  device: 1
+  hires: 0
+# rs:controller_ovcc_standalone.rs:208
+def patches_source_ini_entries_and_preserves_unknowns -> i64
+  mut baseline = "[Misc]\nKeyMapIndex=9\nkeep=yes\n[LeftJoyStick]\nLeft=99\n[Other]\nkeep=1\n"
+  mut output = (patch_config baseline 2 INPUT INPUT).unwrap
+  assert_macro (output.contains "[Misc]\nKeyMapIndex=2\nkeep=yes\n")
+  assert_macro (output.contains "[LeftJoyStick]\nLeft=1\n")
+  assert_macro (output.contains "Right=2\n")
+  assert_macro (output.contains "[RightJoyStick]\nUseMouse=0\n")
+  assert_macro (output.contains "[Other]\nkeep=1\n")
+
+# rs:controller_ovcc_standalone.rs:220
+def accepts_source_defined_input_modes -> i64
+  mut modes = JoystickInput { use_mouse: 3, hires: 2 }
+  mut output = (patch_config "" 0 modes modes).unwrap
+  assert_macro (output.contains "UseMouse=3\n")
+  assert_macro (output.contains "HiResDevice=2\n")
+
+# rs:controller_ovcc_standalone.rs:232
+def preserves_a_final_unterminated_owned_section_line -> i64
+  mut output = (patch_config "[Misc]\nkeep=yes" 1 INPUT INPUT).unwrap
+  assert_macro (output.starts_with "[Misc]\nkeep=yes\nKeyMapIndex=1\n")
+
+# rs:controller_ovcc_standalone.rs:238
+def rejects_unsupported_layout_and_modes -> i64
+  assert_macro (patch_config "" 3 INPUT INPUT).is_none
+  mut bad = JoystickInput { use_mouse: 4 }
+  assert_macro (patch_config "" 0 bad INPUT).is_none
+  mut bad = JoystickInput { hires: 3 }
+  assert_macro (patch_config "" 0 bad INPUT).is_none
+

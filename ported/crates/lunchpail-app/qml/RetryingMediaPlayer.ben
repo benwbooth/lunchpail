@@ -1,0 +1,48 @@
+## Auto-ported from RetryingMediaPlayer.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtMultimedia
+# qml:RetryingMediaPlayer.qml:4 (QtObject)
+ui.QtObject
+  id = root
+  mut source: Any = retryControllerObject.desiredSource
+  mut maximumRetries: Any = retryControllerObject.maximumRetries
+  mut retryDelay: Any = retryControllerObject.retryDelay
+  retryCount: Any = retryControllerObject.retryCount
+  retryPending: Any = retryControllerObject.retryPending
+  mut activeAudioTrack: Any = mediaPlayer.activeAudioTrack
+  mut audioOutput: Any = mediaPlayer.audioOutput
+  mut videoOutput: Any = mediaPlayer.videoOutput
+  mut loops: Any = mediaPlayer.loops
+  mut position: Any = mediaPlayer.position
+  duration: Any = mediaPlayer.duration
+  hasVideo: Any = mediaPlayer.hasVideo
+  hasAudio: Any = mediaPlayer.hasAudio
+  mediaStatus: Any = mediaPlayer.mediaStatus
+  playbackState: Any = mediaPlayer.playbackState
+  seekable: Any = mediaPlayer.seekable
+  mut autoPlay: bool = false
+  mut playbackAllowed: bool = true
+  mut playbackRequested: bool = false
+  mut explicitlyPaused: bool = false
+  # signal errorOccurred(int error , string errorString)
+  # signal autoPlayRequested(url source)
+  onAutoPlayChanged = Qt.callLater(ensureAutoPlay)
+  onVideoOutputChanged = Qt.callLater(ensureAutoPlay)
+  onPlaybackAllowedChanged = { if(!playbackAllowed) { playbackRequested = playbackRequested or mediaPlayer.playbackState == = MediaPlayer.PlayingState mediaPlayer.pause() } else if(playbackRequested and !explicitlyPaused) { mediaPlayer.play() } else { Qt.callLater(ensureAutoPlay) } }
+  # qml:RetryingMediaPlayer.qml:47
+  def ensureAutoPlay -> Any
+    { const activeSource = retryControllerObject.activeSource if(!playbackAllowed or explicitlyPaused or !autoPlay or activeSource.toString().length == = 0 or !mediaPlayer.videoOutput or mediaPlayer.playbackState == = MediaPlayer.PlayingState) return autoPlayRequested(activeSource) play() }
+  # qml:RetryingMediaPlayer.qml:62
+  def play -> Any
+    { explicitlyPaused = false playbackRequested = true if(playbackAllowed) player.play() }
+  # qml:RetryingMediaPlayer.qml:69
+  def pause -> Any
+    { explicitlyPaused = true playbackRequested = false player.pause() }
+  # qml:RetryingMediaPlayer.qml:75
+  def stop -> Any
+    { explicitlyPaused = true playbackRequested = false player.stop() }
+  mut retryController: MediaRetryController = MediaRetryController { id : retryControllerObject }
+  mut retryConnections: Connections = Connections { target : retryControllerObject function onDesiredSourceChanged() { root.playbackRequested = false root.explicitlyPaused = false Qt.callLater(root.ensureAutoPlay) } function onActiveSourceChanged() { Qt.callLater(root.ensureAutoPlay) } function onRetryScheduled() { Qt.callLater(root.ensureAutoPlay) } }
+  mut player: MediaPlayer = MediaPlayer { id : mediaPlayer source : retryControllerObject.activeSource onSourceChanged : { if(source.toString().length == = 0) stop() else Qt.callLater(root.ensureAutoPlay) } onMediaStatusChanged : { if(mediaStatus == = MediaPlayer.LoadedMedia or mediaStatus == = MediaPlayer.BufferedMedia) { retryControllerObject.markReady() Qt.callLater(root.ensureAutoPlay) } } onPlaybackStateChanged : { if(playbackState == = MediaPlayer.PlayingState) { if(!root.playbackAllowed) { pause() return } retryControllerObject.markReady() } } onErrorOccurred : function(error, errorString) { if(!retryControllerObject.handleFailure(errorString)) root.errorOccurred(error, errorString) } }

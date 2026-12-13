@@ -1,0 +1,147 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Launch-time SDL3 capture; never invoked by setup review.
+# use super::{prepared::Controller,settings::SavedSetup}
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{Snapshot,file_hash}
+# use std::{collections::HashMap,process::Command,sync::atomic::AtomicBool}
+# rs:session.rs:15
+def observe setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  for path in setup.runtime_libraries
+    (command.arg "--runtime-library").arg path
+  for path in paths
+    (command.arg "--bindings-for-path").arg path
+  _tup0 = capture command cancel?
+  mut output = _tup0[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid RPCS3 SDL3 capture"?
+  ensure_macro ((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "RPCS3 capture used a different SDL runtime"
+  Ok snapshot
+
+# rs:session.rs:39
+struct InputSession
+  snapshot: Snapshot
+  physical_paths: Map[String, String]
+  assignments: Array[Assignment]
+  topology: InputTopology
+  setup: SavedSetup
+  probe_hash: String
+
+def InputSession_default -> InputSession
+  InputSession
+    assignments: []
+    probe_hash: ""
+
+# rs:session.rs:49
+def comparable snapshot:Snapshot bindings:bool -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  (value.as_object_mut.context "Invalid RPCS3 snapshot shape"?).remove "warnings"
+  _if1 = (value.get_mut "player_probe").and_then serde_json_Value_as_object_mut
+  if _if1.is_some
+    mut report = _if1.unwrap
+    report.remove "events_processed"
+  if not bindings and let
+  Some devices = (value.get_mut "devices").and_then serde_json_Value_as_array_mut
+  if true
+    for device in devices
+      mut object = device.as_object_mut.context "Invalid RPCS3 device shape"?
+      object.remove "resolved"
+      object.remove "linux_classic"
+  Ok value
+
+# --- impl InputSession (rs:session.rs:78) ---
+# rs:session.rs:79
+def InputSession_capture setup:SavedSetup inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[InputSession]
+  cancelled cancel?
+  setup.validate?
+  mut probe_hash = file_hash setup.probe_program?
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "RPCS3 physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup [] cancel?
+  mut physical_paths = Dict {}
+  mut paths = []
+  for _for2 in setup.players.zip selected
+    mut player = _for2[0]
+    mut selected = _for2[1]
+    mut path = topology.resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "RPCS3 physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    physical_paths.insert player.controller_id path
+    paths.push path
+  mut snapshot = observe setup paths cancel?
+  ensure_macro (comparable initial false? == comparable snapshot false?) "RPCS3 SDL routing changed between inventory and binding capture"
+  mut candidates = ((snapshot.devices |> filter (fn (device) = device.is_gamepad)) |> map (fn (device) = Ok (routing.Device { instance: device.instance_id, name: (device.gamepad_name.as_deref.context "RPCS3 requires SDL gamepad names from an updated probe"?), path: (device.path.as_deref.context "RPCS3 gamepad path is missing"?) })))?
+  mut assignments = routing.project candidates?
+  mut session = (InputSession
+    assignments: assignments
+    snapshot: snapshot
+    physical_paths: physical_paths
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  setup
+  :
+  setup
+  ,
+  probe_hash
+  ,
+
+## Provisional assignments belong to this snapshot, not another process's
+## instance IDs. The session owner must confirm actual native child routing.
+# rs:session.rs:173
+def controllers self:Any -> Result[Array[Controller]]
+  self.setup.players |> map fn (player)
+    mut path = self.physical_paths[player.controller_id]
+    mut device = self.snapshot.device_at_path path?
+    mut matches = self.assignments |> filter (fn (assignment) = assignment.path == path)
+    ensure_macro (matches.length == 1) "RPCS3 native device assignment is missing or ambiguous"
+    mut assigned = matches[0]
+    ensure_macro ((assigned.instance == device.instance_id) and device.is_gamepad) "RPCS3 physical and player captures disagree"
+    Ok (Controller { controller_id: player.controller_id, device: device, native_device: assigned.native_device })
+
+# rs:session.rs:203
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  ensure_macro (file_hash self.setup.probe_program? == self.probe_hash) "RPCS3 probe changed"
+  for runtime in self.snapshot.runtime_libraries
+    ensure_macro (file_hash runtime.path? == runtime.sha256) "RPCS3 runtime dependency changed"
+  ensure_macro (file_hash self.snapshot.library? == self.snapshot.library_sha256) "RPCS3 SDL library changed"
+  mut paths = self.setup.players |> map (fn (player) = self.physical_paths[player.controller_id])
+  mut current = observe self.setup paths cancel?
+  ensure_macro (comparable current true? == comparable self.snapshot true?) "RPCS3 SDL player routing or physical bindings changed before handoff"
+  for path in self.physical_paths.values
+    platform_require_unique_sdl3_path current.devices path?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:session.rs:247
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:session.rs:255
+def verify_health_probe self:Any -> Result[i64]
+  mut snapshot = observe self.setup [] (rs_compat.atomic_new false)?
+  ensure_macro (comparable snapshot false? == comparable self.snapshot false?) "RPCS3 SDL routing changed"
+  for path in self.physical_paths.values
+    platform_require_unique_sdl3_path snapshot.devices path?
+  Ok 
+

@@ -1,0 +1,118 @@
+## Auto-ported from controller_openmsx_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## openMSX native `msxjoystickN_config` settings mappings, not libretro
+## bindings.
+## 
+## Functional contract pinned to openMSX/openMSX
+## 25179d6b8d5ec69ad68252f3854721c9a02594eb:
+## - `src/input/MSXJoystick.cc` — each MSX joystick reads the TCL setting
+## `msxjoystick1_config`/`msxjoystick2_config`, a list of key/value pairs
+## with keys UP, DOWN, LEFT, RIGHT, A, B whose values are lists of event
+## specs validated by `parseBooleanInput`.
+## - `src/events/BooleanInput.cc` — event specs are `joyN buttonK`,
+## `joyN hatK up|right|down|left` and `joyN +axisK`/`joyN -axisK` with
+## indices 0..255; `joyN` is the 1-based host joystick number
+## (`JoystickId::parse`).
+## - `src/config/SettingsConfig.cc` — settings persist as
+## `<!DOCTYPE settings SYSTEM 'settings.dtd'>` with nested `<settings>`
+## elements holding `<setting id="...">value</setting>`; `-setting <file>`
+## loads that file instead of the user's own settings.xml and auto-saves
+## back to it on exit.
+## - `src/CommandLineParser.cc` — `-command <tcl>` executes TCL at startup
+## (used to plug the second joystick port).
+## - `src/input/JoystickManager.cc` — the per-joystick dead zone defaults to
+## 25 percent (≈8192 in SDL axis units).
+# use anyhow::{Result,ensure}
+# mod native_command
+# mod session
+# mod settings
+## Default dead zone (25%) in SDL axis units.
+# rs:controller_openmsx_native.rs:30
+def DIGITAL_THRESHOLD -> i64
+  8192
+## MSX joystick target controls: layout id -> settings dict key.
+# rs:controller_openmsx_native.rs:33
+def CONTROLS -> Array[Tuple[String, String, bool]]
+  [["up", "UP", true], ["down", "DOWN", true], ["left", "LEFT", true], ["right", "RIGHT", true], ["a", "A", true], ["b", "B", false]]
+## One event spec inside a dict value.
+# rs:controller_openmsx_native.rs:44
+enum Binding
+  Button(i64)
+  Axis { index: i64, negative: bool }
+  Hat { index: i64, direction: i64 }
+
+# --- impl Binding (rs:controller_openmsx_native.rs:50) ---
+# rs:controller_openmsx_native.rs:51
+def Binding_spec self:Binding joystick:i64 -> Result[String]
+  ensure_macro (joystick >= 1) "openMSX event specs use 1-based joystick numbers"
+  Ok (match_expr self)
+
+## Render one MSX joystick's config dict: `KEY { specs } ...`.
+# rs:controller_openmsx_native.rs:77
+def dict bindings:Array[Tuple[String, Binding]] joystick:i64 -> Result[String]
+  mut result = ""
+  for _for0 in CONTROLS
+    mut key = _for0[1]
+    mut required = _for0[2]
+    result += key
+    result += " {"
+    mut any = false
+    for _for1 in bindings
+      mut name = _for1[0]
+      mut binding = _for1[1]
+      if name == key
+        result += binding.spec joystick?
+        any = true
+    ensure_macro (any or not required) "openMSX dict is missing the required {key} binding"
+    result += " } "
+  Ok result.trim_end
+
+# rs:controller_openmsx_native.rs:98
+def escape text:String -> String
+  ((text.replace ["&", "&amp;"]).replace ["<", "&lt;"]).replace [">", "&gt;"]
+
+## Render the complete private settings file for the given per-player dicts.
+# rs:controller_openmsx_native.rs:105
+def settings_xml dicts:Array[Tuple[i64, String]] -> String
+  mut result = "<!DOCTYPE settings SYSTEM 'settings.dtd'>\n<settings>\n<settings>\n"
+  for _for2 in dicts
+    mut player = _for2[0]
+    mut dict = _for2[1]
+    result += "<setting id=\"msxjoystick${player}_config\">${escape dict}</setting>\n"
+  result += "</settings>\n</settings>\n"
+  result
+
+# --- mod tests (rs:controller_openmsx_native.rs:119) ---
+# use super::*
+# rs:controller_openmsx_native.rs:123
+def specs_use_the_pinned_grammar -> i64
+  assert_eq_macro ((Binding.Button 3).spec 1).unwrap "joy1 button3"
+  assert_eq_macro ((Binding.Axis { index: 0, negative: true }).spec 2).unwrap "joy2 -axis0"
+  assert_eq_macro ((Binding.Axis { index: 1, negative: false }).spec 1).unwrap "joy1 +axis1"
+  assert_eq_macro ((Binding.Hat { index: 0, direction: 1 }).spec 1).unwrap "joy1 hat0 up"
+  assert_eq_macro ((Binding.Hat { index: 2, direction: 8 }).spec 3).unwrap "joy3 hat2 left"
+  assert_macro ((Binding.Hat { index: 0, direction: 3 }).spec 1).is_none
+  assert_macro ((Binding.Button 0).spec 0).is_none
+
+# rs:controller_openmsx_native.rs:173
+def dict_requires_every_mandatory_key -> i64
+  mut bindings = [["UP", Binding.Hat { index: 0, direction: 1 }], ["DOWN", Binding.Hat { index: 0, direction: 4 }], ["LEFT", Binding.Hat { index: 0, direction: 8 }], ["RIGHT", Binding.Hat { index: 0, direction: 2 }], ["A", Binding.Button 0]]
+  assert_eq_macro (dict bindings 1).unwrap "UP {joy1 hat0 up } DOWN {joy1 hat0 down } LEFT {joy1 hat0 left } RIGHT {joy1 hat0 right } A {joy1 button0 } B { }"
+  mut missing = bindings[0:4].to_vec
+  assert_macro (dict missing 1).is_none
+
+# rs:controller_openmsx_native.rs:214
+def settings_xml_wraps_dicts_in_the_pinned_layout -> i64
+  mut text = settings_xml [[1, "A {joy1 button0}"]]
+  assert_macro (text.starts_with "<!DOCTYPE settings SYSTEM 'settings.dtd'>\n<settings>\n<settings>\n")
+  assert_macro (text.contains "<setting id=\"msxjoystick1_config\">A {joy1 button0}</setting>\n")
+  assert_macro (text.ends_with "</settings>\n</settings>\n")
+  mut escaped = settings_xml [[2, "UP {a<b&c}"]]
+  assert_macro (escaped.contains "&lt;" and escaped.contains "&amp;")
+

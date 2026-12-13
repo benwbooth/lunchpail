@@ -1,0 +1,132 @@
+## Auto-ported from keyboard.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## FBNeo keyboard targets through RetroArch's internal gamepad key mapper.
+## This renders remap-file content, not a normal append-config fragment.
+# use super::{FRONTEND_PORTS,InputAddress,MappingTarget}
+# use anyhow::{Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::fmt::Write
+## Pinned configuration.c input_remapping_save_file order. Analog directions
+## are thresholded switches here, not proportional keyboard values.
+# rs:keyboard.rs:11
+def CHANNELS -> Array[String]
+  ["b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2", "l3", "r3", "l_x+", "l_x-", "l_y+", "l_y-", "r_x+", "r_x-", "r_y+", "r_y-"]
+# rs:keyboard.rs:18
+struct KeyboardBinding
+  target: InputAddress
+  channel: i64
+
+def KeyboardBinding_default -> KeyboardBinding
+  KeyboardBinding
+    channel: 0
+
+# rs:keyboard.rs:23
+def valid_key id:i64 -> bool
+  rs_compat.matches_pat id
+
+## Actual non-Android rarch_key_map_linux entries at the pinned frontend
+## revision. Valid RETROK punctuation is not necessarily a physical keysym.
+# rs:keyboard.rs:31
+def udev_passthrough_key id:i64 -> bool
+  valid_key id and not (rs_compat.matches_pat id)
+
+## Render one explicitly selected keyboard port. The pinned frontend key state
+## is shared, so independent multi-keyboard ownership is not promised here.
+## Caller must establish isolated remap loading, keyboard-hotkey isolation,
+## native port selection and calibrated physical channel bindings before launch.
+# rs:keyboard.rs:43
+def render targets:Array[MappingTarget] port:i64 bindings:Array[KeyboardBinding] selected_devices:Map[i64, i64] -> Result[String]
+  ensure_macro (port < FRONTEND_PORTS) "FBNeo keyboard port exceeds frontend limits"
+  ensure_macro ((selected_devices.get port == Some 3) and selected_devices.keys.all (fn (port) = port < FRONTEND_PORTS)) "Keyboard remap requires the explicitly selected native keyboard port"
+  ensure_macro (selected_devices.all (fn (owner, device) = (device != 3) or (owner == port))) "Independent simultaneous keyboard ports need a separate ownership contract"
+  ensure_macro (not bindings.is_empty and (bindings.length <= CHANNELS.length)) "Keyboard mapping requires 1–24 independently assigned channels"
+  mut required = (targets |> filter (fn (target) = (target.address.port == port) and (target.address.device == 3))) |> map (fn (target) = target.address)
+  ensure_macro (not required.is_empty) "Selected FBNeo port has no inspected keyboard targets"
+  ensure_macro (required.all (fn (target) = (target.index == 0) and valid_key target.id)) "Inspected keyboard target has an unsupported key identity"
+  mut assigned = Set {}
+  mut channels = Dict {}
+  for binding in bindings
+    ensure_macro (required.contains binding.target and assigned.insert binding.target) "Keyboard assignment is absent, wrong-port or duplicated"
+    ensure_macro ((binding.channel) < CHANNELS.length) "Keyboard source channel exceeds mapper capacity"
+    ensure_macro (channels.insert binding.channel binding.target.id).is_none "Independent keyboard targets cannot share one source channel"
+  ensure_macro (assigned == required) "Keyboard mapping has unresolved inspected keys; use a larger input contract rather than dropping keys"
+  mut result = ""
+  for player in 0..FRONTEND_PORTS
+    for _for0 in CHANNELS.enumerate
+      mut channel = _for0[0]
+      mut suffix = _for0[1]
+      mut key = rs_compat.if_else (player == port) ((channels.get channel) ?? 0) 0
+      result += "input_player${player + 1}_key_$suffix = \"$key\"" + "\n"?
+      mut kind = rs_compat.if_else (channel < 16) "btn" "stk"
+      result += "input_player${player + 1}_${kind}_$suffix = \"$channel\"" + "\n"?
+    mut device = (selected_devices.get player) ?? 0
+    result += "input_libretro_device_p${player + 1} = \"$device\"" + "\n"?
+    result += "input_remap_port_p${player + 1} = \"$player\"" + "\n"?
+    result += "input_player${player + 1}_analog_dpad_mode = \"0\"" + "\n"?
+  result += "input_turbo_enable = \"false\"\n"
+  Ok result
+
+## Core-level fallback under a private remap directory, with controller-name
+## sorting disabled by the caller. Never derive this from a ROM display title.
+# rs:keyboard.rs:155
+def relative_remap_path library_name:String -> Result[Path]
+  ensure_macro (((not library_name.is_empty and (library_name.length <= 255)) and not (rs_compat.matches_pat library_name)) and not (library_name.rs_compat.str_chars.any (fn (c) = c.is_control or rs_compat.matches_pat c))) "Core library name cannot identify a private remap path"
+  Ok ((rs_compat.default_new library_name).join "$library_name.rmp")
+
+## Translate explicit key assignments to frontend channels for the existing
+## physical calibration planner. These targets are internal channel requirements,
+## never replacements for the retained native descriptor/query evidence.
+# rs:keyboard.rs:171
+def physical_plan targets:Array[MappingTarget] port:i64 keys:Array[KeyboardBinding] assignments:Array[SourceBinding] selected_devices:Map[i64, i64] -> Result[Tuple[Array[MappingTarget], Array[SourceBinding], String]]
+  mut remap = render targets port keys selected_devices?
+  ensure_macro (assignments.length <= 8192) "Keyboard physical assignment limit exceeded"
+  mut channels = keys |> map (fn (key) = [key.target, key.channel])
+  for key in keys
+    ensure_macro (assignments.any (fn (assignment) = (assignment.target == key.target) and (assignment.part == BindingPart.Digital))) "Keyboard key has no explicit physical assignment"
+  mut translate = fn (channel)
+    if channel < 16
+      [InputAddress
+        port: port
+        device: 1
+        index: 0
+        id: channel, BindingPart.Digital]
+    else
+      mut axis = u32_from (channel - 16)
+      [InputAddress
+        port: port
+        device: 5
+        index: (axis / 4)
+        id: ((axis % 4) / 2), rs_compat.if_else ((axis % 2) == 0) BindingPart.Positive BindingPart.Negative]
+  mut planned_targets: Map[_, _] = (targets |> filter (fn (target) = (target.address.port == port) and (target.address.device != 3))) |> map (fn (target) = [target.address, target])
+  for key in keys
+    _tup1 = translate key.channel
+    mut address = _tup1[0]
+    (planned_targets.entry address).or_insert_with fn ()
+      MappingTarget
+        id: "frontend_keyboard_channel_p${port}_d${address.device}_i${address.index}_id${address.id}"
+        encoding: (rs_compat.if_else (address.device == 1) InputEncoding.JoypadButton InputEncoding.SignedAxis)
+        address: address
+        descriptions: ["Internal frontend channel for an explicitly mapped keyboard key"]
+        label_source: (Some key.target)
+        queried_during_idle_frame: false
+  mut originals = Set {}
+  mut planned = Dict {}
+  for assignment in assignments
+    ensure_macro ((assignment.target.port == port) and targets.any (fn (target) = target.address == assignment.target)) "Physical assignment is absent from the inspected keyboard port"
+    ensure_macro (originals.insert [assignment.target, assignment.part]) "Duplicate physical keyboard assignment"
+    _tup2 = rs_compat.if_else (assignment.target.device == 3) (translate ((channels.get assignment.target).ok_or_else (fn () = anyhow_macro "Keyboard assignment has no explicit frontend channel")?)) [assignment.target, assignment.part]
+    mut target = _tup2[0]
+    mut part = _tup2[1]
+    mut translated = SourceBinding { target: target, part: part, source: assignment.source }
+    _if3 = planned.insert [target, part] translated
+    if _if3.is_some
+      mut previous = _if3.unwrap
+      ensure_macro (previous.source == translated.source) "Keyboard and ordinary input share a frontend channel but use different physical gestures"
+  Ok [planned_targets.into_values, planned.into_values, remap]
+

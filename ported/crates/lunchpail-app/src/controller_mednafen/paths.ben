@@ -1,0 +1,55 @@
+## Auto-ported from paths.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native module/game override paths from general.cpp GeneratePath.
+# use anyhow::{Result,ensure}
+# use std::path::{Component,Path,PathBuf}
+# rs:paths.rs:5
+def module base:Path system:String -> Result[Path]
+  ensure_macro (base.is_absolute and rs_compat.matches_pat system) "Mednafen handheld override needs an absolute base and supported module"
+  Ok (base.join "$system.cfg")
+
+## file_base is Mednafen's resolved FileBase, not a display title or hash.
+## Resolve archives and native content-path splitting before calling this.
+## directory is effective filesys.path_pgconfig after loading module overrides.
+# rs:paths.rs:34
+def game base:Path system:String file_base:String directory:Path -> Result[Path]
+  module base system?
+  ensure_macro (((not file_base.is_empty and not (file_base.contains "\0")) and ((Path_new file_base).components.count == 1)) and rs_compat.matches_pat (Path_new file_base).components.next) "Mednafen requires a resolved native content basename"
+  Ok ((base.join directory).join "$file_base.$system.cfg")
+
+## Track an optional override that was absent at preparation time so it cannot
+## appear later and silently take precedence over the captured mappings.
+# rs:paths.rs:58
+struct MissingOverride
+  path: Path
+
+def MissingOverride_default -> MissingOverride
+  MissingOverride
+    path: ""
+
+# --- impl MissingOverride (rs:paths.rs:62) ---
+# rs:paths.rs:63
+def MissingOverride_capture path:Path -> Result[MissingOverride]
+  ensure_macro path.is_absolute "Mednafen override must be absolute"
+  mut result = MissingOverride { path: path }
+  result.verify?
+  Ok result
+
+# rs:paths.rs:70
+def MissingOverride_verify self:MissingOverride -> Result[i64]
+  _m0 = symlink_metadata self.path
+  match _m0
+    Err ->
+      mut error = _m0.unwrap
+      if error.kind == NotFound
+        Ok 
+    Err ->
+      mut error = _m0.unwrap
+      Err error
+    Ok -> bail_macro "Mednafen previously absent override now exists: {}" self.path.display
+

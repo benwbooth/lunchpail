@@ -1,0 +1,24 @@
+## Auto-ported from SessionSaveRecovery.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml:SessionSaveRecovery.qml:5 (QtObject)
+ui.QtObject
+  id = recovery
+  mut backend: Any = None
+  mut gameBusy: bool = false
+  mut enabled: bool = true
+  mut pending: Any = []
+  mut seen: Any = ({ }
+  mut active: Any = null
+  # signal notice(string title , string message , bool success)
+  # signal syncStarting(var target)
+  # signal acknowledge(string token)
+  # qml:SessionSaveRecovery.qml:17
+  def enqueue report:Any -> Any
+    { if(!enabled or !report.token or seen[report.token]) return seen[report.token] = true if(report.notice) notice(report.title, report.notice, report.success) pending = pending.concat([report]) Qt.callLater(drain) }
+  # qml:SessionSaveRecovery.qml:25
+  def drain -> Any
+    { if(!enabled or gameBusy or active or !backend.initialized or backend.busy or pending.length == = 0) return if(["error", "conflicts", "remote_devices"].indexOf(backend.status) >= 0) return const next = pending[0] pending = pending.slice(1) if(!backend.credentials_saved or !backend.automatic_enabled or !next.target or !next.target.available) { acknowledge(next.token) Qt.callLater(drain) return } active = next const target = Object.assign({ }, next.target, { title : next.title }) syncStarting(target) backend.begin_sync(target.emulator_slug, target.runtime_platform, "post_exit") }
+  onGameBusyChanged = Qt.callLater(drain)
+  mut connection: Connections = Connections { target : recovery.backend function onInitializedChanged() { Qt.callLater(recovery.drain) } function onRevisionChanged() { if(recovery.active and recovery.backend.operation == = "post_exit") { const status = recovery.backend.status if(status == = "complete" or status == = "skipped") { recovery.acknowledge(recovery.active.token) recovery.active = null } else if(status == = "error" or status == = "cancelled") { recovery.active = null } } Qt.callLater(recovery.drain) } }

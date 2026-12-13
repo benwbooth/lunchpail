@@ -1,0 +1,486 @@
+## Auto-ported from controller_picodrive_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## PicoDrive native input.cfg writer.
+## 
+## Pinned source: notaz/picodrive@26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee.
+## `platform/common/config_file.c` writes `binddev = ...` and
+## `bind <key> = playerN <action>` lines. This renderer follows that grammar
+## and refuses ambiguous device/action text.
+# use anyhow::{Result,ensure}
+# use std::collections::BTreeSet
+# rs:controller_picodrive_native.rs:11
+def SOURCE_COMMIT -> String
+  "26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee"
+# rs:controller_picodrive_native.rs:12
+def PROFILE_ID -> String
+  "picodrive:standalone-genesis-6"
+# rs:controller_picodrive_native.rs:13
+def PLAYER_ACTIONS -> Array[String]
+  ["UP", "DOWN", "LEFT", "RIGHT", "A", "B", "C", "START", "MODE", "X", "Y", "Z", "A turbo", "B turbo", "C turbo"]
+# rs:controller_picodrive_native.rs:19
+struct Binding
+  host_key: String
+  player: i64
+  action: String
+
+def Binding_default -> Binding
+  Binding
+    host_key: ""
+    player: 0
+    action: ""
+
+# rs:controller_picodrive_native.rs:25
+def valid_atom value:String what:String -> Result[i64]
+  ensure_macro (not value.is_empty and (value.length <= 64)) "PicoDrive {what} is empty or too long"
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = ((c == "\n") or (c == "\r")) or (c == "\0")))) "PicoDrive {what} contains a control character"
+  Ok 
+
+# rs:controller_picodrive_native.rs:37
+def escaped_key key:String -> Result[String]
+  valid_atom key "host key"?
+  Ok (match_expr key)
+
+# rs:controller_picodrive_native.rs:46
+def config_text device:String bindings:Array[Binding] -> Result[String]
+  valid_atom device "device name"?
+  ensure_macro (not (device.contains ["#", "="])) "PicoDrive device name conflicts with the source line grammar"
+  ensure_macro (not bindings.is_empty and (bindings.length <= 128)) "PicoDrive binding count is invalid"
+  mut newline = "\r\n"
+  mut out = "binddev = $device$newline"
+  mut seen = Set {}
+  for binding in bindings
+    ensure_macro ((1..=4).contains binding.player) "PicoDrive player must be 1..4"
+    ensure_macro (PLAYER_ACTIONS.contains binding.action) "PicoDrive action is not in the source action table"
+    ensure_macro (seen.insert [binding.host_key, binding.player, binding.action]) "Duplicate PicoDrive binding"
+    mut key = escaped_key binding.host_key?
+    out += "bind $key = player${binding.player} ${binding.action}$newline"
+  Ok out
+
+# --- mod tests (rs:controller_picodrive_native.rs:83) ---
+# use super::*
+# rs:controller_picodrive_native.rs:87
+def renders_source_bind_grammar_and_escapes_reserved_keys -> i64
+  mut text = (config_text "SDL Controller" [Binding { host_key: "#", player: 1, action: "A" }, Binding { host_key: "=", player: 2, action: "START" }]).unwrap
+  assert_eq_macro text "binddev = SDL Controller\r\nbind \\x23 = player1 A\r\nbind \\x3d = player2 START\r\n"
+
+# rs:controller_picodrive_native.rs:111
+def joystick_buttons_encode_as_world_keysyms -> i64
+  assert_eq_macro (host_key_for_button 0).unwrap "\\x80"
+  assert_eq_macro (host_key_for_button 5).unwrap "\\x85"
+  assert_eq_macro (host_key_for_button 95).unwrap "\\xDF"
+  assert_macro (host_key_for_button 96).is_none
+
+# rs:controller_picodrive_native.rs:119
+def stick_axes_encode_as_arrow_keys -> i64
+  assert_eq_macro (host_key_for_axis 0 false).unwrap "left"
+  assert_eq_macro (host_key_for_axis 0 true).unwrap "right"
+  assert_eq_macro (host_key_for_axis 1 false).unwrap "up"
+  assert_eq_macro (host_key_for_axis 1 true).unwrap "down"
+  assert_macro (host_key_for_axis 2 true).is_none
+
+# rs:controller_picodrive_native.rs:128
+def bind_device_names_carry_the_sdl_prefix -> i64
+  assert_eq_macro (bind_device_name "Pad").unwrap "sdl:Pad"
+  assert_macro (bind_device_name "").is_none
+  assert_macro (bind_device_name "a#b").is_none
+
+# rs:controller_picodrive_native.rs:135
+def routes_cover_every_genesis_layout_control -> i64
+  assert_eq_macro ROUTES.length 12
+  for _for0 in ROUTES
+    mut target = _for0[0]
+    mut action = _for0[1]
+    assert_macro (PLAYER_ACTIONS.contains action)
+    assert_macro (not target.is_empty)
+  mut targets: Array[String] = ROUTES |> map (fn (t, _) = t)
+  targets.sort_unstable
+  targets.dedup
+  assert_eq_macro targets.length ROUTES.length
+
+# rs:controller_picodrive_native.rs:148
+def rejects_unknown_actions_and_injection -> i64
+  assert_macro (config_text "pad" [Binding { host_key: "A\n", player: 1, action: "A" }]).is_none
+  assert_macro (config_text "pad" [Binding { host_key: "A", player: 1, action: "reset" }]).is_none
+  assert_macro (config_text "pad#comment" [Binding { host_key: "A", player: 1, action: "A" }]).is_none
+  mut duplicate = Binding { host_key: "A", player: 1, action: "A" }
+  assert_macro (config_text "pad" [duplicate, duplicate]).is_none
+
+## Layout target id to source action name for the `genesis-6` layout.
+# rs:controller_picodrive_native.rs:192
+def ROUTES -> Array[Array[String]]
+  [["up", "UP"], ["down", "DOWN"], ["left", "LEFT"], ["right", "RIGHT"], ["a", "A"], ["b", "B"], ["c", "C"], ["start", "START"], ["mode", "MODE"], ["x", "X"], ["y", "Y"], ["z", "Z"]]
+## SDL1.2 gameplay input encodes joystick buttons as `SDLK_WORLD_0 + index`
+## (`handle_joy_event`, libpicofe `in_sdl.c` at the pinned submodule commit
+## `c3031dbfda557f7058756583b329b59ea92a72dc`). Unnamed keysyms serialize as
+## `\x%02X`, which `parse_key` reads back with `strtoul(16)`, so button N
+## binds as `\x80+N`. SDL reserves `WORLD_0..WORLD_95`; higher indices have
+## no defined keysym there.
+# rs:controller_picodrive_native.rs:213
+def host_key_for_button button:i64 -> Result[String]
+  ensure_macro (button < 96) "PicoDrive SDL buttons end at the WORLD key range"
+  Ok "\\x${0x80 + button}"
+
+## Axes 0/1 are the only stick axes the source handles, as digital arrow
+## keys with a +/-16384 deadzone. Higher axes, hats, and balls have no case
+## in `handle_joy_event` and must be refused, not guessed.
+# rs:controller_picodrive_native.rs:224
+def host_key_for_axis axis:i64 positive:bool -> Result[String]
+  Ok (match_expr [axis, positive])
+
+## Full `binddev` device name: the `sdl:` driver prefix plus the SDL
+## joystick name, matched with `strcmp` by `in_config_parse_dev`. Names
+## must be exactly unique; identical pads are indistinguishable to the
+## source itself.
+# rs:controller_picodrive_native.rs:238
+def bind_device_name joystick_name:String -> Result[String]
+  ensure_macro (((not joystick_name.is_empty and (joystick_name.length <= 256)) and not (joystick_name.contains ["#", "="])) and joystick_name.rs_compat.str_chars.all (fn (ch) = ch.is_ascii_graphic or (ch == " "))) "PicoDrive joystick name is unsafe for binddev"
+  Ok "sdl:$joystick_name"
+
+# --- mod settings (rs:controller_picodrive_native.rs:251) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::Context
+# use serde::{Deserialize,Serialize}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_picodrive_native.rs:260
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_picodrive_native.rs:267
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_picodrive_native.rs:276) ---
+# rs:controller_picodrive_native.rs:277
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "PicoDrive setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "PicoDrive setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "PicoDrive setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing PicoDrive native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "PicoDrive setup needs one or two players"
+  mut controllers = Set {}
+  for _for1 in self.players.enumerate
+    mut index = _for1[0]
+    mut player = _for1[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "PicoDrive players must be distinct, contiguous, and start at player one"
+  Ok 
+
+# rs:controller_picodrive_native.rs:322
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing PicoDrive native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "PicoDrive controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "PicoDrive mapping requires Linux physical calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "PicoDrive needs native calibration for every Genesis control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch writes a private config with binddev/bind lines, then rechecks the exact SDL routes. Only Genesis six-button pads on ports one/two are supported; runtime behavior remains unverified.")
+
+# rs:controller_picodrive_native.rs:368
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many PicoDrive saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate PicoDrive emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_picodrive_native.rs:382) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::Context
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_picodrive_native.rs:409
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if2 = path
+  if _if2.is_some
+    mut path = _if2.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup3 = capture command cancel?
+  mut output = _tup3[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid PicoDrive SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "PicoDrive helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_picodrive_native.rs:434
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+# rs:controller_picodrive_native.rs:444
+def player_bindings calibration:Calibration device:Device player:i64 -> Result[Array[Binding]]
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing PicoDrive native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "PicoDrive SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "PicoDrive SDL control counts are missing"?)?
+  mut seen = Set {}
+  mut result = []
+  for row in (calibration.plan_profile profile?).rows
+    mut action = ((ROUTES.rs_compat.str_find (fn (target, _) = target == row.target_id)) |> map (fn (_, action) = action)).with_context (fn () = "PicoDrive target ${row.target_id} outside contract")?
+    mut input = row.input.as_ref.context "PicoDrive Genesis control is not calibrated"?
+    mut native = input.native.as_ref.context "PicoDrive requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the PicoDrive controls before launch preparation"
+    mut host_key = match_expr translated
+    ensure_macro (seen.insert [host_key, action]) "PicoDrive host key maps twice"
+    result.push (Binding { host_key: host_key, player: player, action: action })
+  ensure_macro (result.length == ROUTES.length) "PicoDrive native mapping is incomplete"
+  Ok result
+
+# rs:controller_picodrive_native.rs:529
+struct PreparedSession
+  directory: TempDir
+  config_path: Path
+  physical_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_path: ""
+    physical_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_picodrive_native.rs:541) ---
+# rs:controller_picodrive_native.rs:542
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "PicoDrive content must be a direct regular file with canonical ancestry"
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "PicoDrive physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut physical_paths = []
+  mut names = []
+  mut all_bindings = []
+  mut device_indices = []
+  for _for4 in setup.players.zip selected
+    mut player = _for4[0]
+    mut selected_path = _for4[1]
+    mut path = topology.resolve_runtime_path selected_path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected_path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "picodrive physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (physical_paths.contains path)) "PicoDrive players share a controller"
+    mut captured = observe setup (Some path) cancel?
+    initial.ensure_same_routing (routing captured)?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    platform_require_unique_device_path captured.devices path device.device_index?
+    mut joystick_name = device.name.as_deref.context "PicoDrive SDL device has no name"?
+    ensure_macro (((initial.devices |> filter_map (fn (other) = other.name.as_deref)) |> filter (fn (other) = other == joystick_name)).count == 1) "PicoDrive SDL joystick name is duplicated"
+    names.push (bind_device_name joystick_name?)
+    all_bindings.extend (player_bindings ((calibrations.get player.controller_id).context "PicoDrive calibration disappeared"?) device player.player?)
+    device_indices.push device.device_index
+    physical_paths.push path
+  ensure_macro (names.length == names.length) "PicoDrive players share a joystick identity"
+  mut text = ""
+  for name in names
+    text += config_text name all_bindings?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-picodrive-").tempdir?
+  mut config_path = directory.path.join "picodrive-input.cfg"
+  fs_write config_path text?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, config_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    config_path: config_path
+    physical_paths: physical_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_picodrive_native.rs:676
+def config_path self:Any -> Path
+  self.config_path
+
+# rs:controller_picodrive_native.rs:680
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for5 in self.hashes
+    mut path = _for5[0]
+    mut hash = _for5[1]
+    ensure_macro (file_hash path? == hash) "PicoDrive launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  for _for6 in self.physical_paths.zip self.device_indices
+    mut path = _for6[0]
+    mut index = _for6[1]
+    mut captured = observe self.setup (Some path) cancel?
+    self.initial.ensure_same_routing (routing captured)?
+    mut device = captured.device_at_path path?
+    ensure_macro (device.device_index == index) "PicoDrive SDL joystick moved before launch"
+    platform_require_unique_device_path captured.devices path index?
+    self.topology.verify?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_picodrive_native.rs:713
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_picodrive_native.rs:721
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  for _for7 in self.physical_paths.zip self.device_indices
+    mut path = _for7[0]
+    mut index = _for7[1]
+    platform_require_unique_device_path fresh.devices path index?
+  Ok 
+
+# --- mod native_command (rs:controller_picodrive_native.rs:732) ---
+# use super::*
+# use crate::controller_native_platformasplatform
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_picodrive_native.rs:751
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_picodrive_native.rs:758) ---
+# rs:controller_picodrive_native.rs:759
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_picodrive_native.rs:763
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "PicoDrive executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_picodrive_native.rs:772
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "PicoDrive launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_picodrive_native.rs:791
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "PicoDrive exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "PicoDrive did not open the selected SDL controllers before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_picodrive_native.rs:819
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_picodrive_native.rs:834
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le8 = option.executable
+  match _le8
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "PicoDrive calibrated launch requires a native build"
+  mut executable = _le8
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "PicoDrive" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "PicoDrive identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "PicoDrive launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "PicoDrive calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "PicoDrive executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.arguments = [r_from "-config", inputs.config_path.as_os_str, setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

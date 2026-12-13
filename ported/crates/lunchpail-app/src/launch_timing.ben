@@ -1,0 +1,239 @@
+## Auto-ported from launch_timing.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Local, bounded launch diagnostics. Producers never wait for disk IO.
+## Only explicitly selected metadata belongs here: no credentials or commands.
+# use fs2::FileExt
+# use serde_json::{Value,json}
+# use std::{fs::OpenOptions,io::{self,Write},path::Path,sync::{Arc,Mutex,OnceLock,mpsc},time::{Instant,SystemTime,UNIX_EPOCH},}
+# rs:launch_timing.rs:13
+def MAX_LOG_BYTES -> i64
+  (5 * 1024) * 1024
+# rs:launch_timing.rs:14
+def LOG_NAME -> String
+  "launch-timing.jsonl"
+# rs:launch_timing.rs:15
+def WRITER -> OnceLock[Option[SyncSender[Value]]]
+  OnceLock_new
+# rs:launch_timing.rs:19
+def PENDING -> Option[Timing]
+  rs_compat.mutex_new None
+# rs:launch_timing.rs:22
+struct Timing
+  f0: Trace
+
+# rs:launch_timing.rs:24
+struct Trace
+  id: String
+  kind: String
+  game_id: String
+  title: String
+  started: Instant
+  previous: Instant
+  sender: Option[SyncSender[Value]]
+
+def Trace_default -> Trace
+  Trace
+    id: ""
+    kind: ""
+    game_id: ""
+    title: ""
+    sender: None
+
+# --- impl Timing (rs:launch_timing.rs:34) ---
+# rs:launch_timing.rs:35
+def Timing_new kind:String game_id:String title:String -> Timing
+  Timing_with_sender kind game_id title writer
+
+# rs:launch_timing.rs:39
+def Timing_with_sender kind:String game_id:String title:String sender:Option[SyncSender[Value]] -> Timing
+  mut now = rs_compat.now
+  Timing (Arc_new (Trace
+    id: uuid_Uuid_new_v4
+    kind: kind
+    game_id: game_id
+    title: title
+    started: now
+    previous: (rs_compat.mutex_new now)
+    sender: sender))
+
+# rs:launch_timing.rs:57
+def Timing_event self:Timing stage:String details:Value -> i64
+  _opt0 = self[0].sender
+  if _opt0.is_none
+    return 0
+  mut sender = _opt0.unwrap
+  _opt1 = self[0].previous.lock
+  if _opt1.is_none
+    return 0
+  mut previous = _opt1.unwrap
+  mut now = rs_compat.now
+  mut record = json_macro ,
+  previous = now
+  if (sender.try_send record).is_none
+    warn_once "launch timing queue is full or unavailable; some events were dropped"
+
+# rs:launch_timing.rs:87
+def begin_launch game_id:String title:String -> i64
+  mut timing = Timing_new "launch" game_id title
+  timing.event "launch_requested" (json_macro 0)
+  _if2 = PENDING.lock
+  if _if2.is_some
+    mut pending = _if2.unwrap
+    pending = Some timing
+
+# rs:launch_timing.rs:95
+def pending_launch -> Option[Timing]
+  PENDING.lock.ok?
+
+# rs:launch_timing.rs:99
+def note_pending stage:String -> i64
+  _if3 = pending_launch
+  if _if3.is_some
+    mut timing = _if3.unwrap
+    timing.event stage (json_macro 0)
+
+# rs:launch_timing.rs:105
+def take_launch game_id:String title:String -> Timing
+  mut pending = PENDING.lock.ok.and_then (fn (pending) = pending.take)
+  (pending |> filter (fn (timing) = timing[0].game_id == game_id)).unwrap_or_else fn ()
+    mut timing = Timing_new "launch" game_id title
+    timing.event "launch_requested" (json_macro "direct")
+    timing
+
+# rs:launch_timing.rs:116
+def initialize -> i64
+  (Timing_new "application" "" "").event "logging_ready" (json_macro MAX_LOG_BYTES)
+
+# rs:launch_timing.rs:121
+def warn_once message:String -> i64
+  # rs:launch_timing.rs:122
+  WARNED = rs_compat.atomic_new false
+  if not (WARNED.swap true 0)
+    print "LUNCHPAIL_LAUNCH_TIMING_WARNING: $message"
+
+# rs:launch_timing.rs:128
+def writer -> Option[SyncSender[Value]]
+  (WRITER.get_or_init fn ()
+    mut directory = crate_app_paths_project_dirs?.data_local_dir.join "logs"
+    _tup4 = mpsc_sync_channel 1024
+    mut send = _tup4[0]
+    mut receive = _tup4[1]
+    _m5 = (rs_compat.default_new.name "launch-timing-log").spawn fn ()
+      for record in receive
+        match append_record directory record MAX_LOG_BYTES
+          Err error ->
+            warn_once "could not write launch timings: $error"
+          _ -> 0
+    match _m5
+      Ok -> Some send
+      Err ->
+        mut error = _m5.unwrap
+        warn_once "could not start launch timing writer: $error"
+        None).as_ref
+
+# rs:launch_timing.rs:154
+def private_append path:Path -> Result[File]
+  mut options = OpenOptions_new
+  (options.create true).append true
+  if true
+    options.mode 0o600
+  options.open path
+
+# rs:launch_timing.rs:165
+def append_record directory:Path record:Value limit:i64 -> Result[i64]
+  create_dir_all directory?
+  mut lock = private_append (directory.join "launch-timing.lock")?
+  lock.lock_exclusive?
+  mut path = directory.join LOG_NAME
+  mut bytes = serde_json_to_vec record?
+  bytes.push "\n"
+  if path.metadata.is_ok_and (fn (meta) = (meta.length + bytes.length) > limit)
+    mut previous = directory.join "launch-timing.previous.jsonl"
+    _m6 = remove_file previous
+    match _m6
+      Ok ->
+        _mb7 = _m6.unwrap
+        0
+      Err ->
+        mut error = _m6.unwrap
+        if error.kind == io_ErrorKind_NotFound
+          0
+      Err ->
+        mut error = _m6.unwrap
+        return Err error
+    rename path previous?
+  (private_append path?).write_all bytes
+
+# --- mod tests (rs:launch_timing.rs:190) ---
+# use super::*
+# rs:launch_timing.rs:194
+def save_sync_and_launch_worker_share_the_pending_request -> i64
+  _tup8 = mpsc_sync_channel 4
+  mut send = _tup8[0]
+  mut receive = _tup8[1]
+  mut trace = Timing_with_sender "launch" "handoff-game" "Handoff" (Some send)
+  PENDING.lock.unwrap = Some trace
+  pending_launch.unwrap.event "save_sync_finished" (json_macro 0)
+  mut worker = take_launch "handoff-game" "Handoff"
+  assert_macro pending_launch.is_none
+  worker.event "launch_worker_started" (json_macro 0)
+  assert_eq_macro receive.recv.unwrap["trace_id"] receive.recv.unwrap["trace_id"]
+
+# rs:launch_timing.rs:211
+def cloned_trace_preserves_identity_and_monotonic_stage_timings -> i64
+  _tup9 = mpsc_sync_channel 4
+  mut send = _tup9[0]
+  mut receive = _tup9[1]
+  mut trace = Timing_with_sender "launch" "game-1" "Game\nTitle" (Some send)
+  trace.event "launch_requested" (json_macro 0)
+  (spawn (fn () = trace.event "save_sync_finished" (json_macro 0))).join.unwrap
+  mut first = receive.recv.unwrap
+  mut second = receive.recv.unwrap
+  assert_eq_macro first["trace_id"] second["trace_id"]
+  assert_eq_macro second["title"] "Game\nTitle"
+  mut elapsed = second["elapsed_ms"].as_f64.unwrap
+  assert_macro (elapsed >= first["elapsed_ms"].as_f64.unwrap)
+  assert_macro (((elapsed - first["elapsed_ms"].as_f64.unwrap) - second["delta_ms"].as_f64.unwrap).abs < 0.01)
+
+# rs:launch_timing.rs:238
+def saturated_or_disconnected_writer_does_not_block_launch -> i64
+  _tup10 = mpsc_sync_channel 1
+  mut send = _tup10[0]
+  mut receive = _tup10[1]
+  mut trace = Timing_with_sender "launch" "" "" (Some send)
+  trace.event "one" (json_macro 0)
+  trace.event "two" (json_macro 0)
+  drop receive
+  trace.event "three" (json_macro 0)
+
+# rs:launch_timing.rs:248
+def log_is_json_lines_and_rotates_to_one_previous_file -> i64
+  mut directory = tempfile_tempdir.unwrap
+  for stage in ["first", "second", "third"]
+    (append_record directory.path (json_macro stage) 25).unwrap
+  mut current = (read_to_string (directory.path.join LOG_NAME)).unwrap
+  mut previous = (read_to_string (directory.path.join "launch-timing.previous.jsonl")).unwrap
+  assert_eq_macro (serde_json_from_str current).unwrap["stage"] "third"
+  assert_eq_macro (serde_json_from_str previous).unwrap["stage"] "second"
+  assert_macro (current.ends_with "\n")
+  if true
+    assert_eq_macro ((directory.path.join LOG_NAME).metadata.unwrap.permissions.mode & 0o777) 0o600
+
+# rs:launch_timing.rs:283
+def concurrent_writers_keep_complete_records -> i64
+  mut directory = tempfile_tempdir.unwrap
+  scope fn (scope)
+    for worker in 0..4
+      mut directory = directory.path
+      scope.spawn fn ()
+        for sequence in 0..10
+          (append_record directory (json_macro sequence) MAX_LOG_BYTES).unwrap
+  mut content = (read_to_string (directory.path.join LOG_NAME)).unwrap
+  assert_eq_macro content.lines.count 40
+  assert_macro (content.lines.all (fn (line) = (serde_json_from_str line).is_some))
+

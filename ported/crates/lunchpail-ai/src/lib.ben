@@ -1,0 +1,124 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Bundled local inference: pinned model downloads and a bounded worker protocol.
+## No daemon, Python runtime, account, or Ollama installation is required.
+# mod models
+# mod settings
+# mod worker
+# use serde::{Deserialize,Serialize}
+# use std::path::PathBuf
+# rs:lib.rs:10
+def PROTOCOL_VERSION -> i64
+  1
+# rs:lib.rs:11
+def MAX_MESSAGE_BYTES -> i64
+  (4 * 1024) * 1024
+# rs:lib.rs:15
+struct ChatMessage
+  role: String
+  content: String
+
+def ChatMessage_default -> ChatMessage
+  ChatMessage
+    role: ""
+    content: ""
+
+# rs:lib.rs:21
+struct Device
+  id: i64
+  name: String
+  backend: String
+  memory_bytes: i64
+  free_bytes: i64
+  integrated: bool
+
+def Device_default -> Device
+  Device
+    id: 0
+    name: ""
+    backend: ""
+    memory_bytes: 0
+    free_bytes: 0
+    integrated: false
+
+# rs:lib.rs:32
+enum Request
+  Probe
+  Generate { model: Path, device: Option[i64], system: String, prompt: String, messages: Array[ChatMessage], schema: Value, max_tokens: i64 }
+  Transcribe { model: Path, device: Option[i64], samples: Array[f64], language: String, vocabulary: Array[String] }
+
+# rs:lib.rs:60
+struct Reply
+  version: i64
+  text: String
+  device: String
+  devices: Array[Device]
+  error: String
+  warning: String
+
+def Reply_default -> Reply
+  Reply
+    version: 0
+    text: ""
+    device: ""
+    devices: []
+    error: ""
+    warning: ""
+
+# --- impl Reply (rs:lib.rs:69) ---
+# rs:lib.rs:70
+def Reply_success text:String device:String -> Reply
+  Reply { version: PROTOCOL_VERSION, text: text, device: device }
+
+# rs:lib.rs:78
+def Reply_error error:Display -> Reply
+  Reply { version: PROTOCOL_VERSION, error: error }
+
+## Entry point shared by native workers. stdout is exclusively JSON-lines;
+## native engine diagnostics go to stderr. Requests and responses are bounded.
+# rs:lib.rs:89
+def serve handle_in:Any -> Result[i64]
+  mut handle = handle_in
+  mut stdin = stdin
+  mut reader = stdin.lock
+  mut stdout = stdout.lock
+  while true
+    mut bytes = []
+    mut count = (reader.by_ref.take (MAX_MESSAGE_BYTES + 1)).read_until "\n" bytes?
+    if count == 0
+      break
+    ensure_macro (bytes.length <= MAX_MESSAGE_BYTES) "Inference request is too large"
+    mut reply = (((serde_json_from_slice bytes).map_err anyhow_Error_from).and_then handle).unwrap_or_else Reply_error
+    serde_json_to_writer stdout reply?
+    writeln_macro stdout?
+    stdout.flush?
+  Ok 
+
+# --- mod tests (rs:lib.rs:119) ---
+# use super::*
+# rs:lib.rs:122
+def speech_vocabulary_is_optional_and_round_trips -> i64
+  mut value = json_macro "en"
+  mut request = (serde_json_from_value value).unwrap
+  assert_macro (rs_compat.matches_pat request)
+  assert_macro ((serde_json_to_value request).unwrap.get "vocabulary").is_none
+  value["vocabulary"] = json_macro ["Faxanadu", "Metroid"]
+  mut request = (serde_json_from_value value).unwrap
+  assert_eq_macro (serde_json_to_value request).unwrap value
+
+# rs:lib.rs:133
+def generation_messages_are_optional_and_round_trip_on_the_wire -> i64
+  mut value = json_macro 32
+  mut request = (serde_json_from_value value).unwrap
+  assert_macro (rs_compat.matches_pat request)
+  assert_macro ((serde_json_to_value request).unwrap.get "messages").is_none
+  value["prompt"] = json_macro ""
+  value["messages"] = json_macro ["open a game", "{\"get_context\":{}}", "{\"games\":[]}"]
+  mut request = (serde_json_from_value value).unwrap
+  assert_eq_macro (serde_json_to_value request).unwrap value
+

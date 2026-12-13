@@ -1,0 +1,114 @@
+## Auto-ported from controller_escv_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## eSCV's Win32 joystick persistence format.
+## 
+## Pinned to the official Common Source Code Project `source.7z` archive
+## (`sha256=63d598a29cabf2d9212bd8a1699d8bcdddfc2416e711c20581a0d665c96f2399`).
+## The eSCV Win32 build reads/writes `scv.ini` in its current directory and
+## serializes `Input/JoyButtonsEx{1..8}_{1..16}` as signed integer values.
+## Values are either negative Win32 virtual-key codes or `(joystick << 5) |
+## button/axis-code`.  This module only patches a complete source-generated
+## INI; physical joystick identity remains a same-launch WinMM measurement.
+# use anyhow::{Context,Result,ensure}
+# rs:controller_escv_native.rs:13
+def SOURCE_ARCHIVE_SHA256 -> String
+  "63d598a29cabf2d9212bd8a1699d8bcdddfc2416e711c20581a0d665c96f2399"
+# rs:controller_escv_native.rs:15
+def PROFILE_ID -> String
+  "escv:win32-joystick-v1"
+## The source writes eight rows of sixteen assignments, even though eSCV's
+## runtime update loop consumes only joystick indices 0 through 3.  Keep the
+## full native shape so unknown rows are not silently discarded.
+# rs:controller_escv_native.rs:20
+def JOYSTICK_ROWS -> i64
+  8
+# rs:controller_escv_native.rs:21
+def BUTTONS_PER_ROW -> i64
+  16
+# rs:controller_escv_native.rs:23
+def field row:i64 button:i64 -> String
+  "JoyButtonsEx${row + 1}_${button + 1}"
+
+# rs:controller_escv_native.rs:27
+def valid_binding value:i64 -> bool
+  (-(255)..=-1).contains value or (0..=127).contains value
+
+## Replace all source-defined joystick assignments while retaining comments,
+## unknown INI fields, ordering, and line endings.  Requiring every field
+## prevents accidentally treating a hand-written partial file as the
+## executable's persisted schema.
+# rs:controller_escv_native.rs:38
+def patch_config baseline:Array[i64] bindings:Array[Array[i64]] -> Result[String]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "eSCV config is too large"
+  mut original = (from_utf8 baseline).context "eSCV config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "eSCV config contains a NUL byte"
+  ensure_macro (original.lines.any (fn (line) = line.trim.eq_ignore_ascii_case "[Input]")) "eSCV config is missing the source-defined [Input] section"
+  for row in bindings
+    for value in row
+      ensure_macro (valid_binding value) "eSCV joystick binding is outside Win32/source range"
+  mut expected = (0..JOYSTICK_ROWS).flat_map (fn (row) = (0..BUTTONS_PER_ROW) |> map (fn (button) = field row button))
+  mut seen = array_repeat false expected.length
+  mut output = String_with_capacity (original.length + (expected.length * 8))
+  mut in_input = false
+  for line in original.split_inclusive "\n"
+    _tup0 = (line.rs_compat.str_strip_suffix "\n").map_or [line, ""] (fn (line) = (line.rs_compat.str_strip_suffix "\r").map_or [line, "\n"] (fn (line) = [line, "\r\n"]))
+    mut content = _tup0[0]
+    mut ending = _tup0[1]
+    mut trimmed = content.trim
+    if trimmed.starts_with "[" and trimmed.ends_with "]"
+      in_input = trimmed.eq_ignore_ascii_case "[Input]"
+    if in_input
+      _if1 = content.split_once "="
+      if _if1.is_some
+        _tu2 = _if1.unwrap
+        mut key = _tu2[0]
+        _if3 = expected.position (fn (candidate) = candidate.eq_ignore_ascii_case key.trim)
+        if _if3.is_some
+          mut index = _if3.unwrap
+          ensure_macro (not seen[index]) "eSCV config contains duplicate {}" expected[index]
+          mut row = index / BUTTONS_PER_ROW
+          mut button = index % BUTTONS_PER_ROW
+          output += expected[index]
+          output.push "="
+          output += bindings[row][button]
+          output += ending
+          seen[index] = true
+          continue
+    output += line
+  ensure_macro (seen.all (fn (value) = value)) "eSCV config is missing JoyButtonsEx fields"
+  Ok output
+
+# --- mod tests (rs:controller_escv_native.rs:112) ---
+# use super::*
+# rs:controller_escv_native.rs:115
+def baseline -> String
+  mut text = "[Input]\r\nunknown=keep\r\n"
+  for row in 0..JOYSTICK_ROWS
+    for button in 0..BUTTONS_PER_ROW
+      text += "JoyButtonsEx${row + 1}_${button + 1}=0\r\n"
+  text += "[Other]\r\nvalue=preserved\r\n"
+  text
+
+# rs:controller_escv_native.rs:127
+def patches_source_shape_and_keeps_unknown_ini -> i64
+  mut bindings = array_repeat (array_repeat 0 BUTTONS_PER_ROW) JOYSTICK_ROWS
+  bindings[0][0] = 0x21
+  bindings[1][3] = -0x41
+  mut result = (patch_config baseline bindings).unwrap
+  assert_macro (result.contains "unknown=keep\r\n")
+  assert_macro (result.contains "JoyButtonsEx1_1=33\r\n")
+  assert_macro (result.contains "JoyButtonsEx2_4=-65\r\n")
+  assert_macro (result.contains "value=preserved\r\n")
+
+# rs:controller_escv_native.rs:139
+def rejects_partial_or_out_of_range_config -> i64
+  mut bindings = array_repeat (array_repeat 0 BUTTONS_PER_ROW) JOYSTICK_ROWS
+  bindings[0][0] = -256
+  assert_macro (patch_config baseline bindings).is_none
+  assert_macro (patch_config "[Input]\nJoyButtonsEx1_1=0\n" (array_repeat (array_repeat 0 BUTTONS_PER_ROW) JOYSTICK_ROWS)).is_none
+

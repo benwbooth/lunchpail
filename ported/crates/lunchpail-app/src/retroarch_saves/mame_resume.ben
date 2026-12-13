@@ -1,0 +1,264 @@
+## Auto-ported from mame_resume.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import mod
+import core
+
+## MAME's direct libretro unserialize bypasses its startup timer barrier.
+## Feed the same state to MAME's scheduled `-state` loader instead. It waits
+## for scheduler.can_save(), preventing anonymous startup timers from undoing
+## a successful restore. No game-specific delay, second load, or save migration.
+# use std::io::{Read,Write}
+# use std::path::{Path,PathBuf}
+# use anyhow::{Context,Result,bail,ensure}
+# use crate::emulator::{EmulatorExecutable,LaunchPlan}
+# rs:mame_resume.rs:13
+def MAX_STATE -> i64
+  (256 * 1024) * 1024
+# rs:mame_resume.rs:14
+def MAME_HEADER -> i64
+  32
+# rs:mame_resume.rs:16
+struct MameResume
+  _directory: TempDir
+
+# --- impl MameResume (rs:mame_resume.rs:20) ---
+# rs:mame_resume.rs:24
+def MameResume_attach inout plan:LaunchPlan executable:EmulatorExecutable core_name:String observation:Option[AutoSaveObservation] calibrated:Option[CalibratedLaunch] -> Result[Option[MameResume]]
+  if core_name != "mame"
+    return Ok None
+  _opt0 = observation.and_then (fn (value) = value.resume_state)
+  if _opt0.is_none
+    return Ok None
+  mut state_path = _opt0.unwrap
+  mut base = (crate_app_paths_project_dirs.context "Finding Lunchpail resume directory"?).data_local_dir.join "launch-display"
+  create_dir_all base?
+  mut directory = (tempfile_Builder_new.prefix "mame-resume-").tempdir_in base?
+  _tup1 = stage plan executable state_path directory.path?
+  mut staged = _tup1[0]
+  mut files = _tup1[1]
+  _if2 = calibrated
+  if _if2.is_some
+    mut session = _if2.unwrap
+    session.retain_mame_session_transform plan staged files?
+  plan = staged
+  print "LUNCHPAIL_MAME_RESUME: scheduled native restore from ${state_path.display}"
+  Ok (Some (MameResume { _directory: directory }))
+
+# rs:mame_resume.rs:62
+def stage plan:LaunchPlan executable:EmulatorExecutable state_path:Path directory:Path -> Result[Tuple[LaunchPlan, Array[Path]]]
+  mut content = (plan.retroarch_content.as_ref.context "Missing MAME content"?).content
+  mut stem = (content.file_stem.and_then (fn (s) = s.to_str)).context "Invalid MAME content name"?
+  mut source = read_bounded (open state_path?) MAX_STATE?
+  mut raw = (decode_state source).context "Reading the existing MAME auto-save; it has not been changed"?
+  mut machine = (raw[10:28].split (fn (byte) = byte == 0)).next.unwrap_or_default
+  ensure_macro (machine == stem) "MAME save belongs to a different machine than {stem}"
+  mut native = directory.join "resume.sta"
+  mut file = create native?
+  file.write_all raw[0:MAME_HEADER]?
+  mut encoder = flate2_write_ZlibEncoder_new file flate2_Compression_fast
+  encoder.write_all raw[rs_compat.range_from MAME_HEADER]?
+  encoder.finish?.sync_all?
+  mut command = command_for content native?
+  mut command_path = directory.join "$stem.cmd"
+  write command_path command?
+  mut config = directory.join "resume.cfg"
+  write config "savestate_auto_load = \"false\"\nsavestates_in_content_dir = \"false\"\nsort_savestates_enable = \"false\"\nsort_savestates_by_content_enable = \"false\"\n"?
+  mut staged = plan
+  mut positions = staged.arguments.enumerate |> filter_map (fn (index, arg) = (arg == content.as_os_str).then_some index)
+  ensure_macro (positions.length == 1) "MAME resume requires one exact content argument"
+  staged.arguments[positions[0]] = command_path.into_os_string
+  staged.retroarch_content.as_mut.unwrap.content = command_path
+  crate_controller_launch_attach_config staged executable config?
+  Ok [staged, [native, command_path, config]]
+
+# rs:mame_resume.rs:121
+def quote path:Path -> Result[String]
+  mut value = (path.to_str.context "MAME resume path is not UTF-8"?).replace ["\\", "/"]
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = c.is_control or (c == "\"")))) "Invalid MAME resume path"
+  Ok "\"$value\""
+
+# rs:mame_resume.rs:135
+def command_for content:Path state:Path -> Result[String]
+  mut stem = (content.file_stem.and_then (fn (s) = s.to_str)).context "Invalid MAME machine"?
+  mut remainder = match_expr (content.extension.and_then (fn (s) = s.to_str))
+  crate_mame_command_build stem "-state ${quote state?} -noautosave $remainder"
+
+# rs:mame_resume.rs:175
+def read_bounded reader:Read limit:i64 -> Result[Array[i64]]
+  mut bytes = []
+  (reader.take (limit + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= limit) "Save state exceeds its size limit"
+  Ok bytes
+
+# rs:mame_resume.rs:182
+def u32_at bytes:Array[i64] offset:i64 -> Result[i64]
+  Ok (u32_from_le_bytes ((bytes.get (offset..offset + 4)).context "Truncated save state"?).try_into?)
+
+# rs:mame_resume.rs:191
+def decode_state input:Array[i64] -> Result[Array[i64]]
+  ensure_macro (input.length <= MAX_STATE) "Save state is too large"
+  mut unpacked = 0
+  mut bytes = rs_compat.if_else (input.starts_with "#RZIPv") unpacked.as_slice input
+  mut raw = rs_compat.if_else (bytes.starts_with "RASTATE") ((None).context "RetroArch state has no core memory block"?) bytes
+  ensure_macro (((raw.length > MAME_HEADER) and raw.starts_with "MAMESAVE") and (raw[8] == 2)) "Not a supported MAME save state"
+  Ok raw.to_vec
+
+# --- mod tests (rs:mame_resume.rs:282) ---
+# use super::*
+# use crate::emulator::PreparedRetroarchContent
+# rs:mame_resume.rs:286
+def raw_state -> Array[i64]
+  mut bytes = array_repeat 0 MAME_HEADER
+  bytes[0:8].copy_from_slice "MAMESAVE"
+  bytes[8] = 2
+  bytes[10:15].copy_from_slice "mslug"
+  bytes.extend ((0..400) |> map (fn (v) = v % 251))
+  bytes
+
+# rs:mame_resume.rs:295
+def block inout out:Array[i64] tag:Array[i64] data:Array[i64] -> i64
+  out.extend tag
+  out.extend (data.length).to_le_bytes
+  out.extend data
+  out.resize ((out.length + 7) & not 7) 0
+
+# rs:mame_resume.rs:302
+def envelope raw:Array[i64] -> Array[i64]
+  mut bytes = "RASTATE\x01".to_vec
+  block bytes "RPLY" "replay"
+  block bytes "MEM " raw
+  block bytes "ACHV" "achievements"
+  block bytes "END " ""
+  bytes
+
+# rs:mame_resume.rs:311
+def compressed bytes:Array[i64] version:i64 -> Array[i64]
+  mut out = "#RZIPv".to_vec
+  out.extend [version, "#"]
+  out.extend 128.to_le_bytes
+  out.extend (bytes.length).to_le_bytes
+  for chunk in bytes.chunks 128
+    mut compressed = rs_compat.if_else (version == 1) (flate2_write_ZlibEncoder_new [] flate2_Compression_fast).finish.unwrap (zstd_stream_encode_all chunk 1).unwrap
+    out.extend (compressed.length).to_le_bytes
+    out.extend compressed
+  out
+
+# rs:mame_resume.rs:332
+def decodes_raw_enveloped_deflate_and_zstd_without_changing_core_state -> i64
+  mut raw = raw_state
+  mut wrapped = envelope raw
+  for bytes in [raw, wrapped, compressed wrapped 1, compressed wrapped 2, compressed raw 1]
+    assert_eq_macro (decode_state bytes).unwrap raw
+
+# rs:mame_resume.rs:347
+def rejects_corrupt_truncated_oversized_or_duplicate_state_blocks -> i64
+  mut raw = raw_state
+  mut wrapped = envelope raw
+  mut compressed = compressed wrapped 1
+  for length in [0, 7, 12, 19, 20, compressed.length - 1]
+    assert_macro (decode_state compressed[0:length]).is_none
+  mut oversized = compressed
+  oversized[12:20].copy_from_slice 9223372036854775807.to_le_bytes
+  assert_macro (decode_state oversized).is_none
+  mut duplicate = "RASTATE\x01".to_vec
+  block duplicate "MEM " raw
+  block duplicate "MEM " raw
+  block duplicate "END " ""
+  assert_macro (decode_state duplicate).is_none
+  assert_macro (decode_state wrapped[0:(wrapped.length - 8)]).is_none
+  assert_macro (decode_state "some other core's state").is_none
+
+# rs:mame_resume.rs:366
+def plan content:Path flatpak:bool -> Tuple[LaunchPlan, EmulatorExecutable]
+  mut core = Path "/cores/mame_libretro.so"
+  mut arguments = ["-L", core.into_os_string, content.as_os_str]
+  mut executable = rs_compat.if_else flatpak (EmulatorExecutable.Flatpak { app_id: "org.libretro.RetroArch", command: "/usr/bin/flatpak" }) (EmulatorExecutable.Native "/retroarch")
+  [LaunchPlan
+    emulator_name: "RetroArch"
+    program: "/retroarch"
+    arguments: arguments
+    current_directory: content.parent.unwrap
+    environment: []
+    cleanup_paths: []
+    retroarch_content: (Some (PreparedRetroarchContent { core: core, content: content })), executable]
+
+# rs:mame_resume.rs:400
+def stages_native_and_flatpak_resume_without_rewriting_the_original_save -> i64
+  for flatpak in [false, true]
+    mut root = tempfile_tempdir.unwrap
+    mut content = root.path.join "mslug.zip"
+    mut state = root.path.join "mslug.state.auto"
+    mut original = compressed (envelope raw_state) 1
+    (write state original).unwrap
+    _tup3 = plan content flatpak
+    mut plan = _tup3[0]
+    mut executable = _tup3[1]
+    _tup4 = (stage plan executable state root.path).unwrap
+    mut staged = _tup4[0]
+    assert_eq_macro plan.retroarch_content.unwrap.content content
+    assert_eq_macro staged.retroarch_content.unwrap.content (root.path.join "mslug.cmd")
+    assert_eq_macro (read state).unwrap original
+    mut native = (read (root.path.join "resume.sta")).unwrap
+    mut restored = native[0:MAME_HEADER].to_vec
+    restored.extend (read_bounded (flate2_read_ZlibDecoder_new native[rs_compat.range_from MAME_HEADER]) MAX_STATE).unwrap
+    assert_eq_macro restored raw_state
+    mut config = (read_to_string (root.path.join "resume.cfg")).unwrap
+    assert_macro (config.contains "savestate_auto_load = \"false\"")
+    assert_macro (not (config.contains "savestate_auto_save"))
+    mut command = (read_to_string (root.path.join "mslug.cmd")).unwrap
+    assert_macro (command.contains "-state ")
+    assert_macro (command.starts_with "mslug -state ")
+    if flatpak
+      assert_macro (staged.arguments.any (fn (arg) = arg.to_string_lossy.starts_with "--filesystem="))
+
+# rs:mame_resume.rs:443
+def preserves_native_controller_and_persistence_arguments -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut command = root.path.join "mslug.cmd"
+  mut original = "mame -cfg_directory \"/private/cfg\" -ctrlr lunchpail-original -nvram_directory \"/saves/nvram\" -noautosave mslug\n"
+  (write command original).unwrap
+  mut resumed = (command_for command (root.path.join "resume.sta")).unwrap
+  assert_macro (resumed.trim.ends_with (crate_mame_command_options original "mslug").unwrap)
+  mut normalized = (crate_mame_command_build "mslug" (crate_mame_command_options original "mslug").unwrap).unwrap
+  (write command normalized).unwrap
+  assert_eq_macro (command_for command (root.path.join "resume.sta")).unwrap resumed
+  (write command original).unwrap
+  assert_eq_macro (read_to_string command).unwrap original
+  (write command "mame -state old mslug").unwrap
+  assert_macro (command_for command (root.path.join "resume.sta")).is_none
+
+# rs:mame_resume.rs:471
+def skips_other_cores_and_disabled_or_missing_resume_points -> i64
+  _tup5 = plan (Path_new "/roms/mslug.zip") false
+  mut plan = _tup5[0]
+  mut executable = _tup5[1]
+  mut original = plan
+  assert_macro (MameResume_attach plan executable "mame" None None).unwrap.is_none
+  mut observation = mod.AutoSaveObservation
+    state: "/missing.state.auto"
+    sram: "/missing.srm"
+    state_before: (Some now)
+    sram_before: None
+    auto_state_load_enabled: false
+    auto_state_save_enabled: true
+  assert_macro (MameResume_attach plan executable "mame" (Some observation) None).unwrap.is_none
+  mut observation = mod.AutoSaveObservation { auto_state_load_enabled: true }
+  assert_macro (MameResume_attach plan executable "fbneo" (Some observation) None).unwrap.is_none
+  assert_eq_macro plan original
+
+# rs:mame_resume.rs:505
+def wrong_machine_state_does_not_alter_launch -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut state = root.path.join "other.state.auto"
+  (write state raw_state).unwrap
+  _tup6 = plan (root.path.join "other.zip") false
+  mut plan = _tup6[0]
+  mut executable = _tup6[1]
+  mut original = plan
+  assert_macro (stage plan executable state root.path).is_none
+  assert_eq_macro plan original
+

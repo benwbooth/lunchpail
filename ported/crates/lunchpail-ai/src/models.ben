@@ -1,0 +1,289 @@
+## Auto-ported from models.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use anyhow::{Context,Result,ensure}
+# use serde::Serialize
+# use sha2::{Digest,Sha256}
+# use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant},}
+# rs:models.rs:14
+enum Engine
+  Llama
+  Whisper
+  Sherpa
+
+# rs:models.rs:21
+struct ModelFile
+  name: String
+  bytes: i64
+  sha256: String
+
+def ModelFile_default -> ModelFile
+  ModelFile
+    name: ""
+    bytes: 0
+    sha256: ""
+
+# rs:models.rs:28
+struct Model
+  id: String
+  name: String
+  description: String
+  engine: Engine
+  repository: String
+  revision: String
+  license: String
+  files: Array[ModelFile]
+
+def Model_default -> Model
+  Model
+    id: ""
+    name: ""
+    description: ""
+    repository: ""
+    revision: ""
+    license: ""
+    files: []
+
+# rs:models.rs:39
+def MODELS -> Array[Model]
+  [Model
+  id: "qwen35-08b"
+  name: "Qwen3.5 0.8B · Compact · 834 MB"
+  description: "Smallest assistant. Lower memory use, but less reliable reasoning than the larger models."
+  engine: Engine.Llama
+  repository: "ggml-org/Qwen3.5-0.8B-GGUF"
+  revision: "8fea620810c4afa23dd6443f999a48574c1611a3"
+  license: "Apache-2.0"
+  files: [ModelFile { name: "Qwen3.5-0.8B-Q8_0.gguf", bytes: 833592096, sha256: "37ae482d336108d23516fa35e8e0c4126688d81018b87178a18d752a1357814f" }], Model
+  id: "qwen3-4b"
+  name: "Qwen3 4B · Balanced · 2.50 GB"
+  description: "Recommended starting point for game recommendations and catalog tools. Q4_K_M quantization."
+  engine: Engine.Llama
+  repository: "Qwen/Qwen3-4B-GGUF"
+  revision: "bc640142c66e1fdd12af0bd68f40445458f3869b"
+  license: "Apache-2.0"
+  files: [ModelFile { name: "Qwen3-4B-Q4_K_M.gguf", bytes: 2497280256, sha256: "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5" }], Model
+  id: "qwen3-8b"
+  name: "Qwen3 8B · Higher quality · 5.03 GB"
+  description: "More capable, with higher RAM/VRAM requirements. Can be slow on a CPU. Q4_K_M quantization."
+  engine: Engine.Llama
+  repository: "Qwen/Qwen3-8B-GGUF"
+  revision: "7c41481f57cb95916b40956ab2f0b139b296d974"
+  license: "Apache-2.0"
+  files: [ModelFile { name: "Qwen3-8B-Q4_K_M.gguf", bytes: 5027783488, sha256: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785" }], Model
+  id: "whisper-tiny-en"
+  name: "Whisper Tiny English · 78 MB"
+  description: "Fast, low-memory speech recognition on CPU or GPU. English only."
+  engine: Engine.Whisper
+  repository: "ggerganov/whisper.cpp"
+  revision: "5359861c739e955e79d9a303bcbc70fb988958b1"
+  license: "MIT"
+  files: [ModelFile { name: "ggml-tiny.en.bin", bytes: 77704715, sha256: "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f" }], Model
+  id: "whisper-base-en"
+  name: "Whisper Base English · 148 MB"
+  description: "Balanced speech recognition on CPU or GPU. English only."
+  engine: Engine.Whisper
+  repository: "ggerganov/whisper.cpp"
+  revision: "5359861c739e955e79d9a303bcbc70fb988958b1"
+  license: "MIT"
+  files: [ModelFile { name: "ggml-base.en.bin", bytes: 147964211, sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002" }], Model
+  id: "whisper-small"
+  name: "Whisper Small Multilingual · 488 MB"
+  description: "Multilingual speech recognition with automatic language detection. CPU or GPU; slower on a CPU."
+  engine: Engine.Whisper
+  repository: "ggerganov/whisper.cpp"
+  revision: "5359861c739e955e79d9a303bcbc70fb988958b1"
+  license: "MIT"
+  files: [ModelFile { name: "ggml-small.bin", bytes: 487601967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" }], Model
+  id: "sherpa-zipformer-en"
+  name: "Sherpa streaming English · 191 MB · CPU"
+  description: "The existing low-latency streaming recognizer. Uses the CPU; choose Whisper for GPU acceleration."
+  engine: Engine.Sherpa
+  repository: "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21"
+  revision: "9a65b6ea94c311ca770c2bf895b30f456a22d703"
+  license: "Apache-2.0"
+  files: [ModelFile { name: "encoder-epoch-99-avg-1.int8.onnx", bytes: 187823992, sha256: "32c98281c7bd8b63e3e142d007251b37f120572e8fdea9a4f5a79ce22b10ec4f" }, ModelFile { name: "decoder-epoch-99-avg-1.onnx", bytes: 2092566, sha256: "9da02b77cb08826756ec6a88635f35a40374e4164e7c6359121a9145958a6ceb" }, ModelFile { name: "joiner-epoch-99-avg-1.int8.onnx", bytes: 259335, sha256: "831477d390e59a61f1b6a6f763b9903e6c6366ff6034f1ddba613be82637122f" }, ModelFile { name: "tokens.txt", bytes: 5048, sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb" }]]
+# rs:models.rs:157
+def find id:String -> Result[Model]
+  (MODELS.rs_compat.str_find (fn (m) = m.id == id)).context "Unknown local AI model"
+
+# rs:models.rs:164
+def directory data:Path model:Model -> Path
+  if model.engine == Engine.Sherpa
+    data.join "speech/zipformer-en-2023-06-21"
+  else
+    (data.join "ai/models").join model.id
+
+# rs:models.rs:172
+def bytes model:Model -> i64
+  (model.files |> map (fn (f) = f.bytes)).sum
+
+# rs:models.rs:176
+def installed data:Path model:Model -> bool
+  model.files.all (fn (f) = ((directory data model).join f.name).metadata.is_ok_and (fn (m) = m.is_file and (m.length == f.bytes)))
+
+# rs:models.rs:185
+def cancelled cancel:AtomicBool -> Result[i64]
+  ensure_macro (not (cancel.load 0)) "Model operation cancelled"
+  Ok 
+
+# rs:models.rs:190
+def verify data:Path model:Model cancel:AtomicBool -> Result[Path]
+  for file in model.files
+    verify_file ((directory data model).join file.name) file cancel?
+  Ok ((directory data model).join model.files[0].name)
+
+# rs:models.rs:197
+def verify_file path:Path file:ModelFile cancel:AtomicBool -> Result[i64]
+  mut source = (fs_File_open path).context "Model is not downloaded yet"?
+  ensure_macro (source.metadata?.length == file.bytes) "Model size mismatch; select it again to repair the download"
+  mut hasher = Sha256_new
+  mut buffer = array_repeat 0 (1024 * 1024)
+  while true
+    cancelled cancel?
+    mut count = source.read buffer?
+    if count == 0
+      break
+    hasher.update buffer[0:count]
+  ensure_macro (hex_encode hasher.finalize == file.sha256) "Model checksum mismatch; select it again to repair the download"
+  Ok 
+
+## Downloads only curated, immutable files. A cancelled transfer leaves a .part
+## file for resume; a bad hash is never promoted to an installed model.
+# rs:models.rs:222
+def download data:Path model:Model cancel:AtomicBool progress_in:Any -> Result[i64]
+  mut progress = progress_in
+  mut dir = directory data model
+  fs_create_dir_all dir?
+  mut lock = (((fs_OpenOptions_new.create true).truncate false).write true).open (dir.join ".download.lock")?
+  while true
+    cancelled cancel?
+    _m0 = fs2_FileExt_try_lock_exclusive lock
+    match _m0
+      Ok ->
+        _mb1 = _m0.unwrap
+        break
+      Err ->
+        mut e = _m0.unwrap
+        if e.kind == WouldBlock
+          sleep (rs_compat.Duration_from_millis 50)
+      Err ->
+        mut e = _m0.unwrap
+        return (Err e).context "Locking model download"
+  mut total = bytes model
+  mut complete = 0
+  mut agent = ((((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 15))).timeout_recv_body (Some (rs_compat.Duration_from_secs 15))).http_status_as_error false).user_agent "Lunchpail integrated local AI model manager").build
+  for file in model.files
+    cancelled cancel?
+    mut target = dir.join file.name
+    progress complete total "Verifying model files…"
+    if (verify_file target file cancel).is_some
+      complete += file.bytes
+      progress complete total "Verified"
+      continue
+    cancelled cancel?
+    mut partial = dir.join "${file.name}.part"
+    mut offset = (partial.metadata |> map (fn (m) = m.length)) ?? 0
+    if (offset == file.bytes) and (verify_file partial file cancel).is_some
+      replace_verified partial target?
+      complete += file.bytes
+      continue
+    if offset >= file.bytes
+      offset = 0
+    mut url = "https://huggingface.co/${model.repository}/resolve/${model.revision}/${file.name}"
+    mut request = agent.get url
+    if offset > 0
+      request = request.header "Range" "bytes=$offset-"
+    mut response = request.call.context "Downloading local AI model"?
+    if response.status.as_u16 == 206
+      mut range = ((response.headers.get "content-range").and_then (fn (h) = h.to_str.ok)) ?? ""
+      ensure_macro (range.starts_with "bytes $offset-" and range.ends_with "/${file.bytes}") "Unexpected model download range"
+    else
+      ensure_macro (response.status.as_u16 == 200) "Model download returned HTTP {}" response.status
+      offset = 0
+    mut output = ((((fs_OpenOptions_new.create true).write true).truncate (offset == 0)).append (offset > 0)).open partial?
+    mut reader = response.body_mut.as_reader
+    mut buffer = array_repeat 0 (256 * 1024)
+    mut last_update = rs_compat.now - rs_compat.Duration_from_secs 1
+    while true
+      cancelled cancel?
+      mut count = reader.read buffer?
+      if count == 0
+        break
+      offset += count
+      ensure_macro (offset <= file.bytes) "Model download exceeds its pinned size"
+      output.write_all buffer[0:count]?
+      if last_update.elapsed >= rs_compat.Duration_from_millis 80
+        progress (complete + offset) total file.name
+        last_update = rs_compat.now
+    output.sync_all?
+    drop output
+    progress (complete + offset) total "Checking SHA-256…"
+    verify_file partial file cancel?
+    replace_verified partial target?
+    complete += file.bytes
+  progress total total "Ready — model verified"
+  Ok 
+
+# rs:models.rs:341
+def replace_verified source:Path target:Path -> Result[i64]
+  mut temporary = tempfile_TempPath_try_from_path source?
+  ((temporary.persist target).map_err (fn (e) = e.error)).context "Installing verified model"?
+  Ok 
+
+# --- mod tests (rs:models.rs:353) ---
+# use super::*
+# rs:models.rs:356
+def catalog_is_pinned_and_has_no_path_traversal -> i64
+  mut ids = Set {}
+  for model in MODELS
+    assert_macro (ids.insert model.id)
+    assert_eq_macro model.revision.length 40
+    assert_macro (model.id.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or (c == "-")))
+    for file in model.files
+      assert_eq_macro file.sha256.length 64
+      assert_macro (file.bytes > 0)
+      assert_macro (not (file.name.contains ["/", "\\"]))
+      assert_macro (not (file.name.starts_with "."))
+  assert_macro (find "../../outside").is_none
+
+# rs:models.rs:377
+def verification_rejects_same_size_corruption_and_cancellation -> i64
+  mut dir = tempfile_tempdir.unwrap
+  mut file = ModelFile { name: "test", bytes: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+  mut path = dir.path.join "test"
+  (fs_write path "abc").unwrap
+  assert_macro (verify_file path file (rs_compat.atomic_new false)).is_some
+  assert_macro (verify_file path file (rs_compat.atomic_new true)).is_none
+  (fs_write path "bad").unwrap
+  assert_macro (verify_file path file (rs_compat.atomic_new false)).is_none
+
+# rs:models.rs:392
+def sherpa_reuses_existing_user_model_directory -> i64
+  assert_eq_macro (directory (Path_new "profile") (find "sherpa-zipformer-en").unwrap) (Path_new "profile/speech/zipformer-en-2023-06-21")
+
+# rs:models.rs:400
+def live_download_cancels_resumes_and_verifies -> i64
+  mut profile = tempfile_tempdir.unwrap
+  mut model = (find "whisper-tiny-en").unwrap
+  mut cancel = rs_compat.atomic_new false
+  mut first = download profile.path model cancel fn (done, _, _)
+    if done > (1024 * 1024)
+      cancel.store true 0
+  assert_macro first.is_none
+  assert_macro (not (installed profile.path model))
+  mut partial = (directory profile.path model).join "${model.files[0].name}.part"
+  assert_macro (partial.metadata.unwrap.length > (1024 * 1024))
+  cancel.store false 0
+  (download profile.path model cancel fn (done, total, detail)
+    if detail.contains "SHA"
+      print "$done/$total: $detail").unwrap
+  assert_macro (installed profile.path model)
+  assert_macro (verify profile.path model cancel).is_some
+  assert_macro (not partial.exists)
+  (download profile.path model cancel (fn (_, _, _) = 0)).unwrap
+

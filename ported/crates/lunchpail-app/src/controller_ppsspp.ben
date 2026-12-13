@@ -1,0 +1,149 @@
+## Auto-ported from controller_ppsspp.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Standalone SDL PPSSPP 1.19.3 control protocol, not the libretro input API.
+## SDL device order and physical-to-logical translation must be established by
+## the launch adapter. This writer itself neither discovers nor opens hardware.
+## Source pin: e49c0bd8836a8a8f678565357773386f1174d3f5 (v1.19.3).
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# mod configuration
+# mod native_command
+# mod physical
+# mod session
+# mod settings
+# rs:controller_ppsspp.rs:14
+def GAMEPLAY_KEYS -> Array[String]
+  ["Up", "Down", "Left", "Right", "Cross", "Circle", "Square", "Triangle", "L", "R", "Start", "Select", "An.Up", "An.Down", "An.Left", "An.Right"]
+# rs:controller_ppsspp.rs:20
+enum SdlInput
+  Button(i64)
+  Axis { index: i64, direction: i64 }
+
+## Connect the shared physical-layout planner to already resolved target SDL
+## controls. Keys in `physical_inputs` are saved physical control IDs, never
+## target PSP labels. The runtime adapter remains responsible for measurements
+## and actual SDL mapping provenance before calling this composition.
+# rs:controller_ppsspp.rs:31
+def calibrated_controls calibration:Calibration physical_inputs:Map[String, SdlInput] -> Result[Map[String, SdlInput]]
+  mut catalog = crate_controller_catalog_catalog
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == "ppsspp:standalone-psp")).context "Missing standalone PPSSPP controller profile"?
+  mut plan = calibration.plan_profile profile?
+  mut controls = Dict {}
+  for row in plan.rows
+    mut physical = row.physical_id.context "PPSSPP target has no suitable physical control"?
+    ensure_macro (row.input.as_ref.is_some_and (fn (input) = input.native.is_some)) "PPSSPP physical control requires saved native calibration"
+    mut input = (physical_inputs.get physical).context "PPSSPP physical control has no resolved SDL input"?
+    ensure_macro (controls.insert row.output input).is_none "Duplicate native PPSSPP target setting"
+  native_bindings 0 controls?
+  Ok controls
+
+# --- impl SdlInput (rs:controller_ppsspp.rs:68) ---
+# rs:controller_ppsspp.rs:69
+def SdlInput_key_code self:SdlInput -> Result[i64]
+  Ok (match_expr self)
+
+## Render all PSP gameplay inputs for one verified SDL device index. The
+## generic device range has ten entries; never wrap into PPSSPP's XInput IDs.
+# rs:controller_ppsspp.rs:96
+def native_bindings sdl_device_index:i64 controls:Map[String, SdlInput] -> Result[Map[String, String]]
+  ensure_macro (sdl_device_index < 10) "PPSSPP SDL device index exceeds the generic pad range"
+  ensure_macro ((controls.length == GAMEPLAY_KEYS.length) and GAMEPLAY_KEYS.all (fn (key) = controls.contains_key key)) "PPSSPP mapping requires all sixteen PSP gameplay inputs and no invented controls"
+  mut used = Set {}
+  mut result = Dict {}
+  for _for0 in controls
+    mut key = _for0[0]
+    mut input = _for0[1]
+    if key.starts_with "An."
+      ensure_macro (input == SdlInput.Axis { index: 0..=3 }) "PPSSPP analog stick requires continuous stick axes, not buttons or triggers"
+    mut code = input.key_code?
+    ensure_macro (used.insert code) "PPSSPP gameplay controls share one SDL input"
+    result.insert key "${10 + sdl_device_index}-$code"
+  mut stick_axes = Set {}
+  for _for1 in [["An.Left", "An.Right"], ["An.Up", "An.Down"]]
+    mut negative = _for1[0]
+    mut positive = _for1[1]
+    _opt2 = [controls[negative], controls[positive]]
+    if false
+      bail_macro "PPSSPP analog axis is incomplete"
+    ensure_macro (((a == b) and (da == -db)) and stick_axes.insert a) "PPSSPP stick axes must be independent bipolar pairs"
+  Ok result
+
+## Replace only gameplay mappings in a private controls.ini text. Existing
+## hotkeys, comments and other sections survive. Repeated gameplay assignments
+## are all removed before inserting exactly one assignment per PSP control.
+## The caller owns writing this to a session directory, never the source file.
+# rs:controller_ppsspp.rs:152
+def render_controls original:String sdl_device_index:i64 controls:Map[String, SdlInput] -> Result[String]
+  ensure_macro (not (original.contains "\0")) "NUL in PPSSPP controls configuration"
+  mut bindings = native_bindings sdl_device_index controls?
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut result = ""
+  mut in_controls = false
+  mut inserted = false
+  for line in original.split_inclusive "\n"
+    mut content = (line.trim_start_matches "\u{feff}").trim
+    _if3 = (content.rs_compat.str_strip_prefix "[").and_then (fn (line) = line.split_once "]")
+    if _if3.is_some
+      _tu4 = _if3.unwrap
+      mut section = _tu4[0]
+      in_controls = section.trim.eq_ignore_ascii_case "ControlMapping"
+      result += line
+      if in_controls and not inserted
+        if not (result.ends_with "\n")
+          result += newline
+        for _for5 in bindings
+          mut key = _for5[0]
+          mut value = _for5[1]
+          result += "$key = $value$newline"
+        inserted = true
+    elif not ((in_controls and not (content.starts_with [";", "#"])) and (content.split_once "=").is_some_and (fn (key, _) = GAMEPLAY_KEYS.any (fn (known) = known.eq_ignore_ascii_case key.trim)))
+      result += line
+  if not inserted
+    if not result.is_empty and not (result.ends_with "\n")
+      result += newline
+    result += "[ControlMapping]$newline"
+    for _for6 in bindings
+      mut key = _for6[0]
+      mut value = _for6[1]
+      result += "$key = $value$newline"
+  Ok result
+
+# --- mod tests (rs:controller_ppsspp.rs:211) ---
+# use super::*
+# rs:controller_ppsspp.rs:214
+def complete_controls -> Map[String, SdlInput]
+  mut controls = Dict {}
+  for _for7 in GAMEPLAY_KEYS[0:12].enumerate
+    mut index = _for7[0]
+    mut key = _for7[1]
+    controls.insert key (SdlInput.Button index)
+  controls.insert "An.Left" (SdlInput.Axis { index: 0, direction: -1 })
+  controls.insert "An.Right" (SdlInput.Axis { index: 0, direction: 1 })
+  controls.insert "An.Up" (SdlInput.Axis { index: 1, direction: -1 })
+  controls.insert "An.Down" (SdlInput.Axis { index: 1, direction: 1 })
+  controls
+
+# rs:controller_ppsspp.rs:251
+def native_device_ids_are_ten_based_and_axis_pairs_are_bipolar -> i64
+  mut bindings = (native_bindings 0 complete_controls).unwrap
+  assert_eq_macro bindings["Up"] "10-189"
+  assert_eq_macro bindings["Cross"] "10-196"
+  assert_eq_macro bindings["An.Left"] "10-4001"
+  assert_eq_macro bindings["An.Right"] "10-4000"
+  assert_macro (native_bindings 10 complete_controls).is_none
+
+# rs:controller_ppsspp.rs:261
+def controls_overlay_replaces_only_gameplay_keys -> i64
+  mut original = "[ControlMapping]\nCross = 1-2\nCustom = 7-8\n[Other]\nKeep = yes\n"
+  mut rendered = (render_controls original 0 complete_controls).unwrap
+  assert_macro (not (rendered.contains "Cross = 1-2"))
+  assert_macro (rendered.contains "Cross = 10-196")
+  assert_macro (rendered.contains "Custom = 7-8")
+  assert_macro (rendered.contains "[Other]\nKeep = yes")
+

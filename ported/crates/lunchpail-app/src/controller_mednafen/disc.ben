@@ -1,0 +1,138 @@
+## Auto-ported from disc.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Native disc dependencies: CloneCD and CUE track files.
+## Pin: f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc/cdrom/CDAccess_CCD.cpp.
+# use anyhow::{Result,ensure}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::BTreeSet,path::{Path,PathBuf},}
+# rs:disc.rs:10
+struct File
+  path: Path
+  canonical: Path
+  hash: String
+  size: i64
+
+def File_default -> File
+  File
+    path: ""
+    canonical: ""
+    hash: ""
+    size: 0
+
+# rs:disc.rs:17
+struct Snapshot
+  files: Array[File]
+
+def Snapshot_default -> Snapshot
+  Snapshot
+    files: []
+
+# --- impl Snapshot (rs:disc.rs:21) ---
+# rs:disc.rs:22
+def Snapshot_capture path:Path -> Result[Snapshot]
+  _m0 = ((path.extension.and_then (fn (value) = value.to_str)) ?? "").to_lower
+  match _m0
+    "ccd" -> Snapshot_ccd path
+    "cue" -> Snapshot_cue path
+    _ -> bail_macro "Mednafen calibrated disc launch requires CCD or CUE content"
+
+# rs:disc.rs:36
+def Snapshot_cue path:Path -> Result[Snapshot]
+  ensure_macro path.is_absolute "Mednafen disc path must be absolute"
+  ensure_macro ((metadata path?).length <= ((16 * 1024) * 1024)) "CUE descriptor exceeds preparation limit"
+  mut descriptor_hash = file_hash path?
+  mut text = read_to_string path?
+  ensure_macro (not (text.contains "\0")) "CUE descriptor contains NUL"
+  mut paths = BTreeSet_from [path]
+  for line in (text.trim_start_matches "\u{feff}").lines
+    mut rest = line.trim_matches (fn (c) = c.is_ascii_whitespace)
+    if not ((cue_arg rest false).eq_ignore_ascii_case "FILE")
+      continue
+    mut name = cue_arg rest true
+    mut format = cue_arg rest true
+    ensure_macro (not name.is_empty) "CUE FILE directive has no filename"
+    ensure_macro (["BINARY", "OGG", "VORBIS", "WAVE", "WAV", "PCM", "MPC", "MP+"].any (fn (value) = format.eq_ignore_ascii_case value)) "Unsupported CUE track format"
+    paths.insert (path.parent.unwrap.join name)
+  ensure_macro (paths.length > 1) "CUE descriptor has no track dependencies"
+  mut files = []
+  for path in paths
+    mut metadata = metadata path?
+    ensure_macro metadata.is_file "CUE dependency is not a regular file"
+    files.push (File
+      canonical: path.canonicalize?
+      hash: (file_hash path?)
+      size: metadata.length
+      path: path)
+  ensure_macro (file_hash path? == descriptor_hash) "CUE descriptor changed while reading dependencies"
+  mut snapshot = Snapshot { files: files }
+  snapshot.verify?
+  Ok snapshot
+
+# rs:disc.rs:87
+def Snapshot_ccd path:Path -> Result[Snapshot]
+  ensure_macro path.is_absolute "Mednafen disc path must be absolute"
+  mut extension = (path.extension.and_then (fn (value) = value.to_str)) ?? ""
+  ensure_macro (extension.eq_ignore_ascii_case "ccd") "Expected a CloneCD descriptor"
+  mut companion = fn (suffix)
+    mut mirrored = (suffix.bytes.zip extension.bytes) |> map (fn (byte, case) = char_from (rs_compat.if_else case.is_ascii_uppercase byte.to_upper byte))
+    path.with_extension mirrored
+  mut files = []
+  mut identities = Set {}
+  for path in [path, companion "img", companion "sub"]
+    mut canonical = path.canonicalize?
+    mut metadata = metadata path?
+    ensure_macro (metadata.is_file and identities.insert canonical) "Disc dependencies must be distinct regular files"
+    mut size = metadata.length
+    ensure_macro (size <= 0x7fffffff) "CloneCD dependency exceeds native size limit"
+    files.push (File
+      hash: (file_hash path?)
+      path: path
+      canonical: canonical
+      size: size)
+  ensure_macro (files[0].size <= ((16 * 1024) * 1024)) "CCD descriptor exceeds preparation limit"
+  ensure_macro ((files[1].size > 0) and ((files[1].size % 2352) == 0)) "CCD image has invalid sector size"
+  ensure_macro (files[2].size == ((files[1].size / 2352) * 96)) "CCD subchannel size differs from image sector count"
+  mut snapshot = Snapshot { files: files }
+  snapshot.verify?
+  Ok snapshot
+
+# rs:disc.rs:149
+def Snapshot_verify self:Snapshot -> Result[i64]
+  for file in self.files
+    mut metadata = metadata file.path?
+    ensure_macro (((metadata.is_file and (metadata.length == file.size)) and (file.path.canonicalize? == file.canonical)) and (file_hash file.path? == file.hash)) "Mednafen disc dependency changed during preparation"
+  Ok 
+
+## CDAccess_Image.cpp UnQuotify: quotes terminate the argument, without escapes.
+# rs:disc.rs:165
+def cue_arg inout rest:String quotes:bool -> String
+  mut source = rest
+  mut quoted = false
+  mut normal = false
+  mut value = ""
+  mut r_end = source.length
+  for _for1 in source.char_indices
+    mut offset = _for1[0]
+    mut ch = _for1[1]
+    if rs_compat.matches_pat ch and not quoted
+      if normal
+        r_end = offset
+        break
+      continue
+    if (ch == "\"") and quotes
+      if quoted
+        r_end = offset + 1
+        break
+      quoted = true
+    else
+      value.push ch
+      normal = true
+  rest = source[rs_compat.range_from r_end].trim_start_matches [" ", "\t"]
+  value
+

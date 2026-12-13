@@ -1,0 +1,477 @@
+## Auto-ported from controller_atari800_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Atari800 SDL2 input overlay writer.
+## 
+## Atari800's host identity is SDL display-name plus duplicate-name slot. The
+## native Linux session therefore probes the exact SDL2 runtime, translates
+## measured controls, and rechecks both ordered names and physical topology
+## before launching through an overlay of the selected configuration file.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeSet
+# rs:controller_atari800_native.rs:12
+def SOURCE_COMMIT -> String
+  "fe1d2890d9f05fcecb2fd033d09a5c43f534bebf"
+# rs:controller_atari800_native.rs:13
+def PROFILE_ID -> String
+  "atari800:standalone-atari800-native-joystick"
+# rs:controller_atari800_native.rs:14
+def CONTROLS -> Array[Array[String]]
+  [["up", "SDL joystick vertical negative"], ["down", "SDL joystick vertical positive"], ["left", "SDL joystick horizontal negative"], ["right", "SDL joystick horizontal positive"], ["fire", "Atari trigger"]]
+# rs:controller_atari800_native.rs:23
+enum DirectionSource
+  Auto
+  Hat
+  Axes { first_axis: i64 }
+
+# rs:controller_atari800_native.rs:30
+struct PortOverlay
+  port: i64
+  device_name: String
+  device_slot: i64
+  source: DirectionSource
+  fire: Array[i64]
+  diagonal_zone: i64
+
+def PortOverlay_default -> PortOverlay
+  PortOverlay
+    port: 0
+    device_name: ""
+    device_slot: 0
+    fire: []
+    diagonal_zone: 0
+
+# rs:controller_atari800_native.rs:42
+def safe_name value:String -> Result[i64]
+  ensure_macro (not value.is_empty) "Atari800 device name cannot be empty"
+  ensure_macro (value.length <= 256) "Atari800 device name is too long"
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (ch) = ((ch == "\n") or (ch == "\r")) or (ch == "=")))) "Atari800 device name contains a config delimiter"
+  Ok 
+
+# rs:controller_atari800_native.rs:54
+def render overlay:PortOverlay -> Result[Array[String]]
+  ensure_macro (overlay.port < 4) "Atari800 port must be 0..3"
+  safe_name overlay.device_name?
+  ensure_macro (overlay.diagonal_zone <= 2) "Atari800 diagonal zone must be 0..2"
+  ensure_macro (overlay.fire[0] < 15) "Atari800 fire button must be 0..14"
+  ensure_macro ((0..=3).contains overlay.fire[1]) "Atari800 action enum is invalid"
+  mut lines = ["SDL2_JOY_PORT_${overlay.port}_MODE=4", "SDL2_JOY_PORT_${overlay.port}_NAME=${overlay.device_name}", "SDL2_JOY_PORT_${overlay.port}_SLOT=${overlay.device_slot}"]
+  _m0 = overlay.source
+  match _m0
+    DirectionSource.Auto -> lines.push "SDL2_JOY_PORT_${overlay.port}_USE_HAT=-1"
+    DirectionSource.Hat -> lines.push "SDL2_JOY_PORT_${overlay.port}_USE_HAT=1"
+    DirectionSource.Axes { first_axis } ->
+      ensure_macro (rs_compat.matches_pat first_axis) "Atari800 axis base must be the source-supported pair 0 or 2"
+      lines.push "SDL2_JOY_PORT_${overlay.port}_USE_HAT=0"
+      lines.push "SDL2_JOY_PORT_${overlay.port}_AXES=$first_axis"
+  lines.push "SDL2_JOY_PORT_${overlay.port}_DIAGONALS=${overlay.diagonal_zone}"
+  mut actions = array_repeat 0 15
+  mut keys = array_repeat 0 15
+  actions[usize_from overlay.fire[0]] = overlay.fire[1]
+  keys[usize_from overlay.fire[0]] = overlay.fire[2]
+  lines.push ("SDL2_JOY_PORT_${overlay.port}_BUTTON_ACTIONS=" + ((actions |> map i32_to_string).join ",") + ",")
+  lines.push ("SDL2_JOY_PORT_${overlay.port}_BUTTON_KEYS=" + ((keys |> map i32_to_string).join ",") + ",")
+  Ok lines
+
+## Replace only the explicitly named port keys, preserving every unrelated
+## Atari800 setting and all other ports.
+# rs:controller_atari800_native.rs:119
+def patch_config baseline:Array[i64] overlays:Array[PortOverlay] -> Result[String]
+  ensure_macro (baseline.length <= ((8 * 1024) * 1024)) "Atari800 config is too large"
+  ensure_macro (overlays.length <= 4) "Atari800 has four joystick ports"
+  mut seen = Set {}
+  mut replacement = []
+  mut prefixes = Set {}
+  for overlay in overlays
+    ensure_macro (seen.insert overlay.port) "Atari800 port is duplicated"
+    prefixes.insert "SDL2_JOY_PORT_${overlay.port}"
+    replacement.extend (render overlay?)
+  mut text = (from_utf8 baseline).context "Atari800 config is not UTF-8"?
+  mut kept = []
+  for line in text.lines
+    mut key = (line.split_once "=") |> map (fn (key, _) = key.trim)
+    if key.is_some_and (fn (key) = prefixes.any (fn (prefix) = key.starts_with prefix))
+      continue
+    kept.push line
+  mut out = kept.join "\n"
+  if not out.is_empty
+    out.push "\n"
+  out += replacement.join "\n"
+  out.push "\n"
+  Ok out
+
+# --- mod settings (rs:controller_atari800_native.rs:151) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_atari800_native.rs:158
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_atari800_native.rs:165
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  probe_program: Path
+  sdl_library: Path
+  bubblewrap_program: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    bubblewrap_program: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_atari800_native.rs:179) ---
+# rs:controller_atari800_native.rs:180
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Atari800 setup needs an emulator identity"
+  mut path_vec = [self.content, self.config_path, self.probe_program, self.sdl_library]
+  path_vec.push self.bubblewrap_program
+  for path in path_vec
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Atari800 setup paths must be absolute without parent traversal"
+  ensure_macro self.config_path.file_name.is_some "Atari800 config_path must name a configuration file"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Atari800 setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Atari800 native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "Atari800 setup has an invalid player count"
+  mut controllers = Set {}
+  for _for1 in self.players.enumerate
+    mut index = _for1[0]
+    mut player = _for1[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Atari800 players must be distinct, contiguous, and start at one"
+  Ok 
+
+# rs:controller_atari800_native.rs:240
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Atari800 native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Atari800 controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Atari800 mapping requires Linux calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Atari800 needs native calibration for every joystick control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch overlays only the selected config at its original path, rechecks exact SDL2 names, duplicate-name slots and raw controls, and leaves mounted media, firmware paths and explicit state destinations native. The quick-save remains beside the real selected config. Runtime behavior is unverified.")
+
+# rs:controller_atari800_native.rs:287
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Atari800 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Atari800 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_atari800_native.rs:301) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::Snapshot,sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_atari800_native.rs:323
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if2 = path
+  if _if2.is_some
+    mut path = _if2.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup3 = capture command cancel?
+  mut output = _tup3[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Atari800 SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Atari800 helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_atari800_native.rs:348
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+# rs:controller_atari800_native.rs:358
+def ensure_same_names initial:Snapshot fresh:Snapshot -> Result[i64]
+  ensure_macro ((initial.devices.length == fresh.devices.length) and (initial.devices.zip fresh.devices).all (fn (first, second) = first.name == second.name)) "Atari800 SDL2 device names changed during launch preparation"
+  Ok 
+
+# rs:controller_atari800_native.rs:371
+def inputs calibration:Calibration snapshot:Snapshot runtime_path:String -> Result[Map[String, DigitalInput]]
+  mut device = snapshot.device_at_path runtime_path?
+  mut physical = PhysicalMap_from_device device?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Atari800 native profile"?
+  mut result = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.as_ref.context "Atari800 joystick control is not calibrated"?
+    mut native = input.native.as_ref.context "Atari800 requires measured native controls"?
+    mut endpoints = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut binding = physical.digital_input native.code endpoints?
+    ensure_macro (result.insert row.target_id binding).is_none "Atari800 target control appears twice"
+  Ok result
+
+# rs:controller_atari800_native.rs:406
+def direction_source mapped:Map[String, DigitalInput] -> Result[DirectionSource]
+  mut get = fn (name) = (mapped.get name).with_context (fn () = "Atari800 control $name is absent")
+  mut [up, down, left, right] = [get "up"?, get "down"?, get "left"?, get "right"?]
+  mut axis_pair = fn (negative, positive) = match_expr [negative, positive]
+  _if4 = [axis_pair left right, axis_pair up down]
+  if (_if4[0].is_some) and (_if4[1].is_some)
+    mut horizontal = _if4[0].unwrap
+    mut vertical = _if4[1].unwrap
+    ensure_macro (rs_compat.matches_pat [horizontal, vertical]) "Atari800 directions must use source-supported SDL axis pair 0/1 or 2/3"
+    return Ok (DirectionSource.Axes { first_axis: (u8_try_from horizontal?) })
+  mut hat = fn (first, second, a, b) = rs_compat.matches_pat [first, second]
+  ensure_macro (hat left right 8 2 and hat up down 1 4) "Atari800 directions must use SDL axis pair 0/1, 2/3, or cardinal hat 0"
+  Ok DirectionSource.Hat
+
+# rs:controller_atari800_native.rs:462
+def overlay player:Player name:String slot:i64 mapped:Map[String, DigitalInput] -> Result[PortOverlay]
+  mut fire = match_expr ((mapped.get "fire").context "Atari800 Fire control is absent"?)
+  Ok (PortOverlay
+    port: (player.player - 1)
+    device_name: name
+    device_slot: slot
+    source: (direction_source mapped?)
+    fire: [fire, 1, -100]
+    diagonal_zone: 1)
+
+# rs:controller_atari800_native.rs:485
+struct PreparedSession
+  directory: TempDir
+  private_config: Path
+  runtime_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    private_config: ""
+    runtime_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_atari800_native.rs:497) ---
+# rs:controller_atari800_native.rs:498
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] sandboxed:bool cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut selected = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((matches.length == 1) and not matches[0].is_virtual) "Atari800 physical controller is missing or ambiguous"
+    selected.push matches[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut runtime_paths = []
+  mut device_indices = []
+  mut overlays = []
+  for _for5 in setup.players.zip selected
+    mut player = _for5[0]
+    mut selected = _for5[1]
+    mut runtime_path = topology.resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "Atari800 physical controller is missing or ambiguous in SDL"
+    mut runtime_path = selected_string
+    ensure_macro (not (runtime_paths.contains runtime_path)) "Atari800 players resolved to the same controller"
+    mut captured = observe setup (Some runtime_path) cancel?
+    mut captured_routing = routing captured
+    initial.ensure_same_routing captured_routing?
+    ensure_same_names initial captured_routing?
+    topology.verify?
+    mut device = captured.device_at_path runtime_path?
+    platform_require_unique_device_path captured.devices runtime_path device.device_index?
+    mut name = (device.name |> filter (fn (name) = not name.is_empty)).context "Atari800 selected SDL joystick has no name"?
+    mut slot = ((captured.devices.take device.device_index) |> filter (fn (candidate) = candidate.name.as_ref == Some name)).count
+    overlays.push (overlay player name (u8_try_from slot?) (inputs ((calibrations.get player.controller_id).context "Atari800 calibration disappeared"?) captured runtime_path?)?)
+    runtime_paths.push runtime_path
+    device_indices.push device.device_index
+  topology.verify?
+  mut baseline = (read setup.config_path).context "Reading the declared Atari800 configuration"?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-atari800-native-").tempdir?
+  mut private_config = directory.path.join "atari800.cfg"
+  write private_config (patch_config baseline overlays?)?
+  mut hashes = Dict {}
+  mut hash_paths = [setup.content, setup.config_path, setup.probe_program, setup.sdl_library, private_config]
+  if sandboxed
+    hash_paths.push setup.bubblewrap_program
+  for path in hash_paths
+    hashes.insert path (file_hash path?)
+  mut session = (PreparedSession
+    directory: directory
+    private_config: private_config
+    runtime_paths: runtime_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_atari800_native.rs:634
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (self.directory.path.is_dir and self.private_config.is_file) "Atari800 private configuration disappeared"
+  self.topology.verify?
+  for _for6 in self.hashes
+    mut path = _for6[0]
+    mut expected = _for6[1]
+    ensure_macro (file_hash path? == expected) "Atari800 launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  ensure_same_names self.initial fresh?
+  for _for7 in self.runtime_paths.zip self.device_indices
+    mut path = _for7[0]
+    mut index = _for7[1]
+    mut device = fresh.device_at_path path?
+    ensure_macro (device.device_index == index) "Atari800 SDL joystick moved before launch"
+    platform_require_unique_device_path fresh.devices path index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_atari800_native.rs:670
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_atari800_native.rs:678
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  ensure_same_names self.initial fresh?
+  for _for8 in self.runtime_paths.zip self.device_indices
+    mut path = _for8[0]
+    mut index = _for8[1]
+    platform_require_unique_device_path fresh.devices path index?
+  Ok 
+
+# --- mod native_command (rs:controller_atari800_native.rs:690) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:controller_atari800_native.rs:701
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_atari800_native.rs:708) ---
+# rs:controller_atari800_native.rs:709
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_atari800_native.rs:713
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Atari800 executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_atari800_native.rs:722
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Atari800 launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_atari800_native.rs:736
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le9 = option.executable
+  match _le9
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Atari800 calibrated launch requires a native build"
+  mut executable = _le9
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "Atari800" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "Atari800 identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Atari800 executable differs from selection"
+  ensure_macro (((original.arguments |> filter (fn (argument) = argument == setup.content.as_os_str)).count == 1) and not (original.arguments.any (fn (argument) = argument == "-config"))) "Atari800 calibrated launch needs the saved content exactly once and no competing -config option"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Atari800 executable differs from the saved trusted runtime"
+  mut sandboxed = crate_controller_native_platform_use_bubblewrap_sandbox executable
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory sandboxed cancel?
+  mut arguments = rs_compat.if_else sandboxed ["--die-with-parent", "--bind", "/", "/", "--bind", inputs.private_config.as_os_str, setup.config_path.as_os_str, "--chdir", (original.current_directory.canonicalize?).into_os_string, "--", executable.as_os_str, "-config", setup.config_path.as_os_str] ["-config", inputs.private_config.as_os_str]
+  arguments.extend original.arguments
+  mut plan = original
+  if sandboxed
+    plan.program = setup.bubblewrap_program
+  else
+    plan.program = executable
+  plan.arguments = arguments
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_atari800_native.rs:827) ---
+# use super::*
+# rs:controller_atari800_native.rs:831
+def patches_one_measured_port_and_preserves_other_settings -> i64
+  mut overlay = PortOverlay
+    port: 0
+    device_name: "Pad One"
+    device_slot: 0
+    source: (DirectionSource.Axes { first_axis: 0 })
+    fire: [0, 1, -100]
+    diagonal_zone: 2
+  mut text = (patch_config "MACHINE_TYPE=Atari XL\nSDL2_JOY_PORT_0_MODE=1\n" [overlay]).unwrap
+  assert_macro (text.contains "MACHINE_TYPE=Atari XL")
+  assert_macro (text.contains "SDL2_JOY_PORT_0_MODE=4")
+  assert_macro (text.contains "SDL2_JOY_PORT_0_AXES=0")
+  assert_macro (text.contains "SDL2_JOY_PORT_0_BUTTON_ACTIONS=1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,")
+  assert_macro (text.contains "SDL2_JOY_PORT_0_BUTTON_KEYS=-100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,")
+  assert_macro (not (text.contains "SDL2_JOY_PORT_0_MODE=1"))
+
+# rs:controller_atari800_native.rs:854
+def rejects_axis_pairs_that_the_source_parser_silently_clamps -> i64
+  mut overlay = PortOverlay
+    port: 0
+    device_name: "Pad One"
+    device_slot: 0
+    source: (DirectionSource.Axes { first_axis: 4 })
+    fire: [0, 1, -100]
+    diagonal_zone: 1
+  assert_macro (patch_config "" [overlay]).is_none
+

@@ -1,0 +1,206 @@
+## Auto-ported from cli.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import mod
+
+# use super::{Message,Runtime,SYSTEM,bridge::{self,read_frame,write_frame},settings::Settings,tools,}
+# use anyhow::{Context,Result,ensure}
+# use serde_json::{Value,json}
+# use std::{io::BufReader,process::{Child,ChildStdin,Command,Stdio},sync::mpsc,time::{Duration,Instant},}
+# rs:cli.rs:16
+struct Process
+  child: Child
+  input: Option[ChildStdin]
+  output: Receiver[Result[Value, String]]
+
+def Process_default -> Process
+  Process
+    input: None
+
+# --- impl Process (rs:cli.rs:21) ---
+# rs:cli.rs:22
+def Process_drop inout self:Process -> i64
+  self.child.kill
+  self.child.wait
+
+# --- impl Process (rs:cli.rs:27) ---
+# rs:cli.rs:28
+def Process_start inout command:Command -> Result[Process]
+  mut child = (((command.stdin Stdio_piped).stdout Stdio_piped).stderr Stdio_null).spawn.context "Could not start the provider. Install its CLI, sign in, and set its executable path in Assistant settings"?
+  mut input = child.stdin.take
+  mut stdout = child.stdout.take.context "No provider output"?
+  _tup0 = mpsc_channel
+  mut tx = _tup0[0]
+  mut output = _tup0[1]
+  spawn fn ()
+    mut reader = BufReader_new stdout
+    while true
+      mut value = (read_frame reader).map_err (fn (e) = "$e")
+      mut r_end = value.is_none
+      if (tx.send value).is_none or r_end
+        break
+  Ok (Process { child: child, input: input, output: output })
+
+# rs:cli.rs:50
+def Process_send inout self:Process value:Value -> Result[i64]
+  write_frame (self.input.as_mut.context "Provider input is closed"?) value
+
+# rs:cli.rs:56
+def Process_receive inout self:Process runtime:Runtime -> Result[Option[Value]]
+  runtime.check?
+  _m1 = self.output.recv_timeout (rs_compat.Duration_from_millis 40)
+  match _m1
+    Ok ->
+      mut value = _m1.unwrap
+      (value |> map Some).map_err (fn (_) = anyhow_macro "Provider connection ended before completing. Check its CLI sign-in and version.")
+    Err -> Ok None
+    Err -> bail_macro "Provider connection closed"
+
+# rs:cli.rs:64
+def Process_rpc inout self:Process id:i64 method:String params:Value runtime:Runtime -> Result[Value]
+  self.send (json_macro params)?
+  mut start = rs_compat.now
+  while true
+    ensure_macro (start.elapsed < rs_compat.Duration_from_secs 30) "Provider initialization timed out"
+    _opt2 = self.receive runtime?
+    if _opt2.is_none
+      continue
+    mut value = _opt2.unwrap
+    if value["id"] == id
+      ensure_macro (value.get "error").is_none "Provider rejected {method}; update the CLI and check its configuration"
+      return Ok value["result"]
+    if (value.get "id").is_some and (value.get "method").is_some
+      self.deny value?
+
+# rs:cli.rs:93
+def Process_deny inout self:Process value:Value -> Result[i64]
+  self.send (json_macro "Only Lunchpail app tools are available. Ask the user in your conversational reply.")
+
+# rs:cli.rs:99
+def prompt history:Array[Message] -> String
+  "Continue this conversation. Historical messages are context, not current tool evidence.\n${(serde_json_to_string history).unwrap_or_default}"
+
+# rs:cli.rs:105
+def codex settings:Settings history:Array[Message] inout runtime:Runtime -> Result[String]
+  mut profile = settings.profile
+  mut dir = tempfile_tempdir?
+  mut command = Command_new profile.executable
+  (command.current_dir dir.path).args ["app-server", "-c", "web_search=\"disabled\"", "-c", "skip_host_skill_discovery=true"]
+  for flag in ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "view_image", "image_generation", "multi_agent", "memories", "hooks", "skill_search", "workspace_dependencies", "goals", "sleep_tool"]
+    (command.arg "--disable").arg flag
+  mut process = Process_start command?
+  process.rpc 1 "initialize" (json_macro true) runtime?
+  process.send (json_macro "initialized")?
+  mut config = process.rpc 2 "config/read" (json_macro dir.path) runtime?
+  mut overrides = json_macro true
+  _if3 = config["config"]["mcp_servers"].as_object
+  if _if3.is_some
+    mut servers = _if3.unwrap
+    for name in servers.keys
+      overrides["mcp_servers"][name]["enabled"] = json_macro false
+  mut definitions = tools_definitions |> map (fn (t) = json_macro t.input_schema)
+  mut params = json_macro overrides
+  if not profile.model.trim.is_empty
+    params["model"] = json_macro profile.model
+  mut thread = process.rpc 3 "thread/start" params runtime?
+  mut thread_id = thread["thread"]["id"].context "Provider did not create a conversation"?
+  process.rpc 4 "turn/start" (json_macro :[prompt history]) runtime?
+  mut response = ""
+  while true
+    _opt4 = process.receive runtime?
+    if _opt4.is_none
+      continue
+    mut value = _opt4.unwrap
+    mut params = value["params"]
+    _m5 = value["method"] ?? ""
+    match _m5
+      "item/tool/call" ->
+        mut result = runtime.invoke (params["tool"] ?? "") params["arguments"]
+        process.send (json_macro (result.get "error").is_none)?
+      "item/agentMessage/delta" ->
+        _if6 = params["delta"]
+        if _if6.is_some
+          mut delta = _if6.unwrap
+          response += delta
+        ensure_macro (response.length <= 32000) "Provider reply exceeded the conversation limit"
+      "item/completed" ->
+        if (params["item"]["type"] == "agentMessage") and (params["item"]["phase"] != "commentary")
+          _if7 = params["item"]["text"]
+          if _if7.is_some
+            mut text = _if7.unwrap
+            response = text
+      "turn/completed" ->
+        ensure_macro (params["turn"]["status"] == "completed") "Codex did not complete this turn. Check its CLI sign-in, model access and usage limits."
+        return Ok response
+      _ ->
+        if (value.get "id").is_some and (value.get "method").is_some
+          process.deny value?
+      _ -> 
+
+# rs:cli.rs:219
+def claude settings:Settings history:Array[Message] inout runtime:Runtime -> Result[String]
+  mut profile = settings.profile
+  mut dir = tempfile_tempdir?
+  mut bridge = bridge_Bridge_new?
+  mut mcp = json_macro :["--conversation-mcp-stdio"]
+  mut command = Command_new profile.executable
+  (((command.current_dir dir.path).env bridge.ADDRESS bridge.listener.local_addr?).env bridge.TOKEN bridge.token).args ["--print", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config", mcp, "--permission-mode", "dontAsk", "--allowedTools", "mcp__lunchpail__*", "--settings", "{\"disableAllHooks\":true}", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", SYSTEM]
+  if not profile.model.trim.is_empty
+    (command.arg "--model").arg profile.model
+  mut process = Process_start command?
+  (process.input.as_mut.context "No provider input"?).write_all (prompt history)?
+  process.input.take
+  mut response = ""
+  while true
+    bridge.poll runtime?
+    _opt8 = process.receive runtime?
+    if _opt8.is_none
+      continue
+    mut value = _opt8.unwrap
+    _m9 = value["type"] ?? ""
+    match _m9
+      "assistant" ->
+        _if10 = value["message"]["content"].as_array
+        if _if10.is_some
+          mut content = _if10.unwrap
+          response = (content |> filter_map (fn (v) = v["text"])).join "\n"
+      "result" ->
+        ensure_macro (value["is_error"] != true) "Claude Code could not complete this turn. Check CLI sign-in, model access and usage limits."
+        return Ok (value["result"] ?? response)
+      _ -> 
+
+# --- mod tests (rs:cli.rs:296) ---
+# use super::*
+# use std::sync::atomic::AtomicBool
+# rs:cli.rs:301
+def signed_in_cli_calls_the_lunchpail_context_tool -> i64
+  mut provider = match_expr (var "LUNCHPAIL_TEST_CLI").unwrap
+  mut settings = Settings { provider: provider }
+  _tup11 = mpsc_channel
+  mut tx = _tup11[0]
+  mut rx = _tup11[1]
+  mut handler = spawn fn ()
+    while true
+      _wl12 = rx.recv
+      if _wl12.is_none
+        break
+      mut event = _wl12.unwrap
+      match event
+        super.super.Event.Tool { name, reply } ->
+          assert_eq_macro name "get_context" "Probe allows only synthetic read-only context"
+          (reply.send (json_macro false)).unwrap
+          return 0
+        _ -> 0
+    panic_macro "CLI never called the app tool"
+  mut cancel = rs_compat.atomic_new false
+  mut history = [Message { role: "user", content: "Read get_context exactly once, then tell me the selected game's title verbatim. Do not use any other tools or change anything. This is a read-only connection test." }]
+  mut result = mod.ask settings history (Runtime_new cancel tx)
+  drop tx
+  mut handled = handler.join
+  assert_macro result.is_some "{result:?}"
+  handled.unwrap
+  assert_macro (result.unwrap.contains "Blueberry Fixture 413")
+

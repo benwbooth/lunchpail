@@ -1,0 +1,503 @@
+## Auto-ported from controller_nestopia_ue_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Nestopia UE standalone FLTK/SDL2 controller mappings.
+## 
+## Functional contract pinned to 0ldsk00l/nestopia tag 1.53.2 (commit
+## 4470a2e99199d8010322eef4bf680fb3760f6eda):
+## - `source/fltkui/inputmanager.cpp` stores joystick bindings in a sibling
+## `<device>j` INI section as `j<player>b<N>`, `j<player>h<N>`, or
+## `j<player>a<N>`; axes encode each half as `axis * 2 + polarity`.
+## - `source/fltkui/jg/jg_nes.h` names the standard controller sections
+## `nespad1` through `nespad4` and the controls Up, Down, Left, Right,
+## Select, Start, A, B, TurboA and TurboB.
+## - `source/fltkui/jg.cpp` selects standard controllers with `port1` through
+## `port4 = 1` in the `[nestopia]` section.
+## 
+## The writer emits only these exact fragments.  SDL player indices are
+## assigned dynamically by hotplug/order (`SDL_JoystickSetPlayerIndex`), so
+## callers must verify the selected physical device immediately before
+## launch; this module does not claim persistent device identity.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_nestopia_ue_native.rs:22
+def SOURCE_COMMIT -> String
+  "4470a2e99199d8010322eef4bf680fb3760f6eda"
+# rs:controller_nestopia_ue_native.rs:23
+def PROFILE_ID -> String
+  "nestopia-ue:standalone-nes"
+## Standard NES controller fields in the `jg_nes.h` order.
+# rs:controller_nestopia_ue_native.rs:26
+def CONTROLS -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["select", "Select"], ["start", "Start"], ["a", "A"], ["b", "B"], ["turbo_a", "TurboA"], ["turbo_b", "TurboB"]]
+## Native SDL joystick input code used by `InputManager::remap_js`.
+# rs:controller_nestopia_ue_native.rs:41
+enum Binding
+  Button(i64)
+  Axis { index: i64, positive: bool }
+  Hat { index: i64, direction: i64 }
+
+# --- impl Binding (rs:controller_nestopia_ue_native.rs:47) ---
+# rs:controller_nestopia_ue_native.rs:48
+def Binding_code self:Binding player:i64 -> Result[String]
+  ensure_macro (player <= 9) "Nestopia SDL player index must fit j[0-9] grammar"
+  _m0 = self
+  match _m0
+    Self.Button(index) ->
+      ensure_macro (index < 64) "Nestopia SDL button index is out of range"
+      Ok "j${player}b$index"
+    Self.Axis { index, positive } ->
+      ensure_macro (index < 16) "Nestopia SDL axis index is out of range"
+      mut half = (u16_from index * 2) + u16_from positive
+      Ok "j${player}a$half"
+    Self.Hat { index, direction } ->
+      ensure_macro (index < 4) "Nestopia SDL hat index is out of range"
+      ensure_macro (direction < 4) "Nestopia hat direction must be cardinal"
+      Ok "j${player}h${(u16_from index * 4) + direction}"
+
+## Render the `[nespadN j]` section fragment for one emulated port.  The
+## eight standard controls are required; TurboA/TurboB are optional and are
+## left to the existing baseline when omitted.
+# rs:controller_nestopia_ue_native.rs:79
+def input_fragment emulated_port:i64 host_player:i64 mappings:Map[String, Binding] -> Result[String]
+  ensure_macro ((1..=4).contains emulated_port) "Nestopia supports four NES ports"
+  mut required = ["up", "down", "left", "right", "select", "start", "a", "b"]
+  ensure_macro (required.all (fn (control) = mappings.contains_key control)) "Nestopia needs every standard NES control"
+  mut used = Set {}
+  mut result = "[nespad${emulated_port}j]\n"
+  for _for1 in CONTROLS
+    mut control = _for1[0]
+    mut key = _for1[1]
+    _opt2 = mappings.get control
+    if _opt2.is_none
+      continue
+    mut binding = _opt2.unwrap
+    ensure_macro (used.insert binding) "Nestopia reuses one physical input"
+    result += key
+    result += " = "
+    result += binding.code host_player?
+    result.push "\n"
+  Ok result
+
+## Render a `[nestopia]` fragment selecting standard controller hardware for
+## the listed emulated ports.  Other ports and settings remain in the
+## caller's copied baseline.
+# rs:controller_nestopia_ue_native.rs:113
+def controller_fragment ports:Array[i64] -> Result[String]
+  ensure_macro (not ports.is_empty and (ports.length <= 4)) "Nestopia has four NES ports"
+  mut used = Set {}
+  mut result = "[nestopia]\n"
+  for port in ports
+    ensure_macro ((1..=4).contains port) "Nestopia port must be one through four"
+    ensure_macro (used.insert port) "Nestopia port is duplicated"
+    result += "port$port = 1\n"
+  Ok result
+
+# --- mod tests (rs:controller_nestopia_ue_native.rs:132) ---
+# use super::*
+# rs:controller_nestopia_ue_native.rs:135
+def mappings -> Map[String, Binding]
+  [["up", Binding.Axis { index: 1, positive: false }], ["down", Binding.Axis { index: 1, positive: true }], ["left", Binding.Axis { index: 0, positive: false }], ["right", Binding.Axis { index: 0, positive: true }], ["select", Binding.Button 2], ["start", Binding.Button 3], ["a", Binding.Button 0], ["b", Binding.Button 1]] |> map (fn (name, binding) = [name, binding])
+
+# rs:controller_nestopia_ue_native.rs:176
+def input_fragment_uses_pinned_j_codes -> i64
+  mut text = (input_fragment 1 0 mappings).unwrap
+  assert_macro (text.starts_with "[nespad1j]\nUp = j0a2\nDown = j0a3\n")
+  assert_macro (text.contains "A = j0b0\n")
+  assert_macro (text.ends_with "B = j0b1\n")
+
+# rs:controller_nestopia_ue_native.rs:184
+def controller_fragment_selects_standard_ports -> i64
+  assert_eq_macro (controller_fragment [1, 3]).unwrap "[nestopia]\nport1 = 1\nport3 = 1\n"
+  assert_macro (controller_fragment [1, 1]).is_none
+  assert_macro (controller_fragment [5]).is_none
+
+# rs:controller_nestopia_ue_native.rs:194
+def standard_controls_cover_the_native_profile -> i64
+  assert_eq_macro STANDARD_CONTROLS.length 8
+  for target in STANDARD_CONTROLS
+    assert_macro (CONTROLS.any (fn (id, _) = id == target))
+
+# rs:controller_nestopia_ue_native.rs:202
+def malformed_or_ambiguous_mappings_fail_closed -> i64
+  assert_macro (input_fragment 1 10 mappings).is_none
+  mut duplicate = mappings
+  duplicate.insert "turbo_a" (Binding.Button 0)
+  assert_macro (input_fragment 1 0 duplicate).is_none
+  assert_macro ((Binding.Hat { index: 0, direction: 4 }).code 0).is_none
+
+## Standard NES controls covered by the native profile. TurboA/TurboB are
+## writer-supported but outside the profile; the session maps only these.
+# rs:controller_nestopia_ue_native.rs:220
+def STANDARD_CONTROLS -> Array[String]
+  ["up", "down", "left", "right", "select", "start", "a", "b"]
+# --- mod settings (rs:controller_nestopia_ue_native.rs:223) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::Context
+# use serde::{Deserialize,Serialize}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_nestopia_ue_native.rs:232
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_nestopia_ue_native.rs:239
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_nestopia_ue_native.rs:248) ---
+# rs:controller_nestopia_ue_native.rs:249
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Nestopia setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Nestopia setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Nestopia setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Nestopia native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "Nestopia setup needs one or two players"
+  mut controllers = Set {}
+  for _for3 in self.players.enumerate
+    mut index = _for3[0]
+    mut player = _for3[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Nestopia players must be distinct, contiguous, and start at player one"
+  Ok 
+
+# rs:controller_nestopia_ue_native.rs:294
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Nestopia native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Nestopia controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Nestopia mapping requires Linux physical calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Nestopia needs native calibration for every NES control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch writes a private nestopia.conf/input.conf pair, then rechecks the exact SDL2 routes. Only standard NES pads on ports one/two are supported; runtime behavior remains unverified.")
+
+# rs:controller_nestopia_ue_native.rs:340
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Nestopia saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Nestopia emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_nestopia_ue_native.rs:354) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::Context
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_nestopia_ue_native.rs:381
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if4 = path
+  if _if4.is_some
+    mut path = _if4.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup5 = capture command cancel?
+  mut output = _tup5[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Nestopia SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Nestopia helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_nestopia_ue_native.rs:406
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+## SDL hat bitmask to the fltkui 0-3 hat code (`set_inputdef` order:
+## UP/DOWN/LEFT/RIGHT).
+# rs:controller_nestopia_ue_native.rs:418
+def hat_code direction:i64 -> Result[i64]
+  Ok (match_expr direction)
+
+# rs:controller_nestopia_ue_native.rs:428
+def player_bindings calibration:Calibration device:Device -> Result[Map[String, Binding]]
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Nestopia native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "Nestopia SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "Nestopia SDL control counts are missing"?)?
+  mut result = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    ensure_macro (STANDARD_CONTROLS.contains row.target_id) "Nestopia turbo controls are outside the native profile"
+    mut input = row.input.as_ref.context "Nestopia NES control is not calibrated"?
+    mut native = input.native.as_ref.context "Nestopia requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the Nestopia controls before launch preparation"
+    mut binding = match_expr translated
+    ensure_macro (result.insert row.target_id binding).is_none "Nestopia target control appears twice"
+  ensure_macro (result.length == STANDARD_CONTROLS.length) "Nestopia native mapping is incomplete"
+  Ok result
+
+# rs:controller_nestopia_ue_native.rs:506
+struct PreparedSession
+  directory: TempDir
+  config_home: Path
+  physical_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_home: ""
+    physical_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_nestopia_ue_native.rs:518) ---
+# rs:controller_nestopia_ue_native.rs:519
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "Nestopia content must be a direct regular file with canonical ancestry"
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "Nestopia physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut physical_paths = []
+  mut fragments = []
+  mut ports = []
+  mut device_indices = []
+  for _for6 in setup.players.zip selected
+    mut player = _for6[0]
+    mut selected_path = _for6[1]
+    mut path = topology.resolve_runtime_path selected_path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected_path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "Nestopia physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (physical_paths.contains path)) "Nestopia players share a controller"
+    mut captured = observe setup (Some path) cancel?
+    initial.ensure_same_routing (routing captured)?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    platform_require_unique_device_path captured.devices path device.device_index?
+    ensure_macro (device.device_index <= 9) "Nestopia SDL player index is outside the j-port grammar"
+    mut host_player = device.device_index
+    mut bindings = player_bindings ((calibrations.get player.controller_id).context "Nestopia calibration disappeared"?) device?
+    fragments.push (input_fragment player.player host_player bindings?)
+    ports.push player.player
+    device_indices.push device.device_index
+    physical_paths.push path
+  mut nestopia_conf = controller_fragment ports?
+  mut config_home = (tempfile_Builder_new.prefix "lunchpail-nestopia-config-").tempdir?
+  mut config_dir = config_home.path.join "nestopia"
+  fs_create_dir config_dir?
+  fs_write (config_dir.join "nestopia.conf") nestopia_conf?
+  mut input_conf = ""
+  for fragment in fragments
+    input_conf += fragment
+  fs_write (config_dir.join "input.conf") input_conf?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, config_dir.join "nestopia.conf", config_dir.join "input.conf"]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: config_home
+    config_home: config_dir
+    physical_paths: physical_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+## Private config root for `XDG_CONFIG_HOME`; SettingManager
+## appends `/nestopia` itself.
+# rs:controller_nestopia_ue_native.rs:654
+def xdg_config_home self:Any -> Path
+  self.directory.path
+
+# rs:controller_nestopia_ue_native.rs:658
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for7 in self.hashes
+    mut path = _for7[0]
+    mut hash = _for7[1]
+    ensure_macro (file_hash path? == hash) "Nestopia launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  for _for8 in (self.physical_paths.zip self.setup.players).zip self.device_indices
+    mut path = _for8[0][0]
+    mut expected = _for8[0][1]
+    mut index = _for8[1]
+    mut captured = observe self.setup (Some path) cancel?
+    self.initial.ensure_same_routing (routing captured)?
+    mut position = (self.initial.devices.position (fn (other) = other.path.as_deref == Some path)).context "Nestopia device left SDL enumeration"?
+    ensure_macro (captured.devices.position (fn (other) = other.path.as_deref == Some path) == Some position) "Nestopia SDL enumeration order moved for player {}" expected.player
+    mut device = captured.device_at_path path?
+    ensure_macro (device.device_index == index) "Nestopia SDL player index moved before launch"
+    platform_require_unique_device_path captured.devices path index?
+    self.topology.verify?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_nestopia_ue_native.rs:711
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_nestopia_ue_native.rs:719
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  for _for9 in self.physical_paths.zip self.device_indices
+    mut path = _for9[0]
+    mut index = _for9[1]
+    platform_require_unique_device_path fresh.devices path index?
+  Ok 
+
+# --- mod native_command (rs:controller_nestopia_ue_native.rs:730) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_nestopia_ue_native.rs:749
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_nestopia_ue_native.rs:756) ---
+# rs:controller_nestopia_ue_native.rs:757
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_nestopia_ue_native.rs:761
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Nestopia executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_nestopia_ue_native.rs:770
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Nestopia launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_nestopia_ue_native.rs:789
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "Nestopia exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Nestopia did not open the selected SDL controllers before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_nestopia_ue_native.rs:817
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_nestopia_ue_native.rs:832
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le10 = option.executable
+  match _le10
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Nestopia calibrated launch requires a native build"
+  mut executable = _le10
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "Nestopia UE" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "Nestopia identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Nestopia launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "Nestopia calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Nestopia executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.environment.push [r_from "XDG_CONFIG_HOME", inputs.xdg_config_home.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod session_tests (rs:controller_nestopia_ue_native.rs:885) ---
+# use super::session::hat_code
+# rs:controller_nestopia_ue_native.rs:889
+def hat_codes_follow_capture_order -> i64
+  assert_eq_macro (hat_code 0x01).unwrap 0
+  assert_eq_macro (hat_code 0x04).unwrap 1
+  assert_eq_macro (hat_code 0x08).unwrap 2
+  assert_eq_macro (hat_code 0x02).unwrap 3
+  assert_macro (hat_code 0x03).is_none
+  assert_macro (hat_code 0x00).is_none
+

@@ -1,0 +1,71 @@
+## Auto-ported from native_command.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native Kronos launch ownership; never invoked during settings review.
+# use super::{session::PreparedSession,settings::SavedSetup}
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use anyhow::{Result,ensure}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:native_command.rs:13
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:native_command.rs:20) ---
+# rs:native_command.rs:21
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:native_command.rs:25
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Kronos launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:native_command.rs:38
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "Kronos executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:native_command.rs:48
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le0 = option.executable
+  match _le0
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Kronos calibrated launch requires a native build, not Wine/Flatpak"
+  mut executable = _le0
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "Kronos" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "Kronos identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Kronos launch executable differs from selection"
+  ensure_macro ((original.arguments.length == 1) and (original.arguments[0] == setup.content.as_os_str)) "Kronos calibrated launch currently requires exactly the saved game argument"
+  ensure_macro (file_hash executable? == setup.executable_sha256) "Kronos executable differs from the saved trusted runtime"
+  mut inputs = PreparedSession_prepare setup calibrations inventory cancel?
+  if not (crate_controller_native_platform_use_bubblewrap_sandbox executable)
+    bail_macro "Kronos direct launch needs mount shadowing, which is unsupported; use a sandboxable native Linux packaging"
+  mut plan = original
+  mut cwd = original.current_directory.canonicalize?
+  plan.program = setup.bubblewrap_program
+  plan.arguments = ["--die-with-parent", "--bind", "/", "/", "--bind", inputs.config_path.as_os_str, setup.config_path.as_os_str, "--chdir", cwd.into_os_string, "--", executable.as_os_str, setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

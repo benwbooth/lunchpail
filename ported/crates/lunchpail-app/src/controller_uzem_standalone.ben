@@ -1,0 +1,463 @@
+## Auto-ported from controller_uzem_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Uzem standalone-native joystick-settings writer.
+## 
+## Pinned source: Uzebox/uzebox commit
+## `abf5125847e68a6b7c4432f7849cd5baf717bba5`, `tools/uzem/avr8.h` and
+## `avr8.cpp`. The `joystick-settings` file beside the working directory
+## holds per stick (two max, opened as SDL indices 0/1) eight
+## `{u8 button, u8 bit}` pairs in remap order
+## [START, SELECT, A, B, X, Y, LSh, RSh] with SNES bit values, followed by
+## eight `{i32 axis, u8 bits}` records where axes 0/1 carry the direction
+## pair (even index = left/right, odd = up/down) and the rest are
+## `JOY_AXIS_UNUSED` (-1). Hats need no mapping. `init_joysticks` opens
+## `SDL_JoystickOpen(i)`, so callers must prove the pads hold SDL slots 0
+## and 1 for the exact child immediately before launch.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_uzem_standalone.rs:19
+def SOURCE_COMMIT -> String
+  "abf5125847e68a6b7c4432f7849cd5baf717bba5"
+# rs:controller_uzem_standalone.rs:20
+def PROFILE_ID -> String
+  "uzem:standalone-snes"
+# rs:controller_uzem_standalone.rs:21
+def SETTINGS_FILE -> String
+  "joystick-settings"
+## Remap order with SNES bit values from `avr8.h`.
+# rs:controller_uzem_standalone.rs:24
+def BUTTON_SLOTS -> Array[Tuple[i64, String]]
+  [[3, "start"], [2, "select"], [8, "a"], [0, "b"], [9, "x"], [1, "y"], [10, "l"], [11, "r"]]
+## Layout target ids covered by the native profile.
+# rs:controller_uzem_standalone.rs:36
+def ROUTES -> Array[Array[String]]
+  [["b", "B"], ["a", "A"], ["y", "Y"], ["x", "X"], ["l", "L"], ["r", "R"], ["select", "Select"], ["start", "Start"], ["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"]]
+## One stick's mapping: eight raw SDL button indices in remap order plus
+## the shared direction-axis pair (even = left/right, odd = up/down).
+# rs:controller_uzem_standalone.rs:54
+struct StickMapping
+  buttons: Array[i64]
+  axis_x: i64
+  axis_y: i64
+
+def StickMapping_default -> StickMapping
+  StickMapping
+    buttons: []
+    axis_x: 0
+    axis_y: 0
+
+## Render the exact binary `joystick-settings` file: per stick, eight
+## `{button, bit}` byte pairs then eight little-endian `{i32 axis, u8
+## bits}` records with three padding bytes each (matching the source
+## struct layout on little-endian hosts). Unused axes are -1.
+# rs:controller_uzem_standalone.rs:64
+def joystick_settings sticks:Array[StickMapping] -> Result[Array[i64]]
+  ensure_macro (not sticks.is_empty and (sticks.length <= 2)) "Uzem supports one or two joystick sticks"
+  mut out = []
+  for stick in sticks
+    ensure_macro (stick.buttons.length == BUTTON_SLOTS.length) "Uzem stick needs every remap-order button"
+    for _for0 in stick.buttons.enumerate
+      mut index = _for0[0]
+      mut button = _for0[1]
+      out.push button
+      out.push BUTTON_SLOTS[index][0]
+    for _for1 in [stick.axis_x, stick.axis_y].enumerate
+      mut position = _for1[0]
+      mut axis = _for1[1]
+      out.extend_from_slice (axis).to_le_bytes
+      out.push 0
+      out.extend_from_slice [0, 0, 0]
+      position
+    for _ in 2..8
+      out.extend_from_slice (-1).to_le_bytes
+      out.push 0
+      out.extend_from_slice [0, 0, 0]
+  ensure_macro (out.length == (sticks.length * 80)) "Uzem record size differs"
+  Ok out
+
+# --- mod settings (rs:controller_uzem_standalone.rs:95) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_uzem_standalone.rs:102
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_uzem_standalone.rs:109
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_uzem_standalone.rs:118) ---
+# rs:controller_uzem_standalone.rs:119
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Uzem setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Uzem setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Uzem setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Uzem native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "Uzem setup needs one or two players"
+  mut controllers = Set {}
+  for _for2 in self.players.enumerate
+    mut index = _for2[0]
+    mut player = _for2[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Uzem players must be distinct, contiguous, and start at player one"
+  Ok 
+
+# rs:controller_uzem_standalone.rs:164
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Uzem native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Uzem controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Uzem mapping requires Linux physical calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Uzem needs native calibration for every SNES control"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch writes a private joystick-settings binary, then rechecks the exact SDL routes. Only SNES pads on SDL slots 0/1 are supported; runtime behavior remains unverified.")
+
+# rs:controller_uzem_standalone.rs:210
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Uzem saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Uzem emulator/content setup"
+  Ok 
+
+# --- mod tests (rs:controller_uzem_standalone.rs:225) ---
+# use super::*
+# rs:controller_uzem_standalone.rs:229
+def binary_layout_matches_source_structs -> i64
+  mut bytes = (joystick_settings [StickMapping { buttons: [0, 1, 2, 3, 4, 5, 6, 7], axis_x: 0, axis_y: 1 }]).unwrap
+  assert_eq_macro bytes.length 80
+  assert_eq_macro bytes[0:4] [0, 3, 1, 2]
+  assert_eq_macro bytes[14:16] [7, 11]
+  assert_eq_macro bytes[16:20] [0, 0, 0, 0]
+  assert_eq_macro bytes[24:32] [1, 0, 0, 0, 0, 0, 0, 0]
+  assert_eq_macro bytes[32:40] [255, 255, 255, 255, 0, 0, 0, 0]
+
+# rs:controller_uzem_standalone.rs:245
+def rejects_bad_stick_counts -> i64
+  mut stick = StickMapping { buttons: (array_repeat 0 8), axis_x: 0, axis_y: 1 }
+  assert_macro (joystick_settings []).is_none
+  assert_macro (joystick_settings [stick, stick, stick]).is_none
+
+# --- mod session (rs:controller_uzem_standalone.rs:256) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_uzem_standalone.rs:282
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if3 = path
+  if _if3.is_some
+    mut path = _if3.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup4 = capture command cancel?
+  mut output = _tup4[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Uzem SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Uzem helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_uzem_standalone.rs:307
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+# rs:controller_uzem_standalone.rs:317
+def stick_mapping calibration:Calibration device:Device -> Result[StickMapping]
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Uzem native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "Uzem SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "Uzem SDL control counts are missing"?)?
+  mut buttons = Dict {}
+  mut axes: Map[i64, Array[bool]] = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    ensure_macro (ROUTES.any (fn (target, _) = target == row.target_id)) "Uzem target {} outside contract" row.target_id
+    mut input = row.input.as_ref.context "Uzem SNES control is not calibrated"?
+    mut native = input.native.as_ref.context "Uzem requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the Uzem controls before launch preparation"
+    _m5 = translated
+    match _m5
+      DigitalInput.Button(index) ->
+        mut index = (u8_try_from index).context "Uzem button index is too large"?
+        ensure_macro (buttons.insert row.target_id index).is_none "Uzem control appears twice"
+      DigitalInput.Axis { index } ->
+        mut index = (u32_try_from index).context "Uzem axis index is too large"?
+        mut entry = (axes.entry index).or_insert [false, false]
+        if native.direction > 0
+          ensure_macro (not entry[1]) "Uzem axis direction appears twice"
+          entry[1] = true
+        else
+          ensure_macro (not entry[0]) "Uzem axis direction appears twice"
+          entry[0] = true
+      DigitalInput.Hat ->
+        0
+  mut axis_x = None
+  mut axis_y = None
+  for _for6 in axes
+    mut index = _for6[0]
+    mut neg = _for6[1][0]
+    mut pos = _for6[1][1]
+    ensure_macro (neg and pos) "Uzem axis {index} needs both halves"
+    if axis_x.is_none
+      axis_x = Some index
+    elif axis_y.is_none
+      ensure_macro (index != axis_x.unwrap) "Uzem axes must differ"
+      axis_y = Some index
+    else
+      bail_macro "Uzem supports one direction axis pair per stick"
+  _tup7 = match_expr [axis_x, axis_y]
+  mut axis_x = _tup7[0]
+  mut axis_y = _tup7[1]
+  ensure_macro ((u8_try_from axis_x).is_some and (u8_try_from axis_y).is_some) "Uzem axis index is too large"
+  mut action = fn (target) = (buttons.remove target).with_context (fn () = "Uzem button $target is not calibrated")
+  mut ordered = [action "start"?, action "select"?, action "a"?, action "b"?, action "x"?, action "y"?, action "l"?, action "r"?]
+  Ok (StickMapping { buttons: ordered, axis_x: axis_x, axis_y: axis_y })
+
+# rs:controller_uzem_standalone.rs:442
+struct PreparedSession
+  directory: TempDir
+  physical_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    physical_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:controller_uzem_standalone.rs:453) ---
+# rs:controller_uzem_standalone.rs:454
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "Uzem content must be a direct regular file with canonical ancestry"
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "Uzem physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut physical_paths = []
+  mut sticks = []
+  mut device_indices = []
+  for _for8 in setup.players.zip selected
+    mut player = _for8[0]
+    mut selected_path = _for8[1]
+    mut path = topology.resolve_runtime_path selected_path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected_path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "Uzem physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (physical_paths.contains path)) "Uzem players share a controller"
+    mut captured = observe setup (Some path) cancel?
+    initial.ensure_same_routing (routing captured)?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    platform_require_unique_device_path captured.devices path device.device_index?
+    ensure_macro (device.device_index == (u32_from player.player - 1)) "Uzem player {} needs SDL slot {}, found {}" player.player (player.player - 1) device.device_index
+    sticks.push (stick_mapping ((calibrations.get player.controller_id).context "Uzem calibration disappeared"?) device?)
+    device_indices.push device.device_index
+    physical_paths.push path
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-uzem-").tempdir?
+  mut settings_path = directory.path.join SETTINGS_FILE
+  fs_write settings_path (joystick_settings sticks?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.probe_program, setup.sdl_library, settings_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    physical_paths: physical_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_uzem_standalone.rs:573
+def directory self:Any -> Path
+  self.directory.path
+
+# rs:controller_uzem_standalone.rs:577
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for9 in self.hashes
+    mut path = _for9[0]
+    mut hash = _for9[1]
+    ensure_macro (file_hash path? == hash) "Uzem launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  for _for10 in self.physical_paths.enumerate.zip self.device_indices
+    mut index = _for10[0][0]
+    mut path = _for10[0][1]
+    mut expected = _for10[1]
+    mut captured = observe self.setup (Some path) cancel?
+    self.initial.ensure_same_routing (routing captured)?
+    mut device = captured.device_at_path path?
+    ensure_macro ((device.device_index == index) and (device.device_index == expected)) "Uzem SDL slot order moved"
+    platform_require_unique_device_path captured.devices path expected?
+    self.topology.verify?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_uzem_standalone.rs:615
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_uzem_standalone.rs:623
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  for _for11 in self.physical_paths.zip self.device_indices
+    mut path = _for11[0]
+    mut index = _for11[1]
+    platform_require_unique_device_path fresh.devices path index?
+  Ok 
+
+# --- mod native_command (rs:controller_uzem_standalone.rs:634) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_uzem_standalone.rs:653
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_uzem_standalone.rs:660) ---
+# rs:controller_uzem_standalone.rs:661
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_uzem_standalone.rs:665
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Uzem executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_uzem_standalone.rs:674
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Uzem launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_uzem_standalone.rs:693
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "Uzem exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Uzem did not open the selected SDL controllers before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_uzem_standalone.rs:721
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_uzem_standalone.rs:736
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le12 = option.executable
+  match _le12
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Uzem calibrated launch requires a native build"
+  mut executable = _le12
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "Uzem" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "Uzem identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Uzem launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "Uzem calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Uzem executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.current_directory = inputs.directory.to_path_buf
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

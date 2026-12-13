@@ -1,0 +1,325 @@
+## Auto-ported from ControllerMappingView.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml_import QtQuick . Layouts
+# qml:ControllerMappingView.qml:5 (ColumnLayout)
+ui.Column
+  id = view
+  # qml:ControllerMappingView.qml:7 (Brawler64Geometry)
+  ui.Brawler64Geometry
+    id = brawlerGeometry
+  mut settingsModel: Any = None
+  mut gamepad: Any = null
+  mut sourceDeviceId: String = ""
+  mut inputFeedbackEnabled: bool = true
+  mut sourceBindings: Any = { if(!sourceDeviceId or !sourceLayout) return({ }) settingsModel.controller_revision try { const saved = JSON.parse(settingsModel.controller_calibration_json(sourceDeviceId)) return saved.layout == = sourceLayout.id ? saved.bindings or({ }) :({ }) } catch(error) { return({ }) } }
+  mut liveSourceIds: Any = []
+  liveRows: Any = rows.concat(secondaryRows).filter(row => liveMatchesRow(row))
+  onLiveSourceIdsChanged = connections.requestPaint()
+  onSourceDeviceIdChanged = clearLiveInput()
+  onSourceBindingsChanged = clearLiveInput()
+  onGamepadChanged = clearLiveInput()
+  onInputFeedbackEnabledChanged = if(!inputFeedbackEnabled) clearLiveInput()
+  onVisibleChanged = if(!visible) clearLiveInput()
+  mut sourceLayout: Any = null
+  mut destinationLayout: Any = null
+  mut rows: Any = []
+  mut simple: bool = false
+  mut nativeRoutes: Any = []
+  mut physicalGaps: Any = []
+  # signal controlActivated(int side , string controlId)
+  mut selectedIndex: i64 = - 1
+  mut hoveredIndex: i64 = - 1
+  onHoveredIndexChanged = connections.requestPaint()
+  mut twinRoutes: Any = []
+  mut hoveredTwinIndex: i64 = - 1
+  onHoveredTwinIndexChanged = connections.requestPaint()
+  onTwinRoutesChanged = { hoveredTwinIndex = - 1; connections.requestPaint() }
+  mut focusedSourceControl: String = ""
+  selected: Any = rows.length and selectedIndex >= 0 ? rows[Math.min(selectedIndex, rows.length - 1)] : null
+  onRowsChanged = { clearLiveInput(); focusedSourceControl = ""; selectedIndex = - 1; hoveredIndex = - 1; hoveredTwinIndex = - 1; connections.requestPaint() }
+  onSelectedChanged = { focusedSourceControl = ""; connections.requestPaint() }
+  onPhysicalGapsChanged = connections.requestPaint()
+  onSourceLayoutChanged = { clearLiveInput(); focusedSourceControl = ""; Qt.callLater(() => { if(connections) connections.requestPaint() }) }
+  onDestinationLayoutChanged = Qt.callLater(() => { if(connections) connections.requestPaint() }
+  Component.onCompleted = Qt.callLater(() => { if(connections) connections.requestPaint() }
+  # qml:ControllerMappingView.qml:61
+  def clearLiveInput -> Any
+    { liveFlash.stop() if(liveSourceIds.length) liveSourceIds =[] }
+  # qml:ControllerMappingView.qml:65
+  def inputMatches saved:Any input:Any control:Any -> Any
+    { if(!saved or !input) return false if(saved.native and input.native) { return typeof saved.native.code == = "number" and saved.native.code == = input.native.code and(control.analog or saved.native.direction == = input.native.direction) } return typeof saved.code == = "number" and saved.code == = input.code and(saved.kind == = "button" or saved.kind == = "axis") and saved.kind == = input.kind and(control.analog or saved.direction == = input.direction) }
+  # qml:ControllerMappingView.qml:78
+  def receiveInput -> Any
+    { if(!visible or !inputFeedbackEnabled or !gamepad or !sourceDeviceId or !sourceLayout) return if(settingsModel.controller_key_for_input(gamepad.last_device_key) != = sourceDeviceId) return let input try { input = JSON.parse(gamepad.last_binding) } catch(error) { return } const ids =[] for(const control of sourceLayout.controls) { if(control.repeat_of or !inputMatches(sourceBindings[control.id], input, control)) continue const owner = sourceOwner(control.id) if(ids.indexOf(owner) < 0) ids.push(owner) } liveSourceIds = ids if(ids.length) liveFlash.restart() else liveFlash.stop() }
+  # qml:ControllerMappingView.qml:93
+  def liveMatchesRow row:Any -> Any
+    { return !!row.physical_id and liveSourceIds.indexOf(sourceOwner(row.physical_id)) >= 0 }
+  # qml:ControllerMappingView.qml:96
+  def wireHighlighted twin:Any index:Any -> Any
+    { if(liveSourceIds.length) return liveMatchesRow((twin ? secondaryRows : rows)[index]) if(twin) return index == = hoveredTwinIndex if(hoveredIndex >= 0 and hoveredIndex < rows.length) return index == = hoveredIndex return index == = selectedIndex }
+  # qml:ControllerMappingView.qml:102
+  def controlHighlighted side:Any id:Any -> Any
+    { if(liveSourceIds.length) return side == = 0 ? liveSourceIds.indexOf(sourceOwner(id)) >= 0 : liveRows.some(row => row.target_id == = id) return id == =(side == = 0 ? highlightedSourceId() : highlightedDestId()) }
+  # qml:ControllerMappingView.qml:108 (Connections)
+  ui.Connections
+    target = view.gamepad
+    # qml:ControllerMappingView.qml:110
+    def onInput_revisionChanged -> Any
+      { view.receiveInput() }
+  # qml:ControllerMappingView.qml:112 (Timer)
+  ui.Timer
+    id = liveFlash
+    interval = 1200
+    onTriggered = view.liveSourceIds =[]
+  # qml:ControllerMappingView.qml:114
+  def sourceOwner id:Any -> Any
+    { const controls = sourceLayout ? sourceLayout.controls :[] const matches = controls.filter(control => control.id == = id) if(matches.length != = 1 or !matches[0].repeat_of) return id const owner = matches[0].repeat_of const owners = controls.filter(control => control.id == = owner and !control.repeat_of) return owners.length == = 1 ? owner : id }
+  # qml:ControllerMappingView.qml:122
+  def rowMatchesControl row:Any side:Any id:Any -> Any
+    { return side == = 0 ? sourceOwner(row.physical_id) == = sourceOwner(id) : row.target_id == = id }
+  # qml:ControllerMappingView.qml:127
+  def chooseControl side:Any id:Any -> Any
+    { focusedSourceControl = "" const indices =[] rows.forEach((row, index) => { if(rowMatchesControl(row, side, id)) indices.push(index) }) if(!indices.length) { selectedIndex = - 1 if(side == = 0) focusedSourceControl = sourceOwner(id) return } const current = indices.indexOf(selectedIndex) selectedIndex = indices[(current + 1) % indices.length] }
+  # qml:ControllerMappingView.qml:141
+  def gapReason row:Any -> Any
+    { if(!row) return "" const gap = physicalGaps.find(entry => entry.target_id == = row.target_id) return gap ? gap.reason or "Saved physical calibration needs attention" : "" }
+  # qml:ControllerMappingView.qml:148
+  def hoveredRow -> Any
+    { if(hoveredIndex >= 0 and hoveredIndex < rows.length) return rows[hoveredIndex] if(hoveredTwinIndex >= 0 and hoveredTwinIndex < secondaryRows.length) return secondaryRows[hoveredTwinIndex] return null }
+  # qml:ControllerMappingView.qml:157
+  def highlightedSourceId -> Any
+    { if(liveSourceIds.length) return liveSourceIds[0] const row = hoveredRow() if(row and row.physical_id) return sourceOwner(row.physical_id) if(focusedSourceControl) return focusedSourceControl return selected ? sourceOwner(selected.physical_id or "") : "" }
+  # qml:ControllerMappingView.qml:164
+  def highlightedDestId -> Any
+    { if(liveSourceIds.length) return liveRows.length ? liveRows[0].target_id : "" const row = hoveredRow() if(row and row.target_id) return row.target_id return selected ? selected.target_id : "" }
+  setupGapIndices: Any = { const indices =[] rows.forEach((row, index) => { if(!row.physical_id or gapReason(row).length > 0) indices.push(index) }) return indices }
+  # qml:ControllerMappingView.qml:177
+  def chooseNextSetupGap -> Any
+    { if(!setupGapIndices.length) return const next = setupGapIndices.find(index => index > selectedIndex) selectedIndex = next == = undefined ? setupGapIndices[0] : next }
+  # qml:ControllerMappingView.qml:182
+  def controlHasGap side:Any id:Any -> Any
+    { return rows.some(row => rowMatchesControl(row, side, id) and gapReason(row).length > 0) }
+  # qml:ControllerMappingView.qml:185
+  def escTooltip text:Any -> Any
+    { return String(text).replace(/ & / g, "&amp;").replace(/ < / g, "&lt;").replace(/ > / g, "&gt;") }
+  # qml:ControllerMappingView.qml:188
+  def controlTooltip side:Any control:Any -> Any
+    { const SOURCE = "#ffb454" const DEST = "#62dac8" const DIM = "#8a93a3" const BAD = "#e57474" const paint =(text, color) => "<font color=\"" + color + "\"><b>" + escTooltip(text) + "</b></font>" const matches = rows.filter(row => rowMatchesControl(row, side, control.id)) const twinMatches = secondaryRows.filter(row => side == = 0 ? sourceOwner(row.physical_id) == = sourceOwner(control.id) : row.target_id == = control.id) const owner = side == = 0 ? sourceOwner(control.id) : control.id const repeat = side == = 0 and owner != = control.id ? "<br><font color=\"" + DIM + "\">Hardware repeat of " + escTooltip(sourceLayout.controls.find(entry => entry.id == = owner).label) + "; shares its input.</font>" : "" const plain = text => String(text).replace(/ <[^ >] * > / g, "") if(!matches.length and !twinMatches.length) { const label = paint(control.label, side == = 0 ? SOURCE : DEST) return { rich : label + "<br><font color=\"" + DIM + "\">No assignment in this view</font>" + repeat, plain : plain(label) + "\nNo assignment in this view" } } const lines = matches.map(row => { const from = paint(row.physical_id ? row.physical : "—", SOURCE) const to = paint(targetLabel(row), DEST) let line = side == = 0 ? from + " drives " + to : to + " driven by " + from if(row.output) line += " <font color=\"" + DIM + "\">[emulator: " + escTooltip(row.output) + "]</font>" if(!row.physical_id) line += " <font color=\"" + BAD + "\">· UNMAPPED</font>" if(gapReason(row)) line += " <font color=\"" + BAD + "\">· NEEDS CALIBRATION: " + escTooltip(gapReason(row)) + "</font>" return line }) const tail = matches.length + twinMatches.length > 1 ? "<br><font color=\"" + DIM + "\">Click repeatedly to cycle through these assignments.</font>" : "" const twinLines = twinMatches.map(row => { const from = paint(row.physical, SOURCE) const to = paint(row.target, DEST) let line = side == = 0 ? from + " also drives " + to : to + " also driven by " + from if(row.output) line += " <font color=\"" + DIM + "\">[emulator: " + escTooltip(row.output) + "]</font>" return line + " <font color=\"" + DIM + "\">· " + escTooltip(row.reason) + "</font>" }) const rich = lines.concat(twinLines).join("<br>") + tail + repeat return { rich : rich, plain : plain(rich).replace(/ & amp; / g, "&").replace(/ & lt; / g, "<").replace(/ & gt; / g, ">") } }
+  # qml:ControllerMappingView.qml:230
+  def layoutLabel layout:Any id:Any -> Any
+    { const matches = layout ? layout.controls.filter(control => control.id == = id) :[] return matches.length == = 1 ? matches[0].label : id }
+  secondaryRows: Any = twinRoutes.map(twin =>({ target_id : twin.target_id, physical_id : twin.physical_id, physical : layoutLabel(sourceLayout, twin.physical_id), target : twin.target_label or layoutLabel(destinationLayout, twin.target_id), output : twin.output or "", reason : twin.reason or "shares one input with another control", twin : true }
+  # qml:ControllerMappingView.qml:244
+  def targetLabel row:Any -> Any
+    { const names =[] for(const route of nativeRoutes) { if(route.target_id == = row.target_id and route.label and names.indexOf(route.label) < 0) names.push(route.label) } return names.length ? names.join(" / ") + " [" + row.target + "]" : row.target }
+  # qml:ControllerMappingView.qml:252
+  def diagramGap row:Any -> Any
+    { if(!row) return "" const reasons =[] const sourceId = row.physical_id ? sourceOwner(row.physical_id) : "" const sourceControls = sourceLayout ? sourceLayout.controls :[] const destinationControls = destinationLayout ? destinationLayout.controls :[] if(!sourceId) reasons.push("no physical source assigned") else if(sourceControls.filter(control => control.id == = sourceId).length != = 1) reasons.push("source geometry missing or ambiguous: " + sourceId) if(!row.target_id or destinationControls.filter(control => control.id == = row.target_id).length != = 1) reasons.push("destination geometry missing or ambiguous: " +(row.target_id or "unspecified")) return reasons.join("; ") }
+  diagramGaps: Any = rows.map(row =>({ row : row, reason : diagramGap(row) }
+  # qml:ControllerMappingView.qml:270
+  def laneXFor order:Any count:Any x0:Any x1:Any -> Any
+    { if(count <= 1) return(x0 + x1) / 2 const lo = Math.min(x0, x1) + 14 const hi = Math.max(x0, x1) - 14 if(hi <= lo) return(x0 + x1) / 2 return lo +(hi - lo) * order /(count - 1) }
+  # qml:ControllerMappingView.qml:277
+  def point side:Any id:Any -> Any
+    { const layout = side == = 0 ? sourceLayout : destinationLayout const resolvedId = side == = 0 ? sourceOwner(id) : id const matches = layout ? layout.controls.filter(control => control.id == = resolvedId) :[] const control = matches.length == = 1 ? matches[0] : null const panel = diagrams.itemAt(side) if(!control or !panel) return null const position = layout.id == = "brawler64" ? brawlerGeometry.point(resolvedId) : { x : control.x * 8 + 50, y : control.y * 4 + 35 } if(!position) return null return panel.mapToItem(connections, position.x * panel.width / 900, stage.titleHeight + 8 + position.y * stage.diagramHeight / 500) }
+  # qml:ControllerMappingView.qml:289 (Item)
+  ui.Box
+    id = stage
+    stacked: bool = width < 700
+    panelWidth: i64 = Math.max(0, stacked ? width :(width - 36) / 2)
+    diagramHeight: i64 = panelWidth * 500 / 900
+    mut sourceTitleHeight: i64 = 24
+    mut destinationTitleHeight: i64 = 24
+    titleHeight: i64 = Math.max(24, sourceTitleHeight, destinationTitleHeight)
+    panelHeight: i64 = titleHeight + 8 + diagramHeight
+    Layout.fillWidth = true
+    Layout.preferredHeight = stacked ? panelHeight * 2 + 28 : panelHeight
+    onWidthChanged = Qt.callLater(() => { if(connections) connections.requestPaint() }
+    onHeightChanged = Qt.callLater(() => { if(connections) connections.requestPaint() }
+    # qml:ControllerMappingView.qml:302 (Item)
+    ui.Box
+      anchors.fill = parent
+      # qml:ControllerMappingView.qml:304 (Repeater)
+      ui.List
+        id = diagrams
+        model = [view.sourceLayout, view.destinationLayout]
+        onItemAdded = Qt.callLater(() => { if(connections) connections.requestPaint() }
+        delegate:
+          # qml:ControllerMappingView.qml:308 (Item)
+          ui.Box
+            id = panel
+            mut index: i64 = None
+            mut modelData: Any = None
+            titleHeight: i64 = panelTitle.implicitHeight
+            # qml:ControllerMappingView.qml:313
+            def updateTitleHeight -> Any
+              { if(index == = 0) stage.sourceTitleHeight = titleHeight else stage.destinationTitleHeight = titleHeight }
+            onTitleHeightChanged = updateTitleHeight()
+            Component.onCompleted = updateTitleHeight()
+            x = !stage.stacked and index == = 1 ? stage.panelWidth + 36 : 0
+            y = stage.stacked and index == = 1 ? stage.panelHeight + 28 : 0
+            width = stage.panelWidth
+            height = stage.panelHeight
+            # qml:ControllerMappingView.qml:323 (Label)
+            ui.Label
+              id = panelTitle
+              width = parent.width
+              text = (panel.index == = 0 ? "Source · " : "Destination · ") +(panel.modelData ? panel.modelData.name : "Choose a layout")
+              textFormat = Text.PlainText
+              wrapMode = Text.WordWrap
+            # qml:ControllerMappingView.qml:331 (Image)
+            ui.Image
+              objectName = "controllerArtwork" + panel.index
+              visible = !panel.modelData or panel.modelData.id != = "brawler64"
+              y = stage.titleHeight + 8
+              width = parent.width
+              height = stage.diagramHeight
+              fillMode = Image.Stretch
+              sourceSize.width = Math.max(1, Math.ceil(width * Screen.devicePixelRatio))
+              sourceSize.height = Math.max(1, Math.ceil(height * Screen.devicePixelRatio))
+              retainWhileLoading = true
+              source = panel.modelData ? view.settingsModel.controller_diagram(panel.modelData.id, "") : ""
+              Accessible.name = (panel.index == = 0 ? "Source " : "Destination ") +(panel.modelData ? panel.modelData.name : "layout")
+            # qml:ControllerMappingView.qml:347 (Brawler64Diagram)
+            ui.Brawler64Diagram
+              visible = !!panel.modelData and panel.modelData.id == = "brawler64"
+              y = stage.titleHeight + 8
+              width = parent.width
+              height = stage.diagramHeight
+              activeControl = panel.index == = 0 ? view.highlightedSourceId() : view.highlightedDestId()
+              activeControls = view.liveSourceIds.length ?(panel.modelData ? panel.modelData.controls :[]).filter(control => view.controlHighlighted(panel.index, control.id)).map(control => control.id) :[]
+            # qml:ControllerMappingView.qml:355 (Repeater)
+            ui.List
+              model = panel.modelData ? panel.modelData.controls :[]
+              delegate:
+                # qml:ControllerMappingView.qml:357 (AbstractButton)
+                ui.AbstractButton
+                  id = controlHotspot
+                  mut modelData: Any = None
+                  objectName = "controllerControl" + panel.index + "_" + modelData.id
+                  highlighted: bool = view.controlHighlighted(panel.index, modelData.id)
+                  position: Any = panel.modelData.id == = "brawler64" ? brawlerGeometry.point(modelData.id) : { x : modelData.x * 8 + 50, y : modelData.y * 4 + 35 }
+                  x = position.x * panel.width / 900 - width / 2
+                  y = stage.titleHeight + 8 + position.y * stage.diagramHeight / 500 - height / 2
+                  width = Math.max(16, panel.width * 40 / 900)
+                  height = Math.max(16, stage.diagramHeight * 40 / 500)
+                  hoverEnabled = true
+                  activeFocusOnTab = true
+                  Accessible.role = Accessible.Button
+                  Accessible.name = (panel.index == = 0 ? "Source: " : "Destination: ") + modelData.label
+                  Accessible.description = view.controlTooltip(panel.index, modelData).plain
+                  Accessible.onPressAction = controlHotspot.clicked()
+                  background:
+                    # qml:ControllerMappingView.qml:375 (Rectangle)
+                    ui.Rect
+                      color = controlHotspot.highlighted ? "#40ffb454" : "transparent"
+                      radius = Math.min(width, height) / 2
+                      border.width = controlHotspot.highlighted or controlHotspot.activeFocus or view.controlHasGap(panel.index, controlHotspot.modelData.id) ? 2 : 0
+                      border.color = controlHotspot.activeFocus or controlHotspot.highlighted ? "#ffb454" : "#e57474"
+                      # qml:ControllerMappingView.qml:382 (Rectangle)
+                      ui.Rect
+                        visible = controlHotspot.highlighted and panel.modelData.id != = "brawler64"
+                        anchors.centerIn = parent
+                        group: String = controlHotspot.modelData.group or ""
+                        width = (group == = "shoulder" ? 72 : group == = "menu" ? 62 : group == = "dpad" ? 30 : group == = "stick" ? 32 :["rear", "auxiliary", "pointer", "turbo"].indexOf(group) >= 0 ? 36 : 54) * panel.width / 900
+                        height = (group == = "shoulder" ? 32 : group == = "menu" ? 30 : group == = "dpad" ? 30 : group == = "stick" ? 32 :["rear", "auxiliary", "pointer", "turbo"].indexOf(group) >= 0 ? 36 : 54) * stage.diagramHeight / 500
+                        radius = Math.min(width, height) / 2
+                        color = "transparent"
+                        border.color = "#ffb454"
+                        border.width = 2
+                  onClicked = { view.chooseControl(panel.index, modelData.id); view.controlActivated(panel.index, modelData.id) }
+                  onHoveredChanged = { const twinAt =(id) => view.secondaryRows.findIndex(s => panel.index == = 0 ? view.sourceOwner(s.physical_id) == = view.sourceOwner(id) : s.target_id == = id) if(!hovered) { const current = view.hoveredIndex >= 0 and view.hoveredIndex < view.rows.length ? view.rows[view.hoveredIndex] : null if(current and view.rowMatchesControl(current, panel.index, modelData.id)) view.hoveredIndex = - 1 if(view.hoveredTwinIndex >= 0 and twinAt(modelData.id) == = view.hoveredTwinIndex) view.hoveredTwinIndex = - 1 return } const found = view.rows.findIndex(row => view.rowMatchesControl(row, panel.index, modelData.id)) if(found >= 0) { view.hoveredIndex = found view.hoveredTwinIndex = - 1 return } view.hoveredIndex = - 1 view.hoveredTwinIndex = twinAt(modelData.id) }
+                  # qml:ControllerMappingView.qml:430 (ToolTip)
+                  ui.ToolTip
+                    delay = 450
+                    timeout = 0
+                    visible = controlHotspot.hovered or controlHotspot.activeFocus
+                    text = view.controlTooltip(panel.index, controlHotspot.modelData).plain
+                    contentItem:
+                      # qml:ControllerMappingView.qml:435 (Text)
+                      ui.Label
+                        width = 380
+                        wrapMode = Text.Wrap
+                        text = view.controlTooltip(panel.index, controlHotspot.modelData).rich
+                        textFormat = Text.RichText
+                        color = controlHotspot.palette.toolTipText
+    # qml:ControllerMappingView.qml:450 (Canvas)
+    ui.Canvas
+      id = connections
+      anchors.fill = parent
+      onPaint = { const ctx = getContext("2d") ctx.clearRect(0, 0, width, height) ctx.lineJoin = "round" ctx.lineCap = "round" function endpoints(row) { if(!row or !row.physical_id) return null const from = view.point(0, row.physical_id) const to = view.point(1, row.target_id) if(!from or !to) return null return { from : from, to : to } } function traceWire(row, laneX, laneY, dashed) { const ends = endpoints(row) if(!ends) return ctx.beginPath() ctx.setLineDash(dashed ?[5, 4] :[]) ctx.moveTo(ends.from.x, ends.from.y) if(stage.stacked) { ctx.lineTo(ends.from.x, laneY) ctx.lineTo(ends.to.x, laneY) } else { ctx.lineTo(laneX, ends.from.y) ctx.lineTo(laneX, ends.to.y) } ctx.lineTo(ends.to.x, ends.to.y) ctx.stroke() } function dotAt(point, radius) { ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill() } const order = view.rows.map((row, index) =>({ row : row, twin : false, index : index })).concat(view.secondaryRows.map((row, index) =>({ row : row, twin : true, index : index }))).filter(entry => endpoints(entry.row)).sort((a, b) => { const ay =(endpoints(a.row).from.y + endpoints(a.row).to.y) / 2 const by =(endpoints(b.row).from.y + endpoints(b.row).to.y) / 2 return ay - by or(a.twin - b.twin) or a.index - b.index }) const leftPanel = diagrams.itemAt(0) const rightPanel = diagrams.itemAt(1) const lanes = order.map((entry, position) => { let lane = 0 if(stage.stacked and leftPanel and rightPanel) { const y0 = leftPanel.y + leftPanel.height const y1 = rightPanel.y lane = view.laneXFor(position, order.length, y0, y1) } else if(leftPanel and rightPanel) { lane = view.laneXFor(position, order.length, leftPanel.x + leftPanel.width, rightPanel.x) } return { entry : entry, lane : lane } }) function isFocus(entry) { return view.wireHighlighted(entry.twin, entry.index) } function focusColor(entry) { if(!entry.twin and view.gapReason(entry.row)) return "#e57474" return "#ffb454" } ctx.strokeStyle = "#5b6b7c" ctx.globalAlpha = 0.45 ctx.lineWidth = 1.2 for(const item of lanes) { if(isFocus(item.entry)) continue traceWire(item.entry.row, item.lane, item.lane, item.entry.twin) const ends = endpoints(item.entry.row) if(ends) { ctx.fillStyle = ctx.strokeStyle; dotAt(ends.from, 3); dotAt(ends.to, 3) } } for(const item of lanes) { if(!isFocus(item.entry)) continue ctx.strokeStyle = focusColor(item.entry) ctx.globalAlpha = 1 ctx.lineWidth = 3 traceWire(item.entry.row, item.lane, item.lane, false) const ends = endpoints(item.entry.row) if(ends) { ctx.fillStyle = ctx.strokeStyle; dotAt(ends.from, 5); dotAt(ends.to, 5) } } ctx.globalAlpha = 1 ctx.setLineDash([]) }
+  # qml:ControllerMappingView.qml:540 (Label)
+  ui.Label
+    objectName = "controllerLiveMappingFeedback"
+    Layout.fillWidth = true
+    visible = !!view.gamepad and !!view.sourceDeviceId and view.inputFeedbackEnabled
+    wrapMode = Text.WordWrap
+    textFormat = Text.PlainText
+    color = view.liveSourceIds.length ? "#ffb454" : palette.text
+    text = view.liveSourceIds.length ? "Pressed: " + view.liveSourceIds.map(id => view.layoutLabel(view.sourceLayout, id)).join(" / ") +(view.liveRows.length ? " → " + view.liveRows.map(row => view.targetLabel(row) +(row.output ? " [" + row.output + "]" : "")).join("; ") : " — no assignment in this view") : "Press a button or move a stick on the source controller to highlight its mappings."
+  # qml:ControllerMappingView.qml:553 (Label)
+  ui.Label
+    Layout.fillWidth = true
+    wrapMode = Text.WordWrap
+    textFormat = Text.PlainText
+    text = { const assigned = view.rows.filter(row => !!row.physical_id).length const shared = view.secondaryRows.length return view.rows.length ? "Displayed assignments: " + assigned + "/" + view.rows.length + " have a source · " +(view.rows.length - assigned) + " unmapped." +(shared ? " " + shared + " shared input" +(shared == = 1 ? "" : "s") + " drawn dashed." : "") + " Hover a control to isolate its wire; click to pin it. This counts only this view, not whole-game coverage or runtime readiness." : "No assignments in this view." }
+  # qml:ControllerMappingView.qml:567 (ColumnLayout)
+  ui.Column
+    visible = !view.simple
+    Layout.fillWidth = true
+    # qml:ControllerMappingView.qml:570 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      textFormat = Text.PlainText
+      text = { const total = view.rows.length const drawable = total - view.diagramGaps.length return total ? "Diagram coverage: " + drawable + "/" + total + " assignments (" + Math.round(1000 * drawable / total) / 10 + "%) have both endpoints represented." + " This measures this diagram only, not calibration, game coverage, or runtime behavior." : "Diagram coverage: no assignments to measure." }
+    # qml:ControllerMappingView.qml:583 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      visible = view.diagramGap(view.selected).length > 0
+      text = "Selected connection cannot be fully drawn: " + view.diagramGap(view.selected) + ". The mapping remains listed; missing geometry does not remove or remap it."
+      textFormat = Text.PlainText
+      wrapMode = Text.WordWrap
+      color = "#e57474"
+    # qml:ControllerMappingView.qml:592 (LbButton)
+    ui.LbButton
+      visible = view.diagramGaps.length > 0
+      text = "Next undrawn connection (" + view.diagramGaps.length + ")" onClicked : { const indices =[] view.rows.forEach((row, index) => { if(view.diagramGap(row)) indices.push(index) }) if(!indices.length) return const next = indices.find(index => index > view.selectedIndex) view.selectedIndex = next == = undefined ? indices[0] : next }
+      Accessible.description = "Highlight the next assignment with an unassigned source or missing or ambiguous diagram geometry."
+    # qml:ControllerMappingView.qml:604 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      visible = view.gapReason(view.selected).length > 0
+      text = "Needs calibration: " + view.gapReason(view.selected) + ". Repair the saved controller calibration or choose another controller. A drawn connection does not prove a measured native input."
+      textFormat = Text.PlainText
+      wrapMode = Text.WordWrap
+      color = "#e57474"
+    # qml:ControllerMappingView.qml:613 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = view.selected ? view.selected.reason +(view.selected.output ? " · Emulator output: " + view.selected.output : "") : view.focusedSourceControl ? "Selected source control: " + view.focusedSourceControl +
+      . No assignment in this view. = view.rows.length ? "Choose a mapped connection." : "No mapping rows available."
+    # qml:ControllerMappingView.qml:620 (LbCheckBox)
+    ui.LbCheckBox
+      id = nativeDetails
+      visible = view.nativeRoutes.length > 0
+      text = "Show technical native-field details"
+      checked = false
+    # qml:ControllerMappingView.qml:626 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      visible = nativeDetails.checked and text.length > 0
+      textFormat = Text.PlainText
+      text = view.selected ? view.nativeRoutes.filter(route => route.target_id == = view.selected.target_id).map(route => { const assignment = route.assignment const field = assignment.field const mode = assignment.output ? "button " +(assignment.sequence or "standard") + " · " + assignment.output +(route.explicit ? " · explicit override" : " · default route") : assignment.controller_aim ? "controller aim" : assignment.relative_velocity ? "stick velocity" : "absolute axis" const state = route.analog_state const behavior = !field.analog ? "" : !state ? "\nNative analog behavior: not captured; reinspect for details." : "\nNative analog behavior: key step " + state.keydelta +(state.keydelta == = 0 ? " (single-step press behavior)" : "") + " · center step " +(state.centerdelta == = null ? "not applicable/exposed" : state.centerdelta) + " · sensitivity " + state.sensitivity + "% · reverse " + state.reverse + " · reset " + state.reset + " · wraps " + state.wraps return "Native field: " +(route.label ? route.label + " · " : "") + field.tag + " / " + field.input_type + " · mask " + field.mask + " · default " + field.defvalue + " · " + mode +(assignment.output ? "" : " · range " +(assignment.stick_range or "full")) + behavior }
+      ) = ""
+    # qml:ControllerMappingView.qml:640 (Label)
+    ui.Label
+      Layout.fillWidth = true
+      wrapMode = Text.WordWrap
+      text = "Click a control or Tab to it and press Space to highlight its assignment. Hover any control to isolate its wire. Activate a shared control repeatedly to cycle through its connections. Schematics show catalog geometry; they are not product photographs or runtime verification."
+      opacity = 0.7

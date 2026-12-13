@@ -1,0 +1,1805 @@
+## Auto-ported from qbittorrent.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::HashMap
+# use std::ffi::OsStr
+# use std::path::{Component,Path,PathBuf}
+# use std::thread
+# use std::time::{Duration,Instant}
+# use anyhow::{Context,Result,bail}
+# use lava_torrent::torrent::v1::Torrent
+# use serde::Deserialize
+# use ureq::unversioned::multipart::{Form,Part}
+# use crate::download_plan::DownloadPlan
+# use crate::settings::{AppSettings,DownloadJob,NewDownloadJob}
+# rs:qbittorrent.rs:15
+def LUNCHPAIL_CATEGORY -> String
+  "lunchpail"
+# rs:qbittorrent.rs:16
+def MINIMUM_STORAGE_RESERVE_BYTES -> i64
+  (64 * 1024) * 1024
+# rs:qbittorrent.rs:17
+def MAXIMUM_STORAGE_RESERVE_BYTES -> i64
+  (1024 * 1024) * 1024
+# rs:qbittorrent.rs:20
+struct EnqueueRequest
+  game_id: String
+  launchbox_db_id: i64
+  title: String
+  platform: String
+  source_kind: String
+  torrent_url: String
+  torrent_bytes: Array[i64]
+  selected_file_index: i64
+  selected_file_path: String
+  download_plan: Option[DownloadPlan]
+  adopt_existing_torrent: bool
+
+def EnqueueRequest_default -> EnqueueRequest
+  EnqueueRequest
+    game_id: ""
+    launchbox_db_id: 0
+    title: ""
+    platform: ""
+    source_kind: ""
+    torrent_url: ""
+    torrent_bytes: []
+    selected_file_index: 0
+    selected_file_path: ""
+    download_plan: None
+    adopt_existing_torrent: false
+
+# rs:qbittorrent.rs:35
+struct MagnetMetadataReview
+  torrent_bytes: Array[i64]
+  info_hash: String
+  created_for_review: bool
+
+def MagnetMetadataReview_default -> MagnetMetadataReview
+  MagnetMetadataReview
+    torrent_bytes: []
+    info_hash: ""
+    created_for_review: false
+
+## What a metadata review did to qBittorrent state, so the caller can undo
+## exactly that: `created` torrents are deleted, `started` torrents are
+## paused again once the metadata has been exported.
+# rs:qbittorrent.rs:45
+struct MagnetReviewLease
+  created: bool
+  started: bool
+
+def MagnetReviewLease_default -> MagnetReviewLease
+  MagnetReviewLease
+    created: false
+    started: false
+
+# rs:qbittorrent.rs:51
+struct DownloadPreflight
+  can_queue: bool
+  blocked_reason: String
+  blocked_terminal: bool
+  selection_kind: String
+  selected_bytes: i64
+  required_download_bytes: i64
+  required_install_bytes: i64
+  download_available_bytes: i64
+  install_available_bytes: i64
+  shared_filesystem: bool
+  uses_install_destination: bool
+  download_path: Path
+  install_path: Path
+  file_link_mode: String
+
+def DownloadPreflight_default -> DownloadPreflight
+  DownloadPreflight
+    can_queue: false
+    blocked_reason: ""
+    blocked_terminal: false
+    selection_kind: ""
+    selected_bytes: 0
+    required_download_bytes: 0
+    required_install_bytes: 0
+    download_available_bytes: 0
+    install_available_bytes: 0
+    shared_filesystem: false
+    uses_install_destination: false
+    download_path: ""
+    install_path: ""
+    file_link_mode: ""
+
+# rs:qbittorrent.rs:73
+struct ReviewedTorrentFile
+  index: i64
+  path: String
+  byte_size: i64
+
+def ReviewedTorrentFile_default -> ReviewedTorrentFile
+  ReviewedTorrentFile
+    index: 0
+    path: ""
+    byte_size: 0
+
+# rs:qbittorrent.rs:79
+struct AddedTorrent
+  files: Array[Tuple[i64, String]]
+  client_save_path: String
+  existed: bool
+
+def AddedTorrent_default -> AddedTorrent
+  AddedTorrent
+    files: []
+    client_save_path: ""
+    existed: false
+
+# rs:qbittorrent.rs:86
+struct TorrentSnapshot
+  state: String
+  queue_blocked: bool
+  force_start: bool
+  progress: f64
+  download_speed: i64
+  downloaded_bytes: i64
+  total_bytes: i64
+  message: String
+  client_save_path: String
+
+def TorrentSnapshot_default -> TorrentSnapshot
+  TorrentSnapshot
+    state: ""
+    queue_blocked: false
+    force_start: false
+    progress: 0.0
+    download_speed: 0
+    downloaded_bytes: 0
+    total_bytes: 0
+    message: ""
+    client_save_path: ""
+
+# rs:qbittorrent.rs:99
+struct ExistingTorrentSummary
+  info_hash: String
+  name: String
+  category: String
+  state: String
+  progress: f64
+  size: i64
+  total_size: i64
+  save_path: String
+
+def ExistingTorrentSummary_default -> ExistingTorrentSummary
+  ExistingTorrentSummary
+    info_hash: ""
+    name: ""
+    category: ""
+    state: ""
+    progress: 0.0
+    size: 0
+    total_size: 0
+    save_path: ""
+
+## qBittorrent reports `-1` for size and delay fields while a magnet has no
+## metadata yet, so those fields cannot be plain unsigned integers.
+# rs:qbittorrent.rs:114
+def signed_size deserializer:D -> Result[i64, Error]
+  mut value = i64_deserialize deserializer?
+  Ok ((u64_try_from value) ?? 0)
+
+# rs:qbittorrent.rs:123
+struct TorrentInfo
+  hash: String
+  name: String
+  category: String
+  state: String
+  force_start: bool
+  num_seeds: i64
+  availability: f64
+  progress: f64
+  dlspeed: i64
+  downloaded: i64
+  size: i64
+  total_size: i64
+  save_path: String
+
+def TorrentInfo_default -> TorrentInfo
+  TorrentInfo
+    hash: ""
+    name: ""
+    category: ""
+    state: ""
+    force_start: false
+    num_seeds: 0
+    availability: 0.0
+    progress: 0.0
+    dlspeed: 0
+    downloaded: 0
+    size: 0
+    total_size: 0
+    save_path: ""
+
+# rs:qbittorrent.rs:152
+struct TorrentFileInfo
+  index: i64
+  name: String
+  size: i64
+  progress: f64
+  availability: f64
+
+def TorrentFileInfo_default -> TorrentFileInfo
+  TorrentFileInfo
+    index: 0
+    name: ""
+    size: 0
+    progress: 0.0
+    availability: 0.0
+
+# rs:qbittorrent.rs:162
+struct QbittorrentConnectionDetails
+  version: String
+  default_save_path: String
+
+def QbittorrentConnectionDetails_default -> QbittorrentConnectionDetails
+  QbittorrentConnectionDetails
+    version: ""
+    default_save_path: ""
+
+# rs:qbittorrent.rs:168
+struct QbittorrentPreferences
+  save_path: String
+
+def QbittorrentPreferences_default -> QbittorrentPreferences
+  QbittorrentPreferences
+    save_path: ""
+
+# rs:qbittorrent.rs:173
+struct QbittorrentClient
+  base_url: String
+  agent: Agent
+
+def QbittorrentClient_default -> QbittorrentClient
+  QbittorrentClient
+    base_url: ""
+
+# rs:qbittorrent.rs:179
+enum DownloadSelection
+  All
+  Exact(Array[Tuple[i64, String]])
+
+# --- impl QbittorrentClient (rs:qbittorrent.rs:184) ---
+# rs:qbittorrent.rs:185
+def QbittorrentClient_authenticated settings:AppSettings password:String -> Result[QbittorrentClient]
+  settings.validate?
+  mut client = QbittorrentClient { base_url: settings.qbittorrent_base_url, agent: ((((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 4))).timeout_global (Some (rs_compat.Duration_from_secs 12))).http_status_as_error false).user_agent "Lunchpail/0.1 qBittorrent integration").build }
+  mut url = client.endpoint "auth/login"
+  mut response = (((client.agent.post url).header "Referer" client.base_url).send_form [["username", settings.qbittorrent_username], ["password", password]]).with_context (fn () = "connecting to qBittorrent at ${client.base_url}")?
+  _tup0 = response_text response?
+  mut status = _tup0[0]
+  mut body = _tup0[1]
+  if (status != 200) or (body.trim != "Ok.")
+    bail_macro "qBittorrent rejected the login (HTTP {status}): {}" (concise_body body)
+  Ok client
+
+# rs:qbittorrent.rs:217
+def QbittorrentClient_version self:QbittorrentClient -> Result[String]
+  mut response = ((self.agent.get (self.endpoint "app/version")).header "Referer" self.base_url).call.context "requesting qBittorrent version"?
+  _tup1 = response_text response?
+  mut status = _tup1[0]
+  mut body = _tup1[1]
+  require_success status body "qBittorrent version request"?
+  mut version = body.trim
+  if version.is_empty
+    bail_macro "qBittorrent returned an empty version"
+  Ok version
+
+# rs:qbittorrent.rs:233
+def QbittorrentClient_default_save_path self:QbittorrentClient -> Result[String]
+  mut response = ((self.agent.get (self.endpoint "app/preferences")).header "Referer" self.base_url).call.context "requesting qBittorrent download preferences"?
+  _tup2 = response_text response?
+  mut status = _tup2[0]
+  mut body = _tup2[1]
+  require_success status body "qBittorrent preferences request"?
+  mut preferences = (serde_json_from_str body).with_context (fn () = "decoding qBittorrent preferences: ${concise_body body}")?
+  Ok preferences.save_path.trim
+
+# rs:qbittorrent.rs:249
+def QbittorrentClient_add self:QbittorrentClient torrent_bytes:Array[i64] info_hash:String save_path:String selection:DownloadSelection reviewed_files:Array[Tuple[i64, String]] -> Result[Array[Tuple[i64, String]]]
+  (self.add_with_placement torrent_bytes info_hash save_path selection reviewed_files false) |> map (fn (added) = added.files)
+
+# rs:qbittorrent.rs:268
+def QbittorrentClient_add_with_placement self:QbittorrentClient torrent_bytes:Array[i64] info_hash:String save_path:String selection:DownloadSelection reviewed_files:Array[Tuple[i64, String]] adopt_existing_torrent:bool -> Result[AddedTorrent]
+  _tup3 = rs_compat.if_else (self.torrent_info info_hash?.is_some) (rs_compat.if_else (((self.torrent_info info_hash?.unwrap).category != LUNCHPAIL_CATEGORY) and adopt_existing_torrent) ((self.torrent_info info_hash?.unwrap).category = LUNCHPAIL_CATEGORY) (ensure_owned (self.torrent_info info_hash?.unwrap)?) true (self.torrent_info info_hash?.unwrap)) [false, ((None).context "qBittorrent accepted the torrent but did not index it"?)]
+  mut existed = _tup3[0]
+  mut info = _tup3[1]
+  mut files = self.apply_selection info_hash selection existed true?
+  mut files = (reviewed_files |> map (fn (index, path) = (verified_file files index path) |> map (fn (file) = [file.index, file.name])))?
+  mut client_save_path = rs_compat.if_else info.save_path.trim.is_empty save_path info.save_path.trim
+  Ok (AddedTorrent { files: files, client_save_path: client_save_path, existed: existed })
+
+# rs:qbittorrent.rs:348
+def QbittorrentClient_add_magnet_for_review self:QbittorrentClient magnet_uri:String info_hash:String save_path:String -> Result[MagnetReviewLease]
+  mut lease = rs_compat.if_else (self.torrent_info info_hash?.is_some) (MagnetReviewLease { created: false, started: ((((self.torrent_info info_hash?.unwrap).state.to_lower).contains "pause" or ((self.torrent_info info_hash?.unwrap).state.to_lower).contains "stop") and (((self.torrent_info info_hash?.unwrap).state.to_lower).contains "meta" or ((self.torrent_info info_hash?.unwrap).state.to_lower).ends_with "dl")) }) (MagnetReviewLease { created: true, started: true })
+  if lease.started
+    self.resume_owned info_hash?
+  Ok lease
+
+# rs:qbittorrent.rs:396
+def QbittorrentClient_export_torrent self:QbittorrentClient info_hash:String maximum_bytes:i64 -> Result[Option[Array[i64]]]
+  mut response = (((self.agent.get (self.endpoint "torrents/export")).header "Referer" self.base_url).query "hash" info_hash).call.context "requesting reviewed torrent metadata from qBittorrent"?
+  mut status = response.status.as_u16
+  if rs_compat.matches_pat status
+    return Ok None
+  if not ((200..300).contains status)
+    mut body = ((response.body_mut.with_config.limit 4096).lossy_utf8 true).read_to_string.unwrap_or_default
+    bail_macro "qBittorrent torrent export failed (HTTP {status}): {}" (concise_body body)
+  mut bytes = (response.body_mut.with_config.limit (maximum_bytes.rs_compat.saturating_add 1)).read_to_vec.context "reading reviewed torrent metadata from qBittorrent"?
+  if bytes.is_empty
+    return Ok None
+  if bytes.length > maximum_bytes
+    bail_macro "qBittorrent returned torrent metadata larger than the review limit"
+  Ok (Some bytes)
+
+# rs:qbittorrent.rs:436
+def QbittorrentClient_snapshot self:QbittorrentClient info_hash:String selected_files:Option[Array[Tuple[i64, String]]] -> Result[TorrentSnapshot]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  _tup4 = rs_compat.if_else selected_files.is_some [((selected_snapshot (self.files info_hash?) (selected_files.unwrap)?)[0]), ((selected_snapshot (self.files info_hash?) (selected_files.unwrap)?)[1]), ((selected_snapshot (self.files info_hash?) (selected_files.unwrap)?)[2]), ((selected_files.unwrap).any (fn (index, _) = (self.files info_hash?).any (fn (file) = ((file.index == index) and (file.progress < 0.999999)) and (file.availability <= 0.0))))] [info.progress, info.downloaded, info.size, info.availability <= 0.0]
+  mut progress = _tup4[0]
+  mut downloaded_bytes = _tup4[1]
+  mut total_bytes = _tup4[2]
+  mut selected_unavailable = _tup4[3]
+  mut state = normalized_state info.state progress
+  mut queue_blocked = info.state.eq_ignore_ascii_case "queuedDL"
+  mut message = match_expr state
+  Ok (TorrentSnapshot
+    state: state
+    queue_blocked: queue_blocked
+    force_start: info.force_start
+    progress: (progress.rs_compat.clamp_i64 0.0 1.0)
+    download_speed: info.dlspeed
+    downloaded_bytes: downloaded_bytes
+    total_bytes: total_bytes
+    message: message
+    client_save_path: info.save_path)
+
+# rs:qbittorrent.rs:498
+def QbittorrentClient_existing_torrents self:QbittorrentClient -> Result[Array[ExistingTorrentSummary]]
+  mut response = ((((self.agent.get (self.endpoint "torrents/info")).header "Referer" self.base_url).query "sort" "name").query "limit" "5000").call.context "requesting existing qBittorrent torrents"?
+  _tup5 = response_text response?
+  mut status = _tup5[0]
+  mut body = _tup5[1]
+  require_success status body "qBittorrent torrent list request"?
+  mut torrents = (((serde_json_from_str body).with_context (fn () = "decoding qBittorrent torrent list: ${concise_body body}")?) |> filter (fn (torrent) = (torrent.hash.length == 40) and torrent.hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit))) |> map fn (torrent)
+    ExistingTorrentSummary
+      info_hash: torrent.hash.to_lower
+      name: torrent.name
+      category: torrent.category
+      state: torrent.state
+      progress: (torrent.progress.rs_compat.clamp_i64 0.0 1.0)
+      size: torrent.size
+      total_size: (torrent.total_size.rs_compat.max_i64 torrent.size)
+      save_path: torrent.save_path
+  torrents.sort_by (fn (left, right) = (left.name.to_lower.cmp right.name.to_lower).then_with (fn () = left.info_hash.cmp right.info_hash))
+  Ok torrents
+
+# rs:qbittorrent.rs:536
+def QbittorrentClient_pause self:QbittorrentClient info_hash:String -> Result[i64]
+  self.control_with_fallback "torrents/stop" "torrents/pause" info_hash
+
+# rs:qbittorrent.rs:540
+def QbittorrentClient_pause_owned self:QbittorrentClient info_hash:String -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  self.pause info_hash
+
+# rs:qbittorrent.rs:548
+def QbittorrentClient_resume self:QbittorrentClient info_hash:String -> Result[i64]
+  self.start info_hash
+
+# rs:qbittorrent.rs:552
+def QbittorrentClient_resume_owned self:QbittorrentClient info_hash:String -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  self.resume info_hash
+
+# rs:qbittorrent.rs:560
+def QbittorrentClient_recover_owned self:QbittorrentClient info_hash:String -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  self.recheck info_hash?
+  self.resume info_hash
+
+# rs:qbittorrent.rs:569
+def QbittorrentClient_recover_or_readd_owned self:QbittorrentClient torrent_bytes:Array[i64] info_hash:String client_save_path:String selection:DownloadSelection reviewed_files:Array[Tuple[i64, String]] -> Result[bool]
+  if client_save_path.trim.is_empty
+    bail_macro "recovery requires the exact persisted qBittorrent save path"
+  mut torrent = (Torrent_read_from_bytes torrent_bytes).map_err (fn (error) = anyhow_macro "retained torrent metadata is invalid: {error}")?
+  if not (torrent.info_hash.eq_ignore_ascii_case info_hash)
+    bail_macro "retained torrent metadata does not match the failed download"
+  mut added = self.add_with_placement torrent_bytes info_hash client_save_path selection reviewed_files false?
+  self.recheck info_hash?
+  self.resume info_hash?
+  Ok (not added.existed)
+
+# rs:qbittorrent.rs:598
+def QbittorrentClient_cancel self:QbittorrentClient info_hash:String -> Result[i64]
+  mut response = (((self.agent.post (self.endpoint "torrents/delete")).header "Referer" self.base_url).send_form [["hashes", info_hash], ["deleteFiles", "false"]]).context "removing torrent from qBittorrent"?
+  _tup6 = response_text response?
+  mut status = _tup6[0]
+  mut body = _tup6[1]
+  require_success status body "qBittorrent cancel request"
+
+# rs:qbittorrent.rs:609
+def QbittorrentClient_cancel_owned self:QbittorrentClient info_hash:String -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  self.cancel info_hash
+
+# rs:qbittorrent.rs:617
+def QbittorrentClient_discard_review_if_present self:QbittorrentClient info_hash:String -> Result[i64]
+  _opt7 = self.torrent_info info_hash?
+  if _opt7.is_none
+    return Ok 
+  mut info = _opt7.unwrap
+  ensure_owned info?
+  self.cancel info_hash
+
+# rs:qbittorrent.rs:625
+def QbittorrentClient_reconfigure self:QbittorrentClient info_hash:String selection:DownloadSelection start_after:bool -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  (self.apply_selection info_hash selection true start_after) |> map (fn (_) = )
+
+# rs:qbittorrent.rs:639
+def QbittorrentClient_start self:QbittorrentClient info_hash:String -> Result[i64]
+  self.control_with_fallback "torrents/start" "torrents/resume" info_hash
+
+# rs:qbittorrent.rs:645
+def QbittorrentClient_set_force_start_owned self:QbittorrentClient info_hash:String enabled:bool -> Result[i64]
+  mut info = (self.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer in qBittorrent")?
+  ensure_owned info?
+  if info.force_start == enabled
+    return Ok 
+  mut response = (((self.agent.post (self.endpoint "torrents/setForceStart")).header "Referer" self.base_url).send_form [["hashes", info_hash], ["value", rs_compat.if_else enabled "true" "false"]]).context "setting Lunchpail torrent queue priority"?
+  _tup8 = response_text response?
+  mut status = _tup8[0]
+  mut body = _tup8[1]
+  require_success status body "qBittorrent force-start request"
+
+# rs:qbittorrent.rs:666
+def QbittorrentClient_recheck self:QbittorrentClient info_hash:String -> Result[i64]
+  mut response = (((self.agent.post (self.endpoint "torrents/recheck")).header "Referer" self.base_url).send_form [["hashes", info_hash]]).context "requesting a qBittorrent data recheck"?
+  _tup9 = response_text response?
+  mut status = _tup9[0]
+  mut body = _tup9[1]
+  require_success status body "qBittorrent data recheck"
+
+# rs:qbittorrent.rs:677
+def QbittorrentClient_apply_selection self:QbittorrentClient info_hash:String selection:DownloadSelection stop_first:bool start_after:bool -> Result[Array[TorrentFileInfo]]
+  mut files = self.files info_hash?
+  mut all_indices = (files |> map (fn (file) = file.index)).join "|"
+  if all_indices.is_empty
+    bail_macro "qBittorrent returned no files for torrent {info_hash}"
+  _m10 = selection
+  match _m10
+    DownloadSelection.All ->
+      0
+    DownloadSelection.Exact(selected_files) ->
+      if selected_files.is_empty
+        bail_macro "at least one exact torrent file must be selected"
+      for _for11 in selected_files
+        mut file_index = _for11[0]
+        mut expected_path = _for11[1]
+        verified_file files file_index expected_path?
+  if stop_first
+    self.pause info_hash?
+  _m12 = selection
+  match _m12
+    DownloadSelection.All -> self.set_file_priority info_hash all_indices 1?
+    DownloadSelection.Exact(selected_files) ->
+      mut selected_indices = (selected_files |> map (fn (index, _) = index)).join "|"
+      self.set_file_priority info_hash all_indices 0?
+      self.set_file_priority info_hash selected_indices 7?
+  if start_after
+    self.start info_hash?
+  Ok files
+
+# rs:qbittorrent.rs:727
+def QbittorrentClient_control_with_fallback self:QbittorrentClient primary:String legacy:String info_hash:String -> Result[i64]
+  mut response = (((self.agent.post (self.endpoint primary)).header "Referer" self.base_url).send_form [["hashes", info_hash]]).with_context (fn () = "calling qBittorrent $primary")?
+  _tup13 = response_text response?
+  mut status = _tup13[0]
+  mut body = _tup13[1]
+  if status == 404
+    mut response = (((self.agent.post (self.endpoint legacy)).header "Referer" self.base_url).send_form [["hashes", info_hash]]).with_context (fn () = "calling legacy qBittorrent $legacy")?
+    _tup14 = response_text response?
+    mut status = _tup14[0]
+    mut body = _tup14[1]
+    return require_success status body "legacy qBittorrent control request"
+  require_success status body "qBittorrent control request"
+
+# rs:qbittorrent.rs:748
+def QbittorrentClient_torrent_info self:QbittorrentClient info_hash:String -> Result[Option[TorrentInfo]]
+  mut response = (((self.agent.get (self.endpoint "torrents/info")).header "Referer" self.base_url).query "hashes" info_hash).call.context "requesting qBittorrent torrent state"?
+  _tup15 = response_text response?
+  mut status = _tup15[0]
+  mut body = _tup15[1]
+  require_success status body "qBittorrent torrent state request"?
+  mut torrents = (serde_json_from_str body).with_context (fn () = "decoding qBittorrent torrent state: ${concise_body body}")?
+  Ok (torrents.rs_compat.str_find (fn (torrent) = torrent.hash.eq_ignore_ascii_case info_hash))
+
+# rs:qbittorrent.rs:769
+def QbittorrentClient_files self:QbittorrentClient info_hash:String -> Result[Array[TorrentFileInfo]]
+  mut response = (((self.agent.get (self.endpoint "torrents/files")).header "Referer" self.base_url).query "hash" info_hash).call.context "requesting qBittorrent torrent files"?
+  _tup16 = response_text response?
+  mut status = _tup16[0]
+  mut body = _tup16[1]
+  require_success status body "qBittorrent torrent files request"?
+  (serde_json_from_str body).with_context (fn () = "decoding qBittorrent torrent files: ${concise_body body}")
+
+# rs:qbittorrent.rs:787
+def QbittorrentClient_set_file_priority self:QbittorrentClient info_hash:String ids:String priority:i64 -> Result[i64]
+  mut priority = priority
+  mut response = (((self.agent.post (self.endpoint "torrents/filePrio")).header "Referer" self.base_url).send_form [["hash", info_hash], ["id", ids], ["priority", priority]]).context "setting qBittorrent file priorities"?
+  _tup17 = response_text response?
+  mut status = _tup17[0]
+  mut body = _tup17[1]
+  require_success status body "qBittorrent file priority request"
+
+# rs:qbittorrent.rs:803
+def QbittorrentClient_set_category self:QbittorrentClient info_hash:String category:String -> Result[i64]
+  mut response = (((self.agent.post (self.endpoint "torrents/setCategory")).header "Referer" self.base_url).send_form [["hashes", info_hash], ["category", category]]).context "assigning the imported torrent to Lunchpail"?
+  _tup18 = response_text response?
+  mut status = _tup18[0]
+  mut body = _tup18[1]
+  require_success status body "qBittorrent category assignment"
+
+# rs:qbittorrent.rs:814
+def QbittorrentClient_ensure_category self:QbittorrentClient -> Result[i64]
+  mut response = ((self.agent.get (self.endpoint "torrents/categories")).header "Referer" self.base_url).call.context "requesting qBittorrent categories"?
+  _tup19 = response_text response?
+  mut status = _tup19[0]
+  mut body = _tup19[1]
+  require_success status body "qBittorrent category request"?
+  mut categories = (serde_json_from_str body).with_context (fn () = "decoding qBittorrent categories: ${concise_body body}")?
+  if categories.keys.any (fn (name) = name == LUNCHPAIL_CATEGORY)
+    return Ok 
+  mut response = (((self.agent.post (self.endpoint "torrents/createCategory")).header "Referer" self.base_url).send_form [["category", LUNCHPAIL_CATEGORY], ["savePath", ""]]).context "creating the Lunchpail qBittorrent category"?
+  _tup20 = response_text response?
+  mut status = _tup20[0]
+  mut body = _tup20[1]
+  require_success status body "qBittorrent category creation"
+
+# rs:qbittorrent.rs:839
+def QbittorrentClient_endpoint self:QbittorrentClient path:String -> String
+  "" + (self.base_url.trim_end_matches "/") + "/api/v2/$path"
+
+# rs:qbittorrent.rs:845
+def test_connection settings:AppSettings password:String -> Result[String]
+  (QbittorrentClient_authenticated settings password?).version
+
+# rs:qbittorrent.rs:849
+def test_connection_details settings:AppSettings password:String -> Result[QbittorrentConnectionDetails]
+  mut client = QbittorrentClient_authenticated settings password?
+  mut version = client.version?
+  mut default_save_path = client.default_save_path.unwrap_or_default
+  Ok (QbittorrentConnectionDetails { version: version, default_save_path: default_save_path })
+
+# rs:qbittorrent.rs:862
+def existing_torrents settings:AppSettings password:String -> Result[Array[ExistingTorrentSummary]]
+  (QbittorrentClient_authenticated settings password?).existing_torrents
+
+# rs:qbittorrent.rs:869
+def export_existing_torrent settings:AppSettings password:String info_hash:String maximum_bytes:i64 -> Result[Array[i64]]
+  if (info_hash.length != 40) or not (info_hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit))
+    bail_macro "existing torrent selection requires a hexadecimal v1 info hash"
+  mut client = QbittorrentClient_authenticated settings password?
+  (client.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer loaded in qBittorrent")?
+  (client.export_torrent info_hash maximum_bytes?).context "qBittorrent did not provide exportable .torrent metadata for this item"
+
+# rs:qbittorrent.rs:887
+def adopt_existing_torrent settings:AppSettings password:String info_hash:String -> Result[i64]
+  mut client = QbittorrentClient_authenticated settings password?
+  mut info = (client.torrent_info info_hash?).with_context (fn () = "torrent $info_hash is no longer loaded in qBittorrent")?
+  if info.category == LUNCHPAIL_CATEGORY
+    return Ok 
+  client.ensure_category?
+  client.set_category info_hash LUNCHPAIL_CATEGORY
+
+# rs:qbittorrent.rs:903
+def inspect_magnet_metadata settings:AppSettings password:String magnet_uri:String info_hash:String client_save_path:String maximum_bytes:i64 -> Result[MagnetMetadataReview]
+  if (info_hash.length != 40) or not (info_hash.bytes.all (fn (byte) = byte.is_ascii_hexdigit))
+    bail_macro "magnet review requires a hexadecimal v1 info hash"
+  if client_save_path.trim.is_empty or (maximum_bytes == 0)
+    bail_macro "magnet review requires a bounded managed destination"
+  mut client = QbittorrentClient_authenticated settings password?
+  mut lease = client.add_magnet_for_review magnet_uri info_hash.to_lower client_save_path?
+  mut created_for_review = lease.created
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 90
+  mut result = loop
+  if true
+    _m21 = client.export_torrent info_hash maximum_bytes
+    match _m21
+      Ok ->
+        mut torrent_bytes = _m21.unwrap
+        break
+      Ok ->
+        mut torrent_bytes = _m21.unwrap
+        ,
+      Ok ->
+        mut None = _m21.unwrap
+        if rs_compat.now < deadline
+          thread_sleep (rs_compat.Duration_from_millis 200)
+      Ok ->
+        mut None = _m21.unwrap
+        break
+        Err (anyhow_macro "qBittorrent did not receive magnet metadata within 90 seconds; leave qBittorrent running and try again")
+      Err ->
+        mut error = _m21.unwrap
+        break
+      Err ->
+        mut error = _m21.unwrap
+        ,
+  mut torrent_bytes = match_expr result
+  mut validation = fn ()
+    if lease.started
+      client.pause_owned info_hash?
+    mut torrent = (Torrent_read_from_bytes torrent_bytes).map_err (fn (error) = anyhow_macro "qBittorrent exported invalid torrent metadata: {error}")?
+    if not (torrent.info_hash.eq_ignore_ascii_case info_hash)
+      bail_macro "qBittorrent metadata does not match the reviewed magnet info hash"
+    Ok 
+  match validation
+    Err error ->
+      if created_for_review
+        client.cancel_owned info_hash
+      return Err error
+    _ -> 0
+  Ok (MagnetMetadataReview { torrent_bytes: torrent_bytes, info_hash: info_hash.to_lower, created_for_review: created_for_review })
+
+# rs:qbittorrent.rs:971
+def discard_magnet_review settings:AppSettings password:String info_hash:String -> Result[i64]
+  (QbittorrentClient_authenticated settings password?).discard_review_if_present info_hash
+
+# rs:qbittorrent.rs:979
+def inspect_enqueue settings:AppSettings store:SettingsStore request:EnqueueRequest -> Result[DownloadPreflight]
+  settings.validate?
+  validate_download_directories settings?
+  mut torrent = (Torrent_read_from_bytes request.torrent_bytes).map_err (fn (error) = anyhow_macro "could not parse selected torrent: {error}")?
+  mut info_hash = torrent.info_hash
+  mut inventory = reviewed_torrent_inventory torrent?
+  mut inventory_by_index = inventory |> map (fn (file) = [file.index, file])
+  mut download_plan = rs_compat.if_else settings.download_entire_torrent None request.download_plan
+  _if22 = download_plan
+  if _if22.is_some
+    mut plan = _if22.unwrap
+    plan.validate?
+    if plan.representative_index != (usize_try_from request.selected_file_index).context "torrent file index is too large"?
+      bail_macro "download plan representative does not match the reviewed file"
+  mut requested_files = requested_files request download_plan.as_ref?
+  mut selected_bytes = reviewed_selection_bytes inventory_by_index requested_files?
+  mut total_bytes = inventory.try_fold 0 (fn (total, file) = (total.checked_add file.byte_size).context "torrent payload byte size overflows")?
+  if (total_bytes == 0) or (selected_bytes == 0)
+    bail_macro "the reviewed download contains no payload bytes"
+  mut existing_jobs = store.jobs_for_info_hash info_hash?
+  mut duplicate = duplicate_download_reason settings existing_jobs request requested_files?
+  mut already_selected = existing_selected_paths existing_jobs?
+  mut required_download_bytes = rs_compat.if_else settings.download_entire_torrent (rs_compat.if_else (existing_jobs.any (fn (job) = is_managed_download job.state and job.torrent_file_index.is_none)) 0 (inventory.try_fold 0 fn (total, file)
+    if already_selected.any (fn (selected) = same_reviewed_file_path selected file.path)
+      Ok total
+    else
+      (total.checked_add file.byte_size).context "torrent payload byte size overflows"?)) (requested_files.try_fold 0 fn (total, index, path)
+    if already_selected.any (fn (selected) = same_reviewed_file_path selected path)
+      Ok total
+    else
+      mut file = (inventory_by_index.get index).context "reviewed torrent selection is no longer available"?
+      (total.checked_add file.byte_size).context "reviewed selection byte size overflows"?)
+  mut reviewed_relative_file = safe_torrent_relative_path request.selected_file_path?
+  mut file_name = reviewed_relative_file.file_name.context "selected torrent file has no filename"?
+  mut planned_install_path = planned_local_target_path settings.rom_directory request.platform info_hash file_name download_plan.as_ref?
+  mut download_path = managed_native_download_path settings.torrent_library_directory
+  mut download_anchor = existing_ancestor download_path?
+  mut uses_install_destination = (settings.file_link_mode != "leave_in_place") or download_plan.as_ref.is_some_and DownloadPlan_is_arcade_machine_layout
+  mut install_path = rs_compat.if_else uses_install_destination planned_install_path (download_path.join reviewed_relative_file)
+  mut install_anchor = rs_compat.if_else uses_install_destination (existing_ancestor install_path?) download_anchor
+  mut download_available_bytes = (fs2_available_space download_anchor).with_context (fn () = "checking available space for ${settings.torrent_library_directory.display}")?
+  mut install_available_bytes = rs_compat.if_else uses_install_destination ((fs2_available_space install_anchor).with_context (fn () = "checking available space for ${install_path.display}")?) download_available_bytes
+  mut shared_filesystem = same_filesystem download_anchor install_anchor?
+  mut required_install_bytes = rs_compat.if_else (settings.file_link_mode == "copy") selected_bytes 0
+  mut download_storage_required = rs_compat.if_else shared_filesystem (storage_with_reserve ((required_download_bytes.checked_add required_install_bytes).context "combined storage requirement overflows"?)) (storage_with_reserve required_download_bytes)
+  mut install_storage_required = rs_compat.if_else shared_filesystem 0 (storage_with_reserve required_install_bytes)
+  mut storage_problem = rs_compat.if_else (download_available_bytes < download_storage_required) (Some "Not enough free space in the torrent library. The reviewed download and safety reserve need ${crate_game_details_format_bytes download_storage_required}, but only ${crate_game_details_format_bytes download_available_bytes} is available.") (rs_compat.if_else (install_available_bytes < install_storage_required) (Some "Not enough free space in the ROM library for copy-on-import. The install and safety reserve need ${crate_game_details_format_bytes install_storage_required}, but only ${crate_game_details_format_bytes install_available_bytes} is available.") None)
+  mut destination_problem = rs_compat.if_else uses_install_destination (match_expr (symlink_metadata install_path)) None
+  mut blocked_terminal = duplicate.is_some or destination_problem.is_some
+  mut blocked_reason = ((duplicate.r_or destination_problem).r_or storage_problem).unwrap_or_default
+  mut selection_kind = rs_compat.if_else settings.download_entire_torrent "whole torrent" (rs_compat.if_else download_plan.is_some "reviewed set" "exact file")
+  Ok (DownloadPreflight
+    can_queue: blocked_reason.is_empty
+    blocked_reason: blocked_reason
+    blocked_terminal: blocked_terminal
+    selection_kind: selection_kind
+    selected_bytes: selected_bytes
+    required_download_bytes: required_download_bytes
+    required_install_bytes: required_install_bytes
+    download_available_bytes: download_available_bytes
+    install_available_bytes: install_available_bytes
+    shared_filesystem: shared_filesystem
+    uses_install_destination: uses_install_destination
+    download_path: download_path
+    install_path: install_path
+    file_link_mode: settings.file_link_mode)
+
+# rs:qbittorrent.rs:1185
+def validate_download_directories settings:AppSettings -> Result[i64]
+  if settings.torrent_library_directory.as_os_str.is_empty
+    bail_macro "choose a native torrent library directory in Settings"
+  if settings.qbittorrent_container_torrent_library_directory.trim.is_empty
+    bail_macro "enter the qBittorrent torrent-library path in Settings"
+  if settings.rom_directory.as_os_str.is_empty
+    bail_macro "choose a native ROM directory in Settings"
+  Ok 
+
+# rs:qbittorrent.rs:1202
+def requested_files request:EnqueueRequest download_plan:Option[DownloadPlan] -> Result[Array[Tuple[i64, String]]]
+  _if23 = download_plan
+  if _if23.is_some
+    mut plan = _if23.unwrap
+    plan.selection |> map (fn (index, path) = Ok [(u32_try_from index).context "torrent file index is too large"?, path])
+  else
+    Ok [[request.selected_file_index, request.selected_file_path]]
+
+# rs:qbittorrent.rs:1224
+def reviewed_torrent_inventory torrent:Torrent -> Result[Array[ReviewedTorrentFile]]
+  _if24 = torrent.files
+  if _if24.is_some
+    mut files = _if24.unwrap
+    files.enumerate |> map (fn (index, file) = Ok (ReviewedTorrentFile { index: ((u32_try_from index).context "torrent file index is too large"?), path: ((file.path.components |> map (fn (component) = component.as_os_str.to_string_lossy)).join "/"), byte_size: ((u64_try_from file.length).context "torrent file has a negative byte length"?) }))
+  else
+    Ok [ReviewedTorrentFile { index: 0, path: torrent.name, byte_size: ((u64_try_from torrent.length).context "torrent payload has a negative byte length"?) }]
+
+# rs:qbittorrent.rs:1253
+def reviewed_selection_bytes inventory:Map[i64, ReviewedTorrentFile] requested_files:Array[Tuple[i64, String]] -> Result[i64]
+  requested_files.try_fold 0 fn (total, index, path)
+    mut file = (inventory.get index).with_context (fn () = "torrent file index $index is no longer available")?
+    if not (reviewed_path_matches file.path path)
+      bail_macro "torrent file index {index} is {}, not the reviewed file {path}" file.path
+    (total.checked_add file.byte_size).context "reviewed selection byte size overflows"
+
+# rs:qbittorrent.rs:1275
+def duplicate_download_reason settings:AppSettings existing_jobs:Array[DownloadJob] request:EnqueueRequest requested_files:Array[Tuple[i64, String]] -> Result[Option[String]]
+  for job in existing_jobs
+    mut present = is_managed_download job.state or ((job.state == "imported") and rs_compat.if_else (settings.file_link_mode == "leave_in_place") job.local_download_path.is_file job.local_target_path.is_file)
+    if (job.game_id != request.game_id) or not present
+      continue
+    mut existing_files = (job_exact_files job?).unwrap_or_default
+    if requested_files.any (fn (_, requested_path) = existing_files.any (fn (_, existing_path) = same_reviewed_file_path existing_path requested_path))
+      return Ok (Some "This exact game download is already queued, downloaded, or installed. Open Downloads or My Collection instead of creating a duplicate.")
+  Ok None
+
+# rs:qbittorrent.rs:1307
+def existing_selected_paths existing_jobs:Array[DownloadJob] -> Result[Array[String]]
+  mut selected = []
+  for job in existing_jobs |> filter (fn (job) = is_managed_download job.state)
+    _if25 = job_exact_files job?
+    if _if25.is_some
+      mut files = _if25.unwrap
+      selected.extend (files |> map (fn (_, path) = path))
+  selected.sort_by (fn (left, right) = (normalized_torrent_path left).cmp (normalized_torrent_path right))
+  selected.dedup_by (fn (left, right) = same_reviewed_file_path left right)
+  Ok selected
+
+# rs:qbittorrent.rs:1323
+def existing_ancestor path:Path -> Result[Path]
+  mut candidate = path.to_path_buf
+  while true
+    _m26 = candidate.metadata
+    match _m26
+      Ok -> return Ok candidate
+      Err ->
+        mut error = _m26.unwrap
+        if error.kind == NotFound
+          0
+      Err ->
+        mut error = _m26.unwrap
+        return (Err error).with_context (fn () = "inspecting storage path ${candidate.display}")
+    _opt27 = candidate.parent
+    if _opt27.is_none
+      bail_macro "no existing filesystem contains {}" path.display
+    mut parent = _opt27.unwrap
+    candidate = parent.to_path_buf
+
+# rs:qbittorrent.rs:1341
+def storage_with_reserve bytes:i64 -> i64
+  if bytes == 0
+    return 0
+  mut reserve = ((bytes / 20).rs_compat.max_i64 MINIMUM_STORAGE_RESERVE_BYTES).rs_compat.min_i64 MAXIMUM_STORAGE_RESERVE_BYTES
+  bytes.rs_compat.saturating_add reserve
+
+# rs:qbittorrent.rs:1352
+def same_filesystem left:Path right:Path -> Result[bool]
+  Ok (left.metadata?.dev == right.metadata?.dev)
+
+# rs:qbittorrent.rs:1359
+def same_filesystem left:Path right:Path -> Result[bool]
+  # rs:qbittorrent.rs:1362
+  def volume path:Path -> Option[String]
+    _m28 = path.components.next?
+    match _m28
+      Component.Prefix(prefix) -> match_expr prefix.kind
+      _ -> None
+
+  Ok ((volume left).is_some_and (fn (left) = Some left == volume right))
+
+# rs:qbittorrent.rs:1383
+def same_filesystem _left:Path _right:Path -> Result[bool]
+  Ok false
+
+# rs:qbittorrent.rs:1387
+def enqueue settings:AppSettings password:String store:SettingsStore request:EnqueueRequest -> Result[DownloadJob]
+  settings.validate?
+  if not (rs_compat.matches_pat request.source_kind)
+    bail_macro "unsupported download source kind {}" request.source_kind
+  validate_download_directories settings?
+  mut preflight = inspect_enqueue settings store request?
+  if not preflight.can_queue
+    bail_macro "{}" preflight.blocked_reason
+  mut torrent = (Torrent_read_from_bytes request.torrent_bytes).map_err (fn (error) = anyhow_macro "could not parse selected torrent: {error}")?
+  mut info_hash = torrent.info_hash
+  mut retained_info_hash = store.retain_torrent_metadata request.source_kind request.torrent_url request.torrent_bytes?
+  if not (retained_info_hash.eq_ignore_ascii_case info_hash)
+    bail_macro "retained torrent metadata identity changed during enqueue"
+  mut existing_jobs = store.jobs_for_info_hash info_hash?
+  mut download_plan = rs_compat.if_else settings.download_entire_torrent None request.download_plan
+  _if29 = download_plan
+  if _if29.is_some
+    mut plan = _if29.unwrap
+    plan.validate?
+    if plan.representative_index != (usize_try_from request.selected_file_index).context "torrent file index is too large"?
+      bail_macro "download plan representative does not match the reviewed file"
+  mut requested_files = requested_files request download_plan.as_ref?
+  mut native_download_path = managed_native_download_path settings.torrent_library_directory
+  (create_dir_all native_download_path).with_context (fn () = "creating native download directory ${native_download_path.display}")?
+  mut requested_client_save_path = managed_client_save_path settings.qbittorrent_container_torrent_library_directory
+  mut progress_file_index = rs_compat.if_else settings.download_entire_torrent None (Some request.selected_file_index)
+  mut selection = active_selection existing_jobs settings.download_entire_torrent requested_files?
+  mut reviewed_relative_file = safe_torrent_relative_path request.selected_file_path?
+  mut file_name = reviewed_relative_file.file_name.context "selected torrent file has no filename"?
+  mut local_target_path = planned_local_target_path settings.rom_directory request.platform info_hash file_name download_plan.as_ref?
+  mut client = QbittorrentClient_authenticated settings password?
+  if request.adopt_existing_torrent and let
+  Some existing = client.torrent_info info_hash?
+  if true
+    if existing.save_path.trim.is_empty
+      bail_macro "qBittorrent did not report a save path for the torrent being imported"
+    mut existing_files = client.files info_hash?
+    for _for30 in requested_files
+      mut index = _for30[0]
+      mut reviewed_path = _for30[1]
+      mut actual = verified_file existing_files index reviewed_path?
+      (native_path_for_client_file settings.torrent_library_directory settings.qbittorrent_container_torrent_library_directory existing.save_path actual.name).context "the existing torrent is outside the configured qBittorrent/native library mapping; update that mapping in Settings before importing it"?
+  mut added = client.add_with_placement request.torrent_bytes info_hash requested_client_save_path selection requested_files request.adopt_existing_torrent?
+  mut actual_files = added.files
+  _if31 = download_plan.as_mut
+  if _if31.is_some
+    mut plan = _if31.unwrap
+    for member in plan.members
+      mut member_index = (u32_try_from member.index).context "torrent file index is too large"?
+      member.torrent_path = ((actual_files.rs_compat.str_find (fn (index, _) = index == member_index)) |> map (fn (_, path) = path)).with_context (fn () = "qBittorrent did not return planned file index $member_index")?
+    plan.validate?
+  mut actual_file_path = ((actual_files.rs_compat.str_find (fn (index, _) = index == request.selected_file_index)) |> map (fn (_, path) = path)).context "qBittorrent did not return the reviewed representative file"?
+  mut client_save_path = added.client_save_path
+  mut local_source_path = native_path_for_client_file settings.torrent_library_directory settings.qbittorrent_container_torrent_library_directory client_save_path actual_file_path?
+  mut serialized_plan = (download_plan |> map (fn (plan) = (serde_json_to_string plan).context "encoding download plan")).transpose?.unwrap_or_default
+  mut priority_warning = (client.set_force_start_owned info_hash true).err |> map (fn (error) = error)
+  mut job = DownloadJob_queued (NewDownloadJob
+    game_id: request.game_id
+    launchbox_db_id: request.launchbox_db_id
+    title: request.title
+    platform: request.platform
+    source_kind: request.source_kind
+    torrent_url: request.torrent_url
+    torrent_file_index: progress_file_index
+    torrent_file_path: actual_file_path
+    info_hash: info_hash
+    client_save_path: client_save_path
+    local_download_path: local_source_path
+    local_target_path: local_target_path
+    download_plan: serialized_plan)
+  _if32 = priority_warning
+  if _if32.is_some
+    mut error = _if32.unwrap
+    job.message = "Could not force-start Lunchpail download; will retry: $error"
+  Ok job
+
+# rs:qbittorrent.rs:1554
+def planned_local_target_path rom_directory:Path platform:String info_hash:String reviewed_file_name:String download_plan:Option[DownloadPlan] -> Result[Path]
+  _if33 = download_plan and plan.is_optical_multidisc
+  if _if33.is_some
+    mut plan = _if33.unwrap
+    return Ok (((rom_directory.join (safe_path_component platform)).join (safe_path_component plan.display_name)).join plan.playlist_filename)
+  _if34 = download_plan and plan.is_arcade_machine_layout
+  if _if34.is_some
+    mut plan = _if34.unwrap
+    mut representative = plan.representative_member.context "arcade machine plan representative is missing"?
+    return Ok ((rom_directory.join (safe_path_component platform)).join (safe_torrent_relative_path representative.target_relative_path?))
+  _if35 = download_plan
+  if _if35.is_some
+    mut plan = _if35.unwrap
+    mut representative = plan.representative_member.context "download plan representative is missing"?
+    return Ok (((rom_directory.join ".lunchpail-pc-archives").join info_hash).join (safe_torrent_relative_path representative.target_relative_path?))
+  Ok ((rom_directory.join (safe_path_component platform)).join reviewed_file_name)
+
+# rs:qbittorrent.rs:1595
+def active_selection existing_jobs:Array[DownloadJob] new_job_downloads_all:bool new_exact_files:Array[Tuple[i64, String]] -> Result[DownloadSelection]
+  mut active_jobs = existing_jobs |> filter (fn (job) = is_managed_download job.state)
+  if new_job_downloads_all or active_jobs.any (fn (job) = job.torrent_file_index.is_none)
+    return Ok DownloadSelection.All
+  mut selected = []
+  for job in active_jobs
+    selected.extend (job_exact_files job?).unwrap_or_default
+  selected.extend_from_slice new_exact_files
+  selected.sort_by (fn (left, right) = (left[0].cmp right[0]).then_with (fn () = left[1].cmp right[1]))
+  selected.dedup_by (fn (left, right) = (left[0] == right[0]) and (left[1] == right[1]))
+  if selected.is_empty
+    bail_macro "at least one exact torrent file must be selected"
+  Ok (DownloadSelection.Exact selected)
+
+# rs:qbittorrent.rs:1625
+def job_exact_files job:DownloadJob -> Result[Option[Array[Tuple[i64, String]]]]
+  _opt36 = job.torrent_file_index
+  if _opt36.is_none
+    return Ok None
+  mut representative_index = _opt36.unwrap
+  _if37 = job.parsed_download_plan?
+  if _if37.is_some
+    mut plan = _if37.unwrap
+    return (plan.selection |> map (fn (index, path) = Ok [(u32_try_from index).context "torrent file index is too large"?, path])) |> map Some
+  Ok (Some [[representative_index, job.torrent_file_path]])
+
+# rs:qbittorrent.rs:1648
+def is_managed_download state:String -> bool
+  rs_compat.matches_pat state
+
+# rs:qbittorrent.rs:1652
+def is_collection_import_job job:DownloadJob -> bool
+  job.game_id.starts_with "torrent-import:" and job.torrent_url.starts_with "manual-collection-torrent:sha256:"
+
+# rs:qbittorrent.rs:1659
+def response_text response_in:Response[Body] -> Result[Tuple[i64, String]]
+  mut response = response_in
+  mut status = response.status.as_u16
+  mut body = response.body_mut.read_to_string.context "reading qBittorrent response"?
+  Ok [status, body]
+
+# rs:qbittorrent.rs:1668
+def require_success status:i64 body:String operation:String -> Result[i64]
+  if (200..300).contains status
+    Ok 
+  else
+    bail_macro "{operation} failed (HTTP {status}): {}" (concise_body body)
+
+# rs:qbittorrent.rs:1676
+def concise_body body:String -> String
+  mut body = body.trim
+  if body.is_empty
+    "no response body"
+  else
+    body.rs_compat.str_chars.take 240
+
+# rs:qbittorrent.rs:1685
+def ensure_owned info:TorrentInfo -> Result[i64]
+  if (info.category == LUNCHPAIL_CATEGORY) or (info.category == "lunchbox")
+    Ok 
+  else
+    bail_macro "torrent {} already exists outside the Lunchpail qBittorrent category; refusing to modify it" info.hash
+
+# rs:qbittorrent.rs:1696
+def normalized_state qbittorrent_state:String progress:f64 -> String
+  if progress >= 0.999999
+    return "complete"
+  mut state = qbittorrent_state.to_lower
+  if state.contains "error" or state.contains "missing"
+    "failed"
+  elif state.contains "pause" or state.contains "stop"
+    "paused"
+  elif (state.contains "queue" or state.contains "check") or state.contains "meta"
+    "queued"
+  else
+    "downloading"
+
+# rs:qbittorrent.rs:1712
+def client_path_join root:String child:String -> String
+  mut root = root.trim_end_matches ["/", "\\"]
+  mut separator = rs_compat.if_else (root.contains "\\" and not (root.contains "/")) "\\" "/"
+  "$root$separator$child"
+
+# rs:qbittorrent.rs:1722
+def managed_native_download_path root:Path -> Path
+  (root.join "lunchpail").join "roms"
+
+# rs:qbittorrent.rs:1726
+def managed_client_save_path root:String -> String
+  client_path_join (client_path_join root "lunchpail") "roms"
+
+# rs:qbittorrent.rs:1730
+def managed_collection_client_save_path root:String platform:String info_hash:String -> String
+  mut sources = client_path_join (client_path_join root "lunchpail") "sources"
+  mut platform = client_path_join sources (safe_path_component platform)
+  client_path_join platform info_hash
+
+# rs:qbittorrent.rs:1740
+def native_path_for_client_file native_library_root:Path client_library_root:String client_save_path:String torrent_file_path:String -> Result[Path]
+  mut client_file_path = client_path_join client_save_path torrent_file_path
+  mut relative = client_relative_path client_library_root client_file_path?
+  Ok (native_library_root.join relative)
+
+# rs:qbittorrent.rs:1751
+def native_path_for_client_save_path native_library_root:Path client_library_root:String client_save_path:String -> Result[Path]
+  mut relative = client_relative_path client_library_root client_save_path?
+  Ok (native_library_root.join relative)
+
+# rs:qbittorrent.rs:1760
+def client_relative_path client_library_root:String client_path:String -> Result[Path]
+  mut root = client_library_root.replace ["\\", "/"]
+  mut root = root.trim.trim_end_matches "/"
+  mut path = client_path.replace ["\\", "/"]
+  mut path = path.trim
+  if root.is_empty or path.is_empty
+    bail_macro "qBittorrent path mapping requires non-empty client paths"
+  mut windows_style = root.contains ":" or client_library_root.contains "\\"
+  mut prefix_matches = rs_compat.if_else windows_style ((path.get (0..root.length)).is_some_and (fn (prefix) = prefix.eq_ignore_ascii_case root)) (path.starts_with root)
+  if not prefix_matches
+    bail_macro "qBittorrent save path {client_path} is outside the configured client torrent library {client_library_root}"
+  mut suffix = path[rs_compat.range_from root.length]
+  if not suffix.is_empty and not (suffix.starts_with "/")
+    bail_macro "qBittorrent save path {client_path} is outside the configured client torrent library {client_library_root}"
+  safe_torrent_relative_path (suffix.trim_start_matches "/")
+
+# rs:qbittorrent.rs:1790
+def safe_path_component value:String -> String
+  mut cleaned = value.rs_compat.str_chars |> map (fn (character) = match_expr character)
+  mut cleaned = cleaned.trim.trim_matches "."
+  if cleaned.is_empty
+    "Unassigned platform"
+  elif windows_reserved_component cleaned
+    "_$cleaned"
+  else
+    cleaned
+
+# rs:qbittorrent.rs:1809
+def windows_reserved_component value:String -> bool
+  mut stem = ((value.split_once ".").map_or value (fn (stem, _extension) = stem)).to_upper
+  rs_compat.matches_pat stem or (((stem.length == 4) and (stem.starts_with "COM" or stem.starts_with "LPT")) and (stem[3] == "1"..="9"))
+
+# rs:qbittorrent.rs:1820
+def safe_torrent_relative_path value:String -> Result[Path]
+  mut normalized = value.replace ["\\", "/"]
+  mut path = Path_new normalized
+  mut safe = PathBuf_new
+  for component in path.components
+    _m38 = component
+    match _m38
+      Component.Normal(value) -> safe.push value
+      Component.CurDir ->
+        0
+      Component.ParentDir ->
+        bail_macro "torrent file path is not a safe relative path"
+  if safe.as_os_str.is_empty
+    bail_macro "torrent file path is empty"
+  Ok safe
+
+# rs:qbittorrent.rs:1839
+def normalized_torrent_path value:String -> String
+  (value.replace ["\\", "/"]).trim_start_matches "/"
+
+# rs:qbittorrent.rs:1843
+def verified_file files:Array[TorrentFileInfo] file_index:i64 expected_path:String -> Result[TorrentFileInfo]
+  mut selected = (files.rs_compat.str_find (fn (file) = file.index == file_index)).with_context (fn () = "torrent file index $file_index does not exist in qBittorrent")?
+  if not (reviewed_path_matches selected.name expected_path)
+    bail_macro "qBittorrent file index {file_index} is {}, not the reviewed file {expected_path}" selected.name
+  Ok selected
+
+# rs:qbittorrent.rs:1863
+def selected_snapshot files:Array[TorrentFileInfo] selected_files:Array[Tuple[i64, String]] -> Result[Tuple[f64, i64, i64]]
+  if selected_files.is_empty
+    bail_macro "download selection contains no files"
+  mut downloaded_bytes = 0
+  mut total_bytes = 0
+  for _for39 in selected_files
+    mut index = _for39[0]
+    mut path = _for39[1]
+    mut file = verified_file files index path?
+    total_bytes = total_bytes.rs_compat.saturating_add file.size
+    downloaded_bytes = downloaded_bytes.rs_compat.saturating_add ((file.size as f64) * file.progress.rs_compat.clamp_i64 0.0 1.0)
+  mut progress = rs_compat.if_else (total_bytes == 0) 0.0 ((downloaded_bytes as f64) / (total_bytes as f64))
+  Ok [progress, downloaded_bytes, total_bytes]
+
+# rs:qbittorrent.rs:1886
+def reviewed_path_matches actual_path:String expected_path:String -> bool
+  mut actual = normalized_torrent_path actual_path
+  mut expected = normalized_torrent_path expected_path
+  if actual == expected
+    return true
+  _opt40 = actual.rs_compat.str_strip_suffix expected
+  if _opt40.is_none
+    return false
+  mut prefix = _opt40.unwrap
+  _opt41 = prefix.rs_compat.str_strip_suffix "/"
+  if _opt41.is_none
+    return false
+  mut root = _opt41.unwrap
+  not root.is_empty and not (root.contains "/")
+
+# rs:qbittorrent.rs:1901
+def same_reviewed_file_path left:String right:String -> bool
+  reviewed_path_matches left right or reviewed_path_matches right left
+
+# --- mod tests (rs:qbittorrent.rs:1906) ---
+# use std::io::{Read,Write}
+# use std::net::{SocketAddr,TcpListener,TcpStream}
+# use std::sync::mpsc
+# use super::*
+# use crate::arcade_download::build_mame_laserdisc_plans
+# use crate::download_plan::{DownloadPlan,DownloadPlanMember,TorrentPlanFile}
+# rs:qbittorrent.rs:1916
+def torrent_state_decodes_a_metadata_less_magnet -> i64
+  mut body = "[{\"hash\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\n            \"name\":\"Visual Pinball (2026-07-15)\",\"category\":\"lunchpail\",\n            \"state\":\"metaDL\",\"progress\":0.0,\"dlspeed\":-1,\"downloaded\":-1,\n            \"size\":-1,\"total_size\":-1,\"save_path\":\"/tmp\",\n            \"completion_on\":-1,\"amount_left\":0,\"availability\":0.0}]"
+  mut torrents = (serde_json_from_str body).unwrap
+  assert_eq_macro torrents.length 1
+  assert_eq_macro torrents[0].size 0
+  assert_eq_macro torrents[0].total_size 0
+  assert_eq_macro torrents[0].state "metaDL"
+
+# rs:qbittorrent.rs:1932
+struct MockResponse
+  body: String
+  cookie: bool
+
+def MockResponse_default -> MockResponse
+  MockResponse
+    body: ""
+    cookie: false
+
+# rs:qbittorrent.rs:1937
+def mock_server responses:Array[MockResponse] -> Tuple[SocketAddr, Receiver[String], JoinHandle[i64]]
+  mock_server_bytes (responses |> map (fn (response) = [response.body.to_vec, response.cookie]))
+
+# rs:qbittorrent.rs:1952
+def mock_server_bytes responses:Array[Tuple[Array[i64], bool]] -> Tuple[SocketAddr, Receiver[String], JoinHandle[i64]]
+  mut listener = (TcpListener_bind "127.0.0.1:0").unwrap
+  mut address = listener.local_addr.unwrap
+  _tup42 = mpsc_channel
+  mut request_sender = _tup42[0]
+  mut request_receiver = _tup42[1]
+  mut worker = spawn fn ()
+    for _for43 in responses
+      mut body = _for43[0]
+      mut set_cookie = _for43[1]
+      _tup44 = listener.accept.unwrap
+      mut stream = _tup44[0]
+      mut request = read_http_request stream
+      (request_sender.send request).unwrap
+      mut cookie = rs_compat.if_else set_cookie "Set-Cookie: SID=lunchpail-test; Path=/\r\n" ""
+      mut headers = "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nContent-Type: application/octet-stream\r\n${cookie}Connection: close\r\n\r\n"
+      (stream.write_all headers).unwrap
+      (stream.write_all body).unwrap
+  [address, request_receiver, worker]
+
+# rs:qbittorrent.rs:1983
+def read_http_request inout stream:TcpStream -> String
+  (stream.set_read_timeout (Some (rs_compat.Duration_from_secs 3))).unwrap
+  mut bytes = []
+  mut buffer = array_repeat 0 4096
+  mut expected_length = None
+  while true
+    mut read = (stream.read buffer).unwrap
+    if read == 0
+      break
+    bytes.extend_from_slice buffer[0:read]
+    if expected_length.is_none and let
+    Some header_end = (bytes.windows 4).position (fn (window) = window == "\r\n\r\n")
+    if true
+      mut headers = String_from_utf8_lossy bytes[0:header_end]
+      mut body_length = (headers.lines.find_map (fn (line) = (line.to_lower.rs_compat.str_strip_prefix "content-length:").and_then (fn (value) = value.trim.parse.ok))) ?? 0
+      expected_length = Some ((header_end + 4) + body_length)
+    if expected_length.is_some_and (fn (length) = bytes.length >= length)
+      break
+  (String_from_utf8_lossy bytes).into_owned
+
+# rs:qbittorrent.rs:2017
+def settings_for address:SocketAddr -> AppSettings
+  AppSettings { qbittorrent_host: address.ip, qbittorrent_port: address.port, qbittorrent_username: "lunchpail" }
+
+# rs:qbittorrent.rs:2027
+def connection_uses_qbittorrent_login_cookie_for_the_version_request -> i64
+  _tup45 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "v5.1.2", cookie: false }]
+  mut address = _tup45[0]
+  mut requests = _tup45[1]
+  mut worker = _tup45[2]
+  mut version = (test_connection (settings_for address) "secret").unwrap
+  assert_eq_macro version "v5.1.2"
+  mut login = requests.recv.unwrap
+  assert_macro (login.starts_with "POST /api/v2/auth/login HTTP/1.1")
+  assert_macro (login.contains "username=lunchpail&password=secret")
+  assert_macro (login.to_lower.contains "referer: http://$address".to_lower)
+  mut version_request = requests.recv.unwrap
+  assert_macro (version_request.starts_with "GET /api/v2/app/version HTTP/1.1")
+  assert_macro (version_request.to_lower.contains "cookie: sid=lunchpail-test")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2061
+def force_start_is_limited_to_lunchpail_owned_torrents_and_can_be_released -> i64
+  mut hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+  _tup46 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"category\":\"lunchpail\",\"state\":\"queuedDL\",\"force_start\":false}]", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "[{\"hash\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"category\":\"lunchpail\",\"state\":\"forcedUP\",\"progress\":1,\"force_start\":true}]", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup46[0]
+  mut requests = _tup46[1]
+  mut worker = _tup46[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  (client.set_force_start_owned hash true).unwrap
+  (client.set_force_start_owned hash false).unwrap
+  mut calls = (0..5) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (calls[2].starts_with "POST /api/v2/torrents/setForceStart HTTP/1.1")
+  assert_macro (calls[2].contains "value=true")
+  assert_macro (calls[4].starts_with "POST /api/v2/torrents/setForceStart HTTP/1.1")
+  assert_macro (calls[4].contains "value=false")
+  worker.join.unwrap
+  _tup47 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"category\":\"other\",\"state\":\"queuedDL\"}]", cookie: false }]
+  mut address = _tup47[0]
+  mut requests = _tup47[1]
+  mut worker = _tup47[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  assert_macro (client.set_force_start_owned hash true).is_none
+  assert_macro (requests.recv.unwrap.starts_with "POST /api/v2/auth/login")
+  assert_macro (requests.recv.unwrap.starts_with "GET /api/v2/torrents/info")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2123
+def magnet_review_exports_verified_metadata_and_leaves_new_payload_stopped -> i64
+  mut torrent_bytes = crate_external_torrent_probe_fixture_torrent_bytes
+  mut torrent = (Torrent_read_from_bytes torrent_bytes).unwrap
+  mut info_hash = torrent.info_hash
+  mut owned_info = "[{\"hash\":\"$info_hash\",\"category\":\"lunchpail\",\"state\":\"stoppedDL\"}]"
+  _tup48 = mock_server_bytes [["Ok.".to_vec, true], ["[]".to_vec, false], ["{\"lunchpail\":{\"name\":\"lunchpail\",\"savePath\":\"\"}}".to_vec, false], [[], false], [owned_info.into_bytes, false], [[], false], [torrent_bytes, false], [owned_info.into_bytes, false], [[], false]]
+  mut address = _tup48[0]
+  mut requests = _tup48[1]
+  mut worker = _tup48[2]
+  mut magnet = "magnet:?xt=urn:btih:$info_hash&dn=Reviewed+Collection"
+  mut review = (inspect_magnet_metadata (settings_for address) "secret" magnet info_hash "/downloads/lunchpail/imports/Test" ((16 * 1024) * 1024)).unwrap
+  assert_macro review.created_for_review
+  assert_eq_macro review.info_hash info_hash
+  assert_eq_macro review.torrent_bytes torrent_bytes
+  mut captured = (0..9) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[3].starts_with "POST /api/v2/torrents/add HTTP/1.1")
+  assert_macro (captured[5].starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  assert_macro (captured[6].starts_with "GET /api/v2/torrents/export?hash=")
+  assert_macro (captured[8].starts_with "POST /api/v2/torrents/stop HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2168
+def magnet_review_resumes_a_metadata_less_leftover_and_pauses_it_again -> i64
+  mut torrent_bytes = crate_external_torrent_probe_fixture_torrent_bytes
+  mut torrent = (Torrent_read_from_bytes torrent_bytes).unwrap
+  mut info_hash = torrent.info_hash
+  mut owned_info = "[{\"hash\":\"$info_hash\",\"category\":\"lunchpail\",\"state\":\"stoppedDL\"}]"
+  _tup49 = mock_server_bytes [["Ok.".to_vec, true], [owned_info.into_bytes, false], [owned_info.into_bytes, false], [[], false], [torrent_bytes, false], [owned_info.into_bytes, false], [[], false]]
+  mut address = _tup49[0]
+  mut requests = _tup49[1]
+  mut worker = _tup49[2]
+  mut magnet = "magnet:?xt=urn:btih:$info_hash&dn=Reviewed+Collection"
+  mut review = (inspect_magnet_metadata (settings_for address) "secret" magnet info_hash "/downloads/lunchpail/imports/Test" ((16 * 1024) * 1024)).unwrap
+  assert_macro (not review.created_for_review)
+  mut captured = (0..7) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].starts_with "GET /api/v2/torrents/info?")
+  assert_macro (captured[2].starts_with "GET /api/v2/torrents/info?")
+  assert_macro (captured[3].starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  assert_macro (captured[4].starts_with "GET /api/v2/torrents/export?hash=")
+  assert_macro (captured[6].starts_with "POST /api/v2/torrents/stop HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2209
+def magnet_review_leaves_a_running_torrent_running -> i64
+  mut torrent_bytes = crate_external_torrent_probe_fixture_torrent_bytes
+  mut torrent = (Torrent_read_from_bytes torrent_bytes).unwrap
+  mut info_hash = torrent.info_hash
+  mut owned_info = "[{\"hash\":\"$info_hash\",\"category\":\"lunchpail\",\"state\":\"metaDL\"}]"
+  _tup50 = mock_server_bytes [["Ok.".to_vec, true], [owned_info.into_bytes, false], [torrent_bytes, false]]
+  mut address = _tup50[0]
+  mut requests = _tup50[1]
+  mut worker = _tup50[2]
+  mut magnet = "magnet:?xt=urn:btih:$info_hash&dn=Reviewed+Collection"
+  mut review = (inspect_magnet_metadata (settings_for address) "secret" magnet info_hash "/downloads/lunchpail/imports/Test" ((16 * 1024) * 1024)).unwrap
+  assert_macro (not review.created_for_review)
+  mut captured = (0..3) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].starts_with "GET /api/v2/torrents/info?")
+  assert_macro (captured[2].starts_with "GET /api/v2/torrents/export?hash=")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2240
+def connection_details_include_the_clients_default_download_path -> i64
+  _tup51 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "v5.1.2", cookie: false }, MockResponse { body: "{\"save_path\":\"/downloads/\"}", cookie: false }]
+  mut address = _tup51[0]
+  mut requests = _tup51[1]
+  mut worker = _tup51[2]
+  mut details = (test_connection_details (settings_for address) "secret").unwrap
+  assert_eq_macro details.version "v5.1.2"
+  assert_eq_macro details.default_save_path "/downloads/"
+  assert_macro (requests.recv.unwrap.starts_with "POST /api/v2/auth/login HTTP/1.1")
+  assert_macro (requests.recv.unwrap.starts_with "GET /api/v2/app/version HTTP/1.1")
+  assert_macro (requests.recv.unwrap.starts_with "GET /api/v2/app/preferences HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2282
+def existing_torrent_import_list_is_bounded_sorted_and_v1_only -> i64
+  mut first_hash = "1111111111111111111111111111111111111111"
+  mut second_hash = "2222222222222222222222222222222222222222"
+  mut body = "[{\"hash\":\"$second_hash\",\"name\":\"Zelda\",\"category\":\"switch\",\"state\":\"uploading\",\"progress\":1.0,\"size\":42,\"save_path\":\"/games\"},{\"hash\":\"v2-only\",\"name\":\"Ignored\"},{\"hash\":\"$first_hash\",\"name\":\"Mario\",\"state\":\"downloading\",\"progress\":0.5,\"size\":84,\"save_path\":\"/games\"}]"
+  _tup52 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: (Box_leak body.into_boxed_str), cookie: false }]
+  mut address = _tup52[0]
+  mut requests = _tup52[1]
+  mut worker = _tup52[2]
+  mut torrents = (existing_torrents (settings_for address) "secret").unwrap
+  assert_eq_macro torrents.length 2
+  assert_eq_macro torrents[0].name "Mario"
+  assert_eq_macro torrents[1].name "Zelda"
+  mut _login = requests.recv.unwrap
+  assert_macro (requests.recv.unwrap.starts_with "GET /api/v2/torrents/info?sort=name&limit=5000 HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2315
+def adopting_an_existing_torrent_assigns_the_lunchpail_category -> i64
+  mut info_hash = "1111111111111111111111111111111111111111"
+  mut info = "[{\"hash\":\"$info_hash\",\"category\":\"personal\"}]"
+  _tup53 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: (Box_leak info.into_boxed_str), cookie: false }, MockResponse { body: "{\"lunchpail\":{\"name\":\"lunchpail\",\"savePath\":\"\"}}", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup53[0]
+  mut requests = _tup53[1]
+  mut worker = _tup53[2]
+  (adopt_existing_torrent (settings_for address) "secret" info_hash).unwrap
+  mut captured = (0..4) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].contains "torrents/info?hashes=")
+  assert_macro (captured[2].starts_with "GET /api/v2/torrents/categories HTTP/1.1")
+  assert_macro (captured[3].starts_with "POST /api/v2/torrents/setCategory HTTP/1.1")
+  assert_macro (captured[3].contains "category=lunchpail")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2348
+def exporting_an_existing_torrent_is_read_only_and_identity_bounded -> i64
+  mut torrent_bytes = crate_external_torrent_probe_fixture_torrent_bytes
+  mut info_hash = (Torrent_read_from_bytes torrent_bytes).unwrap.info_hash
+  mut info = "[{\"hash\":\"$info_hash\",\"category\":\"personal\"}]"
+  _tup54 = mock_server_bytes [["Ok.".to_vec, true], [info.into_bytes, false], [torrent_bytes, false]]
+  mut address = _tup54[0]
+  mut requests = _tup54[1]
+  mut worker = _tup54[2]
+  mut exported = (export_existing_torrent (settings_for address) "secret" info_hash ((16 * 1024) * 1024)).unwrap
+  assert_eq_macro exported torrent_bytes
+  mut captured = (0..3) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].starts_with "GET /api/v2/torrents/info?hashes=")
+  assert_macro (captured[2].starts_with "GET /api/v2/torrents/export?hash=")
+  assert_macro (captured.all (fn (request) = not (request.contains "setCategory")))
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2381
+def existing_lunchpail_category_is_left_unchanged -> i64
+  _tup55 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "{\"lunchpail\":{\"name\":\"lunchpail\",\"savePath\":\"/custom/path\"}}", cookie: false }]
+  mut address = _tup55[0]
+  mut requests = _tup55[1]
+  mut worker = _tup55[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  client.ensure_category.unwrap
+  mut _login = requests.recv.unwrap
+  mut categories = requests.recv.unwrap
+  assert_macro (categories.starts_with "GET /api/v2/torrents/categories HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2403
+def owned_pause_rechecks_category_and_uses_the_non_destructive_stop_endpoint -> i64
+  _tup56 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\"}]", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup56[0]
+  mut requests = _tup56[1]
+  mut worker = _tup56[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  (client.pause_owned "ABC123").unwrap
+  mut _login = requests.recv.unwrap
+  mut ownership_check = requests.recv.unwrap
+  assert_macro (ownership_check.starts_with "GET /api/v2/torrents/info?hashes=ABC123 HTTP/1.1")
+  mut pause = requests.recv.unwrap
+  assert_macro (pause.starts_with "POST /api/v2/torrents/stop HTTP/1.1")
+  assert_macro (pause.contains "hashes=ABC123")
+  assert_macro (not (pause.contains "deleteFiles"))
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2433
+def owned_pause_rejects_an_unrelated_torrent_before_control -> i64
+  _tup57 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"personal\"}]", cookie: false }]
+  mut address = _tup57[0]
+  mut requests = _tup57[1]
+  mut worker = _tup57[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  assert_macro (client.pause_owned "abc123").is_none
+  mut _login = requests.recv.unwrap
+  mut ownership_check = requests.recv.unwrap
+  assert_macro (ownership_check.starts_with "GET /api/v2/torrents/info?hashes=abc123 HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2455
+def owned_resume_and_cancel_recheck_category_before_mutating -> i64
+  _tup58 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\"}]", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\"}]", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup58[0]
+  mut requests = _tup58[1]
+  mut worker = _tup58[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  (client.resume_owned "ABC123").unwrap
+  (client.cancel_owned "ABC123").unwrap
+  mut _login = requests.recv.unwrap
+  mut resume_ownership = requests.recv.unwrap
+  assert_macro (resume_ownership.starts_with "GET /api/v2/torrents/info?hashes=ABC123 HTTP/1.1")
+  mut resume = requests.recv.unwrap
+  assert_macro (resume.starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  mut cancel_ownership = requests.recv.unwrap
+  assert_macro (cancel_ownership.starts_with "GET /api/v2/torrents/info?hashes=ABC123 HTTP/1.1")
+  mut cancel = requests.recv.unwrap
+  assert_macro (cancel.starts_with "POST /api/v2/torrents/delete HTTP/1.1")
+  assert_macro (cancel.contains "hashes=ABC123&deleteFiles=false")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2497
+def owned_recovery_rechecks_data_then_resumes_without_changing_selection -> i64
+  _tup59 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\",\"state\":\"missingFiles\",\"progress\":0.4}]", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup59[0]
+  mut requests = _tup59[1]
+  mut worker = _tup59[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  (client.recover_owned "ABC123").unwrap
+  mut _login = requests.recv.unwrap
+  mut ownership = requests.recv.unwrap
+  assert_macro (ownership.starts_with "GET /api/v2/torrents/info?hashes=ABC123 HTTP/1.1")
+  mut recheck = requests.recv.unwrap
+  assert_macro (recheck.starts_with "POST /api/v2/torrents/recheck HTTP/1.1")
+  assert_macro (recheck.contains "hashes=ABC123")
+  mut resume = requests.recv.unwrap
+  assert_macro (resume.starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  assert_macro (resume.contains "hashes=ABC123")
+  assert_macro (not (recheck.contains "filePrio"))
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2534
+def missing_owned_torrent_is_recreated_from_exact_retained_metadata -> i64
+  mut torrent_bytes = crate_external_torrent_probe_fixture_torrent_bytes
+  mut info_hash = (Torrent_read_from_bytes torrent_bytes).unwrap.info_hash
+  mut owned_info = "[{\"hash\":\"$info_hash\",\"category\":\"lunchpail\",\"save_path\":\"/downloads/lunchpail/roms\"}]"
+  mut files = "[{\"index\":0,\"name\":\"Game/Sample Game.rom\",\"size\":4,\"progress\":0.0},{\"index\":1,\"name\":\"Game/Sample Game (Europe).rom\",\"size\":6,\"progress\":0.0}]"
+  _tup60 = mock_server_bytes [["Ok.".to_vec, true], ["[]".to_vec, false], ["{\"lunchpail\":{\"name\":\"lunchpail\",\"savePath\":\"\"}}".to_vec, false], [[], false], [owned_info.into_bytes, false], [files.to_vec, false], [[], false], [[], false], [[], false], [[], false], [[], false]]
+  mut address = _tup60[0]
+  mut requests = _tup60[1]
+  mut worker = _tup60[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  mut recreated = (client.recover_or_readd_owned torrent_bytes info_hash "/downloads/lunchpail/roms" (DownloadSelection.Exact [[1, "Game/Sample Game (Europe).rom"]]) [[1, "Game/Sample Game (Europe).rom"]]).unwrap
+  assert_macro recreated
+  mut captured = (0..11) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].starts_with "GET /api/v2/torrents/info?hashes=")
+  assert_macro (captured[3].starts_with "POST /api/v2/torrents/add HTTP/1.1")
+  assert_macro (captured[3].contains "name=\"savepath\"\r\n\r\n/downloads/lunchpail/roms")
+  assert_macro (captured[6].contains "priority=0")
+  assert_macro (captured[7].contains "id=1&priority=7")
+  assert_macro (captured[9].starts_with "POST /api/v2/torrents/recheck HTTP/1.1")
+  assert_macro (captured[10].starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2586
+def exact_file_set_add_is_owned_verified_prioritized_and_started -> i64
+  _tup61 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[]", cookie: false }, MockResponse { body: "{}", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\"}]", cookie: false }, MockResponse { body: "[{\"index\":0,\"name\":\"Minerva Bundle/Other.zip\",\"size\":12,\"progress\":0.0},{\"index\":3,\"name\":\"Minerva Bundle/Game/Game (Disc 1).chd\",\"size\":42,\"progress\":0.0},{\"index\":4,\"name\":\"Minerva Bundle/Game/Game (Disc 2).chd\",\"size\":84,\"progress\":0.0}]", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup61[0]
+  mut requests = _tup61[1]
+  mut worker = _tup61[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  mut actual_paths = (client.add "test torrent bytes" "abc123" "D:\\Downloads\\lunchpail" (DownloadSelection.Exact [[3, "Game\\Game (Disc 1).chd"], [4, "Game\\Game (Disc 2).chd"]]) [[3, "Game\\Game (Disc 1).chd"], [4, "Game\\Game (Disc 2).chd"]]).unwrap
+  assert_eq_macro actual_paths [[3, "Minerva Bundle/Game/Game (Disc 1).chd"], [4, "Minerva Bundle/Game/Game (Disc 2).chd"]]
+  mut captured = (0..10) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured[1].starts_with "GET /api/v2/torrents/info?hashes=abc123 HTTP/1.1")
+  assert_macro (captured[2].starts_with "GET /api/v2/torrents/categories HTTP/1.1")
+  assert_macro (captured[3].starts_with "POST /api/v2/torrents/createCategory HTTP/1.1")
+  assert_macro (captured[3].contains "category=lunchpail&savePath=")
+  assert_macro (captured[4].starts_with "POST /api/v2/torrents/add HTTP/1.1")
+  assert_macro (captured[4].contains "name=\"category\"\r\n\r\nlunchpail")
+  assert_macro (captured[4].contains "name=\"savepath\"\r\n\r\nD:\\Downloads\\lunchpail")
+  assert_macro (captured[4].contains "name=\"autoTMM\"\r\n\r\nfalse")
+  assert_macro (captured[4].contains "name=\"stopped\"\r\n\r\ntrue")
+  assert_macro (captured[4].contains "name=\"paused\"\r\n\r\ntrue")
+  assert_macro (captured[4].contains "name=\"contentLayout\"\r\n\r\nOriginal")
+  assert_macro (captured[4].contains "name=\"root_folder\"\r\n\r\ntrue")
+  assert_macro (captured[6].starts_with "GET /api/v2/torrents/files?hash=abc123 HTTP/1.1")
+  assert_macro (captured[7].contains "hash=abc123&id=0%7C3%7C4&priority=0")
+  assert_macro (captured[8].contains "hash=abc123&id=3%7C4&priority=7")
+  assert_macro (captured[9].starts_with "POST /api/v2/torrents/start HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2678
+def live_connection_reports_a_real_version_without_mutating_the_client -> i64
+  mut username_file = (var_os "LUNCHPAIL_QBIT_USERNAME_FILE").unwrap
+  mut password_file = (var_os "LUNCHPAIL_QBIT_PASSWORD_FILE").unwrap
+  mut username = (read_to_string username_file).unwrap
+  mut password = (read_to_string password_file).unwrap
+  mut settings = AppSettings { qbittorrent_username: username.trim }
+  mut version = (test_connection settings password.trim).unwrap
+  assert_macro (not version.trim.is_empty)
+
+# rs:qbittorrent.rs:2692
+def client_path_join_preserves_the_configured_path_style -> i64
+  assert_eq_macro (client_path_join "/downloads/" "lunchpail") "/downloads/lunchpail"
+  assert_eq_macro (client_path_join "D:\\Downloads\\" "lunchpail") "D:\\Downloads\\lunchpail"
+  assert_eq_macro (managed_client_save_path "/downloads/") "/downloads/lunchpail/roms"
+  assert_eq_macro (managed_client_save_path "D:\\Downloads\\") "D:\\Downloads\\lunchpail\\roms"
+  assert_eq_macro (managed_native_download_path (Path_new "/native/downloads")) (Path "/native/downloads/lunchpail/roms")
+
+# rs:qbittorrent.rs:2716
+def existing_firmware_torrent_keeps_its_authoritative_download_directory -> i64
+  _tup62 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\",\"save_path\":\"/downloads/torrent-library/_firmware/retroarch-system-files\"}]", cookie: false }, MockResponse { body: "[{\"index\":1595,\"name\":\"Pack/BIOS.zip\",\"size\":12,\"progress\":1.0}]", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }, MockResponse { body: "", cookie: false }]
+  mut address = _tup62[0]
+  mut requests = _tup62[1]
+  mut worker = _tup62[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  mut requested = [[1595, "Pack/BIOS.zip"]]
+  mut added = (client.add_with_placement "unused existing torrent metadata" "abc123" "/downloads/lunchpail-firmware" (DownloadSelection.Exact requested) requested false).unwrap
+  assert_macro added.existed
+  assert_eq_macro added.files requested
+  assert_eq_macro (native_path_for_client_file (Path_new "/mnt/stuff/Downloads") "/downloads" added.client_save_path added.files[0][1]).unwrap (Path "/mnt/stuff/Downloads/torrent-library/_firmware/retroarch-system-files/Pack/BIOS.zip")
+  mut captured = (0..7) |> map (fn (_) = requests.recv.unwrap)
+  assert_macro (captured.all (fn (request) = not (request.contains "/torrents/add ") and not (request.contains "/torrents/setLocation ")))
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2784
+def authoritative_client_save_paths_map_to_the_native_library -> i64
+  assert_eq_macro (native_path_for_client_file (Path_new "/mnt/stuff/Downloads") "/downloads" "/downloads/roms/Nintendo Entertainment System" "Minerva_Myrient/No-Intro/Faxanadu (USA) (Rev 1).zip").unwrap (Path "/mnt/stuff/Downloads/roms/Nintendo Entertainment System/Minerva_Myrient/No-Intro/Faxanadu (USA) (Rev 1).zip")
+  assert_eq_macro (native_path_for_client_file (Path_new "E:\\Downloads") "D:\\Downloads" "d:\\downloads\\Lunchpail\\roms" "Pack\\Game.zip").unwrap ((Path "E:\\Downloads").join "Lunchpail/roms/Pack/Game.zip")
+  assert_macro (native_path_for_client_file (Path_new "/native/downloads") "/downloads" "/other" "Game.zip").is_none
+  assert_macro (native_path_for_client_file (Path_new "/native/downloads") "/downloads" "/downloads-old" "Game.zip").is_none
+
+# rs:qbittorrent.rs:2828
+def snapshot_reports_qbittorrents_authoritative_save_path -> i64
+  _tup63 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\",\"state\":\"uploading\",\"progress\":1.0,\"downloaded\":42,\"size\":42,\"save_path\":\"/downloads/legacy\"}]", cookie: false }]
+  mut address = _tup63[0]
+  mut requests = _tup63[1]
+  mut worker = _tup63[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  mut snapshot = (client.snapshot "ABC123" None).unwrap
+  assert_eq_macro snapshot.state "complete"
+  assert_eq_macro snapshot.client_save_path "/downloads/legacy"
+  mut _login = requests.recv.unwrap
+  assert_macro (requests.recv.unwrap.starts_with "GET /api/v2/torrents/info?hashes=ABC123 HTTP/1.1")
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2856
+def queued_snapshot_explains_automatic_priority_and_active_snapshot_explains_missing_peers -> i64
+  _tup64 = mock_server [MockResponse { body: "Ok.", cookie: true }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\",\"state\":\"queuedDL\",\"progress\":0,\"availability\":0}]", cookie: false }, MockResponse { body: "[{\"hash\":\"abc123\",\"category\":\"lunchpail\",\"state\":\"forcedDL\",\"progress\":0,\"availability\":0,\"force_start\":true,\"num_seeds\":0}]", cookie: false }]
+  mut address = _tup64[0]
+  mut requests = _tup64[1]
+  mut worker = _tup64[2]
+  mut client = (QbittorrentClient_authenticated (settings_for address) "secret").unwrap
+  mut queued = (client.snapshot "abc123" None).unwrap
+  assert_macro queued.queue_blocked
+  assert_macro (queued.message.contains "force-start")
+  mut active = (client.snapshot "abc123" None).unwrap
+  assert_macro (not active.queue_blocked)
+  assert_macro active.force_start
+  assert_macro (active.message.contains "Waiting for peers")
+  for _ in 0..3
+    requests.recv.unwrap
+  worker.join.unwrap
+
+# rs:qbittorrent.rs:2886
+def torrent_paths_cannot_escape_the_download_root -> i64
+  assert_eq_macro (safe_torrent_relative_path "Game Boy\\Game.zip").unwrap (Path "Game Boy/Game.zip")
+  assert_macro (safe_torrent_relative_path "../outside.zip").is_none
+  assert_macro (safe_torrent_relative_path "/outside.zip").is_none
+
+# rs:qbittorrent.rs:2896
+def reviewed_path_allows_only_qbittorrents_single_root_directory -> i64
+  assert_macro (reviewed_path_matches "Minerva Bundle/Game Boy/Game.zip" "Game Boy\\Game.zip")
+  assert_macro (reviewed_path_matches "Game Boy/Game.zip" "Game Boy\\Game.zip")
+  assert_macro (not (reviewed_path_matches "Unexpected/Nested/Game Boy/Game.zip" "Game Boy/Game.zip"))
+  assert_macro (not (reviewed_path_matches "Minerva Bundle/Game Boy/Other.zip" "Game Boy/Game.zip"))
+
+# rs:qbittorrent.rs:2916
+def reviewed_file_identity_accepts_one_qbittorrent_root_in_either_direction -> i64
+  assert_macro (same_reviewed_file_path "Sample Pack/Game/Sample Game.rom" "Game/Sample Game.rom")
+  assert_macro (same_reviewed_file_path "Game/Sample Game.rom" "Sample Pack/Game/Sample Game.rom")
+  assert_macro (not (same_reviewed_file_path "Other Pack/Game/Sample Game.rom" "Sample Pack/Game/Sample Game.rom"))
+
+# rs:qbittorrent.rs:2932
+def managed_collection_platform_component_is_cross_platform_safe -> i64
+  assert_eq_macro (safe_path_component "Nintendo/Switch") "Nintendo_Switch"
+  assert_eq_macro (safe_path_component "CON") "_CON"
+  assert_eq_macro (safe_path_component "lpt9.games") "_lpt9.games"
+  assert_eq_macro (safe_path_component " .. ") "Unassigned platform"
+
+# rs:qbittorrent.rs:2940
+def storage_reserve_is_bounded_and_zero_cost_stays_zero -> i64
+  assert_eq_macro (storage_with_reserve 0) 0
+  assert_eq_macro (storage_with_reserve 1) (1 + MINIMUM_STORAGE_RESERVE_BYTES)
+  assert_eq_macro (storage_with_reserve (((100 * 1024) * 1024) * 1024)) ((((100 * 1024) * 1024) * 1024) + MAXIMUM_STORAGE_RESERVE_BYTES)
+
+# rs:qbittorrent.rs:2950
+def enqueue_preflight_checks_native_destination_but_leave_in_place_does_not -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut downloads = directory.path.join "downloads"
+  mut roms = directory.path.join "roms"
+  (create_dir_all downloads).unwrap
+  (create_dir_all (roms.join "Test Platform")).unwrap
+  mut store = (crate_settings_SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut request = EnqueueRequest
+    game_id: "sample-game"
+    launchbox_db_id: 42
+    title: "Sample Game"
+    platform: "Test Platform"
+    source_kind: "minerva"
+    torrent_url: "https://example.invalid/sample.torrent"
+    torrent_bytes: crate_external_torrent_probe_fixture_torrent_bytes
+    selected_file_index: 0
+    selected_file_path: "Game/Sample Game.rom"
+    download_plan: None
+    adopt_existing_torrent: false
+  mut settings = AppSettings
+    rom_directory: roms
+    torrent_library_directory: downloads
+    qbittorrent_container_torrent_library_directory: "/downloads"
+    file_link_mode: "copy"
+  mut ready = (inspect_enqueue settings store request).unwrap
+  assert_macro ready.can_queue "{}" ready.blocked_reason
+  assert_macro ready.uses_install_destination
+  assert_eq_macro ready.required_download_bytes 4
+  assert_eq_macro ready.required_install_bytes 4
+  assert_eq_macro ready.install_path (roms.join "Test Platform/Sample Game.rom")
+  (write ready.install_path "existing").unwrap
+  mut blocked = (inspect_enqueue settings store request).unwrap
+  assert_macro (not blocked.can_queue)
+  assert_macro (blocked.blocked_reason.contains "destination already exists")
+  settings.file_link_mode = "leave_in_place"
+  mut leave_in_place = (inspect_enqueue settings store request).unwrap
+  assert_macro leave_in_place.can_queue "{}" leave_in_place.blocked_reason
+  assert_macro (not leave_in_place.uses_install_destination)
+  assert_eq_macro leave_in_place.required_install_bytes 0
+  assert_macro (leave_in_place.install_path.starts_with downloads)
+  mut info_hash = (Torrent_read_from_bytes request.torrent_bytes).unwrap.info_hash
+  assert_eq_macro (store.retained_torrent_bytes info_hash).unwrap None
+
+# rs:qbittorrent.rs:3014
+def state_mapping_is_stable_across_qbittorrent_versions -> i64
+  assert_eq_macro (normalized_state "stoppedDL" 0.2) "paused"
+  assert_eq_macro (normalized_state "pausedDL" 0.2) "paused"
+  assert_eq_macro (normalized_state "queuedDL" 0.2) "queued"
+  assert_eq_macro (normalized_state "error" 0.2) "failed"
+  assert_eq_macro (normalized_state "missingFiles" 0.2) "failed"
+  assert_eq_macro (normalized_state "uploading" 1.0) "complete"
+
+# rs:qbittorrent.rs:3024
+def unsafe_platform_characters_do_not_become_path_components -> i64
+  assert_eq_macro (safe_path_component "Sony/PS2: USA") "Sony_PS2_ USA"
+  assert_eq_macro (safe_path_component "...") "Unassigned platform"
+
+# rs:qbittorrent.rs:3030
+def exo_plan_targets_a_per_torrent_shared_archive_cache -> i64
+  mut plan = DownloadPlan
+    version: 1
+    kind: "exo_archive_set"
+    display_name: "Prince of Persia (1990)"
+    playlist_filename: ""
+    representative_index: 3
+    members: [DownloadPlanMember
+    index: 3
+    torrent_path: "eXo/eXoDOS/Prince of Persia (1990).zip"
+    target_relative_path: "eXo/eXoDOS/Prince of Persia (1990).zip"
+    byte_size: 30
+    disc_index: None
+    playlist_entry: false
+    role: "primary", DownloadPlanMember
+    index: 4
+    torrent_path: "Content/!DOSmetadata.zip"
+    target_relative_path: "Content/!DOSmetadata.zip"
+    byte_size: 40
+    disc_index: None
+    playlist_entry: false
+    role: "metadata"]
+  plan.validate.unwrap
+  assert_eq_macro (planned_local_target_path (Path_new "/roms") "MS-DOS" "abc123" (OsStr_new "Prince of Persia (1990).zip") (Some plan)).unwrap (Path "/roms/.lunchpail-pc-archives/abc123/eXo/eXoDOS/Prince of Persia (1990).zip")
+
+# rs:qbittorrent.rs:3076
+def arcade_machine_plan_targets_the_platform_launch_layout -> i64
+  mut files = [TorrentPlanFile { index: 1, filename: "Laserdisc Collection/MAME/ROMs/dlair.zip", byte_size: 10 }, TorrentPlanFile { index: 2, filename: "Laserdisc Collection/MAME/CHD/dlair/dlair.chd", byte_size: 20 }]
+  mut plan = (build_mame_laserdisc_plans files "Dragon's Lair" ["dlair"]).pop.unwrap
+  assert_eq_macro (planned_local_target_path (Path_new "/roms") "Arcade Laserdisc" "unused" (OsStr_new "dlair.zip") (Some plan)).unwrap (Path "/roms/Arcade Laserdisc/MAME/roms/dlair.zip")
+
+# rs:qbittorrent.rs:3106
+def active_selection_unions_files_from_a_shared_bundle -> i64
+  mut first = DownloadJob_queued (NewDownloadJob
+    game_id: "game-1"
+    launchbox_db_id: 1
+    title: "First"
+    platform: "Game Boy"
+    source_kind: "minerva"
+    torrent_url: "https://example.invalid/bundle.torrent"
+    torrent_file_index: (Some 3)
+    torrent_file_path: "Game Boy/First.zip"
+    info_hash: "abc123"
+    client_save_path: "/downloads/lunchpail"
+    local_download_path: (Path "/downloads/lunchpail/Game Boy/First.zip")
+    local_target_path: (Path "/roms/Game Boy/First.zip")
+    download_plan: "")
+  first.state = "downloading"
+  mut selection = (active_selection [first] false [[7, "Game Boy/Second.zip"]]).unwrap
+  assert_eq_macro selection (DownloadSelection.Exact [[3, "Game Boy/First.zip"], [7, "Game Boy/Second.zip"]])
+
+# rs:qbittorrent.rs:3135
+def active_selection_keeps_every_member_of_a_persisted_plan -> i64
+  mut plan = DownloadPlan
+    version: 1
+    kind: "optical_multidisc"
+    display_name: "Game"
+    playlist_filename: "Game.m3u"
+    representative_index: 3
+    members: [DownloadPlanMember
+    index: 3
+    torrent_path: "Game (Disc 1).chd"
+    target_relative_path: "Game (Disc 1).chd"
+    byte_size: 30
+    disc_index: (Some 1)
+    playlist_entry: true
+    role: "disc", DownloadPlanMember
+    index: 4
+    torrent_path: "Game (Disc 2).chd"
+    target_relative_path: "Game (Disc 2).chd"
+    byte_size: 40
+    disc_index: (Some 2)
+    playlist_entry: true
+    role: "disc"]
+  mut job = DownloadJob_queued (NewDownloadJob
+    game_id: "game-1"
+    launchbox_db_id: 1
+    title: "Game"
+    platform: "Platform"
+    source_kind: "minerva"
+    torrent_url: "https://example.invalid/bundle.torrent"
+    torrent_file_index: (Some 3)
+    torrent_file_path: "Game (Disc 1).chd"
+    info_hash: "abc123"
+    client_save_path: "/downloads/lunchpail"
+    local_download_path: (Path "/downloads/lunchpail/Game (Disc 1).chd")
+    local_target_path: (Path "/roms/Platform/Game/Game.m3u")
+    download_plan: (serde_json_to_string plan).unwrap)
+  job.state = "downloading"
+  assert_eq_macro (active_selection [job] false []).unwrap (DownloadSelection.Exact [[3, "Game (Disc 1).chd"], [4, "Game (Disc 2).chd"]])
+
+# rs:qbittorrent.rs:3190
+def selected_snapshot_weights_progress_by_required_file_size -> i64
+  mut files = [TorrentFileInfo
+    index: 3
+    name: "Game (Disc 1).chd"
+    size: 100
+    progress: 1.0
+    availability: 0.0, TorrentFileInfo
+    index: 4
+    name: "Game (Disc 2).chd"
+    size: 300
+    progress: 0.0
+    availability: 0.0]
+  assert_eq_macro (selected_snapshot files [[3, "Game (Disc 1).chd"], [4, "Game (Disc 2).chd"]]).unwrap [0.25, 100, 400]
+
+# rs:qbittorrent.rs:3221
+def active_whole_torrent_job_keeps_the_shared_bundle_complete -> i64
+  mut whole = DownloadJob_queued (NewDownloadJob
+    game_id: "game-1"
+    launchbox_db_id: 1
+    title: "First"
+    platform: "Game Boy"
+    source_kind: "minerva"
+    torrent_url: "https://example.invalid/bundle.torrent"
+    torrent_file_index: None
+    torrent_file_path: "Game Boy/First.zip"
+    info_hash: "abc123"
+    client_save_path: "/downloads/lunchpail"
+    local_download_path: (Path "/downloads/lunchpail/Game Boy/First.zip")
+    local_target_path: (Path "/roms/Game Boy/First.zip")
+    download_plan: "")
+  assert_eq_macro (active_selection [whole] false [[7, "Game Boy/Second.zip"]]).unwrap DownloadSelection.All
+

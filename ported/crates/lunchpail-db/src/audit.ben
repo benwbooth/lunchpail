@@ -1,0 +1,127 @@
+## Auto-ported from audit.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::BTreeMap
+# use std::path::Path
+# use anyhow::Result
+# use rusqlite::Connection
+# use serde::Serialize
+# use crate::database
+# use crate::ids::sha256_bytes
+# rs:audit.rs:12
+struct AuditCheck
+  name: String
+  severity: String
+  passed: bool
+  value: String
+
+def AuditCheck_default -> AuditCheck
+  AuditCheck
+    name: ""
+    severity: ""
+    passed: false
+    value: ""
+
+# rs:audit.rs:20
+struct AuditReport
+  valid: bool
+  counts: Map[String, i64]
+  checks: Array[AuditCheck]
+
+def AuditReport_default -> AuditReport
+  AuditReport
+    valid: false
+    checks: []
+
+# rs:audit.rs:26
+def audit_path path:Path -> Result[AuditReport]
+  mut connection = database_open_read_only path?
+  audit_connection connection
+
+# rs:audit.rs:31
+def audit_connection connection:Connection -> Result[AuditReport]
+  mut counts = Dict {}
+  for table in ["providers", "source_snapshots", "libretro_databases", "libretro_records", "libretro_hashes", "libretro_serials", "platforms", "games", "releases", "artifacts", "release_artifacts", "artifact_hashes", "release_identifiers", "source_records", "source_links", "entity_assertions", "acquisition_offers", "collection_roots", "local_files", "emulators", "emulator_platforms", "emulator_packages", "firmware_sources", "firmware_rules", "data_quality_issues"]
+    counts.insert table (table_count connection table?)
+  mut integrity = connection.query_row "PRAGMA integrity_check" [] (fn (record) = record.get 0)?
+  mut foreign_key_failures = pragma_row_count connection "PRAGMA foreign_key_check"?
+  mut missing_link_targets = connection.query_row "SELECT\n           (SELECT count(*) FROM source_links s WHERE entity_type='platform' AND NOT EXISTS (SELECT 1 FROM platforms e WHERE e.id=s.entity_id)) +\n           (SELECT count(*) FROM source_links s WHERE entity_type='game' AND NOT EXISTS (SELECT 1 FROM games e WHERE e.id=s.entity_id)) +\n           (SELECT count(*) FROM source_links s WHERE entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases e WHERE e.id=s.entity_id)) +\n           (SELECT count(*) FROM source_links s WHERE entity_type='artifact' AND NOT EXISTS (SELECT 1 FROM artifacts e WHERE e.id=s.entity_id)) +\n           (SELECT count(*) FROM source_links s WHERE entity_type='emulator' AND NOT EXISTS (SELECT 1 FROM emulators e WHERE e.id=s.entity_id)) +\n           (SELECT count(*) FROM source_links s WHERE entity_type='offer' AND NOT EXISTS (SELECT 1 FROM acquisition_offers e WHERE e.id=s.entity_id))" [] (fn (record) = record.get 0)?
+  mut duplicate_releases = connection.query_row "SELECT count(*) FROM (\n           SELECT game_id, platform_id, coalesce(region,''), coalesce(languages,''),\n                  coalesce(version,''), coalesce(edition,''), coalesce(release_date,''), count(*) n\n           FROM releases GROUP BY 1,2,3,4,5,6,7 HAVING n > 1\n         )" [] (fn (record) = record.get 0)?
+  mut duplicate_selected_assertions = connection.query_row "SELECT count(*) FROM (\n           SELECT entity_type, entity_id, field_name, count(*) n\n           FROM entity_assertions WHERE selected=1 GROUP BY 1,2,3 HAVING n > 1\n         )" [] (fn (record) = record.get 0)?
+  mut open_errors = connection.query_row "SELECT count(*) FROM data_quality_issues WHERE severity='error' AND status='open'" [] (fn (record) = record.get 0)?
+  mut unresolved_records = connection.query_row "SELECT count(*) FROM source_records r\n         WHERE NOT EXISTS (SELECT 1 FROM source_links l WHERE l.source_record_id=r.id AND l.status='accepted')" [] (fn (record) = record.get 0)?
+  mut pending_links = connection.query_row "SELECT count(*) FROM source_links WHERE status='pending'" [] (fn (record) = record.get 0)?
+  mut invalid_hashes = connection.query_row "SELECT count(*) FROM artifact_hashes WHERE\n           digest GLOB '*[^0-9a-f]*' OR\n           (algorithm='crc32' AND length(digest)<>8) OR\n           (algorithm='md5' AND length(digest)<>32) OR\n           (algorithm='sha1' AND length(digest)<>40) OR\n           (algorithm='sha256' AND length(digest)<>64)" [] (fn (record) = record.get 0)?
+  mut strong_hash_conflicts = connection.query_row "SELECT count(*) FROM (\n           SELECT algorithm, digest FROM artifact_hashes\n           WHERE algorithm IN ('md5','sha1','sha256')\n           GROUP BY algorithm, digest HAVING count(DISTINCT artifact_id)>1\n         )" [] (fn (record) = record.get 0)?
+  mut crc_collisions = connection.query_row "SELECT count(*) FROM (\n           SELECT digest FROM artifact_hashes WHERE algorithm='crc32'\n           GROUP BY digest HAVING count(DISTINCT artifact_id)>1\n         )" [] (fn (record) = record.get 0)?
+  mut invalid_libretro_snapshots = connection.query_row "SELECT count(*) FROM libretro_databases d\n         LEFT JOIN source_snapshots s ON s.id=d.source_snapshot_id\n         LEFT JOIN providers p ON p.id=s.provider_id\n         WHERE p.slug IS NULL OR p.slug<>'libretro-database'" [] (fn (record) = record.get 0)?
+  mut libretro_record_count_mismatches = connection.query_row "SELECT count(*) FROM libretro_databases d\n         WHERE d.record_count<>(SELECT count(*) FROM libretro_records r WHERE r.database_id=d.id)" [] (fn (record) = record.get 0)?
+  mut invalid_libretro_hashes = connection.query_row "SELECT count(*) FROM libretro_hashes WHERE\n           typeof(digest)<>'blob' OR\n           (algorithm='crc32' AND length(digest)<>4) OR\n           (algorithm='md5' AND length(digest)<>16) OR\n           (algorithm='sha1' AND length(digest)<>20)" [] (fn (record) = record.get 0)?
+  mut libretro_records_without_title = connection.query_row "SELECT count(*) FROM libretro_records WHERE title IS NULL OR trim(title)=''" [] (fn (record) = record.get 0)?
+  mut libretro_records_without_identity = connection.query_row "SELECT count(*) FROM libretro_records r\n         WHERE r.id NOT IN (\n           SELECT record_id FROM libretro_hashes\n           UNION\n           SELECT record_id FROM libretro_serials\n         )" [] (fn (record) = record.get 0)?
+  mut libretro_crc_disagreements = connection.query_row "WITH per_record AS (\n           SELECT record_id,\n                  max(CASE WHEN algorithm='crc32' THEN hex(digest) END) crc,\n                  max(CASE WHEN algorithm='md5' THEN hex(digest) END) md5,\n                  max(CASE WHEN algorithm='sha1' THEN hex(digest) END) sha1\n           FROM libretro_hashes GROUP BY record_id\n         )\n         SELECT count(*) FROM (\n           SELECT coalesce('sha1:' || h.sha1, 'md5:' || h.md5) identity_key, r.byte_size\n           FROM per_record h JOIN libretro_records r ON r.id=h.record_id\n           WHERE h.crc IS NOT NULL AND (h.sha1 IS NOT NULL OR h.md5 IS NOT NULL)\n           GROUP BY identity_key, r.byte_size HAVING count(DISTINCT h.crc)>1\n         )" [] (fn (record) = record.get 0)?
+  mut snapshot_provider_mismatches = connection.query_row "SELECT count(*) FROM source_records r JOIN source_snapshots s ON s.id=r.source_snapshot_id\n         WHERE r.provider_id<>s.provider_id" [] (fn (record) = record.get 0)?
+  mut invalid_materialized_payloads = invalid_materialized_payloads connection?
+  mut duplicate_platform_titles = connection.query_row "SELECT count(*) FROM (\n           SELECT d.platform_id, lower(trim(r.title)), count(*) n\n           FROM libretro_records r JOIN libretro_databases d ON d.id=r.database_id\n           WHERE r.title IS NOT NULL GROUP BY 1,2 HAVING n>1\n         )" [] (fn (record) = record.get 0)?
+  mut invalid_local_file_sources = connection.query_row "SELECT count(*) FROM local_files f\n         LEFT JOIN source_records r ON r.id=f.source_record_id\n         LEFT JOIN providers p ON p.id=r.provider_id\n         WHERE p.slug IS NULL OR p.slug<>'lunchbox-local' OR r.record_type<>'artifact'\n            OR NOT EXISTS (\n              SELECT 1 FROM source_links l\n              WHERE l.source_record_id=f.source_record_id\n                AND l.entity_type='artifact' AND l.entity_id=f.artifact_id\n                AND l.status='accepted' AND l.method='exact_hash'\n            )" [] (fn (record) = record.get 0)?
+  mut offers_without_native_source = connection.query_row "SELECT count(*) FROM acquisition_offers o\n         WHERE NOT EXISTS (\n           SELECT 1 FROM source_links l\n           JOIN source_records r ON r.id=l.source_record_id\n           WHERE l.entity_type='offer' AND l.entity_id=o.id\n             AND l.status='accepted' AND r.provider_id=o.provider_id\n         )" [] (fn (record) = record.get 0)?
+  mut missing_local_files = connection.query_row "SELECT count(*) FROM local_files WHERE availability='missing'" [] (fn (record) = record.get 0)?
+  mut invalid_emulator_packages = connection.query_row "SELECT count(*)\n         FROM emulator_packages p\n         LEFT JOIN emulator_host_systems h\n           ON h.emulator_id=p.emulator_id AND h.host_system_slug=p.host_system_slug\n         WHERE h.emulator_id IS NULL\n            OR trim(p.package_id)=''\n            OR instr(p.package_id, char(10))>0 OR instr(p.package_id, char(13))>0\n            OR instr(p.package_id, char(9))>0\n            OR (p.manager='winget' AND p.host_system_slug<>'windows')\n            OR (p.manager='homebrew' AND p.host_system_slug<>'macos')\n            OR (p.manager IN ('flatpak','appimage','nix','direct')\n                AND p.host_system_slug<>'linux')\n            OR (p.manager='github'\n                AND p.host_system_slug NOT IN ('linux','windows','macos'))\n            OR (p.manager='flatpak' AND (instr(p.package_id,'.')=0 OR p.package_id LIKE '-%'))\n            OR (p.manager='appimage' AND (\n                instr(p.package_id,'/')=0\n                OR coalesce(json_type(p.metadata_json,'\$.asset_terms'),'')<>'array'\n                OR coalesce(json_type(p.metadata_json,'\$.update_strategy'),'')<>'text'\n            ))\n            OR (p.manager='direct' AND p.package_id NOT LIKE 'https://%')" [] (fn (record) = record.get 0)?
+  mut invalid_firmware_rules = connection.query_row "SELECT count(*)\n         FROM firmware_rules r\n         JOIN emulators e ON e.id=r.emulator_id\n         JOIN firmware_sources s ON s.id=r.source_id\n         WHERE trim(r.runtime_name)=''\n            OR trim(r.source_package_name)=''\n            OR trim(r.notes)=''\n            OR (r.supports_hle_fallback=1 AND r.required=1)\n            OR ((s.transport='manual') <> (r.target_strategy IN ('manual_import', 'managed_import')))\n            OR (r.target_strategy='mame_rompath' AND r.runtime_kind<>'mame')\n            OR (r.runtime_kind='retroarch' AND lower(e.name)<>'retroarch')\n            OR (r.runtime_kind<>'retroarch' AND lower(e.name)<>lower(r.runtime_name))\n            OR (r.runtime_kind='retroarch' AND NOT EXISTS (\n                SELECT 1 FROM emulator_platforms ep\n                WHERE instr(';' || replace(ep.core_name, '; ', ';') || ';',\n                            ';' || r.runtime_name || ';') > 0\n            ))" [] (fn (record) = record.get 0)?
+  mut unused_firmware_sources = connection.query_row "SELECT count(*) FROM firmware_sources s\n         WHERE NOT EXISTS (SELECT 1 FROM firmware_rules r WHERE r.source_id=s.id)" [] (fn (record) = record.get 0)?
+  mut checks = [error_check "sqlite_integrity" (integrity == "ok") integrity, error_check "foreign_keys" (foreign_key_failures == 0) foreign_key_failures, error_check "source_link_targets" (missing_link_targets == 0) missing_link_targets, error_check "duplicate_release_fingerprints" (duplicate_releases == 0) duplicate_releases, error_check "selected_field_uniqueness" (duplicate_selected_assertions == 0) duplicate_selected_assertions, error_check "artifact_hash_format" (invalid_hashes == 0) invalid_hashes, error_check "strong_hash_identity_conflicts" (strong_hash_conflicts == 0) strong_hash_conflicts, error_check "libretro_source_snapshot_provenance" (invalid_libretro_snapshots == 0) invalid_libretro_snapshots, error_check "libretro_declared_record_counts" (libretro_record_count_mismatches == 0) libretro_record_count_mismatches, error_check "libretro_hash_format" (invalid_libretro_hashes == 0) invalid_libretro_hashes, error_check "source_snapshot_provider_consistency" (snapshot_provider_mismatches == 0) snapshot_provider_mismatches, error_check "materialized_source_payload_sha256" (invalid_materialized_payloads == 0) invalid_materialized_payloads, error_check "local_file_source_provenance" (invalid_local_file_sources == 0) invalid_local_file_sources, error_check "acquisition_offer_source_provenance" (offers_without_native_source == 0) offers_without_native_source, error_check "host_scoped_emulator_install_sources" (invalid_emulator_packages == 0) invalid_emulator_packages, error_check "runtime_scoped_firmware_rules" (invalid_firmware_rules == 0) invalid_firmware_rules, error_check "firmware_source_coverage" (unused_firmware_sources == 0) unused_firmware_sources, error_check "open_error_quality_issues" (open_errors == 0) open_errors, info_check "unresolved_source_records" unresolved_records, info_check "pending_identity_links" pending_links, info_check "crc32_values_shared_by_artifacts" crc_collisions, info_check "duplicate_platform_release_titles" duplicate_platform_titles, info_check "libretro_records_without_title" libretro_records_without_title, info_check "libretro_records_without_hash_or_serial" libretro_records_without_identity, info_check "libretro_strong_identity_crc_disagreements" libretro_crc_disagreements, info_check "missing_local_files" missing_local_files]
+  mut valid = (checks |> filter (fn (check) = check.severity == "error")).all (fn (check) = check.passed)
+  Ok (AuditReport { valid: valid, counts: counts, checks: checks })
+
+# rs:audit.rs:388
+def invalid_materialized_payloads connection:Connection -> Result[i64]
+  mut statement = connection.prepare "SELECT payload_json, payload_sha256 FROM source_records\n         WHERE payload_json IS NOT NULL OR payload_sha256 IS NOT NULL"?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+  mut invalid = 0
+  for row in rows
+    _tup0 = row?
+    mut payload = _tup0[0]
+    mut expected_hash = _tup0[1]
+    _m1 = [payload, expected_hash]
+    match _m1
+      _ ->
+        mut payload = _m1[0].unwrap
+        mut expected_hash = _m1[1].unwrap
+        if ((_m1[0].is_some) and (_m1[1].is_some)) and (sha256_bytes payload == expected_hash)
+          0
+      _ -> invalid += 1
+  Ok invalid
+
+# rs:audit.rs:411
+def table_count connection:Connection table:String -> Result[i64]
+  Ok (connection.query_row "SELECT count(*) FROM $table" [] (fn (record) = record.get 0)?)
+
+# rs:audit.rs:419
+def pragma_row_count connection:Connection pragma:String -> Result[i64]
+  mut statement = connection.prepare pragma?
+  mut rows = statement.query []?
+  mut count = 0
+  while rows.next?.is_some
+    count += 1
+  Ok count
+
+# rs:audit.rs:429
+def error_check name:String passed:bool value:String -> AuditCheck
+  AuditCheck
+    name: name
+    severity: "error"
+    passed: passed
+    value: value
+
+# rs:audit.rs:438
+def info_check name:String value:String -> AuditCheck
+  AuditCheck
+    name: name
+    severity: "info"
+    passed: true
+    value: value
+

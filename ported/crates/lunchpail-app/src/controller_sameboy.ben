@@ -1,0 +1,108 @@
+## Auto-ported from controller_sameboy.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## SameBoy SDL v1.0.3 native control arrays, not libretro bindings.
+## Pin: 208ba4afabffab9edde416f2dbb8ae459e34adb8, SDL/configuration.h,
+## SDL/gui.c get_joypad_button/get_joypad_axis.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# mod configuration
+# mod isolation
+# mod native_command
+# mod physical
+# mod preferences
+# mod routing
+# mod session
+# mod settings
+# rs:controller_sameboy.rs:16
+def CONTROLS -> Array[String]
+  ["right", "left", "up", "down", "a", "b", "select", "start"]
+# rs:controller_sameboy.rs:18
+struct Bindings
+  buttons: Array[i64]
+  axes: Array[i64]
+
+def Bindings_default -> Bindings
+  Bindings
+    buttons: []
+    axes: []
+
+# rs:controller_sameboy.rs:24
+enum Input
+  Button(i64)
+  Axis { index: i64, released: i64, pressed: i64 }
+  Hat { index: i64, direction: i64 }
+
+# --- impl Bindings (rs:controller_sameboy.rs:37) ---
+# rs:controller_sameboy.rs:38
+def Bindings_calibrated controls:Map[String, Input] button_count:i64 axis_count:i64 hat_count:i64 -> Result[Bindings]
+  ensure_macro ((button_count <= 255) and (axis_count <= 255)) "SameBoy cannot reserve a disabled native byte index"
+  ensure_macro ((controls.length == 8) and CONTROLS.all (fn (key) = controls.contains_key key)) "SameBoy requires every Game Boy control"
+  mut result = Bindings { buttons: (array_repeat 255 32), axes: (array_repeat 255 2) }
+  mut buttons = Set {}
+  mut directional_axes = array_repeat None 4
+  for _for0 in CONTROLS.enumerate
+    mut logical = _for0[0]
+    mut key = _for0[1]
+    _m1 = controls[key]
+    match _m1
+      Input.Button(index) ->
+        ensure_macro ((index < button_count) and buttons.insert index) "SameBoy button is unavailable or shared"
+        result.buttons[logical] = index.try_into?
+      Input.Axis { index, released, pressed } ->
+        ensure_macro ((logical < 4) and (index < axis_count)) "SameBoy axes can only map directional pairs"
+        mut positive = rs_compat.matches_pat logical
+        ensure_macro (((-0x3800..0x3800).contains released and (released != -0x3800)) and rs_compat.if_else positive (pressed > 0x4000) (pressed < -0x4000)) "SameBoy fixed hysteresis/polarity cannot represent measured axis"
+        directional_axes[logical] = Some index
+      Input.Hat { index, direction } ->
+        ensure_macro (((logical < 4) and (index < hat_count)) and (direction == [2, 8, 1, 4][logical])) "SameBoy hats have fixed cardinal gameplay directions"
+  for _for2 in [[0, 0, 1], [1, 2, 3]]
+    mut axis = _for2[0]
+    mut first = _for2[1]
+    mut second = _for2[2]
+    ensure_macro (directional_axes[first] == directional_axes[second]) "SameBoy requires opposite directions on the same native axis"
+    _if3 = directional_axes[first]
+    if _if3.is_some
+      mut index = _if3.unwrap
+      result.axes[axis] = index.try_into?
+  ensure_macro (((result.axes[0] == 255) or (result.axes[1] == 255)) or (result.axes[0] != result.axes[1])) "SameBoy horizontal and vertical axes must be distinct"
+  Ok result
+
+# rs:controller_sameboy.rs:118
+def Bindings_buttons controls:Map[String, i64] button_count:i64 axis_count:i64 -> Result[Bindings]
+  ensure_macro ((button_count <= 255) and (axis_count <= 255)) "SameBoy needs an unused byte index to disable inherited bindings"
+  ensure_macro ((controls.length == CONTROLS.length) and CONTROLS.all (fn (key) = controls.contains_key key)) "SameBoy needs all eight standard Game Boy controls"
+  mut owners = Set {}
+  mut buttons = array_repeat 255 32
+  for _for4 in CONTROLS.enumerate
+    mut index = _for4[0]
+    mut control = _for4[1]
+    mut physical = controls[control]
+    ensure_macro ((physical < button_count) and owners.insert physical) "SameBoy button is unavailable or has competing gameplay owners"
+    buttons[index] = physical.try_into?
+  Ok (Bindings { buttons: buttons, axes: (array_repeat 255 2) })
+
+# --- mod tests (rs:controller_sameboy.rs:151) ---
+# use super::*
+# rs:controller_sameboy.rs:154
+def controls -> Map[String, i64]
+  CONTROLS.enumerate |> map (fn (index, name) = [name, index])
+
+# rs:controller_sameboy.rs:163
+def button_arrays_use_reserved_disabled_byte_and_unique_inputs -> i64
+  mut bindings = (Bindings_buttons controls 8 0).unwrap
+  assert_eq_macro bindings.buttons[0:8] [0, 1, 2, 3, 4, 5, 6, 7]
+  assert_eq_macro bindings.buttons[8] 255
+  mut duplicate = controls
+  duplicate.insert "start" 0
+  assert_macro (Bindings_buttons duplicate 8 0).is_none
+
+# rs:controller_sameboy.rs:173
+def button_and_axis_counts_must_leave_disabled_sentinel_available -> i64
+  assert_macro (Bindings_buttons controls 256 0).is_none
+  assert_macro (Bindings_buttons controls 8 256).is_none
+

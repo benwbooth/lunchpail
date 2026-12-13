@@ -1,0 +1,152 @@
+## Auto-ported from wiki.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Hand-curated EmulationWiki recommendation rankings.
+## 
+## The wiki's per-system comparison tables carry a "Recommended?" verdict and
+## an implicit preference order. This importer applies a pinned snapshot
+## (`sources/emulationwiki-recommendations.json`) to existing
+## `emulator_platforms` rows using exact name matches only: unknown
+## platforms, emulators, or cores fail the import instead of guessing.
+# use std::collections::{BTreeMap,BTreeSet}
+# use std::path::Path
+# use anyhow::{Context,Result,bail}
+# use rusqlite::{Connection,params}
+# use serde::{Deserialize,Serialize}
+# use crate::ids::{sha256_file,stable_id}
+# rs:wiki.rs:18
+def PROVIDER_SLUG -> String
+  "emulationwiki"
+# rs:wiki.rs:19
+def PROVIDER_NAME -> String
+  "Emulation General Wiki"
+# rs:wiki.rs:20
+def PROVIDER_HOMEPAGE -> String
+  "https://emulation.gametechwiki.com/"
+# rs:wiki.rs:21
+def PROVIDER_LICENSE -> String
+  "CC BY-SA (version as published; attribution + share-alike)"
+# rs:wiki.rs:22
+def SUPPORTED_SCHEMA_VERSION -> i64
+  1
+# rs:wiki.rs:25
+struct RecommendationSnapshot
+  schema_version: i64
+  retrieved_at: String
+  license: String
+  entries: Array[RecommendationEntry]
+
+def RecommendationSnapshot_default -> RecommendationSnapshot
+  RecommendationSnapshot
+    schema_version: 0
+    retrieved_at: ""
+    license: ""
+    entries: []
+
+# rs:wiki.rs:33
+struct RecommendationEntry
+  platform: String
+  emulator: String
+  core: String
+  rank: i64
+  verdict: String
+  note: String
+  page_url: String
+
+def RecommendationEntry_default -> RecommendationEntry
+  RecommendationEntry
+    platform: ""
+    emulator: ""
+    core: ""
+    rank: 0
+    verdict: ""
+    note: ""
+    page_url: ""
+
+# rs:wiki.rs:44
+struct WikiRankStats
+  entries: i64
+  updated: i64
+
+def WikiRankStats_default -> WikiRankStats
+  WikiRankStats
+    entries: 0
+    updated: 0
+
+# rs:wiki.rs:49
+def r_import inout connection:Connection source:Path import_timestamp:String -> Result[WikiRankStats]
+  mut bytes = (read source).with_context (fn () = "opening wiki recommendation snapshot ${source.display}")?
+  mut snapshot = (serde_json_from_slice bytes).with_context (fn () = "parsing wiki recommendation snapshot ${source.display}")?
+  if snapshot.schema_version != SUPPORTED_SCHEMA_VERSION
+    bail_macro "unsupported wiki recommendation schema version {}; expected {}" snapshot.schema_version SUPPORTED_SCHEMA_VERSION
+  if snapshot.retrieved_at.trim.is_empty
+    bail_macro "wiki recommendation snapshot has no retrieval date"
+  mut ranks_by_platform = Dict {}
+  for _for0 in snapshot.entries.enumerate
+    mut position = _for0[0]
+    mut entry = _for0[1]
+    mut row = position + 1
+    if entry.platform.trim.is_empty or entry.emulator.trim.is_empty
+      bail_macro "wiki recommendation row {row} names no platform or emulator"
+    if entry.rank < 1
+      bail_macro "wiki recommendation row {row} has no positive rank"
+    if not (rs_compat.matches_pat entry.verdict)
+      bail_macro "wiki recommendation row {row} has verdict {:?}" entry.verdict
+    if not (entry.page_url.starts_with "https://emulation.gametechwiki.com/")
+      bail_macro "wiki recommendation row {row} links outside the wiki"
+    if not ((ranks_by_platform.entry entry.platform).or_default.insert entry.rank)
+      bail_macro "wiki recommendations reuse rank {} for {:?}" entry.rank entry.platform
+  mut provider_id = stable_id "provider" PROVIDER_SLUG
+  mut transaction = connection.transaction?
+  transaction.execute "INSERT INTO providers (id, slug, name, homepage, data_license, redistribution_policy)\n         VALUES (?1, ?2, ?3, ?4, ?5, 'allowed')\n         ON CONFLICT(slug) DO UPDATE SET\n           name = excluded.name, homepage = excluded.homepage,\n           data_license = excluded.data_license,\n           redistribution_policy = excluded.redistribution_policy" (params_macro provider_id PROVIDER_SLUG PROVIDER_NAME PROVIDER_HOMEPAGE PROVIDER_LICENSE)?
+  mut snapshot_id = stable_id PROVIDER_SLUG snapshot.retrieved_at
+  transaction.execute "INSERT INTO source_snapshots\n         (id, provider_id, revision, source_uri, content_sha256, content_bytes, data_license, imported_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)\n         ON CONFLICT(provider_id, revision) DO UPDATE SET\n           source_uri=excluded.source_uri, content_sha256=excluded.content_sha256,\n           content_bytes=excluded.content_bytes, data_license=excluded.data_license,\n           imported_at=excluded.imported_at" (params_macro snapshot_id provider_id snapshot.retrieved_at source.display ((sha256_file source).with_context (fn () = "hashing wiki recommendation snapshot ${source.display}")?) ((i64_try_from bytes.length) ?? 9223372036854775807) PROVIDER_LICENSE import_timestamp)?
+  mut updated = 0
+  for entry in snapshot.entries
+    mut platform_id = (transaction.query_row "SELECT id FROM platforms WHERE canonical_name = ?1" [entry.platform] (fn (row) = row.get 0)).with_context (fn () = "wiki recommendations name an unknown platform ${entry.platform}; add it to the catalog first")?
+    mut emulator_id = (transaction.query_row "SELECT id FROM emulators WHERE name = ?1" [entry.emulator] (fn (row) = row.get 0)).with_context (fn () = "wiki recommendations name an unknown emulator ${entry.emulator}; add it to the catalog first")?
+    mut changed = transaction.execute "UPDATE emulator_platforms SET wiki_rank = ?1, wiki_verdict = ?2\n             WHERE emulator_id = ?3 AND platform_id = ?4 AND core_name = ?5" (params_macro entry.rank entry.verdict emulator_id platform_id entry.core.trim)?
+    if changed != 1
+      bail_macro "wiki recommendations have no {:?} / {:?} / core {:?} mapping to rank; add the mapping first" entry.platform entry.emulator entry.core
+    updated += 1
+  transaction.commit?
+  Ok (WikiRankStats { entries: snapshot.entries.length, updated: updated })
+
+# --- mod tests (rs:wiki.rs:198) ---
+# use super::*
+# use rusqlite::Connection
+# rs:wiki.rs:202
+def test_database -> Connection
+  mut connection = Connection_open_in_memory.unwrap
+  (connection.execute_batch "CREATE TABLE providers (\n                   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,\n                   homepage TEXT, data_license TEXT NOT NULL,\n                   redistribution_policy TEXT NOT NULL\n                 );\n                 CREATE TABLE source_snapshots (\n                   id TEXT PRIMARY KEY, provider_id TEXT NOT NULL REFERENCES providers(id),\n                   revision TEXT NOT NULL, source_uri TEXT NOT NULL, content_sha256 TEXT NOT NULL,\n                   content_bytes INTEGER NOT NULL, data_license TEXT NOT NULL, imported_at TEXT NOT NULL,\n                   UNIQUE (provider_id, revision)\n                 );\n                 CREATE TABLE platforms (id TEXT PRIMARY KEY, canonical_name TEXT NOT NULL);\n                 CREATE TABLE emulators (id TEXT PRIMARY KEY, name TEXT NOT NULL);\n                 CREATE TABLE emulator_platforms (\n                   emulator_id TEXT NOT NULL, platform_id TEXT NOT NULL,\n                   core_name TEXT NOT NULL DEFAULT '', recommended INTEGER NOT NULL DEFAULT 1,\n                   wiki_rank INTEGER, wiki_verdict TEXT,\n                   PRIMARY KEY (emulator_id, platform_id, core_name)\n                 );\n                 CREATE UNIQUE INDEX emulator_platforms_wiki_rank\n                   ON emulator_platforms(platform_id, wiki_rank) WHERE wiki_rank IS NOT NULL;\n                 INSERT INTO platforms VALUES ('p-n64', 'Nintendo 64');\n                 INSERT INTO emulators VALUES ('e-ares', 'ares'), ('e-gopher', 'Gopher64');\n                 INSERT INTO emulator_platforms VALUES ('e-ares', 'p-n64', '', 1, NULL, NULL);\n                 INSERT INTO emulator_platforms VALUES ('e-gopher', 'p-n64', '', 1, NULL, NULL);").unwrap
+  connection
+
+# rs:wiki.rs:236
+def snapshot_file directory:TempDir body:String -> Path
+  mut path = directory.path.join "wiki.json"
+  (write path body).unwrap
+  path
+
+# rs:wiki.rs:243
+def wiki_ranks_apply_to_exact_targets_only -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut connection = test_database
+  mut path = snapshot_file directory "{\"schema_version\": 1, \"retrieved_at\": \"2026-09-17\", \"license\": \"CC BY-SA\",\n                \"entries\": [\n                  {\"platform\": \"Nintendo 64\", \"emulator\": \"Gopher64\", \"core\": \"\", \"rank\": 1,\n                   \"verdict\": \"recommended\", \"note\": \"Top pick.\", \"page_url\": \"https://emulation.gametechwiki.com/index.php/Nintendo_64_emulators\"},\n                  {\"platform\": \"Nintendo 64\", \"emulator\": \"ares\", \"core\": \"\", \"rank\": 2,\n                   \"verdict\": \"recommended\", \"note\": \"Accurate.\", \"page_url\": \"https://emulation.gametechwiki.com/index.php/Nintendo_64_emulators\"}\n                ]}"
+  mut stats = (r_import connection path "2026-09-17T00:00:00Z").unwrap
+  assert_eq_macro [stats.entries, stats.updated] [2, 2]
+  mut rank = (connection.query_row "SELECT wiki_rank FROM emulator_platforms WHERE emulator_id = 'e-gopher'" [] (fn (row) = row.get 0)).unwrap
+  assert_eq_macro rank 1
+
+# rs:wiki.rs:269
+def wiki_import_fails_closed_on_unknown_names_and_duplicate_ranks -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut connection = test_database
+  mut unknown = snapshot_file directory "{\"schema_version\": 1, \"retrieved_at\": \"2026-09-17\", \"license\": \"CC BY-SA\",\n                \"entries\": [\n                  {\"platform\": \"Nintendo 64\", \"emulator\": \"No Such Emulator\", \"core\": \"\", \"rank\": 1,\n                   \"verdict\": \"recommended\", \"note\": \"\", \"page_url\": \"https://emulation.gametechwiki.com/index.php/Nintendo_64_emulators\"}\n                ]}"
+  assert_macro (r_import connection unknown "2026-09-17T00:00:00Z").is_none
+  mut duplicate = snapshot_file directory "{\"schema_version\": 1, \"retrieved_at\": \"2026-09-17\", \"license\": \"CC BY-SA\",\n                \"entries\": [\n                  {\"platform\": \"Nintendo 64\", \"emulator\": \"Gopher64\", \"core\": \"\", \"rank\": 1,\n                   \"verdict\": \"recommended\", \"note\": \"\", \"page_url\": \"https://emulation.gametechwiki.com/index.php/Nintendo_64_emulators\"},\n                  {\"platform\": \"Nintendo 64\", \"emulator\": \"ares\", \"core\": \"\", \"rank\": 1,\n                   \"verdict\": \"recommended\", \"note\": \"\", \"page_url\": \"https://emulation.gametechwiki.com/index.php/Nintendo_64_emulators\"}\n                ]}"
+  assert_macro (r_import connection duplicate "2026-09-17T00:00:00Z").is_none
+

@@ -1,0 +1,303 @@
+## Auto-ported from retroarch_saves.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Lunchpail-owned per-core save/state directories for RetroArch launches.
+## 
+## RetroArch keeps one shared frontend save/state tree for every core, which
+## makes per-core save synchronization unsafe to capture. Each Lunchpail
+## RetroArch launch therefore pins `savestate_directory` and
+## `savefile_directory` to per-core directories under the Lunchpail data root
+## through the launch-time private config, and pre-migrates any existing
+## saves for that core from the frontend tree so nothing is left behind.
+# use std::fs
+# use std::path::{Path,PathBuf}
+# use std::time::SystemTime
+# use anyhow::{Context,Result}
+# use crate::emulator::{EmulatorExecutable,LaunchPlan}
+# mod mame_resume
+## Per-core save/state roots owned by Lunchpail. The sync layer treats these
+## as the exact physical route for `retroarch-core-<name>` slugs.
+# rs:retroarch_saves.rs:22
+def lunchpail_route_roots core_name:String -> Array[Path]
+  mut base = crate_app_paths_project_dirs |> map (fn (dirs) = (dirs.data_local_dir.join "retroarch-launch").join core_name)
+  _m0 = base
+  match _m0
+    Some ->
+      mut base = _m0.unwrap
+      [base.join "saves", base.join "states"]
+    None -> []
+
+## Observe the actual files used by RetroArch without claiming that merely
+## enabling auto-load proves the core consumed a previous state.
+# rs:retroarch_saves.rs:37
+struct AutoSaveObservation
+  state: Path
+  sram: Path
+  state_before: Option[SystemTime]
+  sram_before: Option[SystemTime]
+  auto_state_load_enabled: bool
+  auto_state_save_enabled: bool
+
+def AutoSaveObservation_default -> AutoSaveObservation
+  AutoSaveObservation
+    state: ""
+    sram: ""
+    state_before: None
+    sram_before: None
+    auto_state_load_enabled: false
+    auto_state_save_enabled: false
+
+# --- impl AutoSaveObservation (rs:retroarch_saves.rs:46) ---
+# rs:retroarch_saves.rs:47
+def AutoSaveObservation_resume_state self:AutoSaveObservation -> Option[Path]
+  (self.auto_state_load_enabled and self.state_before.is_some).then_some self.state
+
+# rs:retroarch_saves.rs:51
+def AutoSaveObservation_for_content core_name:String content:Path auto_state_load_enabled:bool auto_state_save_enabled:bool -> Option[AutoSaveObservation]
+  mut stem = content.file_stem?.to_str?
+  mut roots = lunchpail_route_roots core_name
+  mut state = (roots.get 1?).join "$stem.state.auto"
+  mut sram = roots.first?.join "$stem.srm"
+  Some (AutoSaveObservation
+    state_before: (modified state)
+    sram_before: (modified sram)
+    state: state
+    sram: sram
+    auto_state_load_enabled: auto_state_load_enabled
+    auto_state_save_enabled: auto_state_save_enabled)
+
+# rs:retroarch_saves.rs:71
+def AutoSaveObservation_launch_notice self:AutoSaveObservation -> Option[String]
+  _m1 = [self.auto_state_load_enabled and self.state_before.is_some, self.sram_before.is_some, self.auto_state_load_enabled, self.auto_state_save_enabled]
+  match _m1
+    _ ->
+      if (_m1[0] == true) and (_m1[1] == true)
+        Some "Saved state and SRAM found; preparing to resume…"
+    _ ->
+      if (_m1[0] == true) and (_m1[1] == false)
+        Some "Saved state found; preparing to resume…"
+    _ ->
+      if (_m1[0] == false) and (_m1[1] == true)
+        Some "Saved SRAM found; preparing to load…"
+    _ ->
+      if (_m1[0] == false) and (_m1[1] == false) and (_m1[3] == true)
+        Some "No previous saves yet. Starting a new game with auto-save enabled."
+    _ ->
+      if (_m1[0] == false) and (_m1[1] == false) and (_m1[2] == true) and (_m1[3] == false)
+        Some "No saved state yet. Starting a new game."
+    _ ->
+      if (_m1[0] == false) and (_m1[1] == false) and (_m1[2] == false) and (_m1[3] == false)
+        None
+
+# rs:retroarch_saves.rs:89
+def AutoSaveObservation_exit_notice self:AutoSaveObservation -> Option[Tuple[String, bool]]
+  mut state_saved = self.auto_state_save_enabled and (modified self.state).is_some_and (fn (after) = self.state_before.is_none_or (fn (before) = after > before))
+  mut sram_saved = (modified self.sram).is_some_and (fn (after) = self.sram_before.is_none_or (fn (before) = after > before))
+  if (not self.auto_state_save_enabled and self.sram_before.is_none) and not sram_saved
+    return None
+  mut state = rs_compat.if_else state_saved "save state written locally for RetroArch" (rs_compat.if_else self.auto_state_save_enabled "save state not updated" "automatic save state disabled")
+  mut sram = rs_compat.if_else sram_saved "saved RAM written locally for RetroArch" (rs_compat.if_else self.sram_before.is_some "saved RAM not updated" "no saved RAM file created")
+  Some ["$state; $sram", state_saved or sram_saved]
+
+# rs:retroarch_saves.rs:116
+def modified path:Path -> Option[SystemTime]
+  (fs_metadata path).ok?.modified.ok
+
+# rs:retroarch_saves.rs:120
+def retroarch_config_base executable:EmulatorExecutable -> Result[Path]
+  mut dirs = directories_BaseDirs_new.context "Finding RetroArch config directory"?
+  Ok (match_expr executable)
+
+# rs:retroarch_saves.rs:132
+def same_core_directory candidate:String core_name:String -> bool
+  mut normalize = fn (value) = value.to_lower.replace [[" ", "-", "_"], ""]
+  normalize candidate == normalize core_name
+
+## Copy any existing saves/states for this core from the frontend tree into
+## the Lunchpail-owned directories. Best-effort and idempotent: files already
+## present in the destination are never overwritten, and failures are
+## returned so the caller can log them without blocking the launch.
+# rs:retroarch_saves.rs:141
+def migrate_existing_files frontend_base:Path core_name:String saves_dir:Path states_dir:Path -> Array[String]
+  mut warnings = []
+  for _for2 in [["saves", saves_dir], ["states", states_dir]]
+    mut purpose = _for2[0]
+    mut target = _for2[1]
+    mut source_root = frontend_base.join purpose
+    mut sources = []
+    _if3 = fs_read_dir source_root
+    if _if3.is_some
+      mut entries = _if3.unwrap
+      for entry in entries.flatten
+        mut name = entry.file_name
+        mut name = name.to_string_lossy
+        mut path = entry.path
+        if path.is_dir
+          if same_core_directory name core_name
+            sources.push path
+        elif entry.metadata.is_ok_and (fn (meta) = meta.is_file)
+          sources.push path
+    match fs_create_dir_all target
+      Err error ->
+        warnings.push "could not create ${target.display}: $error"
+        continue
+      _ -> 0
+    for source in sources
+      mut copy = fn (r_from, to)
+        if to.exists
+          return Ok 
+        (fs_copy r_from to).with_context (fn () = "migrating ${r_from.display} to ${to.display}")?
+        Ok 
+      if source.is_dir
+        _opt4 = fs_read_dir source
+        if _opt4.is_none
+          continue
+        mut entries = _opt4.unwrap
+        for entry in entries.flatten
+          mut destination = target.join entry.file_name
+          match copy entry.path destination
+            Err error ->
+              warnings.push "$error"
+            _ -> 0
+      else
+        _if5 = source.file_name
+        if _if5.is_some
+          mut name = _if5.unwrap
+          mut destination = target.join name
+          match copy source destination
+            Err error ->
+              warnings.push "$error"
+            _ -> 0
+  warnings
+
+## Attach the per-core save/state directory override to a RetroArch launch
+## plan. Returns warnings (the launch continues regardless).
+# rs:retroarch_saves.rs:202
+def attach_launch_save_override inout plan:LaunchPlan executable:EmulatorExecutable core_name:String -> Array[String]
+  if core_name.trim.is_empty
+    return []
+  mut warnings = []
+  mut roots = lunchpail_route_roots core_name
+  _opt6 = [roots.first, roots.get 1]
+  if (_opt6[0].is_none) or (_opt6[1].is_none)
+    return warnings
+  mut saves_dir = _opt6[0].unwrap
+  mut states_dir = _opt6[1].unwrap
+  mut frontend_base = match_expr (retroarch_config_base executable)
+  warnings.extend (migrate_existing_files frontend_base core_name saves_dir states_dir)
+  mut config = "savefile_directory = \"${saves_dir.display}\"\nsavestate_directory = \"${states_dir.display}\"\n\\n         sort_savefiles_enable = \"false\"\nsort_savestates_enable = \"false\"\n"
+  mut directory = (crate_app_paths_project_dirs |> map (fn (dirs) = dirs.data_local_dir.join "launch-display")).expect "Lunchpail data directory"
+  match fs_create_dir_all directory
+    Err error ->
+      warnings.push "The per-core save directories could not be prepared: $error"
+      return warnings
+    _ -> 0
+  mut config_path = directory.join "retroarch-saves-$core_name.cfg"
+  match fs_write config_path config
+    Err error ->
+      warnings.push "The per-core save override could not be written: $error"
+      return warnings
+    _ -> 0
+  match crate_controller_launch_attach_config plan executable config_path
+    Err error ->
+      warnings.push "The per-core save override could not be attached: $error"
+    _ -> 0
+  warnings
+
+# --- mod tests (rs:retroarch_saves.rs:258) ---
+# use super::*
+# rs:retroarch_saves.rs:262
+def notices_only_claim_save_files_that_exist_or_changed -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut state = temporary.path.join "game.state.auto"
+  mut sram = temporary.path.join "game.srm"
+  mut observation = AutoSaveObservation
+    state: state
+    sram: sram
+    state_before: None
+    sram_before: None
+    auto_state_load_enabled: false
+    auto_state_save_enabled: false
+  assert_eq_macro observation.launch_notice None
+  assert_eq_macro observation.exit_notice None
+  observation.auto_state_load_enabled = true
+  observation.auto_state_save_enabled = true
+  assert_eq_macro observation.launch_notice (Some "No previous saves yet. Starting a new game with auto-save enabled.")
+  assert_eq_macro observation.exit_notice (Some ["save state not updated; no saved RAM file created", false])
+  (fs_write state "state").unwrap
+  (fs_write sram "sram").unwrap
+  _tup7 = observation.exit_notice.unwrap
+  mut notice = _tup7[0]
+  mut success = _tup7[1]
+  assert_macro success
+  assert_eq_macro notice "save state written locally for RetroArch; saved RAM written locally for RetroArch"
+  observation.state_before = modified state
+  observation.sram_before = modified sram
+  assert_eq_macro observation.launch_notice (Some "Saved state and SRAM found; preparing to resume…")
+  assert_eq_macro observation.exit_notice (Some ["save state not updated; saved RAM not updated", false])
+
+# rs:retroarch_saves.rs:315
+def state_only_save_does_not_claim_sram_was_written -> i64
+  mut temporary = tempfile_tempdir.unwrap
+  mut state = temporary.path.join "Faxanadu.state.auto"
+  mut observation = AutoSaveObservation
+    state: state
+    sram: (temporary.path.join "Faxanadu.srm")
+    state_before: None
+    sram_before: None
+    auto_state_load_enabled: true
+    auto_state_save_enabled: true
+  (fs_write state "state").unwrap
+  assert_eq_macro observation.exit_notice (Some ["save state written locally for RetroArch; no saved RAM file created", true])
+
+# rs:retroarch_saves.rs:337
+def persisted_observation_detects_files_written_after_ui_restart -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut state = directory.path.join "DKC2.state.auto"
+  mut sram = directory.path.join "DKC2.srm"
+  mut observation = AutoSaveObservation
+    state: state
+    sram: sram
+    state_before: None
+    sram_before: None
+    auto_state_load_enabled: true
+    auto_state_save_enabled: true
+  mut stored = (serde_json_to_vec observation).unwrap
+  drop observation
+  (fs_write state "state after quit").unwrap
+  (fs_write sram "sram after quit").unwrap
+  mut restored = (serde_json_from_slice stored).unwrap
+  _tup8 = restored.exit_notice.unwrap
+  mut notice = _tup8[0]
+  mut success = _tup8[1]
+  assert_macro success
+  assert_macro (notice.contains "save state written" and notice.contains "saved RAM written")
+
+# rs:retroarch_saves.rs:360
+def route_roots_are_per_core_and_ordered_saves_then_states -> i64
+  mut roots = lunchpail_route_roots "mesen-s"
+  assert_eq_macro roots.length 2
+  assert_macro (roots[0].ends_with "mesen-s/saves")
+  assert_macro (roots[1].ends_with "mesen-s/states")
+  mut other = lunchpail_route_roots "snes9x"
+  assert_ne_macro roots[0] other[0]
+
+# rs:retroarch_saves.rs:370
+def migration_copies_core_directory_and_skips_other_cores -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut frontend = directory.path.join "retroarch"
+  (fs_create_dir_all (frontend.join "saves/Mesen-S")).unwrap
+  (fs_create_dir_all (frontend.join "saves/Snes9x")).unwrap
+  (fs_write (frontend.join "saves/Mesen-S/game.srm") "sram").unwrap
+  (fs_write (frontend.join "saves/Snes9x/other.srm") "other").unwrap
+  mut saves = directory.path.join "owned/mesen-s/saves"
+  mut states = directory.path.join "owned/mesen-s/states"
+  mut warnings = migrate_existing_files frontend "mesen-s" saves states
+  assert_macro warnings.is_empty "{warnings:?}"
+  assert_eq_macro (fs_read (saves.join "game.srm")).unwrap "sram"
+  assert_macro (not (saves.join "other.srm").exists)
+

@@ -1,0 +1,83 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Saved native xemu launch setup and visual review; no device I/O.
+# use crate::controller_catalog::{Calibration,catalog}
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::{collections::{BTreeSet,HashMap},path::{Component,PathBuf},}
+# rs:settings.rs:12
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:settings.rs:19
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  mcpx_bootrom: Path
+  flashrom: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    mcpx_bootrom: ""
+    flashrom: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# rs:settings.rs:32
+def PROFILE_ID -> String
+  "xemu:standalone-xbox"
+# --- impl SavedSetup (rs:settings.rs:34) ---
+# rs:settings.rs:35
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "xemu needs an emulator identity"
+  for path in [self.content, self.mcpx_bootrom, self.flashrom, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "xemu setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "xemu needs a trusted executable SHA-256"
+  ensure_macro ((1..=4).contains self.players.length) "xemu binds up to four controller ports in this contract"
+  mut ports = Set {}
+  mut controllers = Set {}
+  for player in self.players
+    ensure_macro ((((1..=4).contains player.player and ports.insert player.player) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "xemu players and physical controllers must be distinct"
+  Ok 
+
+# rs:settings.rs:81
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing native xemu profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "xemu controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "xemu native mapping requires Linux calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "xemu needs native calibration for every required Xbox control"
+    players.push (json_macro mapping)
+  Ok (json_macro "xemu xemu.toml dispatch is connected but untested. Launch passes a private -config_path file that mounts the declared boot ROM, flash image and game, disables auto-bind and binds the selected SDL GUIDs to ports with per-controller standard-index mappings. Same-GUID devices cannot be distinguished; Steel Battalion and the S controller driver are not covered. Runtime testing remains deferred.")
+
+# rs:settings.rs:118
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many xemu saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate xemu emulator/content setup"
+  Ok 
+

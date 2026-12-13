@@ -1,0 +1,215 @@
+## Auto-ported from inspect.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::BTreeMap
+# use std::fs
+# use std::path::{Path,PathBuf}
+# use anyhow::{Context,Result}
+# use rusqlite::Connection
+# use serde::Serialize
+# use crate::database
+# use crate::ids::sha256_file
+# rs:inspect.rs:13
+struct ExistingDatabaseReport
+  legacy_catalog: LegacyCatalogAudit
+  openvgdb: OpenVgdbAudit
+  emulators: EmulatorDatabaseAudit
+  minerva: MinervaDatabaseAudit
+
+# rs:inspect.rs:21
+struct FileIdentity
+  path: Path
+  bytes: i64
+  sha256: String
+
+def FileIdentity_default -> FileIdentity
+  FileIdentity
+    path: ""
+    bytes: 0
+    sha256: ""
+
+# rs:inspect.rs:28
+struct LegacyCatalogAudit
+  file: FileIdentity
+  games: i64
+  platforms: i64
+  alternate_names: i64
+  rows_by_source: Map[String, i64]
+  launchbox_and_libretro_hash_rows: i64
+  exact_title_platform_duplicate_groups: i64
+  exact_title_platform_duplicate_rows: i64
+  exact_cross_source_duplicate_groups: i64
+  shared_openvgdb_id_groups: i64
+  shared_openvgdb_id_rows: i64
+  openvgdb_ids_spanning_platforms: i64
+  generated_ids_rebuild_stable: bool
+
+def LegacyCatalogAudit_default -> LegacyCatalogAudit
+  LegacyCatalogAudit
+    games: 0
+    platforms: 0
+    alternate_names: 0
+    launchbox_and_libretro_hash_rows: 0
+    exact_title_platform_duplicate_groups: 0
+    exact_title_platform_duplicate_rows: 0
+    exact_cross_source_duplicate_groups: 0
+    shared_openvgdb_id_groups: 0
+    shared_openvgdb_id_rows: 0
+    openvgdb_ids_spanning_platforms: 0
+    generated_ids_rebuild_stable: false
+
+# rs:inspect.rs:45
+struct OpenVgdbAudit
+  file: FileIdentity
+  systems: i64
+  releases: i64
+  roms: i64
+  regions: i64
+  orphan_release_roms: i64
+  duplicate_crc_groups: i64
+  duplicate_sha1_groups: i64
+
+def OpenVgdbAudit_default -> OpenVgdbAudit
+  OpenVgdbAudit
+    systems: 0
+    releases: 0
+    roms: 0
+    regions: 0
+    orphan_release_roms: 0
+    duplicate_crc_groups: 0
+    duplicate_sha1_groups: 0
+
+# rs:inspect.rs:57
+struct EmulatorDatabaseAudit
+  file: FileIdentity
+  emulators: i64
+  platform_links: i64
+  distinct_platforms: i64
+  orphan_platform_links: i64
+  case_insensitive_duplicate_name_groups: i64
+
+def EmulatorDatabaseAudit_default -> EmulatorDatabaseAudit
+  EmulatorDatabaseAudit
+    emulators: 0
+    platform_links: 0
+    distinct_platforms: 0
+    orphan_platform_links: 0
+    case_insensitive_duplicate_name_groups: 0
+
+# rs:inspect.rs:67
+struct MinervaDatabaseAudit
+  file: FileIdentity
+  torrents: i64
+  torrent_platform_rows: i64
+  distinct_raw_platforms: i64
+  unmapped_platform_rows: i64
+  orphan_platform_links: i64
+
+def MinervaDatabaseAudit_default -> MinervaDatabaseAudit
+  MinervaDatabaseAudit
+    torrents: 0
+    torrent_platform_rows: 0
+    distinct_raw_platforms: 0
+    unmapped_platform_rows: 0
+    orphan_platform_links: 0
+
+# rs:inspect.rs:76
+def inspect_existing legacy_catalog:Path openvgdb:Path emulators:Path minerva:Path -> Result[ExistingDatabaseReport]
+  Ok (ExistingDatabaseReport
+    legacy_catalog: (inspect_legacy_catalog legacy_catalog?)
+    openvgdb: (inspect_openvgdb openvgdb?)
+    emulators: (inspect_emulators emulators?)
+    minerva: (inspect_minerva minerva?))
+
+# rs:inspect.rs:90
+def write_report path:Path report:ExistingDatabaseReport -> Result[i64]
+  _if0 = path.parent
+  if _if0.is_some
+    mut parent = _if0.unwrap
+    fs_create_dir_all parent?
+  mut temporary = path.with_file_name ("." + ((path.file_name.and_then (fn (name) = name.to_str)) ?? "existing-databases.json") + ".building")
+  fs_write temporary (serde_json_to_vec_pretty report?)?
+  if path.exists
+    fs_remove_file path?
+  fs_rename temporary path?
+  Ok 
+
+# rs:inspect.rs:108
+def inspect_legacy_catalog path:Path -> Result[LegacyCatalogAudit]
+  mut connection = database_open_read_only path?
+  mut duplicate_groups = pair_query connection "SELECT count(*), coalesce(sum(n),0) FROM (\n           SELECT platform_id, lower(trim(title)), count(*) n FROM games\n           GROUP BY 1,2 HAVING n > 1\n         )"?
+  mut shared_openvgdb = pair_query connection "SELECT count(*), coalesce(sum(n),0) FROM (\n           SELECT openvgdb_release_id, count(*) n FROM games\n           WHERE openvgdb_release_id IS NOT NULL GROUP BY 1\n           HAVING count(DISTINCT metadata_source) > 1\n         )"?
+  mut rows_by_source = Dict {}
+  mut statement = connection.prepare "SELECT coalesce(metadata_source, '(null)'), count(*) FROM games GROUP BY 1 ORDER BY 1"?
+  mut rows = statement.query_map [] (fn (record) = Ok [record.get 0?, record.get 1?])?
+  for row in rows
+    _tup1 = row?
+    mut source = _tup1[0]
+    mut count = _tup1[1]
+    rows_by_source.insert source count
+  Ok (LegacyCatalogAudit
+    file: (identify path?)
+    games: (scalar connection "SELECT count(*) FROM games"?)
+    platforms: (scalar connection "SELECT count(*) FROM platforms"?)
+    alternate_names: (scalar connection "SELECT count(*) FROM game_alternate_names"?)
+    rows_by_source: rows_by_source
+    launchbox_and_libretro_hash_rows: (scalar connection "SELECT count(*) FROM games WHERE launchbox_db_id IS NOT NULL AND libretro_crc32 IS NOT NULL"?)
+    exact_title_platform_duplicate_groups: duplicate_groups[0]
+    exact_title_platform_duplicate_rows: duplicate_groups[1]
+    exact_cross_source_duplicate_groups: (scalar connection "SELECT count(*) FROM (\n               SELECT platform_id, lower(trim(title)) FROM games GROUP BY 1,2\n               HAVING count(*) > 1 AND count(DISTINCT metadata_source) > 1\n             )"?)
+    shared_openvgdb_id_groups: shared_openvgdb[0]
+    shared_openvgdb_id_rows: shared_openvgdb[1]
+    openvgdb_ids_spanning_platforms: (scalar connection "SELECT count(*) FROM (\n               SELECT openvgdb_release_id FROM games WHERE openvgdb_release_id IS NOT NULL\n               GROUP BY 1 HAVING count(DISTINCT platform_id) > 1\n             )"?)
+    generated_ids_rebuild_stable: false)
+
+# rs:inspect.rs:157
+def inspect_openvgdb path:Path -> Result[OpenVgdbAudit]
+  mut connection = database_open_read_only path?
+  Ok (OpenVgdbAudit
+    file: (identify path?)
+    systems: (scalar connection "SELECT count(*) FROM SYSTEMS"?)
+    releases: (scalar connection "SELECT count(*) FROM RELEASES"?)
+    roms: (scalar connection "SELECT count(*) FROM ROMs"?)
+    regions: (scalar connection "SELECT count(*) FROM REGIONS"?)
+    orphan_release_roms: (scalar connection "SELECT count(*) FROM RELEASES r LEFT JOIN ROMs x ON x.romID=r.romID\n             WHERE r.romID IS NOT NULL AND x.romID IS NULL"?)
+    duplicate_crc_groups: (scalar connection "SELECT count(*) FROM (SELECT upper(romHashCRC) FROM ROMs\n             WHERE romHashCRC IS NOT NULL AND trim(romHashCRC)<>'' GROUP BY 1 HAVING count(*)>1)"?)
+    duplicate_sha1_groups: (scalar connection "SELECT count(*) FROM (SELECT upper(romHashSHA1) FROM ROMs\n             WHERE romHashSHA1 IS NOT NULL AND trim(romHashSHA1)<>'' GROUP BY 1 HAVING count(*)>1)"?))
+
+# rs:inspect.rs:180
+def inspect_emulators path:Path -> Result[EmulatorDatabaseAudit]
+  mut connection = database_open_read_only path?
+  Ok (EmulatorDatabaseAudit
+    file: (identify path?)
+    emulators: (scalar connection "SELECT count(*) FROM emulators"?)
+    platform_links: (scalar connection "SELECT count(*) FROM platform_emulators"?)
+    distinct_platforms: (scalar connection "SELECT count(DISTINCT platform_name) FROM platform_emulators"?)
+    orphan_platform_links: (scalar connection "SELECT count(*) FROM platform_emulators p LEFT JOIN emulators e ON e.id=p.emulator_id\n             WHERE e.id IS NULL"?)
+    case_insensitive_duplicate_name_groups: (scalar connection "SELECT count(*) FROM (SELECT lower(trim(name)) FROM emulators GROUP BY 1 HAVING count(*)>1)"?))
+
+# rs:inspect.rs:201
+def inspect_minerva path:Path -> Result[MinervaDatabaseAudit]
+  mut connection = database_open_read_only path?
+  Ok (MinervaDatabaseAudit
+    file: (identify path?)
+    torrents: (scalar connection "SELECT count(*) FROM minerva_torrents"?)
+    torrent_platform_rows: (scalar connection "SELECT count(*) FROM minerva_torrent_platforms"?)
+    distinct_raw_platforms: (scalar connection "SELECT count(DISTINCT minerva_platform) FROM minerva_torrent_platforms"?)
+    unmapped_platform_rows: (scalar connection "SELECT count(*) FROM minerva_torrent_platforms WHERE lunchbox_platform_id IS NULL"?)
+    orphan_platform_links: (scalar connection "SELECT count(*) FROM minerva_torrent_platforms p\n             LEFT JOIN minerva_torrents t ON t.id=p.torrent_id WHERE t.id IS NULL"?))
+
+# rs:inspect.rs:225
+def identify path:Path -> Result[FileIdentity]
+  Ok (FileIdentity { path: path.to_path_buf, bytes: ((fs_metadata path).with_context (fn () = "reading metadata for ${path.display}")?).length, sha256: (sha256_file path?) })
+
+# rs:inspect.rs:235
+def scalar connection:Connection sql:String -> Result[i64]
+  Ok (connection.query_row sql [] (fn (record) = record.get 0)?)
+
+# rs:inspect.rs:239
+def pair_query connection:Connection sql:String -> Result[Array[i64]]
+  Ok (connection.query_row sql [] (fn (record) = Ok [record.get 0?, record.get 1?])?)
+

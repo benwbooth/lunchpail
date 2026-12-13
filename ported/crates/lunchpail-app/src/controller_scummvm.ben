@@ -1,0 +1,119 @@
+## Auto-ported from controller_scummvm.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Fixed ScummVM RetroPad-to-cursor/key contract, pinned to d79f8bb292c8.
+# use anyhow::{Context,Result,ensure}
+# use sha2::{Digest,Sha256}
+# use std::collections::BTreeMap
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# rs:controller_scummvm.rs:9
+struct FileStamp
+  canonical: Path
+  digest: Array[i64]
+
+def FileStamp_default -> FileStamp
+  FileStamp
+    canonical: ""
+    digest: []
+
+# rs:controller_scummvm.rs:14
+def read_snapshot path:Path maximum:i64 required:bool -> Result[Tuple[Option[FileStamp], Array[i64]]]
+  _m0 = symlink_metadata path
+  match _m0
+    Err ->
+      mut error = _m0.unwrap
+      if (error.kind == NotFound) and not required
+        return Ok [None, []]
+    Err ->
+      mut error = _m0.unwrap
+      return (Err error).with_context (fn () = "Inspecting ScummVM input ${path.display}")
+    Ok ->
+      0
+  mut canonical = path.canonicalize?
+  mut file = open canonical?
+  mut metadata = file.metadata?
+  ensure_macro (metadata.is_file and (metadata.length <= maximum)) "ScummVM input must be a bounded regular file: {}" path.display
+  mut bytes = []
+  (file.take (maximum + 1)).read_to_end bytes?
+  ensure_macro (((bytes.length <= maximum) and (bytes.length == metadata.length)) and (path.canonicalize? == canonical)) "ScummVM input changed while reading"
+  mut stamp = FileStamp { canonical: canonical, digest: (Sha256_digest bytes) }
+  Ok [Some stamp, bytes]
+
+# rs:controller_scummvm.rs:52
+struct InputSnapshot
+  system: Path
+  canonical_system: Path
+  hook_path: Path
+  hook: Option[FileStamp]
+  config: Option[FileStamp]
+
+def InputSnapshot_default -> InputSnapshot
+  InputSnapshot
+    system: ""
+    canonical_system: ""
+    hook_path: ""
+    hook: None
+    config: None
+
+# --- impl InputSnapshot (rs:controller_scummvm.rs:60) ---
+# rs:controller_scummvm.rs:61
+def InputSnapshot_verify self:InputSnapshot -> Result[i64]
+  ensure_macro (self.system.is_dir and (self.system.canonicalize? == self.canonical_system)) "ScummVM system directory changed during input preparation"
+  ensure_macro ((read_snapshot self.hook_path (64 * 1024) true?)[0] == self.hook) "ScummVM target hook changed during input preparation"
+  ensure_macro ((read_snapshot (self.system.join "scummvm.ini") ((8 * 1024) * 1024) false?)[0] == self.config) "ScummVM native configuration changed during input preparation"
+  Ok 
+
+# rs:controller_scummvm.rs:78
+def InputSnapshot_append_config self:InputSnapshot -> Result[String]
+  mut path = self.system.to_str.context "ScummVM system directory must be UTF-8"?
+  ensure_macro (not (path.rs_compat.str_chars.any (fn (c) = c.is_control or rs_compat.matches_pat c))) "ScummVM system directory cannot be represented in RetroArch configuration"
+  Ok "system_directory = \"$path\"\n"
+
+# rs:controller_scummvm.rs:93
+def prepare system:Path hook_path:Path -> Result[InputSnapshot]
+  ensure_macro (system.is_absolute and system.is_dir) "ScummVM requires an existing absolute system directory"
+  _tup1 = read_snapshot hook_path (64 * 1024) true?
+  mut hook = _tup1[0]
+  mut bytes = _tup1[1]
+  validate_hook hook_path bytes?
+  mut snapshot = InputSnapshot
+    system: system
+    canonical_system: system.canonicalize?
+    hook_path: hook_path
+    hook: hook
+    config: (read_snapshot (system.join "scummvm.ini") ((8 * 1024) * 1024) false?)[0]
+  snapshot.append_config?
+  snapshot.verify?
+  Ok snapshot
+
+## Validate the .scummvm target hook without executing the engine detector.
+## The core reads one line and inserts it into its own 400-byte command buffer.
+# rs:controller_scummvm.rs:114
+def validate_hook path:Path bytes:Array[i64] -> Result[String]
+  mut path_text = path.to_str.context "ScummVM hook path must be UTF-8"?
+  ensure_macro (path.is_absolute and path_text.ends_with ".scummvm") "This ScummVM contract requires an absolute lowercase .scummvm hook path"
+  mut first_line = (bytes.split (fn (byte) = byte == "\n")).next.unwrap_or_default
+  ensure_macro (first_line.length < 399) "ScummVM hook target exceeds the core's first-line buffer"
+  mut target = ((from_utf8 first_line).context "ScummVM hook target must be UTF-8"?).trim_matches (fn (c) = c.is_ascii_whitespace)
+  ensure_macro ((not target.is_empty and not (target.starts_with "-")) and target.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or rs_compat.matches_pat byte)) "ScummVM hook must contain one plain target or engine:game identifier, not command arguments"
+  mut parent = (path.parent.and_then Path_to_str).context "ScummVM hook requires a UTF-8 parent directory"?
+  ensure_macro (not (parent.rs_compat.str_chars.any (fn (c) = c.is_control or rs_compat.matches_pat c))) "ScummVM game directory cannot be represented in the core command parser"
+  ensure_macro (((parent.length + target.length) + 6) < 400) "ScummVM game directory and target exceed the core's launch buffer"
+  Ok target
+
+# rs:controller_scummvm.rs:157
+def validate_options options:Map[String, String] -> Result[i64]
+  # rs:controller_scummvm.rs:158
+  EXPECTED = [["scummvm_mapper_up", "RETROKE_UP"], ["scummvm_mapper_down", "RETROKE_DOWN"], ["scummvm_mapper_left", "RETROKE_LEFT"], ["scummvm_mapper_right", "RETROKE_RIGHT"], ["scummvm_mapper_a", "RETROK_SPACE"], ["scummvm_mapper_b", "RETROK_RETURN"], ["scummvm_mapper_x", "RETROK_F5"], ["scummvm_mapper_y", "RETROK_ESCAPE"], ["scummvm_mapper_select", "RETROKE_VKBD"], ["scummvm_mapper_start", "RETROKE_SCUMMVM_GUI"], ["scummvm_mapper_l", "RETROKE_LEFT_BUTTON"], ["scummvm_mapper_r", "RETROKE_RIGHT_BUTTON"], ["scummvm_mapper_l2", "---"], ["scummvm_mapper_r2", "RETROKE_FINE_CONTROL"], ["scummvm_mapper_l3", "---"], ["scummvm_mapper_r3", "---"], ["scummvm_mapper_lu", "RETROKE_UP"], ["scummvm_mapper_ld", "RETROKE_DOWN"], ["scummvm_mapper_ll", "RETROKE_LEFT"], ["scummvm_mapper_lr", "RETROKE_RIGHT"], ["scummvm_mapper_ru", "RETROK_UP"], ["scummvm_mapper_rd", "RETROK_DOWN"], ["scummvm_mapper_rl", "RETROK_LEFT"], ["scummvm_mapper_rr", "RETROK_RIGHT"], ["scummvm_pointer_device", "retropad"], ["scummvm_gamepad_cursor_speed", "1.0"], ["scummvm_gamepad_cursor_acceleration_time", "0.2"], ["scummvm_analog_response", "linear"], ["scummvm_analog_deadzone", "15"], ["scummvm_mouse_fine_control_speed_reduction", "4"]]
+  for _for2 in EXPECTED
+    mut key = _for2[0]
+    mut value = _for2[1]
+    ensure_macro ((options.get key) |> map String_as_str == Some value) "ScummVM fixed cursor contract requires {key} = {value}"
+  ensure_macro ((options.keys |> filter (fn (key) = key.starts_with "scummvm_mapper_")).count == 24) "ScummVM fixed cursor contract must declare exactly 24 mapper slots"
+  Ok 
+

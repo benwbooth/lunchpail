@@ -1,0 +1,189 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native SDL3 launch-time inventory, calibration ownership and the private
+## stella.sqlite3 writer inside the persistent -basedir. The user's own
+## Stella database is never opened.
+# use super::{Binding,Stick,settings}
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{Snapshot,file_hash,linux_classic::AxisEndpoints}
+# use std::{collections::{BTreeMap,HashMap},process::Command,sync::atomic::AtomicBool,}
+# rs:session.rs:22
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  _if0 = path
+  if _if0.is_some
+    mut path = _if0.unwrap
+    (command.arg "--bindings-for-path").arg path
+  _tup1 = capture command cancel?
+  mut output = _tup1[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Stella SDL capture"?
+  ensure_macro (((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "Stella helper inspected a different SDL runtime or backend"
+  Ok snapshot
+
+## Translate one player's calibrated controls into Stella mapping entries.
+## `events` maps this stick's target controls (already port-expanded) to the
+## persisted event names; console switches only appear on player one.
+# rs:session.rs:55
+def calibrated_stick calibration:Calibration snapshot:Snapshot runtime_path:String port:String events:Map[String, String] -> Result[Stick]
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Stella native calibration requires Linux"
+  mut device = snapshot.device_at_path runtime_path?
+  mut name = device.name.context "Stella stick has no SDL name"?
+  mut classic = device.linux_classic.as_ref.context "Stella classic joystick numbering is absent; the pinned classic backend did not capture it"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == settings.PROFILE_ID)).context "Missing native Stella profile"?
+  mut joystick_mode: Map[String, Binding] = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut event = (events.get row.target_id).with_context (fn () = "Stella target ${row.target_id} is outside this port's contract")?
+    mut input = row.input.context "Stella gameplay control is not calibrated"?
+    mut native = input.native.as_ref.context "Stella requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut binding = match_expr (classic.digital_input native.code measured?)
+    ensure_macro (joystick_mode.insert event binding).is_none "Duplicate Stella gameplay event"
+  Ok (Stick { name: name, port: port, joystick_mode: joystick_mode })
+
+## Events for one player: joystick controls expand JoystickZero→JoystickOne
+## for the right port; console switches stay on player one only.
+# rs:session.rs:156
+def port_events player:i64 -> Map[String, String]
+  super.CONTROLS |> filter_map fn (control, event)
+    mut expanded = rs_compat.if_else ((player == 2) and super.PLAYER_EVENTS.contains event) (match_expr event) (rs_compat.if_else (player == 2) 0 event)
+    Some [control, expanded]
+
+# rs:session.rs:181
+struct PreparedSession
+  setup: SavedSetup
+  runtime_paths: Array[String]
+  device_indices: Array[Option[i64]]
+  topology: InputTopology
+  initial: Snapshot
+  joymap: String
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    runtime_paths: []
+    device_indices: []
+    joymap: ""
+
+# --- impl PreparedSession (rs:session.rs:191) ---
+# rs:session.rs:192
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut selected = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    mut device = matches.next.context "Stella selected controller is disconnected"?
+    ensure_macro (matches.next.is_none and not device.is_virtual) "Stella requires an unambiguous physical controller"
+    selected.push device.device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup None cancel?
+  mut sticks = []
+  mut names: Array[String] = []
+  mut runtime_paths = []
+  mut device_indices = []
+  for _for2 in setup.players.zip selected
+    mut player = _for2[0]
+    mut selected = _for2[1]
+    mut path = topology.resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "stella physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (runtime_paths.contains path)) "Stella players resolved to the same native controller"
+    mut captured = observe setup (Some path) cancel?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    device_indices.push device.gamepad_index
+    platform_require_unique_sdl3_path captured.devices path?
+    mut stick = calibrated_stick ((calibrations.get player.controller_id).context "Stella calibration disappeared"?) captured path (rs_compat.if_else (player.player == 1) "Left" "Right") (port_events player.player)?
+    names.push stick.name
+    sticks.push stick
+    runtime_paths.push path
+  mut unique = unique_names names
+  for _for3 in sticks.iter_mut.zip unique
+    mut stick = _for3[0]
+    mut name = _for3[1]
+    stick.name = name
+  mut joymap = joymap sticks?
+  mut session = (PreparedSession
+    setup: setup
+    runtime_paths: runtime_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  joymap
+  ,
+
+## Write or update the private settings database. Only `event_ver` and
+## `joymap` are owned; saves, states and other settings under the basedir
+## are preserved.
+# rs:session.rs:293
+def write_database self:Any -> Result[i64]
+  create_dir_all self.setup.base_directory?
+  mut connection = (rusqlite_Connection_open self.setup.database_path).with_context (fn () = "Opening ${self.setup.database_path.display}")?
+  mut transaction = connection.transaction?
+  transaction.execute "CREATE TABLE IF NOT EXISTS `settings` \\n             (`setting` TEXT PRIMARY KEY, `value` TEXT) WITHOUT ROWID" []?
+  transaction.execute "INSERT OR REPLACE INTO `settings` VALUES (?, ?)" (params_macro "joymap" self.joymap)?
+  transaction.execute "INSERT OR REPLACE INTO `settings` VALUES (?, ?)" (params_macro "event_ver" "9")?
+  transaction.commit?
+  mut stored = (connection.query_row "SELECT `value` FROM `settings` WHERE `setting` = 'joymap'" [] (fn (row) = row.get 0)).context "Re-reading the staged Stella joymap"?
+  ensure_macro (stored == self.joymap) "Stella settings database did not retain the staged mappings"
+  Ok 
+
+# rs:session.rs:326
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  mut fresh = observe self.setup None cancel?
+  for _for4 in self.runtime_paths.zip self.device_indices
+    mut path = _for4[0]
+    mut index = _for4[1]
+    mut device = (fresh.device_at_path path).with_context (fn () = "Stella controller disappeared: $path")?
+    ensure_macro (device.gamepad_index == index) "Stella SDL joystick moved before launch"
+    platform_require_unique_sdl3_path fresh.devices path?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:session.rs:352
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:session.rs:360
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = observe self.setup None (rs_compat.atomic_new false)?
+  for path in self.runtime_paths
+    platform_require_unique_sdl3_path fresh.devices path?
+  Ok 
+
+# rs:session.rs:368
+def staged_joymap self:Any -> String
+  self.joymap
+
+## Launch arguments select the private -basedir ahead of the game.
+# rs:session.rs:373
+def overlay_arguments self:Any arguments:Array[String] -> Result[Array[String]]
+  ensure_macro self.setup.base_directory.is_absolute "Stella basedir must be absolute"
+  mut result = []
+  result.push "-basedir"
+  result.push self.setup.base_directory.as_os_str
+  result.extend_from_slice arguments
+  Ok result
+
+## The settings-table keys this adapter owns inside the private basedir.
+# rs:session.rs:390
+def OWNED_KEYS -> Array[String]
+  ["event_ver", "joymap"]

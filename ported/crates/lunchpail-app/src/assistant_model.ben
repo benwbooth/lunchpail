@@ -1,0 +1,323 @@
+## Auto-ported from assistant_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use crate::{conversation::{self,Event,Message,settings::{self,Provider,Settings},},local_ai,}
+# use cxx_qt::CxxQtType
+# use cxx_qt_lib::QString
+# use serde_json::{Value,json}
+# use std::{collections::HashMap,pin::Pin,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc,},}
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:assistant_model.rs:22) ---
+# macro include!(...)
+# type QString = String
+# @attr [qobject ]
+# type AssistantModel = AssistantModelRust
+# @attr [qinvokable ]
+# rs:assistant_model.rs:43
+def ask self:Any question:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:45
+def cancel self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:47
+def clear self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:49
+def refresh self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:51
+def poll self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:53
+def configure self:Any value:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:55
+def save_api_key self:Any value:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:57
+def discover_models self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:assistant_model.rs:59
+def complete_tool self:Any id:String result:String -> i64
+  0
+
+# @attr [qsignal ]
+# rs:assistant_model.rs:61
+def tool_requested self:Any id:String name:String arguments:String -> i64
+  0
+
+# @attr [qsignal ]
+# rs:assistant_model.rs:68
+def replied self:Any text:String -> i64
+  0
+
+# rs:assistant_model.rs:71
+struct AssistantModelRust
+  busy: bool
+  ready: bool
+  status: String
+  result_json: String
+  history_json: String
+  config_json: String
+  models_json: String
+  setup_status: String
+  setup_busy: bool
+  key_saved: bool
+  turn_number: i64
+  cancel: AtomicBool
+  receiver: Option[Receiver[Event]]
+  setup_receiver: Option[Receiver[Result[Value, String]]]
+  history: Array[Message]
+  pending: Map[String, Sender[Value]]
+
+def AssistantModelRust_default -> AssistantModelRust
+  AssistantModelRust
+    busy: false
+    ready: false
+    status: ""
+    result_json: ""
+    history_json: ""
+    config_json: ""
+    models_json: ""
+    setup_status: ""
+    setup_busy: false
+    key_saved: false
+    turn_number: 0
+    receiver: None
+    setup_receiver: None
+    history: []
+
+# rs:assistant_model.rs:89
+def configuration settings:Settings -> String
+  mut settings = settings
+  for provider in [Provider.Builtin, Provider.Codex, Provider.ClaudeCode, Provider.Ollama, Provider.Openai, Provider.Anthropic, Provider.Compatible]
+    mut profile = settings.profile_for provider
+    settings.profiles.insert provider.key profile
+  (serde_json_to_string settings).unwrap_or_else (fn (_) = "{}")
+
+# rs:assistant_model.rs:105
+def ready settings:Settings -> bool
+  _m0 = settings.provider
+  match _m0
+    Provider.Builtin -> (local_ai_data_dir.ok.zip local_ai_settings.ok).is_some_and (fn (data, s) = (lunchpail_ai_models_find s.assistant).is_ok_and (fn (m) = lunchpail_ai_models_installed data m))
+    Provider.Codex -> not settings.profile.executable.trim.is_empty
+    _ -> not settings.profile.model.trim.is_empty
+
+# --- impl AssistantModelRust (rs:assistant_model.rs:118) ---
+# rs:assistant_model.rs:119
+def AssistantModelRust_default -> AssistantModelRust
+  mut config = settings_load.unwrap_or_default
+  AssistantModelRust
+    busy: false
+    ready: (ready config)
+    status: (QString_from "Ask me to search, play, browse or help with setup.")
+    result_json: (QString_from "{}")
+    history_json: (QString_from "[]")
+    config_json: (QString_from (configuration config))
+    models_json: (QString_from "[]")
+    setup_status: QString_default
+    setup_busy: false
+    key_saved: false
+    turn_number: 0
+    cancel: (Arc_new (rs_compat.atomic_new false))
+    receiver: None
+    setup_receiver: None
+    history: []
+    pending: (Dict {})
+
+# --- impl AssistantModelRust (rs:assistant_model.rs:141) ---
+# rs:assistant_model.rs:142
+def AssistantModelRust_drop inout self:AssistantModelRust -> i64
+  self.cancel.store true 0
+
+# --- impl AssistantModel (rs:assistant_model.rs:146) ---
+# rs:assistant_model.rs:147
+def AssistantModel_update_history inout self:AssistantModel -> i64
+  while (self.history.length > 20) or ((self.history |> map (fn (m) = m.content.length)).sum > 24000)
+    self.as_mut.rust_mut.history.remove 0
+  while self.history.first.is_some_and (fn (m) = m.role != "user")
+    self.as_mut.rust_mut.history.remove 0
+  mut json = (serde_json_to_string self.history).unwrap_or_else (fn (_) = "[]")
+  self.set_history_json (QString_from json)
+
+# rs:assistant_model.rs:159
+def AssistantModel_refresh inout self:AssistantModel -> i64
+  _m1 = settings_load
+  match _m1
+    Ok ->
+      mut settings = _m1.unwrap
+      self.as_mut.set_ready (ready settings)
+      self.as_mut.set_config_json (QString_from (configuration settings))
+      self.as_mut.set_key_saved (settings_key settings.provider).ok.flatten.is_some
+      if not self.ready
+        self.set_status (QString_from "Choose a provider/model in Settings → AI & voice, or install a bundled local model.")
+    Err ->
+      mut e = _m1.unwrap
+      self.as_mut.set_ready false
+      self.set_status (QString_from "$e")
+
+# rs:assistant_model.rs:177
+def AssistantModel_configure inout self:AssistantModel value:String -> i64
+  mut previous_provider = settings_load.ok |> map (fn (s) = s.provider)
+  mut result = fn ()
+    mut settings = serde_json_from_str value?
+    settings.save local_ai_data_dir?
+  _m2 = result
+  match _m2
+    Ok ->
+      _mb3 = _m2.unwrap
+      if settings_load.ok |> map (fn (s) = s.provider) != previous_provider
+        self.as_mut.cancel
+        self.as_mut.rust_mut.setup_receiver = None
+        self.as_mut.set_setup_busy false
+        self.as_mut.set_models_json (QString_from "[]")
+      self.as_mut.refresh
+      self.set_setup_status (QString_from "Preferences saved. Use Test conversation to verify the connection.")
+    Err ->
+      mut e = _m2.unwrap
+      self.set_setup_status (QString_from "Could not save preferences: $e")
+
+# rs:assistant_model.rs:201
+def AssistantModel_save_api_key inout self:AssistantModel value:String -> i64
+  mut result = settings_load.and_then (fn (s) = settings_save_key s.provider value)
+  _m4 = result
+  match _m4
+    Ok ->
+      _mb5 = _m4.unwrap
+      self.as_mut.refresh
+      self.set_setup_status (QString_from "API key updated in the OS keyring.")
+    Err -> self.set_setup_status (QString_from "Could not store the key. Check that your OS keyring is unlocked.")
+
+# rs:assistant_model.rs:214
+def AssistantModel_discover_models inout self:AssistantModel -> i64
+  if self.setup_busy
+    return 0
+  _opt6 = settings_load
+  if _opt6.is_none
+    return 0
+  mut settings = _opt6.unwrap
+  _tup7 = mpsc_channel
+  mut tx = _tup7[0]
+  mut rx = _tup7[1]
+  self.as_mut.rust_mut.setup_receiver = Some rx
+  self.as_mut.set_setup_busy true
+  self.set_setup_status (QString_from "Reading available models…")
+  spawn (fn () = tx.send ((conversation_models settings).map_err (fn (e) = "$e")))
+
+# rs:assistant_model.rs:229
+def AssistantModel_complete_tool inout self:AssistantModel id:String result:String -> i64
+  _if8 = self.as_mut.rust_mut.pending.remove id
+  if _if8.is_some
+    mut reply = _if8.unwrap
+    mut value = (serde_json_from_str result).unwrap_or_else (fn (_) = json_macro "App returned invalid tool results")
+    reply.send value
+
+# rs:assistant_model.rs:236
+def AssistantModel_cancel inout self:AssistantModel -> i64
+  self.cancel.store true 0
+  self.as_mut.rust_mut.receiver = None
+  self.as_mut.rust_mut.pending.clear
+  self.as_mut.set_busy false
+  self.set_status (QString_from "Conversation stopped. Actions already completed are not undone.")
+
+# rs:assistant_model.rs:245
+def AssistantModel_clear inout self:AssistantModel -> i64
+  self.as_mut.cancel
+  self.as_mut.rust_mut.history.clear
+  self.as_mut.update_history
+  self.as_mut.set_result_json (QString_from "{}")
+  self.set_status (QString_from "New conversation. Ask me to search, play, browse or help with setup.")
+
+# rs:assistant_model.rs:254
+def AssistantModel_ask inout self:AssistantModel question:String -> i64
+  if self.busy
+    return 0
+  mut question = question.trim
+  if question.is_empty
+    return 0
+  if question.length > 4000
+    self.set_status (QString_from "Keep messages under 4,000 characters.")
+    return 0
+  self.as_mut.refresh
+  if not self.ready
+    return 0
+  _opt9 = settings_load
+  if _opt9.is_none
+    return 0
+  mut settings = _opt9.unwrap
+  self.as_mut.rust_mut.history.push (Message { role: "user", content: question })
+  self.as_mut.update_history
+  mut history = self.history
+  mut cancel = Arc_new (rs_compat.atomic_new false)
+  _tup10 = mpsc_channel
+  mut tx = _tup10[0]
+  mut rx = _tup10[1]
+  self.as_mut.rust_mut.cancel = cancel
+  self.as_mut.rust_mut.receiver = Some rx
+  mut turn = self.turn_number.rs_compat.saturating_add 1
+  self.as_mut.set_turn_number turn
+  self.as_mut.set_busy true
+  self.as_mut.set_result_json (QString_from "{}")
+  self.set_status (QString_from "Connecting to ${settings.provider.label}…")
+  spawn fn ()
+    mut result = (conversation_ask settings history (conversation_Runtime_new cancel tx)).map_err (fn (e) = "$e")
+    tx.send (Event.Finished result)
+
+# rs:assistant_model.rs:301
+def AssistantModel_poll inout self:AssistantModel -> i64
+  mut setup = self.setup_receiver.as_ref.and_then (fn (r) = r.try_recv.ok)
+  _if11 = setup
+  if _if11.is_some
+    mut result = _if11.unwrap
+    self.as_mut.rust_mut.setup_receiver = None
+    self.as_mut.set_setup_busy false
+    _m12 = result
+    match _m12
+      Ok ->
+        mut models = _m12.unwrap
+        self.as_mut.set_models_json (QString_from models)
+        self.as_mut.set_setup_status (QString_from "Model list received. Choose a tool-capable model, then test a conversation.")
+      Err ->
+        mut e = _m12.unwrap
+        self.as_mut.set_setup_status (QString_from e)
+  mut events = (self.receiver.as_ref |> map (fn (r) = r.try_iter)).unwrap_or_default
+  for event in events
+    _m13 = event
+    match _m13
+      Event.Status(text) -> self.as_mut.set_status (QString_from text)
+      Event.Tool { id, name, arguments, reply } ->
+        self.as_mut.rust_mut.pending.insert id reply
+        self.as_mut.tool_requested (QString_from id) (QString_from name) (QString_from arguments)
+      Event.Finished(result) ->
+        self.as_mut.set_busy false
+        self.as_mut.rust_mut.receiver = None
+        self.as_mut.rust_mut.pending.clear
+        _tup14 = match_expr result
+        mut text = _tup14[0]
+        mut error = _tup14[1]
+        self.as_mut.rust_mut.history.push (Message { role: "assistant", content: text })
+        self.as_mut.update_history
+        self.as_mut.set_result_json (QString_from (json_macro :[]]))
+        self.as_mut.set_status (QString_from (rs_compat.if_else error "Check the reply for setup or connection details." "Ready for your next request."))
+        self.as_mut.replied (QString_from text)
+

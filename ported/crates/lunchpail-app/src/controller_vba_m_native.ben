@@ -1,0 +1,670 @@
+## Auto-ported from controller_vba_m_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## VBA-M standalone Qt/wx controller mapping and guarded native Linux launch.
+## 
+## Functional contract pinned to visualboyadvance-m/visualboyadvance-m commit
+## fd13034143c128c8b68133a7a18bc785178ec4e4. Both frontends persist the same
+## `Joypad/<player>/<control>` values. `JoyN` is the one-based SDL joystick
+## enumeration slot. The private launch config disables SDL GameController
+## translation so these values unambiguously name raw SDL joystick controls.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_vba_m_native.rs:13
+def SOURCE_COMMIT -> String
+  "fd13034143c128c8b68133a7a18bc785178ec4e4"
+# rs:controller_vba_m_native.rs:14
+def PROFILE_ID -> String
+  "vba-m:standalone-vba-m-gba-controller"
+# rs:controller_vba_m_native.rs:15
+def UPSTREAM_URL -> String
+  "https://github.com/visualboyadvance-m/visualboyadvance-m"
+# rs:controller_vba_m_native.rs:16
+def AXIS_THRESHOLD -> i64
+  0x1fff
+# rs:controller_vba_m_native.rs:18
+def CONTROLS -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["a", "A"], ["b", "B"], ["l", "L"], ["r", "R"], ["select", "Select"], ["start", "Start"]]
+# rs:controller_vba_m_native.rs:32
+enum Binding
+  Keyboard(String)
+  JoystickButton { device: i64, button: i64 }
+  JoystickAxis { device: i64, axis: i64, positive: bool }
+  JoystickHat { device: i64, hat: i64, direction: HatDirection }
+
+# rs:controller_vba_m_native.rs:51
+enum HatDirection
+  North
+  South
+  West
+  East
+
+# --- impl Binding (rs:controller_vba_m_native.rs:58) ---
+# rs:controller_vba_m_native.rs:59
+def Binding_config_string self:Binding -> Result[String]
+  _m0 = self
+  match _m0
+    Self.Keyboard(value) ->
+      ensure_macro (not value.is_empty) "VBA-M keyboard binding is empty"
+      ensure_macro (not (value.rs_compat.str_chars.any (fn (ch) = (((ch == ",") or (ch == "\n")) or (ch == "\r")) or ch.is_control))) "VBA-M keyboard binding contains a separator or control character"
+      Ok value
+    Self.JoystickButton { device, button } ->
+      Ok "Joy${u16_from device + 1}-Button$button"
+    Self.JoystickAxis { device, axis, positive } -> Ok ("Joy${u16_from device + 1}-Axis$axis" + (rs_compat.if_else positive "+" "-") + "")
+    Self.JoystickHat { device, hat, direction } -> Ok "Joy${u16_from device + 1}-Hat$hat${match_expr direction}"
+
+# rs:controller_vba_m_native.rs:103
+def validated_values bindings:Map[String, Binding] -> Result[Array[Array[String]]]
+  ensure_macro (bindings.length == CONTROLS.length) "VBA-M requires all ten first-player gameplay controls"
+  mut used = Set {}
+  mut values = []
+  for _for1 in CONTROLS
+    mut name = _for1[0]
+    mut key = _for1[1]
+    mut binding = (bindings.get name).ok_or_else (fn () = anyhow_macro "VBA-M control {name} is absent")?
+    mut value = binding.config_string?
+    ensure_macro (used.insert value) "VBA-M reuses one physical input"
+    values.push [key, value]
+  Ok values
+
+# rs:controller_vba_m_native.rs:124
+def input_ini bindings:Map[String, Binding] -> Result[String]
+  mut output = "[Joypad]\nSDLGameControllerMode=false\n"
+  for _for2 in validated_values bindings?
+    mut key = _for2[0]
+    mut value = _for2[1]
+    output += "1\\"
+    output += key
+    output.push "="
+    output += value
+    output.push "\n"
+  Ok output
+
+# rs:controller_vba_m_native.rs:136
+def wx_input_ini bindings:Map[String, Binding] -> Result[String]
+  mut output = "[Joypad]\nSDLGameControllerMode=false\n[Joypad/1]\n"
+  for _for3 in validated_values bindings?
+    mut key = _for3[0]
+    mut value = _for3[1]
+    output += key
+    output.push "="
+    output += value
+    output.push "\n"
+  Ok output
+
+# rs:controller_vba_m_native.rs:149
+enum Frontend
+  Qt
+  Wx
+
+# rs:controller_vba_m_native.rs:156
+enum SdlApi
+  Sdl2
+  Sdl3
+
+# rs:controller_vba_m_native.rs:161
+def patch_sections baseline:Array[i64] replacements:Map[String, Map[String, String]] -> Result[String]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "VBA-M INI is too large"
+  mut text = (from_utf8 baseline).context "VBA-M INI is not UTF-8"?
+  ensure_macro (not (text.contains "\0")) "VBA-M INI contains a NUL byte"
+  mut newline = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut output = ""
+  mut active = None
+  mut seen_sections = Set {}
+  mut seen_keys = Dict {}
+  mut append_missing = fn (output_in, section, seen_keys)
+    mut output = output_in
+    _if4 = replacements.get section
+    if _if4.is_some
+      mut fields = _if4.unwrap
+      mut seen = seen_keys.get section
+      for _for5 in fields
+        mut key = _for5[0]
+        mut value = _for5[1]
+        if seen.is_none_or (fn (keys) = not (keys.contains key))
+          output += key
+          output.push "="
+          output += value
+          output += newline
+  for raw in text.split_inclusive "\n"
+    mut line = (raw.rs_compat.str_strip_suffix "\n") ?? raw
+    mut line = (line.rs_compat.str_strip_suffix "\r") ?? line
+    _if6 = (line.trim.rs_compat.str_strip_prefix "[").and_then (fn (value) = value.rs_compat.str_strip_suffix "]")
+    if _if6.is_some
+      mut header = _if6.unwrap
+      _if7 = active.take
+      if _if7.is_some
+        mut section = _if7.unwrap
+        append_missing output section seen_keys
+      mut canonical = replacements.keys.rs_compat.str_find (fn (known) = known.eq_ignore_ascii_case header.trim)
+      _if8 = canonical
+      if _if8.is_some
+        mut section = _if8.unwrap
+        ensure_macro (seen_sections.insert section) "VBA-M controller section {section} is duplicated"
+      active = canonical
+      output += raw
+      continue
+    _if9 = active and let
+    if _if9.is_some
+      mut section = _if9.unwrap
+    Some [name, _] = line.split_once "=" and let
+    Some [canonical, value] = replacements[section].rs_compat.str_find (fn (known, _) = known.eq_ignore_ascii_case name.trim)
+    if true
+      ensure_macro ((seen_keys.entry section).or_default.insert canonical) "VBA-M controller key {section}/{canonical} is duplicated"
+      output += canonical
+      output.push "="
+      output += value
+      output += newline
+      continue
+    output += raw
+  _if10 = active
+  if _if10.is_some
+    mut section = _if10.unwrap
+    append_missing output section seen_keys
+  for _for11 in replacements
+    mut section = _for11[0]
+    mut fields = _for11[1]
+    if seen_sections.contains section
+      continue
+    if not output.is_empty and not (output.ends_with newline)
+      output += newline
+    if not output.is_empty
+      output += newline
+    output.push "["
+    output += section
+    output.push "]"
+    output += newline
+    for _for12 in fields
+      mut key = _for12[0]
+      mut value = _for12[1]
+      output += key
+      output.push "="
+      output += value
+      output += newline
+  Ok output
+
+# rs:controller_vba_m_native.rs:260
+def patch_config baseline:Array[i64] frontend:Frontend bindings:Map[String, Binding] -> Result[String]
+  mut values = validated_values bindings?
+  mut sections = Dict {}
+  (sections.entry "Joypad").or_default.insert "SDLGameControllerMode" "false"
+  _tup13 = match_expr frontend
+  mut section = _tup13[0]
+  mut prefix = _tup13[1]
+  for _for14 in values
+    mut key = _for14[0]
+    mut value = _for14[1]
+    (sections.entry section).or_default.insert "$prefix$key" value
+  patch_sections baseline sections
+
+# --- mod settings (rs:controller_vba_m_native.rs:284) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_vba_m_native.rs:291
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_vba_m_native.rs:298
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  frontend: Frontend
+  sdl_api: SdlApi
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_vba_m_native.rs:310) ---
+# rs:controller_vba_m_native.rs:311
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "VBA-M setup needs an emulator identity"
+  for path in [self.content, self.config_path, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "VBA-M setup paths must be absolute without parent traversal"
+  mut expected = match_expr self.frontend
+  ensure_macro (self.config_path.file_name.and_then (fn (name) = name.to_str) == Some expected) "VBA-M config filename does not match the selected frontend"
+  ensure_macro ((self.content.extension.and_then (fn (value) = value.to_str)).is_some_and (fn (value) = value.eq_ignore_ascii_case "gba")) "VBA-M native e-Reader setup requires uncompressed GBA content"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "VBA-M setup needs a trusted executable SHA-256"
+  ensure_macro (((self.players.length == 1) and (self.players[0].player == 1)) and not self.players[0].controller_id.trim.is_empty) "VBA-M setup needs exactly one nonempty player-one controller"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing VBA-M native profile"?).max_players
+  ensure_macro (limit == 1) "VBA-M native profile has an invalid player limit"
+  Ok 
+
+# rs:controller_vba_m_native.rs:373
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing VBA-M native profile"?
+  mut calibration = (calibrations.get self.players[0].controller_id).context "VBA-M controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "VBA-M mapping requires a desktop physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "VBA-M needs native calibration for every GBA control"
+  Ok (json_macro "Native launch copies the selected Qt/wx INI, disables logical GameController translation, writes only first-player GBA controls, and rechecks the exact SDL runtime, raw control numbering, save/state roots, optional active GBA BIOS, content and executable. Runtime behavior is unverified.")
+
+# rs:controller_vba_m_native.rs:408
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many VBA-M saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate VBA-M emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_vba_m_native.rs:422) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{SnapshotasSdl3Snapshot,duckstation::DigitalInput,file_hash,linux_classic::{AxisEndpoints,ClassicMap},sdl2::{ControlCounts,SnapshotasSdl2Snapshot},sdl2_evdev::EvdevMap,sdl2_physical::PhysicalMap,}
+# use std::{fs,path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+# rs:controller_vba_m_native.rs:449
+def observe_sdl2 setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Sdl2Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if15 = path
+  if _if15.is_some
+    mut path = _if15.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup16 = capture command cancel?
+  mut output = _tup16[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid VBA-M SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "VBA-M helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_vba_m_native.rs:474
+def sdl2_routing snapshot_in:Sdl2Snapshot -> Sdl2Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+# rs:controller_vba_m_native.rs:484
+def observe_sdl3 setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Sdl3Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  for path in paths
+    (command.arg "--match-path").arg path
+  _tup17 = capture command cancel?
+  mut output = _tup17[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid VBA-M SDL3 capture"?
+  ensure_macro (((((snapshot.sdl_version / 1000000) == 3) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "VBA-M helper inspected a different SDL3 runtime or backend"
+  Ok snapshot
+
+# rs:controller_vba_m_native.rs:515
+def comparable_sdl3 snapshot:Sdl3Snapshot -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  (value.as_object_mut.context "Invalid VBA-M SDL3 snapshot shape"?).remove "warnings"
+  Ok value
+
+# rs:controller_vba_m_native.rs:524
+def binding input:DigitalInput slot:i64 -> Result[Binding]
+  _m18 = input
+  match _m18
+    DigitalInput.Button(index) -> Ok (Binding.JoystickButton { device: slot, button: ((u8_try_from index).context "VBA-M button index is out of range"?) })
+    DigitalInput.Hat { index, direction } -> Ok (Binding.JoystickHat { device: slot, hat: ((u8_try_from index).context "VBA-M hat index is out of range"?), direction: (match_expr direction) })
+    DigitalInput.Axis { index, released, pressed } ->
+      mut released = i32_from released
+      mut pressed = i32_from pressed
+      mut positive = pressed > 0
+      ensure_macro (rs_compat.if_else positive ((released <= AXIS_THRESHOLD) and (pressed > AXIS_THRESHOLD)) ((released >= -AXIS_THRESHOLD) and (pressed < -AXIS_THRESHOLD))) "VBA-M axis calibration does not cross the source threshold from a released half"
+      Ok (Binding.JoystickAxis { device: slot, axis: ((u8_try_from index).context "VBA-M axis index is out of range"?), positive: positive })
+
+# rs:controller_vba_m_native.rs:566
+def mapped_bindings calibration:Calibration slot:i64 translate_in:F -> Result[Map[String, Binding]]
+  mut translate = translate_in
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing VBA-M native profile"?
+  mut result = Dict {}
+  for row in (calibration.plan_profile profile?).rows
+    mut input = row.input.as_ref.context "VBA-M GBA control is not calibrated"?
+    mut native = input.native.as_ref.context "VBA-M requires measured native controls"?
+    mut endpoints = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    ensure_macro (result.insert row.target_id (binding (translate native.code endpoints?) slot?)).is_none "VBA-M target control appears twice"
+  ensure_macro ((result.length == CONTROLS.length) and CONTROLS.all (fn (control, _) = result.contains_key control)) "VBA-M mapping is incomplete"
+  Ok result
+
+# rs:controller_vba_m_native.rs:614
+struct DirectoryIdentity
+  path: Path
+  canonical: Path
+  identity: Array[i64]
+
+def DirectoryIdentity_default -> DirectoryIdentity
+  DirectoryIdentity
+    path: ""
+    canonical: ""
+    identity: []
+
+# --- impl DirectoryIdentity (rs:controller_vba_m_native.rs:619) ---
+# rs:controller_vba_m_native.rs:620
+def DirectoryIdentity_capture path:Path purpose:String -> Result[DirectoryIdentity]
+  ensure_macro path.is_dir "VBA-M {purpose} directory is missing"
+  ensure_macro (not (fs_metadata path?).permissions.readonly) "VBA-M {purpose} directory is not writable"
+  mut identity = crate_controller_native_platform_file_identity path?
+  Ok (DirectoryIdentity { canonical: path.canonicalize?, path: path, identity: identity })
+
+# rs:controller_vba_m_native.rs:633
+def DirectoryIdentity_verify self:DirectoryIdentity -> Result[i64]
+  ensure_macro (((self.path.canonicalize? == self.canonical) and (crate_controller_native_platform_file_identity self.path? == self.identity)) and not (fs_metadata self.path?).permissions.readonly) "VBA-M persistence directory changed"
+  Ok 
+
+# rs:controller_vba_m_native.rs:645
+def ini_value text:String wanted_section:String wanted_key:String -> Result[Option[String]]
+  mut active = false
+  mut found_section = false
+  mut value = None
+  for line in text.lines
+    mut line = line.trim
+    _if19 = (line.rs_compat.str_strip_prefix "[").and_then (fn (value) = value.rs_compat.str_strip_suffix "]")
+    if _if19.is_some
+      mut section = _if19.unwrap
+      active = section.trim.eq_ignore_ascii_case wanted_section
+      if active
+        ensure_macro (not found_section) "VBA-M section {wanted_section} is duplicated"
+        found_section = true
+      continue
+    if active and let
+    Some [key, current] = line.split_once "=" and key.trim.eq_ignore_ascii_case wanted_key
+    if true
+      ensure_macro value.is_none "VBA-M key {wanted_section}/{wanted_key} is duplicated"
+      value = Some current.trim
+  Ok value
+
+# rs:controller_vba_m_native.rs:679
+def configured_directory text:String key:String content:Path purpose:String -> Result[DirectoryIdentity]
+  mut configured = (ini_value text "General" key?).unwrap_or_default.replace ["%s", "GameBoy Advance"]
+  mut path = rs_compat.if_else configured.is_empty (content.parent.context "VBA-M content has no parent directory"?).to_path_buf (Path configured)
+  DirectoryIdentity_capture path purpose
+
+# rs:controller_vba_m_native.rs:704
+def active_bios text:String launch_directory:Path -> Result[Option[Path]]
+  mut enabled = (ini_value text "preferences" "BootRomEn"?).unwrap_or_default
+  mut enabled = match_expr enabled.trim.to_lower
+  if not enabled
+    return Ok None
+  mut configured = ((ini_value text "GBA" "BiosFile"?) |> filter (fn (value) = not value.is_empty)).context "VBA-M enables the GBA BIOS without a configured file"?
+  mut path = Path configured
+  mut path = rs_compat.if_else path.is_absolute path (launch_directory.join path)
+  ensure_macro (path.is_file and ((fs_metadata path?).length == 0x4000)) "VBA-M active GBA BIOS must be a readable 16 KiB file"
+  Ok (Some path.canonicalize?)
+
+# rs:controller_vba_m_native.rs:730
+enum Routing
+  Sdl2 { initial: Sdl2Snapshot, runtime_path: String, classic: Option[ClassicMap], evdev: Option[EvdevMap], controls: Option[ControlCounts] }
+  Sdl3 { initial: Sdl3Snapshot, runtime_path: String, physical: ClassicMap }
+
+# --- impl Routing (rs:controller_vba_m_native.rs:744) ---
+# rs:controller_vba_m_native.rs:745
+def Routing_verify self:Routing setup:SavedSetup cancel:AtomicBool -> Result[i64]
+  _m20 = self
+  match _m20
+    Self.Sdl2 { initial, runtime_path, classic, evdev, controls } ->
+      mut fresh = observe_sdl2 setup (Some runtime_path) cancel?
+      initial.ensure_same_routing (sdl2_routing fresh)?
+      mut device = fresh.device_at_path runtime_path?
+      ensure_macro (((device.linux_classic == classic) and (device.linux_evdev == evdev)) and (device.controls == controls)) "VBA-M SDL2 raw control numbering changed"
+    Self.Sdl3 { initial, runtime_path, physical } ->
+      if true
+        mut fresh = observe_sdl3 setup (from_ref runtime_path) cancel?
+        ensure_macro (comparable_sdl3 initial? == comparable_sdl3 fresh?) "VBA-M SDL3 routing changed before launch"
+        fresh.device_at_path runtime_path?
+        ensure_macro (lunchpail_controller_probe_linux_classic_read (Path_new runtime_path)? == physical) "VBA-M SDL3 classic control numbering changed"
+      if true
+        [initial, runtime_path, physical]
+        bail_macro "VBA-M SDL3 sessions need the classic Linux backend"
+  Ok 
+
+# rs:controller_vba_m_native.rs:798
+struct PreparedSession
+  directory: TempDir
+  private_config: Path
+  device_index: Option[i64]
+  topology: InputTopology
+  routing: Routing
+  setup: SavedSetup
+  hashes: Map[Path, String]
+  battery: DirectoryIdentity
+  states: DirectoryIdentity
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    private_config: ""
+    device_index: None
+
+# --- impl PreparedSession (rs:controller_vba_m_native.rs:810) ---
+# rs:controller_vba_m_native.rs:811
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] launch_directory:Path cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "VBA-M physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut topology = InputTopology_capture (from_ref selected)?
+  mut calibration = (calibrations.get player.controller_id).context "VBA-M calibration disappeared"?
+  mut prepared_index = None
+  _tup21 = match_expr setup.sdl_api
+  mut routing = _tup21[0]
+  mut bindings = _tup21[1]
+  mut baseline = (fs_read setup.config_path).context "Reading declared VBA-M configuration"?
+  mut baseline_text = (from_utf8 baseline).context "VBA-M INI is not UTF-8"?
+  mut battery = configured_directory baseline_text "BatteryDir" setup.content "battery-save"?
+  mut states = configured_directory baseline_text "StateDir" setup.content "state"?
+  mut bios = active_bios baseline_text launch_directory?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-vba-m-native-").tempdir?
+  mut private_config = directory.path.join (match_expr setup.frontend)
+  fs_write private_config (patch_config baseline setup.frontend bindings?)?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_path, setup.probe_program, setup.sdl_library, private_config]
+    hashes.insert path (file_hash path?)
+  _if22 = bios
+  if _if22.is_some
+    mut path = _if22.unwrap
+    hashes.insert path (file_hash path?)
+  mut session = (PreparedSession
+    directory: directory
+    private_config: private_config
+    device_index: prepared_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  routing
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+  battery
+  ,
+  states
+  ,
+
+# rs:controller_vba_m_native.rs:998
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (self.directory.path.is_dir and self.private_config.is_file) "VBA-M private configuration disappeared"
+  self.topology.verify?
+  self.battery.verify?
+  self.states.verify?
+  for _for23 in self.hashes
+    mut path = _for23[0]
+    mut expected = _for23[1]
+    ensure_macro (file_hash path? == expected) "VBA-M launch input changed: {}" path.display
+  self.routing.verify self.setup cancel?
+  _if24 = self.device_index
+  if _if24.is_some
+    mut index = _if24.unwrap
+    _le25 = self.routing
+    match _le25
+      Routing.Sdl2 { runtime_path } -> 0
+      _ ->
+        bail_macro "VBA-M SDL3 sessions need Linux"
+    mut fresh = observe_sdl2 self.setup (Some runtime_path) cancel?
+    platform_require_unique_device_path fresh.devices runtime_path index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_vba_m_native.rs:1035
+def check_health self:Any -> Result[i64]
+  self.battery.verify?
+  self.states.verify?
+  return self.topology.verify
+  return Ok 
+
+# --- mod tests (rs:controller_vba_m_native.rs:1046) ---
+# use super::*
+# rs:controller_vba_m_native.rs:1050
+def resolves_guarded_persistence_and_active_bios_paths -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut content_dir = root.path.join "content"
+  mut configured = root.path.join "GameBoy Advance"
+  (fs_create_dir content_dir).unwrap
+  (fs_create_dir configured).unwrap
+  mut content = content_dir.join "reader.gba"
+  mut blank = (configured_directory "[General]\nBatteryDir=\n" "BatteryDir" content "battery-save").unwrap
+  assert_eq_macro blank.canonical content_dir.canonicalize.unwrap
+  mut ini = "[General]\nStateDir=${root.path.to_string_lossy}/%s\n"
+  mut expanded = (configured_directory ini "StateDir" content "state").unwrap
+  assert_eq_macro expanded.canonical configured.canonicalize.unwrap
+  assert_macro (configured_directory "[General]\nStateDir=relative\n" "StateDir" content "state").is_none
+  mut bios = root.path.join "gba.bin"
+  (fs_write bios (array_repeat 0 0x4000)).unwrap
+  mut active = (active_bios "[preferences]\nBootRomEn=true\n[GBA]\nBiosFile=gba.bin\n" root.path).unwrap.unwrap
+  assert_eq_macro active bios.canonicalize.unwrap
+
+# --- mod native_command (rs:controller_vba_m_native.rs:1093) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:controller_vba_m_native.rs:1104
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_vba_m_native.rs:1110) ---
+# rs:controller_vba_m_native.rs:1111
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_vba_m_native.rs:1114
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "VBA-M executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_vba_m_native.rs:1122
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "VBA-M launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_vba_m_native.rs:1136
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le26 = option.executable
+  match _le26
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "VBA-M calibrated launch requires a native build"
+  mut executable = _le26
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "VBA-M" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "VBA-M identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "VBA-M executable differs from selection"
+  ensure_macro (((original.arguments |> filter (fn (argument) = argument == setup.content.as_os_str)).count == 1) and not (original.arguments.any fn (argument)
+    mut value = argument.to_string_lossy
+    ((value == "-c") or (value == "--config")) or value.starts_with "--config=")) "VBA-M calibrated launch needs the saved content exactly once and no competing config option"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "VBA-M executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory original.current_directory cancel?
+  mut plan = original
+  mut arguments = ["--config", inputs.private_config.as_os_str]
+  arguments.extend original.arguments
+  plan.arguments = arguments
+  if setup.sdl_api == SdlApi.Sdl3
+    plan.environment.push ["SDL_JOYSTICK_LINUX_CLASSIC", "1"]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_vba_m_native.rs:1207) ---
+# use super::*
+# rs:controller_vba_m_native.rs:1209
+def bindings -> Map[String, Binding]
+  CONTROLS.enumerate |> map (fn (index, name, _) = [name, Binding.JoystickButton { device: 0, button: index }])
+
+# rs:controller_vba_m_native.rs:1226
+def patches_qt_baseline_and_preserves_unrelated_values -> i64
+  mut baseline = "[General]\nBatteryDir=/saves\nStateDir=/states\n[Joypad]\nSDLGameControllerMode=true\n1\\Up=Space\n1\\MotionUp=Joy2-Axis3-\n2\\A=Joy2-Button4\n[preferences]\nBootRomEn=true\n[GBA]\nBiosFile=/firmware/gba.bin\n"
+  mut output = (patch_config baseline Frontend.Qt bindings).unwrap
+  assert_macro (output.contains "SDLGameControllerMode=false\n")
+  assert_macro (output.contains "1\\Up=Joy1-Button0\n")
+  assert_macro (output.contains "1\\Start=Joy1-Button9\n")
+  assert_macro (output.contains "1\\MotionUp=Joy2-Axis3-\n")
+  assert_macro (output.contains "2\\A=Joy2-Button4\n")
+  assert_macro (output.contains "BatteryDir=/saves\nStateDir=/states\n")
+  assert_macro (output.contains "BiosFile=/firmware/gba.bin\n")
+
+# rs:controller_vba_m_native.rs:1239
+def patches_wx_baseline_and_preserves_crlf -> i64
+  mut baseline = "[Joypad]\r\nSDLGameControllerMode=1\r\n[Joypad/1]\r\nUp=Space\r\nMotionUp=Joy2-Axis3-\r\n[Joypad/2]\r\nA=Joy2-Button4\r\n"
+  mut output = (patch_config baseline Frontend.Wx bindings).unwrap
+  assert_macro (output.contains "SDLGameControllerMode=false\r\n")
+  assert_macro (output.contains "[Joypad/1]\r\nUp=Joy1-Button0\r\n")
+  assert_macro (output.contains "Start=Joy1-Button9\r\n")
+  assert_macro (output.contains "MotionUp=Joy2-Axis3-\r\n")
+  assert_macro (output.contains "[Joypad/2]\r\nA=Joy2-Button4\r\n")
+
+# rs:controller_vba_m_native.rs:1250
+def emits_axis_hat_and_rejects_duplicate_or_malformed_input -> i64
+  mut map = bindings
+  map.insert "up" (Binding.JoystickAxis { device: 1, axis: 2, positive: false })
+  map.insert "down" (Binding.JoystickHat { device: 1, hat: 0, direction: HatDirection.South })
+  mut output = (input_ini map).unwrap
+  assert_macro (output.contains "1\\Up=Joy2-Axis2-\n")
+  assert_macro (output.contains "1\\Down=Joy2-Hat0S\n")
+  mut duplicate = bindings
+  duplicate.insert "b" duplicate["a"]
+  assert_macro (patch_config "" Frontend.Qt duplicate).is_none
+  assert_macro (patch_config "[Joypad]\n[Joypad]\n" Frontend.Qt bindings).is_none
+  assert_macro (patch_config "[Joypad]\n1\\A=x\n1\\A=y\n" Frontend.Qt bindings).is_none
+

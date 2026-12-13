@@ -1,0 +1,188 @@
+## Auto-ported from controller_gearsystem_standalone.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Gearsystem standalone SDL3 controller-profile writer.
+## 
+## Pinned source: drhelius/Gearsystem commit
+## 253752954d5237a30b60c40789117ded345bcd48. The desktop frontend reads
+## `config.ini` through mINI and defines the exact `[InputA]` / `[InputB]`
+## fields in `platforms/shared/desktop/config_definitions.inc.h`.
+## `gamepad.cpp` assigns the first two SDL gamepads to player slots at runtime;
+## the config values are SDL logical controls, not physical-device indices.
+# use anyhow::{Context,Result,ensure}
+# use std::collections::BTreeMap
+# rs:controller_gearsystem_standalone.rs:13
+def SOURCE_COMMIT -> String
+  "253752954d5237a30b60c40789117ded345bcd48"
+## Target-control IDs and the source-owned `config.ini` fields they feed.
+## Directions are represented by the shared directional selector rather than
+## four independently configurable fields.
+# rs:controller_gearsystem_standalone.rs:18
+def GAME_GEAR_ROUTES -> Array[Array[String]]
+  [["up", "GamepadDirectional (up)"], ["down", "GamepadDirectional (down)"], ["left", "GamepadDirectional (left)"], ["right", "GamepadDirectional (right)"], ["b", "Gamepad1"], ["a", "Gamepad2"], ["start", "GamepadStart"]]
+# rs:controller_gearsystem_standalone.rs:28
+def MASTER_SYSTEM_ROUTES -> Array[Array[String]]
+  [["up", "GamepadDirectional (up)"], ["down", "GamepadDirectional (down)"], ["left", "GamepadDirectional (left)"], ["right", "GamepadDirectional (right)"], ["b", "Gamepad1"], ["a", "Gamepad2"]]
+# rs:controller_gearsystem_standalone.rs:38
+enum GamepadInput
+  Disabled
+  Button(i64)
+  Axis(i64)
+
+# --- impl GamepadInput (rs:controller_gearsystem_standalone.rs:46) ---
+# rs:controller_gearsystem_standalone.rs:47
+def GamepadInput_value self:GamepadInput -> Result[i64]
+  _m0 = self
+  match _m0
+    Self.Disabled -> Ok -1
+    Self.Button(button) ->
+      ensure_macro (button <= 26) "Gearsystem SDL3 button is out of range"
+      Ok button
+    Self.Axis(axis) ->
+      ensure_macro (axis <= 5) "Gearsystem SDL3 axis button is out of range"
+      Ok (1000 + axis)
+
+# rs:controller_gearsystem_standalone.rs:63
+enum Directional
+  Dpad
+  Analog { x_axis: i64, y_axis: i64, invert_x: bool, invert_y: bool }
+
+# rs:controller_gearsystem_standalone.rs:74
+struct PlayerProfile
+  player: i64
+  directional: Directional
+  button_1: GamepadInput
+  button_2: GamepadInput
+  start: Option[GamepadInput]
+  reset: Option[GamepadInput]
+
+def PlayerProfile_default -> PlayerProfile
+  PlayerProfile
+    player: 0
+    start: None
+    reset: None
+
+# rs:controller_gearsystem_standalone.rs:85
+def fields profile:PlayerProfile -> Result[Map[String, String]]
+  ensure_macro ((1..=2).contains profile.player) "Gearsystem player must be 1 or 2"
+  mut fields = BTreeMap_from [["AllowUpDown", "false"], ["Gamepad", "true"], ["Gamepad1", profile.button_1.value?], ["Gamepad2", profile.button_2.value?]]
+  _if1 = profile.start
+  if _if1.is_some
+    mut start = _if1.unwrap
+    fields.insert "GamepadStart" start.value?
+  _if2 = profile.reset
+  if _if2.is_some
+    mut reset = _if2.unwrap
+    fields.insert "GamepadReset" reset.value?
+  _m3 = profile.directional
+  match _m3
+    Directional.Dpad ->
+      fields.insert "GamepadDirectional" "0"
+      fields.insert "GamepadInvertX" "false"
+      fields.insert "GamepadInvertY" "false"
+      fields.insert "GamepadX" "0"
+      fields.insert "GamepadY" "1"
+    Directional.Analog { x_axis, y_axis, invert_x, invert_y } ->
+      ensure_macro ((x_axis <= 5) and (y_axis <= 5)) "Gearsystem SDL3 axis is out of range"
+      ensure_macro (x_axis != y_axis) "Gearsystem directional axes must be distinct"
+      fields.insert "GamepadDirectional" "1"
+      fields.insert "GamepadInvertX" invert_x
+      fields.insert "GamepadInvertY" invert_y
+      fields.insert "GamepadX" x_axis
+      fields.insert "GamepadY" y_axis
+  Ok fields
+
+## Patch the source-defined input sections in a copied `config.ini`. Device
+## order is deliberately not serialized: the launch layer must probe SDL3,
+## constrain/verify the first two gamepads, and recheck the selected physical
+## identities before starting Gearsystem.
+# rs:controller_gearsystem_standalone.rs:138
+def patch_config baseline:Array[i64] profiles:Array[PlayerProfile] -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "Gearsystem config is too large"
+  ensure_macro (not profiles.is_empty and (profiles.length <= 2)) "Gearsystem profile count is invalid"
+  mut seen = array_repeat false 2
+  mut original = (from_utf8 baseline).context "Gearsystem config is not UTF-8"?
+  mut result = original
+  for profile in profiles
+    ensure_macro ((1..=2).contains profile.player) "Gearsystem player must be 1 or 2"
+    ensure_macro (not seen[profile.player - 1]) "Gearsystem player is duplicated"
+    seen[profile.player - 1] = true
+    result = patch_section result (rs_compat.if_else (profile.player == 1) "InputA" "InputB") (fields profile?)?
+  Ok result
+
+# rs:controller_gearsystem_standalone.rs:173
+def patch_section original:String section:String fields:Map[String, String] -> Result[String]
+  ensure_macro (not (original.contains "\0")) "Gearsystem config contains a NUL byte"
+  _tup4 = (original.rs_compat.str_strip_prefix "\u{feff}").map_or ["", original] (fn (text) = ["\u{feff}", text])
+  mut bom = _tup4[0]
+  mut text = _tup4[1]
+  mut newline = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut result = bom
+  mut active = false
+  mut inserted = false
+  for line in text.split_inclusive "\n"
+    _if5 = (line.trim_start.rs_compat.str_strip_prefix "[").and_then (fn (line) = (line.split_once "]") |> map (fn (name, _) = name.trim))
+    if _if5.is_some
+      mut header = _if5.unwrap
+      active = header == section
+      result += line
+      if active and not inserted
+        if not (result.ends_with "\n")
+          result += newline
+        for _for6 in fields
+          mut key = _for6[0]
+          mut value = _for6[1]
+          result += "$key=$value$newline"
+        inserted = true
+    else
+      mut owned = active and (line.split_once "=").is_some_and (fn (key, _) = fields.keys.any (fn (known) = key.trim == known))
+      if not owned
+        result += line
+  if not inserted
+    if not result.is_empty and not (result.ends_with "\n")
+      result += newline
+    result += "[$section]$newline"
+    for _for7 in fields
+      mut key = _for7[0]
+      mut value = _for7[1]
+      result += "$key=$value$newline"
+  Ok result
+
+# --- mod tests (rs:controller_gearsystem_standalone.rs:229) ---
+# use super::*
+# rs:controller_gearsystem_standalone.rs:233
+def patches_logical_sdl_controls_without_device_index -> i64
+  mut output = (patch_config "[Video]\nScale=3\n[InputA]\nGamepad=false\nKeyLeft=80\nGamepad1=9\n" [PlayerProfile
+    player: 1
+    directional: (Directional.Analog
+    x_axis: 2
+    y_axis: 3
+    invert_x: false
+    invert_y: true)
+    button_1: (GamepadInput.Button 0)
+    button_2: (GamepadInput.Button 1)
+    start: (Some (GamepadInput.Button 6))
+    reset: None]).unwrap
+  assert_macro (output.contains "[InputA]\nAllowUpDown=false\nGamepad=true\n")
+  assert_macro (output.contains "GamepadDirectional=1\n")
+  assert_macro (output.contains "GamepadX=2\nGamepadY=3\n")
+  assert_macro (output.contains "KeyLeft=80\n")
+  assert_macro (output.contains "[Video]\nScale=3\n")
+  assert_macro (not (output.contains "Gamepad=false"))
+
+# rs:controller_gearsystem_standalone.rs:260
+def validates_players_and_sdl_ranges -> i64
+  mut profile = PlayerProfile
+    player: 0
+    directional: Directional.Dpad
+    button_1: (GamepadInput.Button 27)
+    button_2: (GamepadInput.Button 1)
+    start: (Some (GamepadInput.Axis 6))
+    reset: None
+  assert_macro (patch_config "" [profile]).is_none
+

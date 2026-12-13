@@ -1,0 +1,80 @@
+## Pure-BenLang CLI entrypoint for lunchpail-db (canonical catalog builder & auditor).
+import cli
+import database
+import fs
+import json
+import process
+import sqlite
+
+struct CliCommand
+  kind: String
+  database: String
+  target: String
+  timestamp: String
+  strict: bool
+
+def parse_cli args:Array[String] -> CliCommand
+  sub = cli.cli_subcommand args
+  db = cli.cli_flag_value args "--database" "lunchpail.db"
+  tgt = cli.cli_flag_value args "--output" (cli.cli_flag_value args "--root" ".")
+  ts = cli.cli_flag_value args "--timestamp" "1970-01-01T00:00:00Z"
+  strict = cli.cli_has_flag args "--strict"
+  CliCommand { kind: sub, database: db, target: tgt, timestamp: ts, strict: strict }
+
+def extract_database_archive archive:String output:String -> String
+  if not (fs.path_exists archive)
+    return ""
+  _ = fs.mkdir_p output
+  _ = process.run_cmd "7z" ["x", "-y", "-o$output", archive]
+  db_path = "$output/lunchpail.db"
+  if fs.path_exists db_path
+    return db_path
+  legacy = "$output/lunchbox.db"
+  if fs.path_exists legacy
+    _ = fs.move_path legacy db_path
+  db_path
+
+def run_db_cli args:Array[String] -> i64
+  cmd = parse_cli args
+  if cmd.kind == "init"
+    if not (database.initialize_path cmd.database)
+      print "lunchpail-db init failed: ${cmd.database}"
+      return 1
+    rep = database.audit_path cmd.database
+    print (json.obj [
+      (json.kv_bool "valid" rep.valid),
+      (json.kv_int "games" rep.game_count),
+      (json.kv_int "platforms" rep.platform_count)
+    ])
+    return 0
+  if cmd.kind == "audit"
+    rep = database.audit_path cmd.database
+    print (json.obj [
+      (json.kv_bool "valid" rep.valid),
+      (json.kv_int "games" rep.game_count),
+      (json.kv_int "platforms" rep.platform_count)
+    ])
+    if cmd.strict and (not rep.valid)
+      return 1
+    return 0
+  if cmd.kind == "build"
+    res = database.database_build cmd.database "" "" "" cmd.timestamp
+    print (json.obj [
+      (json.kv "database" res.database),
+      (json.kv_int "database_bytes" res.database_bytes),
+      (json.kv "database_sha256" res.database_sha256)
+    ])
+    return 0
+  if cmd.kind == "extract"
+    extracted = extract_database_archive cmd.database cmd.target
+    if extracted.is_empty
+      return 1
+    print extracted
+    return 0
+  print "lunchpail-db: use init|audit|build|extract --database PATH"
+  0
+
+def run_main -> i64
+  run_db_cli (cli_args ())
+
+exit (run_main ())

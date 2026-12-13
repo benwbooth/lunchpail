@@ -1,0 +1,107 @@
+## Auto-ported from startup.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Pinned SDL handler startup records. Input must belong to this child launch.
+# use anyhow::{Context,Result,ensure}
+## Read the log actually held open by the child, not a guessed cache path or
+## a previous launch's file. The caller first verifies the PID's executable.
+# rs:startup.rs:7
+def child_log pid:i64 -> Result[Option[String]]
+  mut selected = None
+  for entry in read_dir "/proc/$pid/fd"?
+    mut entry = entry?
+    _opt0 = read_link entry.path
+    if _opt0.is_none
+      continue
+    mut target = _opt0.unwrap
+    if target.file_name != Some (rs_compat.default_new "RPCS3.log")
+      continue
+    ensure_macro selected.is_none "RPCS3 has multiple candidate startup logs open"
+    mut file = open entry.path?
+    ensure_macro (file.metadata?.is_file and (Path_new target).is_absolute) "RPCS3 startup log is not a regular absolute file"
+    mut bytes = []
+    (file.take (((4 * 1024) * 1024) + 1)).read_to_end bytes?
+    ensure_macro (bytes.length <= ((4 * 1024) * 1024)) "RPCS3 startup log exceeds limit"
+    mut r_end = (bytes.rposition (fn (byte) = byte == "\n")).map_or 0 (fn (index) = index + 1)
+    selected = Some (from_utf8 bytes[0:r_end]?)
+  Ok selected
+
+## The unique generated path binds confirmation to this preparation. Later
+## profile switches must not silently retain a successful earlier confirmation.
+# rs:startup.rs:44
+def loaded_profile log:String expected:Path -> Result[bool]
+  ensure_macro (log.length <= ((4 * 1024) * 1024)) "RPCS3 startup log exceeds limit"
+  mut expected = expected.to_str.context "RPCS3 profile path is not UTF-8"?
+  mut selected = false
+  for line in (log.split_inclusive "\n") |> filter (fn (line) = line.ends_with "\n")
+    _opt1 = line.split_once "Loading input configuration: '"
+    if _opt1.is_none
+      continue
+    _tu2 = _opt1.unwrap
+    mut value = _tu2[1]
+    mut value = value.trim_end_matches ["\r", "\n"]
+    mut value = (value.rs_compat.str_strip_suffix "'").context "Malformed RPCS3 profile log record"?
+    ensure_macro (not selected or (value == expected)) "RPCS3 switched away from the generated input profile"
+    selected = value == expected
+  Ok selected
+
+# rs:startup.rs:73
+struct Opened
+  instance: i64
+  name: String
+  path: String
+
+def Opened_default -> Opened
+  Opened
+    instance: 0
+    name: ""
+    path: ""
+
+# rs:startup.rs:79
+def opened_gamepads log:String -> Result[Array[Opened]]
+  ensure_macro (log.length <= ((4 * 1024) * 1024)) "RPCS3 startup log exceeds limit"
+  mut opened = []
+  for line in (log.split_inclusive "\n") |> filter (fn (line) = line.ends_with "\n")
+    _opt3 = line.split_once "Found game pad "
+    if _opt3.is_none
+      continue
+    _tu4 = _opt3.unwrap
+    mut record = _tu4[1]
+    _tup5 = (record.split_once ": type=").context "Malformed RPCS3 gamepad record"?
+    mut instance = _tup5[0]
+    mut record = _tup5[1]
+    mut instance = instance.parse?
+    ensure_macro (instance != 0) "Invalid RPCS3 native instance"
+    _tup6 = (record.split_once ", name='").context "RPCS3 gamepad name missing"?
+    mut record = _tup6[1]
+    _tup7 = (record.split_once "', guid='").context "RPCS3 gamepad GUID missing"?
+    mut name = _tup7[0]
+    mut record = _tup7[1]
+    _tup8 = (record.split_once "', path='").context "RPCS3 gamepad path missing"?
+    mut guid = _tup8[0]
+    mut record = _tup8[1]
+    ensure_macro ((guid.length == 32) and guid.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Malformed RPCS3 gamepad GUID"
+    _tup9 = (record.split_once "', serial='").context "RPCS3 gamepad serial field missing"?
+    mut path = _tup9[0]
+    ensure_macro ((not path.is_empty and not (name.rs_compat.str_chars.any char_is_control)) and not (path.rs_compat.str_chars.any char_is_control)) "Invalid RPCS3 gamepad metadata"
+    ensure_macro (opened.length < 256) "Too many RPCS3 startup gamepads"
+    opened.push (Opened { instance: instance, name: name, path: path })
+  Ok opened
+
+## Returns false while the complete expected enumeration has not arrived.
+## Compare by physical path and native name; process-local instance IDs need
+## not match those from the helper process.
+# rs:startup.rs:132
+def confirm_routing log:String expected:Array[Assignment] -> Result[bool]
+  mut opened = opened_gamepads log?
+  ensure_macro (opened.length <= expected.length) "RPCS3 opened unexpected or repeated gamepads"
+  mut devices = opened |> map (fn (device) = routing.Device { instance: device.instance, name: device.name, path: device.path })
+  mut actual = routing.project devices?
+  for assignment in actual
+    ensure_macro (expected.any (fn (candidate) = (candidate.path == assignment.path) and (candidate.native_device == assignment.native_device))) "RPCS3 native gamepad naming differs from prepared mappings"
+  Ok (actual.length == expected.length)
+

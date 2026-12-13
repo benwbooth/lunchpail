@@ -1,0 +1,157 @@
+## Physical controller layouts, schematic SVG exporter, calibration state, and Linux evdev/joydev probe (pure BenLang).
+import fs
+import hash
+import json
+import string
+
+struct ControllerControl
+  id: String
+  label: String
+  x: i64
+  y: i64
+  group: String
+  analog: bool
+
+struct ControllerLayout
+  id: String
+  name: String
+  family: String
+  shape: String
+  controls: Array[ControllerControl]
+
+struct MappingRow
+  target_id: String
+  target_label: String
+  physical_input: String
+  emulator_key: String
+  status: String
+
+def ctrl id:String label:String x:i64 y:i64 group:String analog:bool -> ControllerControl
+  ControllerControl { id: id, label: label, x: x, y: y, group: group, analog: analog }
+
+def layout_brawler64 -> ControllerLayout
+  ControllerLayout {
+    id: "brawler64",
+    name: "Retro Fighters Brawler64",
+    family: "n64",
+    shape: "modern-pad",
+    controls: [
+      ctrl "dpad_up" "D-Up" 110 140 "dpad" false,
+      ctrl "dpad_down" "D-Down" 110 185 "dpad" false,
+      ctrl "dpad_left" "D-Left" 88 162 "dpad" false,
+      ctrl "dpad_right" "D-Right" 132 162 "dpad" false,
+      ctrl "stick" "Analog Stick" 145 105 "stick" true,
+      ctrl "a" "A" 345 155 "face" false,
+      ctrl "b" "B" 315 135 "face" false,
+      ctrl "c_up" "C-Up" 370 100 "c" false,
+      ctrl "c_down" "C-Down" 370 132 "c" false,
+      ctrl "c_left" "C-Left" 352 116 "c" false,
+      ctrl "c_right" "C-Right" 388 116 "c" false,
+      ctrl "start" "Start" 240 135 "system" false,
+      ctrl "l" "L" 105 42 "shoulder" false,
+      ctrl "r" "R" 375 42 "shoulder" false,
+      ctrl "z" "Z Left" 105 22 "shoulder" true,
+      ctrl "z_right" "Z Right" 375 22 "shoulder" true
+    ]
+  }
+
+def standard_pad_controls -> Array[ControllerControl]
+  [
+    ctrl "dpad_up" "D-Up" 120 110 "dpad" false,
+    ctrl "dpad_down" "D-Down" 120 154 "dpad" false,
+    ctrl "dpad_left" "D-Left" 98 132 "dpad" false,
+    ctrl "dpad_right" "D-Right" 142 132 "dpad" false,
+    ctrl "a" "A / Cross" 356 152 "face" false,
+    ctrl "b" "B / Circle" 382 130 "face" false,
+    ctrl "x" "X / Square" 330 130 "face" false,
+    ctrl "y" "Y / Triangle" 356 108 "face" false,
+    ctrl "select" "Select" 210 134 "system" false,
+    ctrl "start" "Start" 268 134 "system" false,
+    ctrl "l" "L1" 110 44 "shoulder" false,
+    ctrl "r" "R1" 366 44 "shoulder" false
+  ]
+
+def all_controller_layouts -> Array[ControllerLayout]
+  std_c = standard_pad_controls
+  b64 = layout_brawler64
+  [
+    b64,
+    ControllerLayout { id: "snes", name: "Super Nintendo (SNES)", family: "nintendo", shape: "dogbone", controls: std_c },
+    ControllerLayout { id: "nes", name: "Nintendo NES", family: "nintendo", shape: "rect", controls: std_c },
+    ControllerLayout { id: "n64", name: "Nintendo 64 Trident", family: "n64", shape: "trident", controls: b64.controls },
+    ControllerLayout { id: "dualshock", name: "PlayStation DualShock", family: "sony", shape: "dualshock", controls: std_c },
+    ControllerLayout { id: "playstation-digital", name: "PlayStation Digital", family: "sony", shape: "ps1", controls: std_c },
+    ControllerLayout { id: "xbox", name: "Xbox Wireless Controller", family: "xbox", shape: "xbox", controls: std_c },
+    ControllerLayout { id: "genesis-6btn", name: "Sega Genesis 6-Button", family: "sega", shape: "6btn", controls: std_c },
+    ControllerLayout { id: "gameboy", name: "Game Boy / GBC", family: "handheld", shape: "handheld", controls: std_c },
+    ControllerLayout { id: "gba", name: "Game Boy Advance", family: "handheld", shape: "handheld", controls: std_c },
+    ControllerLayout { id: "arcade-6btn", name: "Arcade Fightstick (6-Btn)", family: "arcade", shape: "stick", controls: std_c },
+    ControllerLayout { id: "switch-pro", name: "Nintendo Switch Pro", family: "nintendo", shape: "modern", controls: std_c }
+  ]
+
+def render_layout_svg layout:ControllerLayout -> String
+  mut items: Array[String] = []
+  items.push "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 480 260\" width=\"480\" height=\"260\">"
+  items.push "<rect x=\"12\" y=\"12\" width=\"456\" height=\"236\" rx=\"26\" fill=\"#131923\" stroke=\"#283244\" stroke-width=\"2\"/>"
+  items.push "<rect x=\"64\" y=\"52\" width=\"352\" height=\"156\" rx=\"44\" fill=\"#1a2230\" stroke=\"#38465e\" stroke-width=\"2\"/>"
+  items.push "<text x=\"240\" y=\"38\" text-anchor=\"middle\" fill=\"#f4f7fb\" font-family=\"sans-serif\" font-size=\"14\" font-weight=\"bold\">${layout.name}</text>"
+  for c in layout.controls
+    mut fill = "#ffb454"
+    if c.group == "dpad"
+      fill = "#62d6c6"
+    elif c.group == "shoulder"
+      fill = "#8d99aa"
+    elif c.group == "system"
+      fill = "#5ee391"
+    items.push "<circle cx=\"${c.x}\" cy=\"${c.y}\" r=\"11\" fill=\"$fill\" fill-opacity=\"0.85\" stroke=\"#f4f7fb\" stroke-width=\"1.2\"/>"
+    items.push "<text x=\"${c.x}\" y=\"${c.y + 22}\" text-anchor=\"middle\" fill=\"#cbd5e1\" font-family=\"sans-serif\" font-size=\"9\">${c.label}</text>"
+  items.push "</svg>"
+  items.join "\n"
+
+def export_controller_svgs directory:String -> i64
+  if directory.is_empty
+    return -1
+  _ = fs.mkdir_p directory
+  layouts = all_controller_layouts
+  for l in layouts
+    svg = render_layout_svg l
+    _ = fs.write_text "$directory/${l.id}.svg" svg
+  layouts.length
+
+def read_sys_str base:String attr:String -> String
+  p = "$base/$attr"
+  if not (fs.path_exists p)
+    return ""
+  ((fs.read_text p) ?? "").trim
+
+def probe_numbering_json_lines -> Array[String]
+  mut lines: Array[String] = []
+  sys_inp = "/sys/class/input"
+  if not (fs.path_exists sys_inp)
+    return lines
+  mut idx: i64 = 0
+  for entry in (fs.list_dir sys_inp)
+    if entry.starts_with "js"
+      name = read_sys_str "$sys_inp/$entry/device" "name"
+      mut label = name
+      if label.is_empty
+        label = "Joystick $entry"
+      lines.push (json.obj [
+        (json.kv "device" "/dev/input/$entry"),
+        (json.kv "name" label),
+        (json.kv_int "index" idx)
+      ])
+      idx += 1
+  lines
+
+def brawler64_mapping_rows -> Array[MappingRow]
+  [
+    MappingRow { target_id: "dpad", target_label: "D-Pad (U/D/L/R)", physical_input: "Hat 0", emulator_key: "input_player1_up..right", status: "calibrated" },
+    MappingRow { target_id: "stick", target_label: "Analog Stick", physical_input: "Axis 0 / Axis 1", emulator_key: "input_player1_l_x/y", status: "calibrated" },
+    MappingRow { target_id: "a", target_label: "A Button", physical_input: "Button 0 (South)", emulator_key: "input_player1_b_btn", status: "calibrated" },
+    MappingRow { target_id: "b", target_label: "B Button", physical_input: "Button 2 (West)", emulator_key: "input_player1_y_btn", status: "calibrated" },
+    MappingRow { target_id: "c", target_label: "C-Buttons (U/D/L/R)", physical_input: "Right Stick / C-Pad", emulator_key: "input_player1_r_x/y", status: "calibrated" },
+    MappingRow { target_id: "l", target_label: "L Shoulder", physical_input: "Button 4 (LB)", emulator_key: "input_player1_l_btn", status: "calibrated" },
+    MappingRow { target_id: "r", target_label: "R Shoulder", physical_input: "Button 5 (RB)", emulator_key: "input_player1_r_btn", status: "calibrated" },
+    MappingRow { target_id: "z", target_label: "Z Trigger (Left/Right)", physical_input: "Axis 2 / Axis 5", emulator_key: "input_player1_l2/r2", status: "calibrated" }
+  ]

@@ -1,0 +1,190 @@
+## Auto-ported from controller_mame_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Standalone MAME controller defaults, not libretro mappings.
+## MAME 0.280, ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
+## docs/source/advanced/ctrlr_config.rst. No cabinet inspection is required.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# mod config_copy
+# mod configuration
+# mod flatpak
+# mod guided
+# mod launch
+# mod native_command
+# mod overrides
+# mod prepared
+# mod sdl
+# mod session
+# mod settings
+# mod tokens
+## Calibrated MAME session across runtimes. Native keeps the staged
+## controller profile and cfg copies in system tempdirs; Flatpak serves
+## home-backed copies of them to the sandbox.
+# rs:controller_mame_native.rs:25
+enum Session
+  Native(NativeSession)
+  Flatpak(FlatpakSession)
+
+# --- impl Session (rs:controller_mame_native.rs:31) ---
+# rs:controller_mame_native.rs:32
+def Session_plan self:Session -> LaunchPlan
+  _m0 = self
+  match _m0
+    Self.Native(session) -> session.plan
+    Self.Flatpak(session) -> session.plan
+
+# rs:controller_mame_native.rs:40
+def Session_verify self:Session cancel:AtomicBool -> Result[i64]
+  _m1 = self
+  match _m1
+    Self.Native(session) -> session.verify cancel
+    Self.Flatpak(session) -> session.verify cancel
+
+# rs:controller_mame_native.rs:48
+def Session_check_health self:Session -> Result[i64]
+  _m2 = self
+  match _m2
+    Self.Native(session) -> session.check_health
+    Self.Flatpak(session) -> session.check_health
+
+# rs:controller_mame_native.rs:56
+def Session_spawn inout self:Session plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  _m3 = self
+  match _m3
+    Self.Native(session) -> session.spawn plan cancel
+    Self.Flatpak(session) -> session.spawn plan cancel
+
+## Dispatch preparation across runtimes, preserving each namespace contract.
+# rs:controller_mame_native.rs:70
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption inout plan:LaunchPlan cancel:AtomicBool -> Result[Session]
+  _m4 = option.executable
+  match _m4
+    EmulatorExecutable.Native(_) -> Ok (Session.Native (native_command_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak -> Ok (Session.Flatpak (flatpak_prepare setup calibrations inventory option plan cancel?))
+    EmulatorExecutable.Flatpak ->
+      bail_macro "MAME Flatpak preparation needs Linux namespaces"
+    EmulatorExecutable.Wine ->
+      bail_macro "MAME calibrated launch needs a native or Flatpak build, not Wine"
+
+# rs:controller_mame_native.rs:107
+struct DeviceSlot
+  native_id: String
+  number: i64
+
+def DeviceSlot_default -> DeviceSlot
+  DeviceSlot
+    native_id: ""
+    number: 0
+
+## The caller supplies a current inventory from the same MAME input provider.
+## MAME permits substring matching: require a full ID and reject ambiguous
+## matches, including duplicate IDs and another ID containing this full ID.
+# rs:controller_mame_native.rs:116
+def mapped_controller_xml players:Array[Player] devices:Array[DeviceSlot] observed_joystick_ids:Array[String] -> Result[String]
+  ensure_macro (not devices.is_empty and (devices.length <= 8)) "Invalid MAME device mapping count"
+  mut slots = Set {}
+  mut ids = Set {}
+  mut mappings = ""
+  for device in devices
+    ensure_macro (((1..=8).contains device.number and slots.insert device.number) and ids.insert device.native_id) "Duplicate or invalid MAME device mapping"
+    ensure_macro ((not device.native_id.trim.is_empty and (device.native_id.length <= 4096)) and device.native_id.rs_compat.str_chars.all (fn (ch) = (not ch.is_control and (ch != "\u{fffe}")) and (ch != "\u{ffff}"))) "MAME device ID cannot be represented safely in XML"
+    ensure_macro (observed_joystick_ids.any (fn (id) = id == device.native_id) and ((observed_joystick_ids |> filter (fn (id) = id.contains device.native_id)).count == 1)) "MAME device ID is missing, partial or ambiguous in the native provider inventory"
+    mut escaped = ((((device.native_id.replace ["&", "&amp;"]).replace ["\"", "&quot;"]).replace ["<", "&lt;"]).replace [">", "&gt;"]).replace ["'", "&apos;"]
+    mappings += "      <mapdevice device=\"$escaped\" controller=\"JOYCODE_${device.number}\" />\n"
+  for player in players
+    for token in player.tokens.values
+      _if5 = token.rs_compat.str_strip_prefix "JOYCODE_"
+      if _if5.is_some
+        mut rest = _if5.unwrap
+        mut number = ((rest.split "_").next ?? "").parse?
+        ensure_macro (slots.contains number) "MAME input references an unmapped native joystick slot"
+  mut xml = controller_xml players?
+  Ok (xml.replacen "    <input>\n" "    <input>\n$mappings" 1)
+
+## Convert provider-resolved native items for the XML writer. Supplying a MAME
+## device number does not establish physical controller ownership by itself.
+# rs:controller_mame_native.rs:184
+def joystick_tokens native_device_number:i64 controls:Map[String, Item] -> Result[Map[String, String]]
+  controls |> map (fn (control, item) = Ok [control, item.token native_device_number?])
+
+# rs:controller_mame_native.rs:196
+enum Panel
+  Six
+  Eight
+
+# --- impl Panel (rs:controller_mame_native.rs:201) ---
+# rs:controller_mame_native.rs:202
+def Panel_buttons self:Panel -> i64
+  if self == Panel.Six
+    6
+  else
+    8
+
+# rs:controller_mame_native.rs:206
+def Panel_routes self:Panel player:i64 -> Map[String, String]
+  mut types = BTreeMap_from [["up", "P${player}_JOYSTICK_UP"], ["down", "P${player}_JOYSTICK_DOWN"], ["left", "P${player}_JOYSTICK_LEFT"], ["right", "P${player}_JOYSTICK_RIGHT"], ["start", "START$player"], ["coin", "COIN$player"]]
+  for button in 1..=self.buttons
+    types.insert "button$button" "P${player}_BUTTON$button"
+  types
+
+## Tokens must already have been resolved against MAME's selected native input
+## provider. This writer deliberately does not guess SDL or joydev numbering.
+# rs:controller_mame_native.rs:227
+struct Player
+  number: i64
+  panel: Panel
+  tokens: Map[String, String]
+
+def Player_default -> Player
+  Player
+    number: 0
+
+## Only default type assignments are emitted. Native per-game assignments can
+## override these; the launch adapter must disclose or isolate those layers.
+# rs:controller_mame_native.rs:235
+def controller_xml players:Array[Player] -> Result[String]
+  ensure_macro (not players.is_empty and (players.length <= 8)) "Invalid MAME player count"
+  mut ports = Set {}
+  mut xml = "<?xml version=\"1.0\"?>\n<mameconfig version=\"10\">\n  <system name=\"default\">\n    <input>\n"
+  for player in players
+    ensure_macro ((1..=8).contains player.number and ports.insert player.number) "Invalid or duplicate MAME player"
+    mut types = player.panel.routes player.number
+    ensure_macro ((player.tokens.length == types.length) and types.keys.all (fn (key) = player.tokens.contains_key key)) "MAME panel needs directions, Start, Coin and all selected buttons"
+    mut owners = Set {}
+    for _for6 in types
+      mut control = _for6[0]
+      mut native_type = _for6[1]
+      mut token = player.tokens[control]
+      ensure_macro (((not token.is_empty and (token.length <= 128)) and token.bytes.all (fn (byte) = (byte.is_ascii_uppercase or byte.is_ascii_digit) or (byte == "_"))) and (token.starts_with "JOYCODE_" or token.starts_with "KEYCODE_")) "MAME binding must be one resolved joystick or keyboard token"
+      ensure_macro (owners.insert token) "MAME panel controls share an input"
+      xml += "      <port type=\"$native_type\"><newseq type=\"standard\">$token</newseq></port>\n"
+  xml += "    </input>\n  </system>\n</mameconfig>\n"
+  Ok xml
+
+# --- mod tests (rs:controller_mame_native.rs:278) ---
+# use super::*
+# rs:controller_mame_native.rs:282
+def panel_routes_match_native_player_and_button_names -> i64
+  mut six = Panel.Six.routes 2
+  assert_eq_macro six["up"] "P2_JOYSTICK_UP"
+  assert_eq_macro six["start"] "START2"
+  assert_eq_macro six["coin"] "COIN2"
+  assert_eq_macro six["button6"] "P2_BUTTON6"
+  assert_macro (not (six.contains_key "button7"))
+  assert_eq_macro Panel.Eight.buttons 8
+
+# rs:controller_mame_native.rs:293
+def controller_xml_rejects_shared_or_unresolved_tokens -> i64
+  mut panel = Panel.Six
+  mut duplicate = (panel.routes 1).keys |> map (fn (key) = [key, "JOYCODE_1_BUTTON1"])
+  assert_macro (controller_xml [Player { number: 1, panel: panel, tokens: duplicate }]).is_none
+  mut tokens = (panel.routes 1).keys.enumerate |> map (fn (index, key) = [key, "JOYCODE_1_BUTTON$index"])
+  assert_macro (controller_xml [Player { number: 1, panel: panel, tokens: tokens }]).is_some
+  tokens.insert "up" "<xml>"
+  assert_macro (controller_xml [Player { number: 1, panel: panel, tokens: tokens }]).is_none
+

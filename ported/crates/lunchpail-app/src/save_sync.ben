@@ -1,0 +1,89 @@
+## Provider-neutral save and save-state synchronization primitives (pure BenLang).
+import fs
+import hash
+import string
+
+def MANIFEST_SCHEMA -> i64
+  1
+
+def MAX_SYNC_FILES -> i64
+  4096
+
+struct SyncScope
+  emulator_slug: String
+  runtime_platform: String
+
+struct SaveFileEntry
+  rel_path: String
+  size_bytes: i64
+  sha256: String
+  mtime_epoch: i64
+
+struct SyncDiff
+  upload_paths: Array[String]
+  download_paths: Array[String]
+  conflict_paths: Array[String]
+  unchanged_count: i64
+
+def remote_prefix scope:SyncScope -> String
+  "saves/v1/${scope.emulator_slug}/${scope.runtime_platform}"
+
+def valid_slug s:String -> bool
+  if s.is_empty
+    return false
+  not ((s.contains "..") or (s.contains "/") or (s.contains "\\"))
+
+def compute_sync_diff local_files:Array[SaveFileEntry] remote_files:Array[SaveFileEntry] -> SyncDiff
+  mut uploads: Array[String] = []
+  mut downloads: Array[String] = []
+  mut conflicts: Array[String] = []
+  mut unchanged: i64 = 0
+
+  for lf in local_files
+    mut found_remote = false
+    for rf in remote_files
+      if rf.rel_path == lf.rel_path
+        found_remote = true
+        if rf.sha256 == lf.sha256
+          unchanged += 1
+        elif lf.mtime_epoch > rf.mtime_epoch
+          uploads.push lf.rel_path
+        elif rf.mtime_epoch > lf.mtime_epoch
+          downloads.push lf.rel_path
+        else
+          conflicts.push lf.rel_path
+        break
+    if not found_remote
+      uploads.push lf.rel_path
+
+  for rf in remote_files
+    mut found_local = false
+    for lf in local_files
+      if lf.rel_path == rf.rel_path
+        found_local = true
+        break
+    if not found_local
+      downloads.push rf.rel_path
+
+  SyncDiff {
+    upload_paths: uploads,
+    download_paths: downloads,
+    conflict_paths: conflicts,
+    unchanged_count: unchanged
+  }
+
+def scan_save_entries root:String -> Array[SaveFileEntry]
+  mut out: Array[SaveFileEntry] = []
+  if not (fs.path_exists root)
+    return out
+  for name in (fs.list_dir root)
+    full = "$root/$name"
+    if (name.ends_with ".srm") or (name.ends_with ".sav") or (name.ends_with ".state") or (name.ends_with ".mcr")
+      txt = (fs.read_text full) ?? ""
+      out.push (SaveFileEntry {
+        rel_path: name,
+        size_bytes: txt.length,
+        sha256: hash.ca_hash_128 txt,
+        mtime_epoch: 0
+      })
+  out

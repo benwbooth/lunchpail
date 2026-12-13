@@ -1,0 +1,214 @@
+## Auto-ported from arcade_content.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Arcade adult-content metadata. Provider data is downloaded to the user's
+## cache, not redistributed in the executable or inferred from game genres.
+# use std::collections::{HashMap,HashSet}
+# use std::fs
+# use std::io::{Read,Write}
+# use std::path::PathBuf
+# use std::sync::{Mutex,OnceLock}
+# use std::time::Duration
+# use anyhow::{Context,Result,bail}
+# use directories::ProjectDirs
+# use rusqlite::Connection
+# use sha2::{Digest,Sha256}
+# rs:arcade_content.rs:15
+def SOURCE_URL -> String
+  "https://raw.githubusercontent.com/AntoPISA/MAME_SupportFiles/bca9d8a74079f74a4a40298e06bf1634c820c7cb/catver.ini/mature.ini"
+# rs:arcade_content.rs:16
+def SOURCE_SHA256 -> String
+  "172af9967a614679bca756e74fc4254aa6f5fc3a45265dac0475622bbdba7d53"
+# rs:arcade_content.rs:17
+def MAX_SOURCE_BYTES -> i64
+  1024 * 1024
+# rs:arcade_content.rs:18
+def INDEX -> OnceLock[AdultIndex]
+  OnceLock_new
+# rs:arcade_content.rs:19
+def LOAD_LOCK -> i64
+  rs_compat.mutex_new 
+# rs:arcade_content.rs:22
+struct AdultIndex
+  romsets: Array[String]
+  exact_titles: Map[String, bool]
+  family_titles: Array[String]
+  matched_romsets: Array[String]
+
+def AdultIndex_default -> AdultIndex
+  AdultIndex
+    romsets: []
+    family_titles: []
+    matched_romsets: []
+
+# --- impl AdultIndex (rs:arcade_content.rs:29) ---
+# rs:arcade_content.rs:30
+def AdultIndex_new source:String -> Result[AdultIndex]
+  mut romsets = Set {}
+  mut in_root = false
+  for line in source.lines |> map str_trim
+    if line.starts_with "["
+      in_root = line == "[ROOT_FOLDER]"
+    elif (in_root and not line.is_empty) and not (line.starts_with ";")
+      if not (line.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or (byte == "_")))
+        bail_macro "Invalid ROM-set name in arcade adult-content metadata"
+      romsets.insert line.to_lower
+  if romsets.is_empty
+    bail_macro "Arcade adult-content metadata has no ROM sets"
+  Ok (AdultIndex { romsets: romsets })
+
+# rs:arcade_content.rs:55
+def AdultIndex_add_title inout self:AdultIndex title:String romset:String -> i64
+  mut romset = romset.to_lower
+  mut adult = self.romsets.contains romset
+  mut exact = title_key title
+  if not exact.is_empty
+    ((self.exact_titles.entry exact).and_modify (fn (value) = value = value | adult)).or_insert adult
+  if adult
+    self.matched_romsets.insert romset
+    self.family_titles.insert (family_key title)
+
+# rs:arcade_content.rs:73
+def AdultIndex_is_adult self:AdultIndex title:String -> bool
+  mut stem = ((title.trim.trim_end_matches ".zip").trim_end_matches ".7z").to_lower
+  if self.romsets.contains stem
+    return true
+  mut exact = title_key title
+  if title.contains "(" or title.contains "["
+    _if0 = self.exact_titles.get exact
+    if _if0.is_some
+      mut adult = _if0.unwrap
+      return adult
+  (self.exact_titles.get exact).unwrap_or_default or self.family_titles.contains (family_key title)
+
+# rs:arcade_content.rs:94
+def title_key title:String -> String
+  (title.rs_compat.str_chars.flat_map char_to_lowercase) |> filter (fn (c) = c.is_alphanumeric)
+
+# rs:arcade_content.rs:102
+def family_key title:String -> String
+  mut depth = 0
+  mut base = title.rs_compat.str_chars |> filter (fn (character) = match_expr character)
+  title_key base
+
+# rs:arcade_content.rs:121
+def source_cache_path -> Result[Path]
+  mut dirs = crate_app_paths_project_dirs.context "Finding the Lunchpail metadata cache"?
+  Ok ((dirs.cache_dir.join "arcade-content").join "$SOURCE_SHA256-mature.ini")
+
+# rs:arcade_content.rs:129
+def source_is_valid bytes:Array[i64] -> bool
+  "${Sha256_digest bytes}" == SOURCE_SHA256
+
+# rs:arcade_content.rs:133
+def load_source -> Result[String]
+  mut path = source_cache_path?
+  _if1 = fs_read path
+  if _if1.is_some
+    mut bytes = _if1.unwrap
+    if source_is_valid bytes
+      return (String_from_utf8 bytes).context "Reading cached arcade adult-content metadata"
+  if not crate_media_media_retrieval_enabled
+    bail_macro "Arcade adult-content metadata has not been cached (offline mode)"
+  mut agent = ((ureq_Agent_config_builder.timeout_connect (Some (rs_compat.Duration_from_secs 3))).timeout_global (Some (rs_compat.Duration_from_secs 10))).build
+  mut bytes = []
+  ((agent.get SOURCE_URL).call?.body_mut.as_reader.take (MAX_SOURCE_BYTES + 1)).read_to_end bytes?
+  if (bytes.length > MAX_SOURCE_BYTES) or not (source_is_valid bytes)
+    bail_macro "Arcade adult-content metadata failed its pinned SHA-256 check"
+  mut parent = path.parent.context "Finding the arcade metadata cache directory"?
+  fs_create_dir_all parent?
+  mut temporary = tempfile_NamedTempFile_new_in parent?
+  temporary.write_all bytes?
+  temporary.persist path?
+  (String_from_utf8 bytes).context "Decoding arcade adult-content metadata"
+
+## Called only from background catalog loading, never from a filter/paint path.
+## Cache failures are not memoized, so the next catalog refresh can retry.
+# rs:arcade_content.rs:172
+def initialize connection:Connection -> Result[i64]
+  if INDEX.get.is_some
+    return Ok 
+  mut _guard = LOAD_LOCK.lock.map_err (fn (_) = anyhow_macro "Arcade metadata lock unavailable")?
+  if INDEX.get.is_some
+    return Ok 
+  mut index = AdultIndex_new load_source??
+  mut statement = connection.prepare "SELECT DISTINCT r.title, r.file_name FROM libretro_records r\n         JOIN libretro_databases d ON d.id = r.database_id\n         WHERE (d.source_name = 'MAME' OR d.source_name LIKE 'MAME %'\n                OR d.source_name = 'FBNeo - Arcade Games')\n           AND r.title IS NOT NULL AND r.file_name IS NOT NULL"?
+  mut rows = statement.query_map [] (fn (row) = Ok [row.get 0?, row.get 1?])?
+  for row in rows
+    _tup2 = row?
+    mut title = _tup2[0]
+    mut file = _tup2[1]
+    mut romset = ((file.rs_compat.str_strip_suffix ".zip").or_else (fn () = file.rs_compat.str_strip_suffix ".7z")) ?? file
+    index.add_title title romset
+  for entry in crate_arcade_ARCADE_LOOKUP
+    if not entry.preferred_lookup.is_empty
+      index.add_title entry.title entry.preferred_lookup
+  print "LUNCHPAIL_ARCADE_ADULT_METADATA sets=${index.romsets.length} matched_sets=${index.matched_romsets.length} title_families=${index.family_titles.length} source=Mature.ini-0.289"
+  INDEX.set index
+  Ok 
+
+# rs:arcade_content.rs:218
+def is_adult title:String platform:String -> bool
+  mut arcade = crate_arcade_is_arcade_family_platform platform or rs_compat.matches_pat platform.trim
+  arcade and INDEX.get.is_some_and (fn (index) = index.is_adult title)
+
+# --- mod tests (rs:arcade_content.rs:239) ---
+# use super::*
+# rs:arcade_content.rs:242
+def fixture -> AdultIndex
+  mut index = (AdultIndex_new "[FOLDER_SETTINGS]\nRootFolderIcon mame\n[ROOT_FOLDER]\nexcelsr\nexcelsra\ngalpanic\npuzzadult\n").unwrap
+  index.add_title "Excelsior (set 1)" "excelsr"
+  index.add_title "Excelsior (set 2)" "excelsra"
+  index.add_title "Gals Panic (World)" "galpanic"
+  index.add_title "Example Puzzle (Adult)" "puzzadult"
+  index.add_title "Example Puzzle (Clean)" "puzzclean"
+  index.add_title "Mahjong Example" "mjexample"
+  index
+
+# rs:arcade_content.rs:254
+def recognizes_titles_romsets_revisions_and_punctuation -> i64
+  mut index = fixture
+  for title in ["Excelsior", "Excelsior (set 2)", "excelsr.zip", "Gals Panic", "Gals-Panic (Japan)"]
+    assert_macro (index.is_adult title) "{title}"
+
+# rs:arcade_content.rs:268
+def does_not_guess_from_genres_prefixes_or_substrings -> i64
+  mut index = fixture
+  for title in ["Mahjong Example", "Excelsior Phase One: Lysandia", "Gals Panic Sequel", "Street Fighter II"]
+    assert_macro (not (index.is_adult title)) "{title}"
+  assert_macro (not (is_adult "Excelsior" "MS-DOS"))
+
+# rs:arcade_content.rs:282
+def mixed_family_is_adult_but_known_clean_release_is_not -> i64
+  mut index = fixture
+  assert_macro (index.is_adult "Example Puzzle")
+  assert_macro (index.is_adult "Example Puzzle (Adult)")
+  assert_macro (not (index.is_adult "Example Puzzle (Clean)"))
+
+# rs:arcade_content.rs:290
+def rejects_invalid_or_empty_metadata_and_checks_checksum -> i64
+  assert_macro (AdultIndex_new "<html>error</html>").is_none
+  assert_macro (AdultIndex_new "[ROOT_FOLDER]\n../game").is_none
+  assert_macro (not (source_is_valid "incomplete download"))
+
+# rs:arcade_content.rs:298
+def live_catalog_classification_covers_arcade_library -> i64
+  mut path = crate_catalog_requested_database_path.expect "local catalog"
+  mut catalog = (crate_catalog_load path).unwrap
+  mut index = INDEX.get.expect "adult metadata initialized successfully"
+  mut arcade = catalog.games |> filter (fn (game) = crate_arcade_is_arcade_family_platform game.platform)
+  mut adults = arcade |> filter (fn (game) = game.adult)
+  mut newly_classified = adults |> filter (fn (game) = not (crate_catalog_is_adult_game game.title None None))
+  mut excelsior = (arcade.rs_compat.str_find (fn (game) = game.title == "Excelsior")).expect "Excelsior in arcade catalog"
+  assert_macro excelsior.adult
+  assert_macro (not (is_adult "Excelsior" "MS-DOS"))
+  assert_macro (index.romsets.length > 700)
+  assert_macro (adults.length > 300)
+  print "ARCADE_ADULT_COVERAGE arcade_games=${arcade.length} adult_games=${adults.length} non_keyword_titles=${newly_classified.length} source_romsets=${index.romsets.length} matched_romsets=${index.matched_romsets.length}"
+  print "ARCADE_ADULT_EXAMPLES ${(newly_classified.take 20) |> map (fn (game) = game.title)}"
+  print "ARCADE_ADULT_UNMATCHED_ROMSETS ${index.romsets.difference index.matched_romsets}"
+

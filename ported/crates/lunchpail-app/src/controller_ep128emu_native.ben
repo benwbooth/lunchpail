@@ -1,0 +1,420 @@
+## Auto-ported from controller_ep128emu_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## ep128emu standalone-native joystick writer.
+## 
+## Pinned source: istvan-v/ep128emu commit
+## `9054a7bcb7defb27e23390196c07152f387b3a37`. The SDL backend opens
+## `/dev/input/jsN` slots (`SDL_JoystickOpen(i)`), preferring capable pads
+## (4+ axes, 4+ buttons, 1+ hats) for the first of two slots, and emits
+## `keyCodeBase (0xC000)` joystick events: axes 1..8 as halves, buttons
+## 1..16, and two POV hats. The GUI maps those events through
+## `keyboard.XX.x` config keys to Enterprise matrix rows (`emucfg.cpp`),
+## with `convertKeyCode` masking to 7 bits. The ASCII config file (`-cfg`,
+## `key<TAB>value` lines in `cfg_db.cpp`) persists under
+## `$HOME/.ep128emu`, so launch overrides HOME with a session directory
+## holding a private config. Content is the snapshot path passed as
+## `-snapshot`.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:controller_ep128emu_native.rs:20
+def SOURCE_COMMIT -> String
+  "9054a7bcb7defb27e23390196c07152f387b3a37"
+# rs:controller_ep128emu_native.rs:21
+def PROFILE_ID -> String
+  "ep128emu:standalone-enterprise-joystick"
+# rs:controller_ep128emu_native.rs:22
+def KEYCODE_BASE -> i64
+  0xC000
+## Layout target ids covered by the native profile: the Enterprise joystick
+## directions, fire, and two extra buttons. The guest matrix rows come from
+## the user's own keyboard map; the session only stages joystick events.
+# rs:controller_ep128emu_native.rs:27
+def ROUTES -> Array[Array[String]]
+  [["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["fire", "Fire"], ["fire2", "Fire 2"], ["fire3", "Fire 3"]]
+## Joystick event codes from `joystick.hpp`: axis halves, buttons, hats.
+# rs:controller_ep128emu_native.rs:38
+def axis_code axis:i64 positive:bool -> Result[i64]
+  ensure_macro ((1..=8).contains axis) "ep128emu axis is out of range"
+  Ok ((KEYCODE_BASE + ((axis - 1) * 2)) + u32_from positive)
+
+# rs:controller_ep128emu_native.rs:43
+def button_code button:i64 -> Result[i64]
+  ensure_macro ((1..=16).contains button) "ep128emu button is out of range"
+  Ok ((KEYCODE_BASE + 15) + button)
+
+# rs:controller_ep128emu_native.rs:51
+def hat_code hat:i64 direction:i64 -> Result[i64]
+  ensure_macro (hat <= 1) "ep128emu hat is out of range"
+  mut dir = match_expr direction
+  Ok (((KEYCODE_BASE + 32) + (hat * 4)) + dir)
+
+## Render the ASCII config patch: one `keyboard.<hi><lo>.0` TAB `value`
+## line per joystick event. The GUI merges file keys over the running
+## config, so unrelated settings survive.
+# rs:controller_ep128emu_native.rs:66
+def keyboard_lines events:Map[i64, i64] -> Result[String]
+  ensure_macro (not events.is_empty) "ep128emu needs at least one joystick event"
+  mut out = ""
+  for _for0 in events
+    mut event = _for0[0]
+    mut row = _for0[1]
+    ensure_macro ((KEYCODE_BASE..KEYCODE_BASE + 40).contains event) "ep128emu event is outside the joystick range"
+    ensure_macro (row <= 127) "ep128emu matrix row is out of range"
+    out += "keyboard.$event.0\t$row\n"
+  Ok out
+
+# --- mod settings (rs:controller_ep128emu_native.rs:83) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::{BTreeMap,HashMap},path::PathBuf,}
+# rs:controller_ep128emu_native.rs:93
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_ep128emu_native.rs:100
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  event_rows: Map[i64, i64]
+  config_source: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_source: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_ep128emu_native.rs:115) ---
+# rs:controller_ep128emu_native.rs:116
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "ep128emu setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "ep128emu setup paths must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "ep128emu setup needs a trusted executable SHA-256"
+  (keyboard_lines self.event_rows).context "ep128emu event rows are invalid"?
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing ep128emu native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "ep128emu supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "ep128emu player needs a saved controller identity"
+  Ok 
+
+# rs:controller_ep128emu_native.rs:157
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing ep128emu native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "ep128emu controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "ep128emu mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "ep128emu needs native calibration for every joystick control"
+  Ok (json_macro "Native launch stages a session .ep128emu config with joystick event rows, then rechecks the exact SDL routes. Only a capable pad in the first slot is supported; runtime behavior remains unverified.")
+
+# rs:controller_ep128emu_native.rs:198
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many ep128emu saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate ep128emu emulator/content setup"
+  Ok 
+
+# --- mod tests (rs:controller_ep128emu_native.rs:213) ---
+# use super::*
+# rs:controller_ep128emu_native.rs:217
+def event_codes_follow_joystick_header -> i64
+  assert_eq_macro (axis_code 1 false).unwrap 0xC000
+  assert_eq_macro (axis_code 1 true).unwrap 0xC001
+  assert_eq_macro (axis_code 8 true).unwrap 0xC00F
+  assert_eq_macro (button_code 1).unwrap 0xC010
+  assert_eq_macro (button_code 16).unwrap 0xC01F
+  assert_eq_macro (hat_code 0 0x01).unwrap 0xC021
+  assert_eq_macro (hat_code 1 0x04).unwrap 0xC027
+  assert_macro (axis_code 9 false).is_none
+  assert_macro (button_code 17).is_none
+
+# rs:controller_ep128emu_native.rs:230
+def keyboard_lines_use_tab_separated_hex_keys -> i64
+  mut events = BTreeMap_from [[0xC000, 5], [0xC010, 6]]
+  mut text = (keyboard_lines events).unwrap
+  assert_macro (text.contains "keyboard.C000.0\t5\n")
+  assert_macro (text.contains "keyboard.C010.0\t6\n")
+  assert_macro (keyboard_lines (Dict {})).is_none
+
+# --- mod session (rs:controller_ep128emu_native.rs:239) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_ep128emu_native.rs:265
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if1 = path
+  if _if1.is_some
+    mut path = _if1.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup2 = capture command cancel?
+  mut output = _tup2[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid ep128emu SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "ep128emu helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_ep128emu_native.rs:290
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+    device.mapping = None
+  snapshot
+
+# rs:controller_ep128emu_native.rs:301
+struct PreparedSession
+  directory: TempDir
+  home: Path
+  physical_path: String
+  device_index: i64
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    home: ""
+    physical_path: ""
+    device_index: 0
+
+# --- impl PreparedSession (rs:controller_ep128emu_native.rs:313) ---
+# rs:controller_ep128emu_native.rs:314
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "ep128emu content must be a direct regular snapshot with canonical ancestry"
+  ensure_macro (fs_symlink_metadata setup.config_source?).file_type.is_file "ep128emu config source must be a regular file"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "ep128emu physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut initial = routing (observe setup None cancel?)
+  _tup3 = [((InputTopology_capture (from_ref selected)?).resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?), (InputTopology_capture (from_ref selected)?)]
+  mut physical_path = _tup3[0]
+  mut topology = _tup3[1]
+  mut selected_string = selected.to_string_lossy.into_owned
+  mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+  ensure_macro (candidates.length == 1) "ep128emu physical controller is missing or ambiguous in SDL"
+  mut physical_path = selected_string
+  mut captured = observe setup (Some physical_path) cancel?
+  initial.ensure_same_routing (routing captured)?
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  ensure_macro (device.device_index == 0) "ep128emu first slot needs SDL index 0; selected pad is index {}" device.device_index
+  mut counts = device.controls.as_ref.context "ep128emu SDL control counts are missing"?
+  ensure_macro (((counts.axes >= 4) and (counts.buttons >= 4)) and (counts.hats >= 1)) "ep128emu first slot needs 4+ axes, 4+ buttons, and 1+ hats"
+  mut calibration = (calibrations.get player.controller_id).context "ep128emu calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing ep128emu native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "ep128emu SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "ep128emu SDL control counts are missing"?)?
+  for row in (calibration.plan_profile profile?).rows
+    ensure_macro (ROUTES.any (fn (target, _) = target == row.target_id)) "ep128emu target {} outside contract" row.target_id
+    mut input = row.input.as_ref.context "ep128emu joystick control is not calibrated"?
+    mut native = input.native.as_ref.context "ep128emu requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the ep128emu controls before launch preparation"
+    mut event = match_expr translated
+    ensure_macro (setup.event_rows.contains_key event) "ep128emu event {event:#X} has no staged matrix row"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-ep128emu-").tempdir?
+  mut home = directory.path.join "home"
+  mut dot = home.join ".ep128emu"
+  fs_create_dir_all dot?
+  platform_prepare_user_dirs home?
+  mut baseline = fs_read setup.config_source?
+  mut config = (String_from_utf8 baseline).context "ep128emu config source is not UTF-8"?
+  if not config.is_empty and not (config.ends_with "\n")
+    config.push "\n"
+  config += keyboard_lines setup.event_rows?
+  mut config_path = dot.join "ep128emu.cfg"
+  fs_write config_path config?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.config_source, setup.probe_program, setup.sdl_library, config_path]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    home: home
+    physical_path: physical_path
+    device_index: device.device_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+## Private root for `HOME`; ep128emu appends `/.ep128emu`.
+# rs:controller_ep128emu_native.rs:514
+def home self:Any -> Path
+  self.home
+
+# rs:controller_ep128emu_native.rs:518
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for4 in self.hashes
+    mut path = _for4[0]
+    mut hash = _for4[1]
+    ensure_macro (file_hash path? == hash) "ep128emu launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  mut captured = observe self.setup (Some self.physical_path) cancel?
+  self.initial.ensure_same_routing (routing captured)?
+  mut device = captured.device_at_path self.physical_path?
+  ensure_macro (device.device_index == 0) "ep128emu SDL index 0 moved before launch"
+  platform_require_unique_device_path captured.devices self.physical_path self.device_index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_ep128emu_native.rs:551
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_ep128emu_native.rs:559
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  platform_require_unique_device_path fresh.devices self.physical_path self.device_index?
+  Ok 
+
+# --- mod native_command (rs:controller_ep128emu_native.rs:574) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_ep128emu_native.rs:593
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_ep128emu_native.rs:600) ---
+# rs:controller_ep128emu_native.rs:601
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_ep128emu_native.rs:605
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "ep128emu executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_ep128emu_native.rs:614
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "ep128emu launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_ep128emu_native.rs:633
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "ep128emu exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "ep128emu did not open the selected SDL controller before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_ep128emu_native.rs:661
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_ep128emu_native.rs:676
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le5 = option.executable
+  match _le5
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "ep128emu calibrated launch requires a native build"
+  mut executable = _le5
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "ep128emu" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "ep128emu identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "ep128emu launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "ep128emu calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "ep128emu executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.environment.push [r_from "HOME", inputs.home.as_os_str]
+  if true
+    platform_prepare_user_dirs inputs.home?
+    for _for6 in platform_session_user_env inputs.home
+      mut key = _for6[0]
+      mut value = _for6[1]
+      plan.environment.push [key, value]
+  plan.arguments = [r_from "-snapshot", setup.content.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

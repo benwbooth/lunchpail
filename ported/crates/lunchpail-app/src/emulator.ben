@@ -1,0 +1,87 @@
+## Emulator discovery, RetroArch core selection, shader & bezel configuration, and launch plans (pure BenLang).
+import fs
+import process
+import string
+
+def DOSBOX_X_FLATPAK_APP_ID -> String
+  "com.dosbox_x.DOSBox-X"
+
+struct EmulatorDefinition
+  id: String
+  name: String
+  executable: String
+  available: bool
+  flatpak_id: String
+  supported_platforms: Array[String]
+
+struct LaunchPlan
+  program: String
+  arguments: Array[String]
+  core_path: String
+  rom_path: String
+  shader_preset: String
+  bezel_overlay: String
+  fullscreen: bool
+
+def host_platform_slug -> String
+  os = process.os_name ()
+  if os == "linux"
+    return "linux"
+  if os == "macos"
+    return "macos"
+  if os == "windows"
+    return "windows"
+  "linux"
+
+def default_scummvm_config -> String
+  "[scummvm]\nfiltering=false\nautosave_period=300\nmute=false\naspect_ratio=false\ngui_theme=SCUMMMODERN\n"
+
+def discover_emulators -> Array[EmulatorDefinition]
+  specs = [
+    ["retroarch", "RetroArch", "retroarch", "org.libretro.RetroArch", "NES,SNES,N64,GB,GBA,Genesis,PS1,Arcade"],
+    ["dolphin", "Dolphin", "dolphin-emu", "org.DolphinEmu.dolphin-emu", "GameCube,Wii"],
+    ["duckstation", "DuckStation", "duckstation-qt", "org.duckstation.DuckStation", "PlayStation"],
+    ["pcsx2", "PCSX2", "pcsx2-qt", "net.pcsx2.PCSX2", "PlayStation 2"],
+    ["ppsspp", "PPSSPP", "PPSSPPQt", "org.ppsspp.PPSSPP", "PSP"],
+    ["mgba", "mGBA", "mgba-qt", "io.mgba.mGBA", "Game Boy Advance,Game Boy"],
+    ["snes9x", "Snes9x", "snes9x-gtk", "com.snes9x.Snes9x", "Super Nintendo"],
+    ["scummvm", "ScummVM", "scummvm", "org.scummvm.ScummVM", "ScummVM"],
+    ["mame", "MAME", "mame", "org.mamedev.MAME", "Arcade"]
+  ]
+  mut out: Array[EmulatorDefinition] = []
+  for s in specs
+    bin = process.which s[2]
+    out.push (EmulatorDefinition {
+      id: s[0],
+      name: s[1],
+      executable: bin,
+      available: not bin.is_empty,
+      flatpak_id: s[3],
+      supported_platforms: s[4].split ","
+    })
+  out
+
+def recommended_shader_for_platform platform:String -> String
+  if (platform.contains "Game Boy") or (platform.contains "GBA") or (platform.contains "Nintendo DS")
+    return "handheld/lcd-grid-v2.glslp"
+  if (platform.contains "Arcade") or (platform.contains "Nintendo") or (platform.contains "Genesis") or (platform.contains "PlayStation")
+    return "crt/crt-geom.glslp"
+  ""
+
+def build_launch_plan emulator_bin:String core_path:String rom_path:String shader:String bezel:String fullscreen:bool -> LaunchPlan
+  mut args: Array[String] = []
+  if not core_path.is_empty
+    args.push "-L"
+    args.push core_path
+  if fullscreen
+    args.push "-f"
+  args.push rom_path
+  LaunchPlan {
+    program: emulator_bin,
+    arguments: args,
+    core_path: core_path,
+    rom_path: rom_path,
+    shader_preset: shader,
+    bezel_overlay: bezel,
+    fullscreen: fullscreen
+  }

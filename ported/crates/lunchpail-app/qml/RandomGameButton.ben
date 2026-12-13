@@ -1,0 +1,83 @@
+## Auto-ported from RandomGameButton.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtQuick . Controls
+# qml:RandomGameButton.qml:4 (HeaderButton)
+ui.HeaderButton
+  id = control
+  mut libraryModel: Any = None
+  mut selectedGameId: String = ""
+  mut filterPending: bool = false
+  mut compact: bool = false
+  mut randomSource: Any = Math.random
+  mut shuffleSlots: Any = ({ }
+  mut shuffleRemaining: i64 = 0
+  mut shuffleSize: i64 = 0
+  mut shuffleStarted: bool = false
+  # signal gameChosen(string gameId)
+  objectName = "randomGameButton"
+  text = "Random"
+  implicitWidth = compact ? 41 : Math.max(92, implicitContentWidth + leftPadding + rightPadding)
+  leftPadding = compact ? 11 : 16
+  rightPadding = leftPadding
+  enabled = libraryModel.ready and !libraryModel.loading and !libraryModel.filtering and !filterPending and libraryModel.filtered_count > 0
+  hoverEnabled = true
+  focusPolicy = Qt.TabFocus
+  Accessible.name = "Select random game"
+  Accessible.description = "Shuffle games matching the current platform, collection, search, and filters without repeats until the cycle is complete. Does not launch them."
+  ToolTip.visible = hovered or visualFocus
+  ToolTip.text = "Shuffle these results · no repeats until every game has had a turn"
+  # qml:RandomGameButton.qml:31
+  def resetShuffle -> Any
+    { shuffleSlots = { } shuffleRemaining = 0 shuffleSize = 0 shuffleStarted = false }
+  # qml:RandomGameButton.qml:37
+  def rowAt slot:Any -> Any
+    { return shuffleSlots[slot] == = undefined ? slot : shuffleSlots[slot] }
+  # qml:RandomGameButton.qml:40
+  def takeRow slot:Any -> Any
+    { const row = rowAt(slot) const last = shuffleRemaining - 1 if(slot != = last) shuffleSlots[slot] = rowAt(last) delete shuffleSlots[last] shuffleRemaining - - return row }
+  # qml:RandomGameButton.qml:48
+  def startShuffle count:Any current:Any firstCycle:Any -> Any
+    { shuffleSlots = { } shuffleRemaining = count shuffleSize = count shuffleStarted = true if(firstCycle and count > 1 and current >= 0 and current < count) takeRow(current) }
+  # qml:RandomGameButton.qml:58
+  def chooseGame -> Any
+    { if(!enabled) return "" const count = libraryModel.filtered_count const current = libraryModel.row_for_game(selectedGameId) if(!shuffleStarted or shuffleSize != = count) startShuffle(count, current, true) else if(shuffleRemaining == = 0) startShuffle(count, current, false) let slot = Math.floor(randomSource() * shuffleRemaining) if(shuffleRemaining > 1 and rowAt(slot) == = current) { const other = Math.floor(randomSource() *(shuffleRemaining - 1)) slot = other >= slot ? other + 1 : other } const gameId = libraryModel.game_id_for_row(takeRow(slot)) if(gameId.length > 0) gameChosen(gameId) return gameId }
+  onClicked = chooseGame()
+  onLibraryModelChanged = resetShuffle()
+  onFilterPendingChanged = if(filterPending) resetShuffle()
+  # qml:RandomGameButton.qml:80 (Connections)
+  ui.Connections
+    target = control.libraryModel
+    ignoreUnknownSignals = true
+    # qml:RandomGameButton.qml:83
+    def onModelReset -> Any
+      { if(control.libraryModel.filtering or control.libraryModel.loading) control.resetShuffle() }
+    # qml:RandomGameButton.qml:88
+    def onFiltered_countChanged -> Any
+      { control.resetShuffle() }
+    # qml:RandomGameButton.qml:89
+    def onFilteringChanged -> Any
+      { if(control.libraryModel.filtering) control.resetShuffle() }
+    # qml:RandomGameButton.qml:90
+    def onLoadingChanged -> Any
+      { if(control.libraryModel.loading) control.resetShuffle() }
+  contentItem:
+    # qml:RandomGameButton.qml:93 (Row)
+    ui.Row
+      spacing = 7
+      # qml:RandomGameButton.qml:95 (SemanticIcon)
+      ui.SemanticIcon
+        objectName = "randomGameDiceIcon"
+        width = 19
+        height = 19
+        anchors.verticalCenter = parent.verticalCenter
+        name = "dice"
+        color = control.enabled ? "#f4f7fb" : "#8d99aa"
+      # qml:RandomGameButton.qml:102 (Text)
+      ui.Label
+        visible = !control.compact
+        text = control.text
+        font = control.font
+        color = control.enabled ? "#f4f7fb" : "#8d99aa"
+        anchors.verticalCenter = parent.verticalCenter

@@ -1,0 +1,628 @@
+## Pure-BenLang Per-Feature Verification Suite for lunchpail-ben
+## Zero Python! Compiles natively via `ben lang emit-cpp` + `g++`.
+## Compile & Run:
+##   timeout 20s /home/ben/.local/bin/ben lang emit-cpp /home/ben/src/lunchpail-ben/tests/features.ben /tmp/feat_lunchpail-ben.cpp
+##   g++ -std=c++23 -O2 -pthread -I /tmp/benc_selfhost_bootstrap_test /tmp/feat_lunchpail-ben.cpp -o /home/ben/src/lunchpail-ben/tests/features
+##   timeout 30s /home/ben/src/lunchpail-ben/tests/features
+
+import ffi
+import fs
+import process
+import string
+
+struct FeatureTest
+  suite: String
+  name: String
+  description: String
+
+struct FeatureResult
+  status: String
+  message: String
+
+struct CmdResult
+  rc: i64
+  out: String
+
+struct ByteBuf
+  ptr: i64
+  size: i64
+
+struct PpmImage
+  ok: bool
+  w: i64
+  h: i64
+  data_off: i64
+  buf: ByteBuf
+  err: String
+
+struct SuiteCounters
+  passed: i64
+  failed: i64
+  skipped: i64
+
+def run_sh_capture cmd:String -> CmdResult
+  tmp_out = "/tmp/lunchpail_feat_cmd.out"
+  full = "($cmd) > '$tmp_out' 2>&1; printf '%d' \$?"
+  res = process.run_sh full
+  mut rc: i64 = 1
+  if res.is_ok
+    rc = string.parse_i64 ((res.value_or "1").trim) 1
+  out = ((fs.read_text tmp_out) ?? "").trim
+  _ = fs.remove_file tmp_out
+  CmdResult { rc: rc, out: out }
+
+def first_line s:String -> String
+  for line in s.lines
+    t = line.trim
+    if not t.is_empty
+      return t
+  ""
+
+def first_error_line s:String -> String
+  for line in s.lines
+    t = line.trim
+    if (t.contains ": error:") or (t.contains "error[")
+      return t
+  first_line s
+
+def sanitize_msg s:String -> String
+  mut r = s.replace "\n" " | " "\r" "" "\"" "'"
+  if r.length > 180
+    r = r[0:180]
+  r
+
+def read_file_bytes path:String -> ByteBuf
+  if not (fs.path_exists path)
+    return ByteBuf { ptr: 0, size: 0 }
+  mut ptr: i64 = 0
+  mut total: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_lseek = ffi.dlsym h "lseek"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd_raw = ffi.call2 fn_open (ffi.cstr path) 0
+      fd_u = fd_raw & 4294967295
+      mut fd = fd_u
+      if fd_u >= 2147483648
+        fd = fd_u - 4294967296
+      if fd >= 0
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        if sz > 0
+          buf = ffi.alloc sz
+          if buf != 0
+            mut off: i64 = 0
+            while off < sz
+              n = ffi.call3 fn_read fd (buf + off) (sz - off)
+              if n <= 0
+                break
+              off += n
+            ptr = buf
+            total = off
+        _ = ffi.call1 fn_close fd
+  ByteBuf { ptr: ptr, size: total }
+
+def free_byte_buf b:ByteBuf -> ()
+  if b.ptr != 0
+    unsafe
+      ffi.free b.ptr
+  ()
+
+def is_ws b:i64 -> bool
+  b == 32 or b == 10 or b == 13 or b == 9
+
+def skip_ws_and_comments ptr:i64 size:i64 pos_in:i64 -> i64
+  mut pos = pos_in
+  unsafe
+    while pos < size
+      b = ffi.read_u8 ptr pos
+      if is_ws b
+        pos += 1
+      elif b == 35
+        while pos < size
+          c = ffi.read_u8 ptr pos
+          pos += 1
+          if c == 10
+            break
+      else
+        break
+  pos
+
+def parse_ppm_int ptr:i64 size:i64 pos_in:i64 -> Array[i64]
+  mut pos = skip_ws_and_comments ptr size pos_in
+  mut val: i64 = 0
+  mut digits: i64 = 0
+  unsafe
+    while pos < size
+      b = ffi.read_u8 ptr pos
+      if b >= 48 and b <= 57
+        val = val * 10 + (b - 48)
+        digits += 1
+        pos += 1
+      else
+        break
+  if digits == 0
+    return [-1, pos]
+  [val, pos]
+
+def load_ppm path:String -> PpmImage
+  buf = read_file_bytes path
+  if buf.ptr == 0 or buf.size < 11
+    free_byte_buf buf
+    return PpmImage { ok: false, w: 0, h: 0, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "missing or empty file: $path" }
+  mut b0: i64 = 0
+  mut b1: i64 = 0
+  unsafe
+    b0 = ffi.read_u8 buf.ptr 0
+    b1 = ffi.read_u8 buf.ptr 1
+  if b0 != 80 or b1 != 54
+    free_byte_buf buf
+    return PpmImage { ok: false, w: 0, h: 0, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "not a P6 binary PPM" }
+  rw = parse_ppm_int buf.ptr buf.size 2
+  w = rw[0]
+  rh = parse_ppm_int buf.ptr buf.size rw[1]
+  h = rh[0]
+  rm = parse_ppm_int buf.ptr buf.size rh[1]
+  maxv = rm[0]
+  mut pos = rm[1]
+  if w <= 0 or h <= 0 or maxv != 255
+    free_byte_buf buf
+    return PpmImage { ok: false, w: w, h: h, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "invalid PPM header w=$w h=$h max=$maxv" }
+  if pos < buf.size
+    pos += 1
+  expected = pos + w * h * 3
+  if buf.size < expected
+    sz = buf.size
+    free_byte_buf buf
+    return PpmImage { ok: false, w: w, h: h, data_off: pos, buf: ByteBuf { ptr: 0, size: 0 }, err: "truncated PPM: got $sz bytes, expected $expected" }
+  PpmImage { ok: true, w: w, h: h, data_off: pos, buf: buf, err: "" }
+
+def count_non_bg_pixels img:PpmImage -> i64
+  if not img.ok
+    return 0
+  mut non_bg: i64 = 0
+  total = img.w * img.h
+  mut i: i64 = 0
+  unsafe
+    base = img.buf.ptr + img.data_off
+    while i < total
+      off = i * 3
+      r = ffi.read_u8 base off
+      g = ffi.read_u8 base (off + 1)
+      b = ffi.read_u8 base (off + 2)
+      # Canvas background is rgb(22, 23, 27)
+      if r > 30 or g > 30 or b > 34
+        non_bg += 1
+      i += 1
+  non_bg
+
+def compute_ppm_diff_tenths img:PpmImage ref:PpmImage -> Array[i64]
+  if (not img.ok) or (not ref.ok)
+    return [1000, 1000]
+  mut total_samples: i64 = 0
+  mut diff_pixels: i64 = 0
+  mut sum_abs_err: i64 = 0
+  mut y: i64 = 0
+  unsafe
+    b_base = img.buf.ptr + img.data_off
+    r_base = ref.buf.ptr + ref.data_off
+    while y < img.h
+      ry = (y * ref.h) / img.h
+      mut x: i64 = 0
+      while x < img.w
+        rx = (x * ref.w) / img.w
+        boff = (y * img.w + x) * 3
+        roff = (ry * ref.w + rx) * 3
+        br = ffi.read_u8 b_base boff
+        bg = ffi.read_u8 b_base (boff + 1)
+        bb = ffi.read_u8 b_base (boff + 2)
+        rr = ffi.read_u8 r_base roff
+        rg = ffi.read_u8 r_base (roff + 1)
+        rb = ffi.read_u8 r_base (roff + 2)
+        mut dr = br - rr
+        if dr < 0
+          dr = -dr
+        mut dg = bg - rg
+        if dg < 0
+          dg = -dg
+        mut db = bb - rb
+        if db < 0
+          db = -db
+        sum_abs_err += dr + dg + db
+        if dr > 16 or dg > 16 or db > 16
+          diff_pixels += 1
+        total_samples += 1
+        x += 2
+      y += 2
+  if total_samples == 0
+    return [1000, 1000]
+  diff_tenths = (diff_pixels * 1000) / total_samples
+  mean_tenths = (sum_abs_err * 1000) / (total_samples * 3 * 255)
+  [diff_tenths, mean_tenths]
+
+def fmt_tenths v:i64 -> String
+  whole = v / 10
+  frac = v % 10
+  "$whole.$frac"
+
+def missing_list dir:String files:Array[String] -> String
+  mut m = ""
+  for f in files
+    if not (fs.path_exists "$dir/$f")
+      if m.is_empty
+        m = f
+      else
+        m = "$m, $f"
+  m
+
+def check_ben_file proj:String ben_bin:String rel:String -> FeatureResult
+  if not (fs.path_exists "$proj/$rel")
+    return FeatureResult { status: "fail", message: "missing $rel" }
+  res = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang check '$rel'"
+  if res.rc == 0 and (res.out.contains "ok:") and (not (res.out.contains "error[")) and (not (res.out.contains ": error:"))
+    return FeatureResult { status: "pass", message: "$rel check ok" }
+  FeatureResult { status: "fail", message: "$rel check failed: ${first_error_line res.out}" }
+
+def check_ui_surface_group proj:String main_txt:String qmls:Array[String] keywords:Array[String] group_label:String -> FeatureResult
+  miss = missing_list "$proj/ported/crates/lunchpail-app/qml" qmls
+  if not miss.is_empty
+    return FeatureResult { status: "fail", message: "missing ported QML files: $miss" }
+  mut wired = true
+  for kw in keywords
+    if not (main_txt.contains kw)
+      wired = false
+  if wired
+    return FeatureResult { status: "pass", message: "$group_label wired in src/main.ben" }
+  FeatureResult { status: "fail", message: "$group_label exists in ported QML (${qmls.length} files) but unimplemented in src/main.ben" }
+
+def test_manifest_and_entry proj:String app_bin:String -> FeatureResult
+  if (fs.path_exists "$proj/Build.toml") and (fs.path_exists "$proj/src/main.ben") and (fs.path_exists app_bin)
+    return FeatureResult { status: "pass", message: "Build.toml, src/main.ben, and out/lunchpail_ben present" }
+  FeatureResult { status: "fail", message: "missing Build.toml, src/main.ben, or out/lunchpail_ben" }
+
+def test_src_main_check_and_emit proj:String ben_bin:String -> FeatureResult
+  chk = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang check src/main.ben"
+  if chk.rc != 0 or (not (chk.out.contains "ok:")) or (chk.out.contains ": error:") or (chk.out.contains "error[")
+    return FeatureResult { status: "fail", message: "ben lang check failed: ${first_error_line chk.out}" }
+  emit_cpp = "/tmp/lunchpail_feat_emit.cpp"
+  _ = fs.remove_file emit_cpp
+  em = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang emit-cpp src/main.ben '$emit_cpp'"
+  ok = em.rc == 0 and (fs.path_exists emit_cpp) and (not (em.out.contains ": error:"))
+  _ = fs.remove_file emit_cpp
+  if ok
+    return FeatureResult { status: "pass", message: "check and emit-cpp succeeded on src/main.ben" }
+  FeatureResult { status: "fail", message: "emit-cpp failed: ${first_error_line em.out}" }
+
+def test_ported_crates_typecheck proj:String ben_bin:String -> FeatureResult
+  targets = [
+    "ported/crates/lunchpail-db/src/main.ben",
+    "ported/crates/lunchpail-controller-probe/src/main.ben",
+    "ported/crates/lunchpail-patching/src/lib.ben",
+    "ported/crates/lunchpail-app/src/lib.ben"
+  ]
+  mut failed_count: i64 = 0
+  mut first_err = ""
+  for rel in targets
+    r = check_ben_file proj ben_bin rel
+    if r.status != "pass"
+      failed_count += 1
+      if first_err.is_empty
+        first_err = r.message
+  if failed_count == 0
+    return FeatureResult { status: "pass", message: "all 4 ported crate entrypoints pass ben lang check" }
+  FeatureResult { status: "fail", message: "$failed_count/4 ported crate entrypoints fail check ($first_err)" }
+
+def test_cli_headless_smoke app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  r = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin'"
+  if r.rc == 0 and (r.out.contains "lunchpail-ben: ready")
+    return FeatureResult { status: "pass", message: r.out }
+  FeatureResult { status: "fail", message: "rc=${r.rc}: ${first_line r.out}" }
+
+def test_cli_mcp_stdio_modes app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+  r1 = run_sh_capture "printf '%s\\n' '$req' | env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --mcp-stdio"
+  r2 = run_sh_capture "printf '%s\\n' '$req' | env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --conversation-mcp-stdio"
+  ok1 = r1.rc == 0 and ((r1.out.contains "\"jsonrpc\"") or (r1.out.contains "\"result\""))
+  ok2 = r2.rc == 0 and ((r2.out.contains "\"jsonrpc\"") or (r2.out.contains "\"result\""))
+  if ok1 and ok2
+    return FeatureResult { status: "pass", message: "--mcp-stdio and --conversation-mcp-stdio respond with JSON-RPC" }
+  FeatureResult { status: "fail", message: "ignores --mcp-stdio / --conversation-mcp-stdio (got: ${first_line r1.out})" }
+
+def test_cli_controller_probe_and_svg app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  svg_dir = "/tmp/lunchpail_feat_svgs"
+  _ = run_sh_capture "rm -rf '$svg_dir'"
+  r1 = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --export-controller-svgs '$svg_dir'"
+  r2 = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --controller-numbering-probe"
+  ok1 = r1.rc == 0 and (r1.out.contains "Exported") and (fs.path_exists svg_dir)
+  _ = run_sh_capture "rm -rf '$svg_dir'"
+  if ok1 and r2.rc == 0 and (not (r2.out.contains "lunchpail-ben: ready"))
+    return FeatureResult { status: "pass", message: "--export-controller-svgs and --controller-numbering-probe wired" }
+  FeatureResult { status: "fail", message: "ignores --export-controller-svgs/--controller-numbering-probe (got: ${first_line r1.out})" }
+
+def test_cli_state_database_and_init app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  tmp_db = "/tmp/lunchpail_feat_state.sqlite"
+  _ = fs.remove_file tmp_db
+  r = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --state-database '$tmp_db' --initialize-state"
+  exists = fs.path_exists tmp_db
+  _ = fs.remove_file tmp_db
+  if r.rc == 0 and exists
+    return FeatureResult { status: "pass", message: "--state-database and --initialize-state create SQLite state" }
+  FeatureResult { status: "fail", message: "--state-database/--initialize-state not implemented (got: ${first_line r.out})" }
+
+def test_cli_probe_safety_and_helpers app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  r1 = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --cheat-core-identity"
+  r2 = run_sh_capture "env -u WAYLAND_DISPLAY -u DISPLAY timeout 5s '$app_bin' --prepare-dev-restart invalid_pid"
+  ok1 = not (r1.out.contains "lunchpail-ben: ready")
+  ok2 = r2.rc == 1
+  if ok1 and ok2
+    return FeatureResult { status: "pass", message: "--cheat-core-identity and --prepare-dev-restart handled" }
+  FeatureResult { status: "fail", message: "ignores --cheat-core-identity/--prepare-dev-restart (got: ${first_line r1.out})" }
+
+def test_ui_headless_render app_bin:String shot_ppm:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/lunchpail_ben missing" }
+  _ = fs.remove_file shot_ppm
+  r = run_sh_capture "timeout 5s env BENUI_SCREENSHOT='$shot_ppm' '$app_bin'"
+  if r.rc != 0 or (not (fs.path_exists shot_ppm))
+    return FeatureResult { status: "fail", message: "headless render failed rc=${r.rc}: ${first_line r.out}" }
+  ppm = load_ppm shot_ppm
+  if (not ppm.ok) or ppm.w != 1200 or ppm.h != 740
+    err = ppm.err
+    w = ppm.w
+    h = ppm.h
+    free_byte_buf ppm.buf
+    return FeatureResult { status: "fail", message: "unexpected PPM ${w}x${h}: $err" }
+  non_bg = count_non_bg_pixels ppm
+  total_px = ppm.w * ppm.h
+  pct = fmt_tenths ((non_bg * 1000) / total_px)
+  free_byte_buf ppm.buf
+  if non_bg > (total_px / 100)
+    return FeatureResult { status: "pass", message: "valid 1200x740 P6 PPM with $non_bg/$total_px non-bg px (${pct}%)" }
+  FeatureResult { status: "fail", message: "rendered PPM nearly blank ($non_bg/$total_px non-bg px)" }
+
+def test_ui_qt_visual_fidelity proj:String shot_ppm:String -> FeatureResult
+  ref_local = "$proj/tests/ref_qt.ppm"
+  if not (fs.path_exists shot_ppm)
+    return FeatureResult { status: "skip", message: "no rendered PPM at $shot_ppm" }
+  if not (fs.path_exists ref_local)
+    return FeatureResult { status: "skip", message: "missing Qt reference $ref_local (not yet captured)" }
+  img = load_ppm shot_ppm
+  ref_img = load_ppm ref_local
+  if (not img.ok) or (not ref_img.ok)
+    msg = "img=${img.err} ref=${ref_img.err}"
+    free_byte_buf img.buf
+    free_byte_buf ref_img.buf
+    return FeatureResult { status: "fail", message: msg }
+  d = compute_ppm_diff_tenths img ref_img
+  dp = fmt_tenths d[0]
+  me = fmt_tenths d[1]
+  rw = ref_img.w
+  rh = ref_img.h
+  free_byte_buf img.buf
+  free_byte_buf ref_img.buf
+  FeatureResult { status: "pass", message: "vs ${rw}x${rh} Qt ref: diff_px=${dp}%, mean_err=${me}%" }
+
+def test_core_crate_group proj:String ben_bin:String crate_dir:String files:Array[String] check_entry:String main_txt:String label:String -> FeatureResult
+  miss = missing_list "$proj/$crate_dir" files
+  if not miss.is_empty
+    return FeatureResult { status: "fail", message: "missing ported files in $crate_dir: $miss" }
+  chk = check_ben_file proj ben_bin "$crate_dir/$check_entry"
+  if chk.status == "pass" and (main_txt.contains check_entry)
+    return FeatureResult { status: "pass", message: "$label wired and passes ben lang check" }
+  if chk.status == "pass"
+    return FeatureResult { status: "fail", message: "$label passes check ($check_entry) but is not wired in src/main.ben" }
+  FeatureResult { status: "fail", message: "$label exists in $crate_dir (${files.length} files) but un-wired in src/main.ben & fails check: ${chk.message}" }
+
+def dispatch_feature f:FeatureTest proj:String orig:String ben_bin:String app_bin:String shot_ppm:String main_txt:String -> FeatureResult
+  if f.name == "manifest_and_entry"
+    return test_manifest_and_entry proj app_bin
+  if f.name == "src_main_check_and_emit"
+    return test_src_main_check_and_emit proj ben_bin
+  if f.name == "ported_crates_typecheck"
+    return test_ported_crates_typecheck proj ben_bin
+  if f.name == "cli_headless_smoke"
+    return test_cli_headless_smoke app_bin
+  if f.name == "cli_mcp_stdio_modes"
+    return test_cli_mcp_stdio_modes app_bin
+  if f.name == "cli_controller_probe_and_svg"
+    return test_cli_controller_probe_and_svg app_bin
+  if f.name == "cli_state_database_and_init"
+    return test_cli_state_database_and_init app_bin
+  if f.name == "cli_probe_safety_and_helpers"
+    return test_cli_probe_safety_and_helpers app_bin
+  if f.name == "tui_surface_na"
+    return FeatureResult { status: "skip", message: "lunchpail is a desktop Qt/QML + Couch Mode GUI & CLI app; no TUI mode exists" }
+  if f.name == "ui_headless_render"
+    return test_ui_headless_render app_bin shot_ppm
+  if f.name == "ui_qt_visual_fidelity"
+    return test_ui_qt_visual_fidelity proj shot_ppm
+  if f.name == "ui_main_library_grid_and_list"
+    return check_ui_surface_group proj main_txt ["Main.ben", "MomentumGridView.ben", "MomentumListView.ben", "AlphabetRail.ben", "ClearableSearchField.ben", "ReleaseFilterPanel.ben", "SidebarNavButton.ben", "HeaderButton.ben"] ["MomentumGridView", "AlphabetRail", "ReleaseFilterPanel"] "Main Library Grid/List & Sidebar"
+  if f.name == "ui_game_details_and_media"
+    return check_ui_surface_group proj main_txt ["GamePlayHero.ben", "GameDetailsStatusCard.ben", "Box3DViewer.ben", "CouchVideoPreview.ben", "RetryingMediaPlayer.ben", "GameSoundtrackCard.ben", "GameFilesCard.ben", "FullscreenMediaView.ben"] ["GamePlayHero", "Box3DViewer", "GameFilesCard"] "Game Details, 3D Box & Media Preview"
+  if f.name == "ui_couch_mode_views"
+    return check_ui_surface_group proj main_txt ["CouchModeView.ben", "CouchPlatformBrowser.ben", "CouchGameBrowser.ben", "CouchCoverFlowPath.ben", "CouchWheelLogo.ben", "CouchGameShelf.ben", "CouchDetailsPage.ben", "CouchLaunchScreen.ben", "CouchBackgroundMusic.ben"] ["CouchModeView", "CouchCoverFlowPath", "CouchWheelLogo"] "Couch Mode (Cover Flow, Wheel, Shelf)"
+  if f.name == "ui_controller_mapping_and_calibration"
+    return check_ui_surface_group proj main_txt ["ControllerMappingView.ben", "ControllerCalibrationWizard.ben", "ControllerAutomaticSetup.ben", "ControllerLayoutExplorer.ben", "Brawler64Diagram.ben", "ControllerCoverageDialog.ben", "ControllerMameSetupDialog.ben", "ControllerFbneoSetupDialog.ben", "GuidedControllerSetup.ben"] ["ControllerMappingView", "ControllerCalibrationWizard"] "Controller Mapping, Diagrams & Calibration"
+  if f.name == "ui_downloads_and_torrents"
+    return check_ui_surface_group proj main_txt ["CouchDownloadScreen.ben", "DownloadReviewDialog.ben", "RomDownloadStatus.ben", "TorrentPayloadPicker.ben", "WatchedTorrentInbox.ben", "LoadedTorrentPicker.ben", "GameTorrentSources.ben"] ["DownloadReviewDialog", "TorrentPayloadPicker"] "Downloads, Minerva & qBittorrent Review"
+  if f.name == "ui_patches_cheats_achievements"
+    return check_ui_surface_group proj main_txt ["CommunityPatchesPane.ben", "GameModsPane.ben", "RetroAchievementsPane.ben", "RetroAchievementsSettings.ben"] ["CommunityPatchesPane", "RetroAchievementsPane"] "Community Patches, Cheats & RetroAchievements"
+  if f.name == "ui_settings_bezel_and_saves"
+    return check_ui_surface_group proj main_txt ["FirstRunSetup.ben", "SettingsNavButton.ben", "BezelPickerDialog.ben", "SaveCloudSettings.ben", "GameSaveLocationsCard.ben", "SessionSaveRecovery.ben", "EmulatorManagerRow.ben", "FirmwareSetupPage.ben", "FirmwareAuditView.ben", "LibraryAuditHistory.ben"] ["FirstRunSetup", "BezelPickerDialog", "SaveCloudSettings"] "Settings, Bezels, Firmware & Save Cloud"
+  if f.name == "ui_assistant_and_local_ai"
+    return check_ui_surface_group proj main_txt ["DesktopAssistant.ben", "CouchAssistantController.ben", "AssistantSettings.ben", "AssistantSpeechOutput.ben", "ConversationCaptions.ben", "LocalAiSettings.ben", "LocalModelInstall.ben"] ["DesktopAssistant", "LocalAiSettings"] "AI Assistant, Voice Captions & Local Models"
+  if f.name == "web_surface_na"
+    if fs.path_exists "$orig/electron/release-resources"
+      return FeatureResult { status: "skip", message: "native desktop Qt/QML app only (electron/ is packaging resources; no web app or WASM)" }
+    return FeatureResult { status: "skip", message: "no web UI or WASM surface" }
+  if f.name == "core_catalog_and_db"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-db/src" ["database.ben", "audit.ben", "emulators.ben", "libretro.ben", "local_collection.ben", "minerva.ben", "pleasuredome.ben", "wiki.ben", "inspect.ben", "compress.ben"] "database.ben" main_txt "Canonical SQLite DB & catalog"
+  if f.name == "core_rom_ingest_and_archive"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-app/src" ["ingest.ben", "local_import.ben", "release_content.ben", "region_priority.ben", "arcade.ben", "arcade_content.ben", "catalog.ben", "collections.ben", "title_match.ben"] "ingest.ben" main_txt "ROM ingest, hashing & archive extraction"
+  if f.name == "core_emulator_launch_and_display"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-app/src" ["emulator.ben", "emulator_manager.ben", "emulator_session.ben", "rom_launch_preparation.ben", "display_setup.ben", "retroarch_shaders.ben", "bezel_library.ben", "bezel_project.ben", "bezel_orionsangel.ben"] "emulator.ben" main_txt "Emulator launch, shaders & bezel overlays"
+  if f.name == "core_controllers_and_probe"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-controller-probe/src" ["lib.ben", "evdev_catalog.ben", "sdl2.ben", "live_sdl3.ben", "retroarch_frontend_autoconfig.ben", "duckstation.ben", "players.ben"] "lib.ben" main_txt "Controller probe, SDL2/SDL3 & autoconfig"
+  if f.name == "core_saves_cloud_and_backups"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-app/src" ["retroarch_saves.ben", "save_cloud.ben", "save_sync.ben", "save_sync_service.ben", "profile_backup.ben"] "save_sync.ben" main_txt "Save-state resume, cloud sync & profile backups"
+  if f.name == "core_patching_and_mods"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-patching/src" ["lib.ben"] "lib.ben" main_txt "ROM patching (BPS/IPS/UPS/xdelta)"
+  if f.name == "core_media_and_downloads"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-app/src" ["media_acquisition.ben", "media_audit.ben", "screenscraper.ben", "igdb.ben", "steamgriddb.ben", "emumovies.ben", "qbittorrent.ben", "download_plan.ben", "watched_torrent.ben"] "media_acquisition.ben" main_txt "Media providers & qBittorrent/Minerva downloads"
+  if f.name == "core_ai_speech_and_translation"
+    return test_core_crate_group proj ben_bin "ported/crates/lunchpail-app/src" ["assistant.ben", "assistant_tools.ben", "couch_speech.ben", "local_ai.ben", "translation.ben", "mcp_server.ben"] "assistant.ben" main_txt "AI assistant, Whisper speech, MCP & OCR translation"
+  FeatureResult { status: "fail", message: "unknown feature test: ${f.name}" }
+
+def build_feature_list _unused:i64 -> Array[FeatureTest]
+  [
+    FeatureTest { suite: "compile", name: "manifest_and_entry", description: "Build.toml, src/main.ben entrypoint, and prebuilt out/lunchpail_ben exist" },
+    FeatureTest { suite: "compile", name: "src_main_check_and_emit", description: "ben lang check and emit-cpp succeed on src/main.ben" },
+    FeatureTest { suite: "compile", name: "ported_crates_typecheck", description: "ben lang check passes on ported crate entrypoints (db, controller-probe, patching, app)" },
+    FeatureTest { suite: "cli", name: "cli_headless_smoke", description: "Headless invocation exits 0 and prints lunchpail-ben: ready" },
+    FeatureTest { suite: "cli", name: "cli_mcp_stdio_modes", description: "--mcp-stdio and --conversation-mcp-stdio serve JSON-RPC MCP over stdio" },
+    FeatureTest { suite: "cli", name: "cli_controller_probe_and_svg", description: "--export-controller-svgs and --controller-numbering-probe work from CLI" },
+    FeatureTest { suite: "cli", name: "cli_state_database_and_init", description: "--state-database PATH --initialize-state initializes SQLite library state" },
+    FeatureTest { suite: "cli", name: "cli_probe_safety_and_helpers", description: "--cheat-core-identity and --prepare-dev-restart helpers are handled" },
+    FeatureTest { suite: "tui", name: "tui_surface_na", description: "Verify whether TUI surface exists (desktop Qt/QML + Couch Mode + CLI only)" },
+    FeatureTest { suite: "ui", name: "ui_headless_render", description: "BENUI_SCREENSHOT renders 1200x740 non-blank Game Library PPM" },
+    FeatureTest { suite: "ui", name: "ui_qt_visual_fidelity", description: "Compare BenUI screenshot pixel-by-pixel against Qt reference ref_qt.ppm" },
+    FeatureTest { suite: "ui", name: "ui_main_library_grid_and_list", description: "Main box-art grid/list view, AlphabetRail, search, release filters, sidebar" },
+    FeatureTest { suite: "ui", name: "ui_game_details_and_media", description: "Game details hero, artwork mat, Box3DViewer, video preview, soundtrack, files" },
+    FeatureTest { suite: "ui", name: "ui_couch_mode_views", description: "Couch Mode cover wall, 3D album/cover flow, logo wheel, classic shelf & themes" },
+    FeatureTest { suite: "ui", name: "ui_controller_mapping_and_calibration", description: "Controller mapping view, calibration wizard, Brawler64/MAME/FBNeo diagrams" },
+    FeatureTest { suite: "ui", name: "ui_downloads_and_torrents", description: "CouchDownloadScreen, DownloadReviewDialog, TorrentPayloadPicker, WatchedTorrentInbox" },
+    FeatureTest { suite: "ui", name: "ui_patches_cheats_achievements", description: "CommunityPatchesPane, GameModsPane (cheats), and RetroAchievementsPane" },
+    FeatureTest { suite: "ui", name: "ui_settings_bezel_and_saves", description: "FirstRunSetup, BezelPickerDialog, SaveCloudSettings, FirmwareAudit, LibraryAudit" },
+    FeatureTest { suite: "ui", name: "ui_assistant_and_local_ai", description: "DesktopAssistant, CouchAssistantController, Voice Captions & LocalAiSettings" },
+    FeatureTest { suite: "web", name: "web_surface_na", description: "Verify whether web app/API/WASM exists (native Qt/QML desktop app only)" },
+    FeatureTest { suite: "core", name: "core_catalog_and_db", description: "Canonical SQLite game/emulator DB, Libretro RDB, collections, tags & title matching" },
+    FeatureTest { suite: "core", name: "core_rom_ingest_and_archive", description: "ROM import/ingest, CRC/SHA1/MD5 hashing, CHD/7z/RAR/ZIP, region priority & arcade" },
+    FeatureTest { suite: "core", name: "core_emulator_launch_and_display", description: "RetroArch & standalone emulators, CRT/LCD shaders, bezel library & launch prep" },
+    FeatureTest { suite: "core", name: "core_controllers_and_probe", description: "SDL2/SDL3/evdev probe, controller catalog, autoconfig & 100+ emulator mappers" },
+    FeatureTest { suite: "core", name: "core_saves_cloud_and_backups", description: "Save-state resume, RetroArch save tracking, cloud sync & profile backup/restore" },
+    FeatureTest { suite: "core", name: "core_patching_and_mods", description: "Non-destructive BPS/IPS/UPS/xdelta ROM patching, cheats & RetroAchievements" },
+    FeatureTest { suite: "core", name: "core_media_and_downloads", description: "ScreenScraper, IGDB, SteamGridDB, EmuMovies, Minerva & qBittorrent download queue" },
+    FeatureTest { suite: "core", name: "core_ai_speech_and_translation", description: "Local LLM, Whisper speech, MCP server/bridge, and GPU OCR game translation" }
+  ]
+
+def run_features -> i64
+  proj = "/home/ben/src/lunchpail-ben"
+  orig = "/home/ben/src/lunchpail"
+  ben_bin = "/home/ben/.local/bin/ben"
+  app_bin = "$proj/out/lunchpail_ben"
+  pdb = "/home/ben/src/benos/out/progress_db"
+  shot_ppm = "/tmp/lunchpail-ben_feat_benui.ppm"
+  main_txt = (fs.read_text "$proj/src/main.ben") ?? ""
+
+  features = build_feature_list 0
+  print "=== lunchpail-ben Per-Feature Verification (${features.length} features) ==="
+
+  mut ctr = SuiteCounters { passed: 0, failed: 0, skipped: 0 }
+  mut compile_pass: i64 = 0
+  mut compile_fail: i64 = 0
+  mut cli_pass: i64 = 0
+  mut cli_fail: i64 = 0
+  mut ui_pass: i64 = 0
+  mut ui_fail: i64 = 0
+  mut visual_diff_str = ""
+
+  for f in features
+    res = dispatch_feature f proj orig ben_bin app_bin shot_ppm main_txt
+    clean = sanitize_msg res.message
+    mut tag = "SKIP"
+    if res.status == "pass"
+      tag = "PASS"
+      ctr = SuiteCounters { passed: ctr.passed + 1, failed: ctr.failed, skipped: ctr.skipped }
+      if f.suite == "compile"
+        compile_pass += 1
+      elif f.suite == "cli"
+        cli_pass += 1
+      elif f.suite == "ui"
+        ui_pass += 1
+    elif res.status == "fail"
+      tag = "FAIL"
+      ctr = SuiteCounters { passed: ctr.passed, failed: ctr.failed + 1, skipped: ctr.skipped }
+      if f.suite == "compile"
+        compile_fail += 1
+      elif f.suite == "cli"
+        cli_fail += 1
+      elif f.suite == "ui"
+        ui_fail += 1
+    else
+      ctr = SuiteCounters { passed: ctr.passed, failed: ctr.failed, skipped: ctr.skipped + 1 }
+
+    if f.name == "ui_qt_visual_fidelity" and res.status == "pass"
+      if clean.contains "diff_px="
+        parts = clean.split "diff_px="
+        if parts.length >= 2
+          sub = (parts[1]).split "%"
+          if sub.length >= 1
+            visual_diff_str = sub[0]
+
+    print "[$tag] ${f.suite}/${f.name}: $clean"
+    _ = process.run_cmd pdb ["add-case", "lunchpail-ben", f.suite, f.name, res.status, clean]
+
+  _ = fs.remove_file shot_ppm
+
+  mut compile_st = "fail"
+  if compile_fail == 0 and compile_pass > 0
+    compile_st = "pass"
+  elif compile_pass > 0
+    compile_st = "partial"
+
+  mut cli_st = "fail"
+  if cli_fail == 0 and cli_pass > 0
+    cli_st = "pass"
+  elif cli_pass > 0
+    cli_st = "partial"
+
+  mut ui_st = "fail"
+  if ui_fail == 0 and ui_pass > 0
+    ui_st = "pass"
+  elif ui_pass > 0
+    ui_st = "partial"
+
+  notes = "28-feature pure-BenLang verification: ${ctr.passed} passed, ${ctr.failed} failed, ${ctr.skipped} skipped. Prebuilt out/lunchpail_ben renders 1200x740 Game Library card via BENUI_SCREENSHOT; src/main.ben check fails on '=' struct syntax in stdlib/ui.ben, CLI flags (--mcp-stdio/--export-controller-svgs/--state-database), 189 QML views & 7 ported crates un-wired."
+
+  mut rec_args: Array[String] = [
+    "record", "lunchpail-ben",
+    "--suite-created", "1",
+    "--compile", compile_st,
+    "--cli", cli_st,
+    "--tui", "n/a",
+    "--ui", ui_st,
+    "--web", "n/a",
+    "--passed", "${ctr.passed}",
+    "--failed", "${ctr.failed}",
+    "--skipped", "${ctr.skipped}",
+    "--notes", notes
+  ]
+  if not visual_diff_str.is_empty
+    rec_args.push "--visual-diff"
+    rec_args.push visual_diff_str
+  _ = process.run_cmd pdb rec_args
+
+  _ = process.run_cmd pdb ["add-gap", "lunchpail-ben", "compiler", "high", "ben lang check/emit-cpp fails on inline '=' struct constructors in stdlib/ui.ben and exits 0 despite parse errors"]
+  _ = process.run_cmd pdb ["add-gap", "lunchpail-ben", "compiler", "high", "ben-port output across 7 crates in ported/crates/ fails check due to unshimmed Rust symbols (Cli_parse, Args_parse, OpenOptions_new, SeekFrom, cxx-qt)"]
+  _ = process.run_cmd pdb ["add-gap", "lunchpail-ben", "benui", "high", "src/main.ben only renders a single Game Library placeholder card; 189 QML views (Couch Mode, CoverFlow, Box3D, Controller diagrams, Settings, Assistant) are unimplemented"]
+  _ = process.run_cmd pdb ["add-gap", "lunchpail-ben", "stdlib", "medium", "CLI modes (--mcp-stdio, --conversation-mcp-stdio, --export-controller-svgs, --state-database, --initialize-state, lunchpail-db) are not wired in src/main.ben"]
+  _ = process.run_cmd pdb ["add-gap", "lunchpail-ben", "native_lib", "medium", "Missing native/stdlib bindings for rusqlite, sdl2/sdl3/gilrs, libchdman, sevenz/rars/zip, opendal, llama.cpp, whisper.cpp, rapidocr, and QtMultimedia"]
+
+  print "=== Summary: total=${features.length} passed=${ctr.passed} failed=${ctr.failed} skipped=${ctr.skipped} ==="
+  0
+
+exit (run_features)

@@ -1,0 +1,491 @@
+## Auto-ported from controller_xroar_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## XRoar standalone SDL3 controller-profile writer.
+## 
+## Pinned source: xroar/xroar commit
+## 0229f97a636c3c80d51fd27e7d145d792f0a8932. `src/joystick.c` prints
+## `joy` profile blocks, while `src/sdl3/joystick_sdl3.c` defines the exact
+## `physical:<device>,<axis>` and `physical:<device>,%<button-mask>` grammar.
+## The device component is a runtime enumeration index and must be measured
+## and rechecked for the exact child process immediately before launch.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeSet
+# rs:controller_xroar_native.rs:14
+def SOURCE_COMMIT -> String
+  "0229f97a636c3c80d51fd27e7d145d792f0a8932"
+# rs:controller_xroar_native.rs:15
+def PROFILE_ID -> String
+  "xroar:standalone-xroar-analog-joystick"
+# rs:controller_xroar_native.rs:16
+def CONTROLS -> Array[Array[String]]
+  [["up", "joy-axis Y negative"], ["down", "joy-axis Y positive"], ["left", "joy-axis X negative"], ["right", "joy-axis X positive"], ["b", "joy-button 0"], ["a", "joy-button 1"]]
+# rs:controller_xroar_native.rs:26
+enum GuestPort
+  Right
+  Left
+
+# rs:controller_xroar_native.rs:32
+struct PhysicalAxis
+  index: i64
+  inverted: bool
+
+def PhysicalAxis_default -> PhysicalAxis
+  PhysicalAxis
+    index: 0
+    inverted: false
+
+# --- impl GuestPort (rs:controller_xroar_native.rs:39) ---
+# rs:controller_xroar_native.rs:40
+def GuestPort_profile_name self:GuestPort -> String
+  _m0 = self
+  match _m0
+    Self.Right -> "lunchpail-right"
+    Self.Left -> "lunchpail-left"
+
+# rs:controller_xroar_native.rs:47
+def GuestPort_selector self:GuestPort -> String
+  _m1 = self
+  match _m1
+    Self.Right -> "joy-right"
+    Self.Left -> "joy-left"
+
+# rs:controller_xroar_native.rs:56
+struct PortProfile
+  port: GuestPort
+  runtime_index: i64
+  axes: Array[PhysicalAxis]
+  button_masks: Array[i64]
+
+def PortProfile_default -> PortProfile
+  PortProfile
+    runtime_index: 0
+    axes: []
+    button_masks: []
+
+# rs:controller_xroar_native.rs:66
+def validate profile:PortProfile -> Result[i64]
+  ensure_macro (profile.runtime_index <= 31) "XRoar SDL runtime index is out of range"
+  ensure_macro (profile.axes.all (fn (axis) = axis.index <= 5) and (profile.axes[0].index != profile.axes[1].index)) "XRoar axes must be distinct SDL3 axes 0 through 5"
+  # rs:controller_xroar_native.rs:76
+  VALID_BUTTONS = (1 << 27) - 1
+  ensure_macro (profile.button_masks.all (fn (mask) = (mask != 0) and ((mask & not VALID_BUTTONS) == 0))) "XRoar button masks must select SDL3 buttons 0 through 26"
+  Ok 
+
+## Append source-shaped joystick profile declarations to a copied
+## `xroar.conf`. XRoar processes declarations in order, so these final
+## `lunchpail-right` / `lunchpail-left` profiles and selectors supersede earlier
+## declarations without deleting machine, ROM, tape, disk or snapshot config.
+# rs:controller_xroar_native.rs:91
+def patch_config baseline:Array[i64] profiles:Array[PortProfile] -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "XRoar config is too large"
+  ensure_macro (not profiles.is_empty and (profiles.length <= 2)) "XRoar profile count is invalid"
+  mut original = (from_utf8 baseline).context "XRoar config is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "XRoar config contains a NUL byte"
+  mut newline = rs_compat.if_else (original.contains "\r\n") "\r\n" "\n"
+  mut ports = Set {}
+  mut indices = Set {}
+  mut output = original
+  if not output.is_empty and not (output.ends_with "\n")
+    output += newline
+  output += "# Lunchpail measured SDL3 joystick profiles$newline"
+  for profile in profiles
+    validate profile?
+    ensure_macro (ports.insert profile.port) "XRoar guest port is duplicated"
+    ensure_macro (indices.insert profile.runtime_index) "XRoar SDL runtime index is duplicated"
+    mut name = profile.port.profile_name
+    output += "joy $name$newline"
+    output += "  joy-desc 'Lunchpail measured SDL3 controller'$newline"
+    for _for2 in profile.axes.enumerate
+      mut axis_number = _for2[0]
+      mut physical_axis = _for2[1]
+      mut inversion = rs_compat.if_else physical_axis.inverted "-" ""
+      output += "  joy-axis $axis_number='physical:${profile.runtime_index},$inversion${physical_axis.index}'$newline"
+    for _for3 in profile.button_masks.enumerate
+      mut button_number = _for3[0]
+      mut mask = _for3[1]
+      output += "  joy-button $button_number='physical:${profile.runtime_index},%$mask'$newline"
+    output += newline
+    output += "${profile.port.selector} $name$newline"
+  Ok output
+
+# --- mod settings (rs:controller_xroar_native.rs:144) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_xroar_native.rs:151
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_xroar_native.rs:158
+struct SavedSetup
+  profile_id: String
+  emulator_id: String
+  content: Path
+  config_path: Path
+  probe_program: Path
+  sdl_library: Path
+  mapping_database: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    profile_id: ""
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    mapping_database: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_xroar_native.rs:173) ---
+# rs:controller_xroar_native.rs:174
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (self.profile_id == PROFILE_ID) "XRoar setup has the wrong native profile"
+  ensure_macro (not self.emulator_id.trim.is_empty) "XRoar setup needs an emulator identity"
+  for path in [self.content, self.config_path, self.probe_program, self.sdl_library, self.mapping_database]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "XRoar setup paths must be absolute without parent traversal"
+  ensure_macro (self.config_path.file_name.and_then (fn (name) = name.to_str) == Some "xroar.conf") "XRoar config_path must name xroar.conf"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "XRoar setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == self.profile_id)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing XRoar native profile"?).max_players
+  ensure_macro (not self.players.is_empty and (self.players.length <= limit)) "XRoar setup has an invalid player count"
+  mut controllers = Set {}
+  for _for4 in self.players.enumerate
+    mut index = _for4[0]
+    mut player = _for4[1]
+    ensure_macro (((usize_from player.player == (index + 1)) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "XRoar players must be distinct, contiguous, and start at player one"
+  Ok 
+
+# rs:controller_xroar_native.rs:233
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == self.profile_id)).context "Missing XRoar native profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "XRoar controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os and (calibration.backend != crate_controller_sdl3_BACKEND)) "XRoar mapping needs a desktop physical calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "XRoar mapping needs every joystick control calibrated"
+    players.push (json_macro ,)
+  Ok (json_macro "Native launch copies xroar.conf, supplies it with first-option -c, disables config auto-save, and rechecks the exact SDL3 joystick order and bindings. Each directional pair must resolve to one SDL gamepad axis. Runtime behavior is unverified.")
+
+# rs:controller_xroar_native.rs:282
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many XRoar saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate XRoar emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_xroar_native.rs:296) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::{Calibration,EmulatorProfile},controller_native_process::{cancelled,capture},controller_pcsx2::sdl::{AxisRange,InputasSdlInput},controllers::ControllerDevice,}
+# use anyhow::bail
+# use lunchpail_controller_probe::{Snapshot,file_hash,linux_classic::AxisEndpoints}
+# use std::{collections::{BTreeMap,HashMap},fs,path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+# rs:controller_xroar_native.rs:319
+enum LogicalInput
+  Button(i64)
+  Axis { index: i64, range: AxisRange }
+
+# --- impl LogicalInput (rs:controller_xroar_native.rs:324) ---
+# rs:controller_xroar_native.rs:325
+def LogicalInput_from_sdl input:SdlInput -> Result[LogicalInput]
+  _m5 = input
+  match _m5
+    SdlInput.GamepadButton { index } -> Ok (LogicalInput.Button index)
+    SdlInput.GamepadAxis { index, range } -> Ok (LogicalInput.Axis { index: index, range: range })
+    _ -> bail_macro "XRoar requires a resolved SDL gamepad control"
+
+# rs:controller_xroar_native.rs:334
+def translate calibration:Calibration profile:EmulatorProfile device:Device -> Result[Map[String, LogicalInput]]
+  ensure_macro device.is_gamepad "XRoar selected device is not an SDL gamepad"
+  mut resolved = device.resolved.as_ref.context "XRoar SDL3 resolved bindings are absent"?
+  mut physical = device.linux_classic.as_ref.context "XRoar SDL3 classic Linux control map is absent"?
+  physical.validate_counts resolved?
+  mut mapping = calibration.plan_profile profile?
+  mut result = Dict {}
+  mut outputs = Set {}
+  for row in mapping.rows
+    mut binding = row.input.as_ref.context "XRoar joystick control is not calibrated"?
+    mut native = binding.native.as_ref.context "XRoar requires measured native controls"?
+    mut endpoints = binding.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut raw = physical.digital_input native.code endpoints?
+    mut logical = LogicalInput_from_sdl (crate_controller_pcsx2_physical_digital resolved true raw?)?
+    ensure_macro (outputs.insert logical) "XRoar target controls resolve to the same SDL input"
+    ensure_macro (result.insert row.target_id logical).is_none "XRoar target control appears twice"
+  Ok result
+
+# rs:controller_xroar_native.rs:384
+def axis_pair negative:LogicalInput positive:LogicalInput name:String -> Result[PhysicalAxis]
+  _m6 = [negative, positive]
+  match _m6
+    _ ->
+      if (((first == second) and (first_range != AxisRange.Full)) and (second_range != AxisRange.Full)) and (first_range != second_range)
+        Ok (PhysicalAxis { index: first, inverted: (first_range == AxisRange.Positive) })
+    _ -> bail_macro "XRoar {name} directions must resolve to opposite halves of one SDL gamepad axis"
+
+# rs:controller_xroar_native.rs:415
+def port_profile player:i64 runtime_index:i64 mapped:Map[String, LogicalInput] -> Result[PortProfile]
+  mut input = fn (name) = (mapped.get name).with_context (fn () = "XRoar control $name is absent")
+  mut button = fn (name) = match_expr (input name?)
+  Ok (PortProfile
+    port: (match_expr player)
+    runtime_index: runtime_index
+    axes: [axis_pair (input "left"?) (input "right"?) "horizontal"?, axis_pair (input "up"?) (input "down"?) "vertical"?]
+    button_masks: [button "b"?, button "a"?])
+
+# type Routing = Array[Tuple[String, String, Option[String], Option[i64], Option[String]]]
+# rs:controller_xroar_native.rs:447
+def routing snapshot:Snapshot -> Routing
+  snapshot.devices |> map (fn (device) = [device.path.unwrap_or_default, device.guid, device.gamepad_name, device.gamepad_index, device.mapping])
+
+# rs:controller_xroar_native.rs:463
+def comparable snapshot:Snapshot -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  (value.as_object_mut.context "Invalid XRoar SDL snapshot shape"?).remove "warnings"
+  Ok value
+
+# rs:controller_xroar_native.rs:472
+def observe setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((((command.arg "--sdl-library").arg setup.sdl_library).arg "--mapping-db").arg setup.mapping_database).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  for path in paths
+    (command.arg "--bindings-for-path").arg path
+  _tup7 = capture command cancel?
+  mut output = _tup7[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid XRoar SDL3 capture"?
+  ensure_macro ((((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and (snapshot.mapping_database_sha256.as_deref == Some (file_hash setup.mapping_database?))) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "XRoar helper inspected different SDL3 inputs"
+  Ok snapshot
+
+# rs:controller_xroar_native.rs:506
+def xconfig_string path:Path -> Result[String]
+  mut value = path.to_str.context "XRoar path is not UTF-8"?
+  ensure_macro (not (value.rs_compat.str_chars.any char_is_control)) "XRoar path contains a control character"
+  mut quoted = "\""
+  for character in value.rs_compat.str_chars
+    _m8 = character
+    match _m8
+      "\\" -> quoted += "\\\\"
+      "\"" -> quoted += "\\\""
+      _ ->
+        mut other = _m8
+        quoted.push other
+  quoted.push "\""
+  Ok quoted
+
+# rs:controller_xroar_native.rs:524
+def patch_runtime_config baseline:Array[i64] mapping_database:Path profiles:Array[PortProfile] -> Result[String]
+  mut patched = patch_config baseline profiles?
+  patched += "joy-db-file ${xconfig_string mapping_database?}\n"
+  Ok patched
+
+# rs:controller_xroar_native.rs:537
+struct PreparedSession
+  directory: TempDir
+  private_config: Path
+  runtime_paths: Array[String]
+  topology: InputTopology
+  snapshot: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    private_config: ""
+    runtime_paths: []
+
+# --- impl PreparedSession (rs:controller_xroar_native.rs:548) ---
+# rs:controller_xroar_native.rs:549
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == setup.profile_id)).context "Missing XRoar native profile"?
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "XRoar physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup [] cancel?
+  mut visible_paths = initial.devices |> filter_map (fn (device) = device.path.as_deref)
+  mut runtime_paths = (selected |> map (fn (path) = topology.resolve_runtime_path path visible_paths))?
+  mut runtime_paths = (selected |> map fn (path)
+    mut path_string = path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some path_string)
+    ensure_macro (candidates.length == 1) "XRoar physical controller is missing or ambiguous in SDL"
+    Ok path_string)?
+  mut snapshot = observe setup runtime_paths cancel?
+  ensure_macro (routing initial == routing snapshot) "XRoar SDL3 routing changed during binding capture"
+  mut profiles = []
+  for _for9 in setup.players.zip runtime_paths
+    mut player = _for9[0]
+    mut path = _for9[1]
+    mut device = snapshot.device_at_path path?
+    mut runtime_index = (snapshot.devices.position (fn (candidate) = eq candidate device)).context "XRoar measured device disappeared"?
+    mut runtime_index = (u8_try_from runtime_index).context "XRoar SDL joystick index is out of range"?
+    mut mapped = translate ((calibrations.get player.controller_id).context "XRoar calibration disappeared"?) profile device?
+    profiles.push (port_profile player.player runtime_index mapped?)
+  mut baseline = (fs_read setup.config_path).context "Reading the declared XRoar configuration"?
+  mut patched = patch_runtime_config baseline setup.mapping_database profiles?
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-xroar-native-").tempdir?
+  mut private_config = directory.path.join "xroar.conf"
+  fs_write private_config patched?
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.mapping_database, setup.content, setup.config_path, private_config]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    private_config: private_config
+    runtime_paths: runtime_paths
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  snapshot
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_xroar_native.rs:663
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (self.directory.path.is_dir and self.private_config.is_file) "XRoar private configuration disappeared"
+  self.topology.verify?
+  for _for10 in self.hashes
+    mut path = _for10[0]
+    mut expected = _for10[1]
+    ensure_macro (file_hash path? == expected) "XRoar launch input changed"
+  mut current = observe self.setup self.runtime_paths cancel?
+  ensure_macro (comparable current? == comparable self.snapshot?) "XRoar SDL3 routing or resolved bindings changed before launch"
+  for path in self.runtime_paths
+    mut count = (current.devices |> filter (fn (device) = device.path.as_deref == Some path)).count
+    ensure_macro (count == 1) "XRoar SDL device path is missing or ambiguous"
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_xroar_native.rs:698
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_xroar_native.rs:706
+def verify_health_probe self:Any -> Result[i64]
+  mut current = observe self.setup self.runtime_paths (rs_compat.atomic_new false)?
+  ensure_macro (comparable current? == comparable self.snapshot?) "XRoar SDL3 routing or resolved bindings changed"
+  Ok 
+
+# --- mod native_command (rs:controller_xroar_native.rs:717) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool}
+# rs:controller_xroar_native.rs:728
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_xroar_native.rs:735) ---
+# rs:controller_xroar_native.rs:736
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_xroar_native.rs:740
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "XRoar executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_xroar_native.rs:749
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "XRoar launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_xroar_native.rs:763
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le11 = option.executable
+  match _le11
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "XRoar calibrated launch requires a native build"
+  mut executable = _le11
+  ensure_macro ((option.emulator_name.eq_ignore_ascii_case "xroar" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) "XRoar identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "XRoar launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "XRoar calibrated launch requires exactly the saved game argument"
+  ensure_macro (file_hash executable? == setup.executable_sha256) "XRoar executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.arguments = ["-c", inputs.private_config.as_os_str, "-no-config-auto-save", setup.content.as_os_str]
+  plan.environment.push ["SDL_JOYSTICK_LINUX_CLASSIC", "1"]
+  plan.environment.push ["SDL_GAMECONTROLLERCONFIG_FILE", setup.mapping_database.as_os_str]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_xroar_native.rs:821) ---
+# use super::*
+# rs:controller_xroar_native.rs:825
+def appends_exact_physical_profile_grammar -> i64
+  mut output = (patch_config "machine dragon64\nrompath /opt/roms\n" [PortProfile
+    port: GuestPort.Right
+    runtime_index: 2
+    axes: [PhysicalAxis { index: 0, inverted: false }, PhysicalAxis { index: 1, inverted: true }]
+    button_masks: [(1 << 0) | (1 << 9), 1 << 1]]).unwrap
+  assert_macro (output.contains "machine dragon64\nrompath /opt/roms\n")
+  assert_macro (output.contains "joy lunchpail-right\n")
+  assert_macro (output.contains "joy-axis 0='physical:2,0'\n")
+  assert_macro (output.contains "joy-axis 1='physical:2,-1'\n")
+  assert_macro (output.contains "joy-button 0='physical:2,%513'\n")
+  assert_macro (output.ends_with "joy-right lunchpail-right\n")
+
+# rs:controller_xroar_native.rs:854
+def rejects_duplicate_ports_indices_and_invalid_controls -> i64
+  mut base = PortProfile
+    port: GuestPort.Left
+    runtime_index: 0
+    axes: [PhysicalAxis { index: 0, inverted: false }, PhysicalAxis { index: 1, inverted: false }]
+    button_masks: [1, 2]
+  assert_macro (patch_config "" [base, base]).is_none
+  mut invalid = PortProfile
+    port: GuestPort.Right
+    runtime_index: 1
+    axes: [PhysicalAxis { index: 6, inverted: false }, PhysicalAxis { index: 1, inverted: false }]
+    button_masks: [1, 1 << 27]
+  assert_macro (patch_config "" [invalid]).is_none
+

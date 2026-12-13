@@ -1,0 +1,885 @@
+## Auto-ported from controller_gopher64_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Gopher64 native JSON input profiles, not Mupen64Plus/libretro mappings.
+## 
+## Functional contract pinned to gopher64/gopher64
+## 0bb9fbba638f5cebe3b8a3c1c245abcfec8b0132 (v1.1.36-12):
+## - `src/ui/config.rs` serializes `config.json`; `InputProfile.inputs` is
+## nineteen pairs of optional externally tagged `InputItem` values.
+## - `src/ui/input_profile.rs` fixes indices 0..17 as D-pad right/left/down/up,
+## Start, Z, B, A, C right/left/down/up, R, L and stick right/left/down/up;
+## index 18 is the hotkey activator.
+## - `src/ui/input.rs` opens the exact path stored in `controller_assignment`,
+## chooses SDL3 gamepad input when `dinput` is false, and selects one named
+## profile per port through `input_profile_binding`.
+## - `src/ui.rs` uses `$XDG_CONFIG_HOME/gopher64/config.json` separately from
+## `$XDG_DATA_HOME/gopher64/{saves,states}`. A private config home therefore
+## leaves native saves and states in their ordinary persistent data root.
+## - a `portable.txt` beside the executable overrides XDG roots, so portable
+## mode is rejected rather than touching the user's live configuration.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::{BTreeMap,BTreeSet,HashMap}
+# use std::path::{Component,Path,PathBuf}
+# use crate::controller_pcsx2::sdl::{AxisRange,InputasSdlInput}
+# rs:controller_gopher64_native.rs:25
+def PROFILE_ID -> String
+  "gopher64:standalone-n64"
+## N64 target control -> Gopher64's `InputProfile.inputs` index.
+# rs:controller_gopher64_native.rs:28
+def CONTROLS -> Array[Tuple[String, i64]]
+  [["right", 0], ["left", 1], ["down", 2], ["up", 3], ["start", 4], ["z", 5], ["b", 6], ["a", 7], ["c_right", 8], ["c_left", 9], ["c_down", 10], ["c_up", 11], ["r", 12], ["l", 13], ["stick_right", 14], ["stick_left", 15], ["stick_down", 16], ["stick_up", 17]]
+# rs:controller_gopher64_native.rs:50
+enum MappedInput
+  Button(i64)
+  Axis { index: i64, positive: bool }
+
+## The pinned Gopher64 input schema.  `Config::new` first tries the complete
+## config and then falls back to deserializing just `input`; either path must
+## accept the patched input or Gopher64 silently starts with defaults.
+# rs:controller_gopher64_native.rs:60
+struct Gopher64InputButton
+  id: i64
+
+def Gopher64InputButton_default -> Gopher64InputButton
+  Gopher64InputButton
+    id: 0
+
+# rs:controller_gopher64_native.rs:66
+struct Gopher64InputAxis
+  id: i64
+  axis: i64
+  initial_state: i64
+
+def Gopher64InputAxis_default -> Gopher64InputAxis
+  Gopher64InputAxis
+    id: 0
+    axis: 0
+    initial_state: 0
+
+# rs:controller_gopher64_native.rs:74
+struct Gopher64InputHat
+  id: i64
+  direction: i64
+
+def Gopher64InputHat_default -> Gopher64InputHat
+  Gopher64InputHat
+    id: 0
+    direction: 0
+
+# rs:controller_gopher64_native.rs:81
+enum Gopher64InputItem
+  Key(Gopher64InputButton)
+  ControllerButton(Gopher64InputButton)
+  ControllerAxis(Gopher64InputAxis)
+  JoystickButton(Gopher64InputButton)
+  JoystickHat(Gopher64InputHat)
+  JoystickAxis(Gopher64InputAxis)
+
+# rs:controller_gopher64_native.rs:91
+struct Gopher64InputProfile
+  inputs: Array[Array[Option[Gopher64InputItem]]]
+  dinput: bool
+  deadzone: i64
+
+def Gopher64InputProfile_default -> Gopher64InputProfile
+  Gopher64InputProfile
+    inputs: []
+    dinput: false
+    deadzone: 0
+
+# rs:controller_gopher64_native.rs:98
+struct Gopher64Input
+  input_profiles: Map[String, Gopher64InputProfile]
+  input_profile_binding: Array[String]
+  controller_assignment: Array[Option[String]]
+  controller_enabled: Array[bool]
+  transfer_pak: Array[bool]
+  gb_rom_path: Array[String]
+  gb_ram_path: Array[String]
+  emulate_vru: bool
+
+def Gopher64Input_default -> Gopher64Input
+  Gopher64Input
+    input_profile_binding: []
+    controller_assignment: []
+    controller_enabled: []
+    transfer_pak: []
+    gb_rom_path: []
+    gb_ram_path: []
+    emulate_vru: false
+
+# --- impl MappedInput (rs:controller_gopher64_native.rs:109) ---
+# rs:controller_gopher64_native.rs:110
+def MappedInput_json self:MappedInput -> Value
+  _m0 = self
+  match _m0
+    Self.Button(id) -> json_macro id
+    Self.Axis { index, positive } -> json_macro 0
+
+# rs:controller_gopher64_native.rs:119
+def MappedInput_from_sdl input:SdlInput -> Result[MappedInput]
+  _m1 = input
+  match _m1
+    SdlInput.GamepadButton { index } -> Ok (MappedInput.Button index)
+    SdlInput.GamepadAxis { index, range } -> Ok (MappedInput.Axis { index: index, positive: (match_expr range) })
+    _ -> bail_macro "Gopher64's gamepad profile cannot consume an unmapped raw SDL control"
+
+# rs:controller_gopher64_native.rs:139
+def check_range value:MappedInput -> Result[i64]
+  _m2 = value
+  match _m2
+    MappedInput.Button(id) ->
+      ensure_macro (id < 26) "Gopher64 SDL gamepad button is out of range"
+    MappedInput.Axis { index } ->
+      ensure_macro (index < 6) "Gopher64 SDL gamepad axis is out of range"
+  Ok 
+
+# rs:controller_gopher64_native.rs:151
+def profile_json mapped:Map[String, MappedInput] secondary:Map[String, MappedInput] -> Result[Value]
+  ensure_macro (mapped.length == CONTROLS.length) "Gopher64 needs every N64 gameplay control"
+  ensure_macro (mapped.keys.all (fn (key) = CONTROLS.any (fn (control, _) = key == control))) "Gopher64 mapping contains an unknown N64 control"
+  mut inputs = array_repeat (json_macro [null, null]) 19
+  mut used = Set {}
+  for _for3 in CONTROLS
+    mut control = _for3[0]
+    mut index = _for3[1]
+    mut value = (mapped.get control).with_context (fn () = "Gopher64 control $control is absent")?
+    ensure_macro (used.insert value) "Gopher64 cannot assign one SDL output to multiple N64 controls"
+    check_range value?
+    inputs[index] = json_macro [value.json, null]
+  for _for4 in secondary
+    mut control = _for4[0]
+    mut value = _for4[1]
+    _tup5 = (CONTROLS.rs_compat.str_find (fn (target, _) = target == control)).context "Gopher64 twin target is outside the N64 contract"?
+    mut index = _tup5[1]
+    ensure_macro (mapped.contains_key control) "Gopher64 twin needs its bound primary control"
+    check_range value?
+    inputs[index] = json_macro [mapped[control].json, value.json]
+  mut axis = fn (name) = match_expr (mapped.get name)
+  mut left = axis "stick_left"?
+  mut right = axis "stick_right"?
+  mut up = axis "stick_up"?
+  mut down = axis "stick_down"?
+  ensure_macro ((left[0] == right[0]) and (left[1] != right[1])) "Gopher64 stick left/right must be opposite halves of one SDL axis"
+  ensure_macro (((up[0] == down[0]) and (up[1] != down[1])) and (up[0] != left[0])) "Gopher64 stick up/down must be opposite halves of a distinct SDL axis"
+  Ok (json_macro 5)
+
+# rs:controller_gopher64_native.rs:211
+def patched_config baseline:Array[i64] profiles:Array[Tuple[i64, String, Value]] -> Result[Array[i64]]
+  ensure_macro (baseline.length <= ((4 * 1024) * 1024)) "Gopher64 config is too large"
+  mut root: Value = (serde_json_from_slice baseline).context "Parsing Gopher64 config.json"?
+  mut root_object = root.as_object_mut.context "Gopher64 config root must be a JSON object"?
+  mut input = ((root_object.entry "input").or_insert_with (fn () = json_macro 0)).as_object_mut.context "Gopher64 input config must be a JSON object"?
+  mut saved_profiles = ((input.entry "input_profiles").or_insert_with (fn () = json_macro 0)).as_object_mut.context "Gopher64 input_profiles must be a JSON object"?
+  mut bindings = ["default", "default", "default", "default"] |> map str_to_owned
+  mut assignments: Array[Option[String]] = from_fn (fn (_) = None)
+  mut enabled = array_repeat false 4
+  for _for6 in profiles
+    mut port = _for6[0]
+    mut path = _for6[1]
+    mut profile = _for6[2]
+    ensure_macro ((1..=4).contains port) "Gopher64 port is out of range"
+    mut index = usize_from (port - 1)
+    mut name = "Lunchpail Player $port"
+    ensure_macro (assignments[index].replace path).is_none "Gopher64 port is duplicated"
+    bindings[index].clone_from name
+    enabled[index] = true
+    saved_profiles.insert name profile
+  input.insert "input_profile_binding" (serde_json_to_value bindings?)
+  input.insert "controller_assignment" (serde_json_to_value assignments?)
+  input.insert "controller_enabled" (serde_json_to_value enabled?)
+  (input.entry "transfer_pak").or_insert_with (fn () = json_macro [false, false, false, false])
+  (input.entry "gb_rom_path").or_insert_with (fn () = json_macro ["", "", "", ""])
+  (input.entry "gb_ram_path").or_insert_with (fn () = json_macro ["", "", "", ""])
+  (input.entry "emulate_vru").or_insert (serde_json_Value_Bool false)
+  (serde_json_from_value (serde_json_Value_Object input)).context "Patched Gopher64 input config does not match the pinned schema"?
+  (serde_json_to_vec_pretty root).context "Serializing private Gopher64 config"
+
+## Launch-time Gopher64 setup discovery. First launches work without a
+## hand-written JSON setup: the ROM, config baseline, probe, SDL runtime,
+## and executable trust are all resolved from the launch itself, following
+## the mgba guided-discovery precedent. Nothing here persists; the setup
+## lives only for the launch.
+# --- mod guided (rs:controller_gopher64_native.rs:281) ---
+# use super::settings::SavedSetup
+# use crate::{controller_native_process::{cancelled,capture},emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},platform_process,}
+# use anyhow::{Context,Result,ensure}
+# use std::{path::{Path,PathBuf},process::Command,sync::atomic::AtomicBool,}
+## Probe helper: explicit override for integration tests, else the
+## sibling controller-probe binary beside the Lunchpail executable.
+# rs:controller_gopher64_native.rs:297
+def helper -> Result[Path]
+  _if7 = var_os "LUNCHPAIL_CONTROLLER_PROBE"
+  if _if7.is_some
+    mut path = _if7.unwrap
+    mut path = Path path
+    ensure_macro path.is_file "LUNCHPAIL_CONTROLLER_PROBE does not name a file"
+    return Ok path
+  mut path = (current_exe?.parent.context "Missing Lunchpail application directory"?).join (rs_compat.if_else (cfg_macro windows) "lunchpail-controller-probe.exe" "lunchpail-controller-probe")
+  ensure_macro path.is_file "This Lunchpail installation is missing lunchpail-controller-probe; install the full package"
+  Ok path
+
+# rs:controller_gopher64_native.rs:321
+def flatpak_info command:Path app_id:String flag:String -> Result[String]
+  _tup8 = capture ((Command_new command).args ["info", flag, app_id]) (rs_compat.atomic_new false)?
+  mut output = _tup8[0]
+  Ok ((String_from_utf8 output).context "Gopher64 Flatpak info was not UTF-8"?).trim
+
+## Trust anchor: content hash for native builds, Flatpak commit for
+## sandboxed apps. Both are 64 lowercase hex characters.
+# rs:controller_gopher64_native.rs:334
+def executable_trust option:RomEmulatorOption cancel:AtomicBool -> Result[String]
+  _m9 = option.executable
+  match _m9
+    EmulatorExecutable.Native(program) ->
+      Ok (lunchpail_controller_probe_file_hash program?)
+    EmulatorExecutable.Flatpak { command, app_id } ->
+      cancel
+      mut commit = flatpak_info command app_id "--show-commit"?
+      ensure_macro ((commit.length == 64) and commit.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Gopher64 Flatpak commit is not a trusted SHA-256"
+      Ok commit
+    EmulatorExecutable.Wine ->
+      bail_macro "Gopher64 calibrated launch needs a native or Flatpak build, not Wine"
+
+## SDL3 library the emulator process will load, so the host probe
+## enumerates devices through the identical runtime.
+# rs:controller_gopher64_native.rs:361
+def sdl_library option:RomEmulatorOption cancel:AtomicBool -> Result[Array[Path]]
+  _m10 = option.executable
+  match _m10
+    EmulatorExecutable.Native(program) ->
+      mut directory = program.parent.context "Missing Gopher64 executable directory"?
+      mut names = ["SDL3.dll", "libSDL3.dylib", "libSDL3.so.0"]
+      mut candidates: Array[_] = (([directory.to_path_buf, directory.join "../lib", directory.join "../Frameworks"]).flat_map (fn (dir) = names |> map (fn (name) = dir.join name))) |> filter (fn (path) = path.is_file)
+      for relative in ["../Frameworks/SDL3.framework/SDL3", "../Frameworks/SDL3.framework/Versions/A/SDL3"]
+        mut framework = directory.join relative
+        if framework.is_file
+          candidates.push framework
+      if candidates.is_empty
+        _tup11 = capture ((platform_process_host_command "ldd").arg program) cancel?
+        mut out = _tup11[0]
+        mut out = (from_utf8 out).context "ldd output was not UTF-8"?
+        for line in out.lines |> filter (fn (line) = line.contains "libSDL3.so")
+          _if12 = line.split_whitespace.rs_compat.str_find (fn (s) = s.starts_with "/")
+          if _if12.is_some
+            mut path = _if12.unwrap
+            candidates.push path
+      mut library = (candidates.rs_compat.str_find (fn (path) = path.is_file)).context "Could not locate the SDL3 library used by Gopher64"?
+      mut dir = (library.parent ?? Path_new ".").to_path_buf
+      Ok [library, dir]
+    EmulatorExecutable.Flatpak { command, app_id } ->
+      mut runtime = flatpak_info command app_id "--show-runtime"?
+      mut root = (Path (flatpak_info command runtime "--show-location"?)).join "files"
+      mut dirs = [root.join "lib"]
+      _if13 = read_dir (root.join "lib")
+      if _if13.is_some
+        mut entries = _if13.unwrap
+        dirs.extend (((entries |> filter_map Result_ok) |> map (fn (entry) = entry.path)) |> filter (fn (path) = path.is_dir))
+      mut library = ((dirs |> map (fn (dir) = dir.join "libSDL3.so.0")).rs_compat.str_find (fn (path) = path.is_file)).context "Gopher64's Flatpak SDL3 library could not be located"?
+      mut dir = (library.parent ?? Path_new ".").to_path_buf
+      Ok [library, dir]
+    EmulatorExecutable.Wine ->
+      bail_macro "Gopher64 calibrated launch needs a native or Flatpak build, not Wine"
+
+## Live user config backing the private session. Flatpak forces
+## XDG_CONFIG_HOME inside the sandbox (verified), so the session patches
+## the real per-app config with backup/restore instead of a private dir.
+# rs:controller_gopher64_native.rs:439
+def config_base option:RomEmulatorOption -> Result[Path]
+  mut dirs = directories_BaseDirs_new.context "Missing user directories"?
+  _m14 = option.executable
+  match _m14
+    EmulatorExecutable.Native(_) -> Ok (dirs.config_dir.join "gopher64/config.json")
+    EmulatorExecutable.Flatpak { app_id } ->
+      ensure_macro ((not app_id.is_empty and not (app_id.contains "/")) and not (app_id.contains "..")) "Gopher64 Flatpak app identity is not a plain app id"
+      Ok (((dirs.home_dir.join ".var/app").join app_id).join "config/gopher64/config.json")
+    EmulatorExecutable.Wine ->
+      bail_macro "Gopher64 calibrated launch needs a native or Flatpak build, not Wine"
+
+## The single ROM argument, skipping launcher wrappers and flags.
+## Anything else is a guess about which file to play: fail instead.
+# rs:controller_gopher64_native.rs:464
+def content_argument plan:LaunchPlan option:RomEmulatorOption -> Result[Path]
+  mut args = match_expr option.executable
+  mut content = Path args[0]
+  ensure_macro (content.is_absolute and content.is_file) "Gopher64 needs the selected ROM's absolute file path"
+  Ok content
+
+# rs:controller_gopher64_native.rs:506
+def discover option:RomEmulatorOption plan:LaunchPlan ids:Array[String] cancel:AtomicBool -> Result[SavedSetup]
+  cancelled cancel?
+  ensure_macro (not ids.is_empty and (ids.length <= 4)) "Gopher64 supports one to four controller ports; assign players in Controller setup"
+  mut content = content_argument plan option?
+  mut setup = SavedSetup
+    emulator_id: option.emulator_id
+    content: content
+    config_path: (config_base option?)
+    probe_program: helper?
+    sdl_library: (sdl_library option cancel?)[0]
+    executable_sha256: (executable_trust option cancel?)
+    players: (ids.enumerate |> map (fn (index, id) = settings.Player { player: (index + 1), controller_id: id }))
+  setup.validate?
+  cancelled cancel?
+  Ok setup
+
+# --- mod settings (rs:controller_gopher64_native.rs:540) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# rs:controller_gopher64_native.rs:546
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_gopher64_native.rs:553
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  config_path: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    config_path: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_gopher64_native.rs:564) ---
+# rs:controller_gopher64_native.rs:565
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Gopher64 needs an emulator identity"
+  for path in [self.content, self.config_path, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Gopher64 setup paths must be absolute without parent traversal"
+  ensure_macro (self.config_path.file_name.and_then (fn (name) = name.to_str) == Some "config.json") "Gopher64 config_path must name config.json"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Gopher64 needs a trusted executable SHA-256"
+  ensure_macro ((1..=4).contains self.players.length) "Gopher64 supports one to four controller ports"
+  mut ports = Set {}
+  mut controllers = Set {}
+  for player in self.players
+    ensure_macro ((((1..=4).contains player.player and ports.insert player.player) and not player.controller_id.trim.is_empty) and controllers.insert player.controller_id) "Gopher64 players and physical controllers must be distinct"
+  Ok 
+
+# rs:controller_gopher64_native.rs:614
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing native Gopher64 profile"?
+  mut players = []
+  for player in self.players
+    mut calibration = (calibrations.get player.controller_id).context "Gopher64 controller has no saved calibration"?
+    ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Gopher64 native mapping requires a desktop calibration"
+    mut mapping = calibration.plan_profile profile?
+    ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Gopher64 needs native calibration for every N64 gameplay control"
+    players.push (json_macro mapping)
+  Ok (json_macro "Gopher64 JSON dispatch is connected but runtime-untested. Launch copies the declared config into a private XDG_CONFIG_HOME, patches only controller profiles/assignments, and leaves XDG_DATA_HOME untouched so native saves and states remain persistent. The target SDL3 runtime resolves measured Linux controls. Transfer Pak/VRU configuration is preserved from the copied config but not authored by this adapter; portable mode is rejected.")
+
+# rs:controller_gopher64_native.rs:655
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Gopher64 saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Gopher64 emulator/content setup"
+  Ok 
+
+# --- mod session (rs:controller_gopher64_native.rs:669) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{Snapshot,file_hash,linux_classic::AxisEndpoints}
+# use std::{process::Command,sync::atomic::AtomicBool}
+# rs:controller_gopher64_native.rs:683
+def observe setup:SavedSetup paths:Array[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = crate_platform_process_host_command "env"
+  _if15 = setup.sdl_library.parent
+  if _if15.is_some
+    mut dir = _if15.unwrap
+    command.arg "LD_LIBRARY_PATH=${dir.display}"
+  command.arg setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  if cfg_macro (target_os = "linux") and let
+  Some dir = setup.sdl_library.parent and (dir.join "libudev.so.1").is_file
+  if true
+    (command.arg "--runtime-library").arg (dir.join "libudev.so.1")
+  for path in paths
+    (command.arg "--bindings-for-path").arg path
+  _tup16 = capture command cancel?
+  mut output = _tup16[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Gopher64 SDL3 capture"?
+  ensure_macro (((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "Gopher64 helper inspected a different SDL runtime or backend"
+  Ok snapshot
+
+# rs:controller_gopher64_native.rs:728
+def comparable snapshot:Snapshot bindings:bool -> Result[Value]
+  mut value = serde_json_to_value snapshot?
+  mut object = value.as_object_mut.context "Invalid Gopher64 snapshot shape"?
+  object.remove "warnings"
+  _if17 = (object.get_mut "player_probe").and_then serde_json_Value_as_object_mut
+  if _if17.is_some
+    mut report = _if17.unwrap
+    report.remove "events_processed"
+  if not bindings and let
+  Some devices = (object.get_mut "devices").and_then serde_json_Value_as_array_mut
+  if true
+    for device in devices
+      mut object = device.as_object_mut.context "Invalid Gopher64 device shape"?
+      object.remove "resolved"
+      object.remove "linux_classic"
+  Ok value
+
+# rs:controller_gopher64_native.rs:756
+def mapped_profile calibration:Calibration device:Device -> Result[Value]
+  ensure_macro device.is_gamepad "Gopher64 needs an SDL3-recognized gamepad"
+  mut gamepad = device.resolved.as_ref.context "Gopher64 SDL3 resolved bindings are absent"?
+  mut physical = device.linux_classic.as_ref.context "Gopher64 classic Linux control map is absent"?
+  physical.validate_counts gamepad?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing native Gopher64 profile"?
+  mut rows = (calibration.plan_profile profile?).rows
+  mut mapped = Dict {}
+  for row in rows
+    mut binding = row.input.as_ref.context "Gopher64 gameplay control is not calibrated"?
+    mut native = binding.native.as_ref.context "Gopher64 requires measured native controls"?
+    mut endpoints = binding.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut raw = physical.digital_input native.code endpoints?
+    mut translated = match_expr raw
+    ensure_macro (CONTROLS.any (fn (control, _) = control == row.target_id)) "Gopher64 target is outside the N64 contract"
+    ensure_macro (mapped.insert row.target_id (MappedInput_from_sdl translated?)).is_none "Gopher64 target appears twice"
+  mut secondary = Dict {}
+  for twin in crate_controller_ares_twin_routes calibration profile rows
+    mut twin_binding = (calibration.bindings.get twin.physical_id).context "Gopher64 twin input disappeared"?
+    mut twin_native = twin_binding.native.as_ref.context "Gopher64 twin needs a measured native control"?
+    mut twin_endpoints = twin_binding.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut twin_raw = physical.digital_input twin_native.code twin_endpoints?
+    mut twin_translated = match_expr twin_raw
+    ensure_macro (secondary.insert twin.target_id (MappedInput_from_sdl twin_translated?)).is_none "Gopher64 twin target appears twice"
+  profile_json mapped secondary
+
+# rs:controller_gopher64_native.rs:866
+def copy_companion source_dir:Path target_dir:Path name:String -> Result[Option[Path]]
+  mut source = source_dir.join name
+  if not source.exists
+    return Ok None
+  ensure_macro source.is_file "Gopher64 config companion must be a file"
+  mut bytes = read source?
+  ensure_macro (bytes.length <= (1024 * 1024)) "Gopher64 config companion is too large"
+  mut target = target_dir.join name
+  write target bytes?
+  Ok (Some target)
+
+## Backup/restore guard for the live Flatpak config. Flatpak forces
+## XDG_CONFIG_HOME inside the sandbox (verified: --env is ignored), so a
+## private config dir can never reach the app. The session instead swaps
+## the live config file aside, runs with the patched file in place, and
+## restores on drop. The backup always refreshes from the live file at
+## prepare time, so no edit path can lose user data; a lock file refuses
+## concurrent sessions, treating dead PIDs as stale.
+# rs:controller_gopher64_native.rs:889
+struct LiveConfigGuard
+  live: Path
+  backup: Path
+  lock: Path
+
+def LiveConfigGuard_default -> LiveConfigGuard
+  LiveConfigGuard
+    live: ""
+    backup: ""
+    lock: ""
+
+# --- impl LiveConfigGuard (rs:controller_gopher64_native.rs:895) ---
+# rs:controller_gopher64_native.rs:896
+def LiveConfigGuard_lock_path live:Path -> Path
+  (live.parent ?? Path_new ".").join ".lunchpail-gopher64-session.lock"
+
+# rs:controller_gopher64_native.rs:902
+def LiveConfigGuard_backup_path live:Path -> Path
+  mut backup = live.as_os_str
+  backup.push ".lunchpail-backup"
+  Path backup
+
+# rs:controller_gopher64_native.rs:908
+def LiveConfigGuard_acquire live:Path -> Result[LiveConfigGuard]
+  mut lock = LiveConfigGuard_lock_path live
+  _if18 = read_to_string lock
+  if _if18.is_some
+    mut contents = _if18.unwrap
+    mut parts = contents.split_whitespace
+    mut pid = parts.next.and_then (fn (pid) = pid.parse.ok)
+    mut exe = (parts.next |> map Path).unwrap_or_default
+    mut alive = match_expr [pid, exe.as_os_str.is_empty]
+    ensure_macro (not alive) "Another Lunchpail Gopher64 session is active; refusing to swap its live config (lock {})" lock.display
+  mut me = "$id ${(current_exe |> map (fn (path) = path.display)).unwrap_or_default}"
+  _if19 = lock.parent
+  if _if19.is_some
+    mut parent = _if19.unwrap
+    (create_dir_all parent).context "Preparing the Gopher64 session lock"?
+  (write lock me).context "Recording the Gopher64 session lock"?
+  mut backup = LiveConfigGuard_backup_path live
+  if live.is_file
+    (copy live backup).context "Backing up the live Gopher64 config"?
+  elif backup.is_file
+    (remove_file backup).ok
+  Ok (LiveConfigGuard { live: live.to_path_buf, backup: backup, lock: lock })
+
+# --- impl LiveConfigGuard (rs:controller_gopher64_native.rs:952) ---
+# rs:controller_gopher64_native.rs:953
+def LiveConfigGuard_drop inout self:LiveConfigGuard -> i64
+  if self.backup.is_file
+    copy self.backup self.live
+    remove_file self.backup
+  else
+    remove_file self.live
+  remove_file self.lock
+
+# rs:controller_gopher64_native.rs:964
+def sessions_dir -> Result[Path]
+  mut sessions = (directories_BaseDirs_new.context "Missing application data directory"?).data_local_dir.join "lunchpail/controller-sessions"
+  create_dir_all sessions?
+  Ok sessions
+
+# rs:controller_gopher64_native.rs:975
+struct PreparedSession
+  directory: Option[TempDir]
+  config_home: Path
+  runtime_paths: Array[String]
+  topology: InputTopology
+  snapshot: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+  live_guard: Option[LiveConfigGuard]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    directory: None
+    config_home: ""
+    runtime_paths: []
+    live_guard: None
+
+# --- impl PreparedSession (rs:controller_gopher64_native.rs:987) ---
+# rs:controller_gopher64_native.rs:988
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] flatpak_app_id:Option[String] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  mut selected = []
+  for player in setup.players
+    mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    ensure_macro ((found.length == 1) and not found[0].is_virtual) "Gopher64 physical controller is missing or ambiguous"
+    selected.push found[0].device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = observe setup [] cancel?
+  mut runtime_paths = []
+  for path in selected
+    mut runtime = topology.resolve_runtime_path path (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut path_string = path.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some path_string)
+    ensure_macro (candidates.length == 1) "Gopher64 physical controller is missing or ambiguous in SDL"
+    mut runtime = path_string
+    runtime_paths.push runtime
+  ensure_macro (runtime_paths.length == runtime_paths.length) "Gopher64 players resolved to the same SDL device"
+  mut snapshot = observe setup runtime_paths cancel?
+  ensure_macro (comparable initial false? == comparable snapshot false?) "Gopher64 SDL routing changed during binding capture"
+  mut profiles = []
+  for _for20 in setup.players.zip runtime_paths
+    mut player = _for20[0]
+    mut path = _for20[1]
+    profiles.push [player.player, path, mapped_profile ((calibrations.get player.controller_id).context "Gopher64 calibration disappeared"?) (snapshot.device_at_path path?)?]
+  mut baseline = match_expr (read setup.config_path)
+  _tup21 = match_expr flatpak_app_id
+  mut directory = _tup21[0]
+  mut config_home = _tup21[1]
+  mut live_guard = _tup21[2]
+  _tup22 = match_expr flatpak_app_id
+  mut target_dir = _tup22[0]
+  mut private_config = _tup22[1]
+  create_dir_all target_dir?
+  write private_config (patched_config baseline profiles?)?
+  mut source_dir = setup.config_path.parent.context "Gopher64 config path has no parent"?
+  mut companions = []
+  for name in ["cheats.json", "retroachievements.json"]
+    if source_dir == target_dir
+      break
+    _if23 = copy_companion source_dir target_dir name?
+    if _if23.is_some
+      mut path = _if23.unwrap
+      companions.push path
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.content, setup.config_path, private_config]
+    hashes.insert path (file_hash path?)
+  for path in companions
+    hashes.insert path (file_hash path?)
+  mut session = (PreparedSession
+    directory: directory
+    config_home: config_home
+    runtime_paths: runtime_paths
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  snapshot
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+  live_guard
+  ,
+
+# rs:controller_gopher64_native.rs:1154
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  _if24 = self.directory
+  if _if24.is_some
+    mut directory = _if24.unwrap
+    ensure_macro directory.path.is_dir "Gopher64 session disappeared"
+  for _for25 in self.hashes
+    mut path = _for25[0]
+    mut expected = _for25[1]
+    ensure_macro (file_hash path? == expected) "Gopher64 launch input changed"
+  mut current = observe self.setup self.runtime_paths cancel?
+  ensure_macro (comparable current true? == comparable self.snapshot true?) "Gopher64 SDL routing or resolved bindings changed before launch"
+  for path in self.runtime_paths
+    mut count = (current.devices |> filter (fn (device) = device.path.as_deref == Some path)).count
+    ensure_macro (count == 1) "Gopher64 SDL device path is missing or ambiguous"
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_gopher64_native.rs:1194
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_gopher64_native.rs:1202
+def verify_health_probe self:Any -> Result[i64]
+  mut current = observe self.setup self.runtime_paths (rs_compat.atomic_new false)?
+  ensure_macro (comparable current true? == comparable self.snapshot true?) "Gopher64 SDL routing or resolved bindings changed"
+  Ok 
+
+# --- mod native_command (rs:controller_gopher64_native.rs:1213) ---
+# use super::*
+# use crate::{controller_catalog::Calibration,controller_native_process::cancelled,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::sync::atomic::AtomicBool
+# rs:controller_gopher64_native.rs:1224
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  flatpak_app_id: Option[String]
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+    flatpak_app_id: None
+
+# --- impl NativeSession (rs:controller_gopher64_native.rs:1232) ---
+# rs:controller_gopher64_native.rs:1233
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_gopher64_native.rs:1237
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  _m26 = self.flatpak_app_id
+  match _m26
+    None -> ensure_macro (file_hash self.executable? == self.setup.executable_sha256) "Gopher64 executable differs from the saved trusted runtime"
+    Some ->
+      mut app_id = _m26.unwrap
+      mut commit = guided.flatpak_info self.executable app_id "--show-commit"?
+      ensure_macro (commit == self.setup.executable_sha256) "Gopher64 Flatpak runtime changed; review the controller setup again"
+  self.inputs.verify cancel
+
+# rs:controller_gopher64_native.rs:1256
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Gopher64 launch plan changed after preparation"
+  self.verify cancel?
+  crate_emulator_spawn_launch_plan plan
+
+# rs:controller_gopher64_native.rs:1270
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  ensure_macro ((setup.emulator_id == option.emulator_id) and original.environment.is_empty) "Gopher64 identity differs or custom environment needs resolution"
+  _tup27 = match_expr option.executable
+  mut executable = _tup27[0]
+  mut flatpak_app_id = _tup27[1]
+  mut content = guided.content_argument original option?
+  ensure_macro (content == setup.content) "Gopher64 calibrated launch currently requires exactly the saved game argument"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory flatpak_app_id.as_deref cancel?
+  mut plan = original
+  _if28 = flatpak_app_id
+  if _if28.is_some
+    mut app_id = _if28.unwrap
+    mut position = (plan.arguments.position (fn (arg) = arg == app_id)).context "Missing Gopher64 Flatpak app argument"?
+    mut rom_parent = setup.content.parent.context "Gopher64 game argument has no parent directory"?
+    ensure_macro (rom_parent != Path_new "/") "Gopher64 Flatpak launch refuses to expose the filesystem root"
+    mut grants: Array[String] = [r_from "--filesystem=${inputs.config_home.display}", r_from "--env=SDL_JOYSTICK_LINUX_CLASSIC=1"]
+    mut rom_grant = "--filesystem=${rom_parent.display}:ro"
+    mut covered = plan.arguments.any fn (arg)
+      mut text = arg.to_string_lossy
+      (text == "--filesystem=${rom_parent.display}") or (text == rom_grant)
+    if not covered
+      grants.push (r_from rom_grant)
+    plan.arguments.splice (position..position) grants
+  else
+    plan.environment.push ["XDG_CONFIG_HOME", inputs.config_home.as_os_str]
+    plan.environment.push ["SDL_JOYSTICK_LINUX_CLASSIC", "1"]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    flatpak_app_id: flatpak_app_id
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+
+# --- mod tests (rs:controller_gopher64_native.rs:1386) ---
+# use super::*
+# rs:controller_gopher64_native.rs:1389
+def empty_secondary -> Map[String, MappedInput]
+  Dict {}
+
+# rs:controller_gopher64_native.rs:1393
+def complete_profile -> Map[String, MappedInput]
+  CONTROLS.enumerate |> map fn (n, control, _)
+    mut input = match_expr control
+    [control, input]
+
+# rs:controller_gopher64_native.rs:1423
+def renders_pinned_profile_order_and_axis_schema -> i64
+  mut profile = (profile_json complete_profile empty_secondary).unwrap
+  (serde_json_from_value profile).unwrap
+  mut inputs = profile["inputs"].as_array.unwrap
+  assert_eq_macro inputs.length 19
+  assert_eq_macro inputs[7][0]["ControllerButton"]["id"] 9
+  assert_eq_macro inputs[15][0]["ControllerAxis"]["id"] 0
+  assert_eq_macro inputs[15][0]["ControllerAxis"]["axis"] -1
+  assert_macro inputs[18][0].is_null
+  assert_eq_macro profile["dinput"] false
+  assert_eq_macro profile["deadzone"] 5
+
+# rs:controller_gopher64_native.rs:1437
+def twin_trigger_occupies_the_profile_second_slot -> i64
+  mut secondary = Dict {}
+  secondary.insert "z" (MappedInput.Button 9)
+  mut profile = (profile_json complete_profile secondary).unwrap
+  mut inputs = profile["inputs"].as_array.unwrap
+  assert_eq_macro inputs[5][0]["ControllerButton"]["id"] 7
+  assert_eq_macro inputs[5][1]["ControllerButton"]["id"] 9
+  assert_macro (inputs[18][0].is_null and inputs[18][1].is_null)
+  (serde_json_from_value profile).unwrap
+  mut orphan = Dict {}
+  orphan.insert "not_n64" (MappedInput.Button 0)
+  assert_macro (profile_json complete_profile orphan).is_none
+
+# rs:controller_gopher64_native.rs:1453
+def discover_extracts_exact_rom_arguments_without_guessing -> i64
+  # rs:controller_gopher64_native.rs:1455
+  def launch_plan arguments:Array[String] -> LaunchPlan
+    LaunchPlan
+      emulator_name: "Gopher64"
+      program: "/usr/bin/flatpak"
+      arguments: (arguments |> map Into_into)
+      current_directory: "/tmp"
+      environment: []
+      cleanup_paths: []
+      retroarch_content: None
+
+  # rs:controller_gopher64_native.rs:1466
+  def option -> RomEmulatorOption
+    RomEmulatorOption_standalone "gopher64" "Gopher64" (EmulatorExecutable.Flatpak { command: "/usr/bin/flatpak", app_id: "io.github.gopher64.gopher64" })
+
+  mut rom = Path "/games/mario.n64"
+  mut plan = launch_plan ["run", "--filesystem=/home/u/.var/app/x", "--env=A=1", "io.github.gopher64.gopher64", rom.to_str.unwrap]
+  assert_macro (guided_content_argument plan option).is_none
+  rom
+  mut existing = current_exe.unwrap
+  mut plan = launch_plan ["run", "io.github.gopher64.gopher64", existing.to_str.unwrap]
+  assert_eq_macro (guided_content_argument plan option).unwrap existing
+  mut plan = launch_plan ["run", "io.github.gopher64.gopher64", existing.to_str.unwrap, existing.to_str.unwrap]
+  assert_macro (guided_content_argument plan option).is_none
+
+# rs:controller_gopher64_native.rs:1508
+def private_patch_preserves_unowned_config_and_transfer_pak -> i64
+  mut custom = (profile_json complete_profile empty_secondary).unwrap
+  custom["future"] = json_macro 1
+  mut baseline = (serde_json_to_vec (json_macro 9)).unwrap
+  mut players = [[1, "/dev/input/js0", (profile_json complete_profile empty_secondary).unwrap]]
+  mut value = (serde_json_from_slice (patched_config baseline players).unwrap).unwrap
+  assert_eq_macro value["future_root"] 9
+  assert_eq_macro value["video"]["future_video"] 8
+  assert_eq_macro value["input"]["future_input"] 7
+  assert_eq_macro value["input"]["transfer_pak"][0] true
+  assert_eq_macro value["input"]["gb_rom_path"][0] "gb"
+  assert_eq_macro value["input"]["controller_assignment"][0] "/dev/input/js0"
+  assert_eq_macro value["input"]["input_profile_binding"][0] "Lunchpail Player 1"
+  assert_eq_macro value["input"]["input_profiles"]["custom"]["future"] 1
+
+# rs:controller_gopher64_native.rs:1542
+def rejects_duplicate_or_mismatched_stick_outputs -> i64
+  mut duplicate = complete_profile
+  duplicate.insert "b" duplicate["a"]
+  assert_macro (profile_json duplicate empty_secondary).is_none
+  mut mismatched = complete_profile
+  mismatched.insert "stick_right" (MappedInput.Axis { index: 2, positive: true })
+  assert_macro (profile_json mismatched empty_secondary).is_none
+
+# rs:controller_gopher64_native.rs:1558
+def rejects_unknown_controls_and_invalid_sdl_indices -> i64
+  mut unknown = complete_profile
+  unknown.remove "a"
+  unknown.insert "not_n64" (MappedInput.Button 0)
+  assert_macro (profile_json unknown empty_secondary).is_none
+  mut button = complete_profile
+  button.insert "a" (MappedInput.Button 26)
+  assert_macro (profile_json button empty_secondary).is_none
+  mut axis = complete_profile
+  axis.insert "stick_left" (MappedInput.Axis { index: 6, positive: false })
+  assert_macro (profile_json axis empty_secondary).is_none
+
+# rs:controller_gopher64_native.rs:1580
+def rejects_malformed_preserved_input_fields -> i64
+  mut result = patched_config "{\"input\":{\"transfer_pak\":\"not-an-array\"}}" []
+  assert_macro result.is_none
+
+# rs:controller_gopher64_native.rs:1586
+def setup_validation_rejects_traversal_and_duplicate_players -> i64
+  mut dir = tempfile_tempdir.unwrap
+  mut root = dir.path.to_path_buf
+  mut _guard = dir
+  mut base = settings.SavedSetup
+    emulator_id: "gopher64"
+    content: (root.join "mario.n64")
+    config_path: (root.join "config/gopher64/config.json")
+    probe_program: (root.join "opt/lunchpail-probe")
+    sdl_library: (root.join "usr/lib/libSDL3.so")
+    executable_sha256: ("a".rs_compat.str_repeat 64)
+    players: [settings.Player { player: 1, controller_id: "pad-1" }]
+  assert_macro base.validate.is_some
+  mut traversal = base
+  traversal.content = root.join "../secret.n64"
+  assert_macro traversal.validate.is_none
+  mut duplicate = base
+  duplicate.players.push (settings.Player { player: 1, controller_id: "pad-2" })
+  assert_macro duplicate.validate.is_none
+

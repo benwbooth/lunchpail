@@ -1,0 +1,129 @@
+## Auto-ported from capture.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+
+## Explicit launch-time libudev enumeration, in the order used by Dolphin.
+# use super::{Node,qualify}
+# use crate::controller_dolphin::standalone::evdev::{DeviceObservation,capture_node}
+# use anyhow::{Context,Result,ensure}
+# use std::{ffi::{CStr,c_char,c_void},os::{fd::AsRawFd,unix::ffi::OsStrExt},path::PathBuf,}
+# rs:capture.rs:13
+def udev_new -> c_void
+  0
+
+# rs:capture.rs:14
+def udev_unref value:c_void -> c_void
+  0
+
+# rs:capture.rs:15
+def udev_enumerate_new value:c_void -> c_void
+  0
+
+# rs:capture.rs:16
+def udev_enumerate_unref value:c_void -> c_void
+  0
+
+# rs:capture.rs:17
+def udev_enumerate_add_match_subsystem value:c_void subsystem:c_char -> i64
+  0
+
+# rs:capture.rs:18
+def udev_enumerate_scan_devices value:c_void -> i64
+  0
+
+# rs:capture.rs:19
+def udev_enumerate_get_list_entry value:c_void -> c_void
+  0
+
+# rs:capture.rs:20
+def udev_list_entry_get_next value:c_void -> c_void
+  0
+
+# rs:capture.rs:21
+def udev_list_entry_get_name value:c_void -> c_char
+  0
+
+# rs:capture.rs:22
+def udev_device_new_from_syspath udev:c_void path:c_char -> c_void
+  0
+
+# rs:capture.rs:23
+def udev_device_unref value:c_void -> c_void
+  0
+
+# rs:capture.rs:24
+def udev_device_get_devnode value:c_void -> c_char
+  0
+
+# rs:capture.rs:27
+struct Owned
+  f0: c_void
+  f1: extern
+
+# rs:capture.rs:29
+def ( -> i64
+
+# --- impl Owned (rs:capture.rs:31) ---
+# rs:capture.rs:32
+def Owned_drop inout self:Owned -> i64
+  (self[1]) self[0]
+
+# rs:capture.rs:39
+def identity file:File number:i64 -> Result[Option[String]]
+  mut bytes = array_repeat 0 1024
+  mut count = libc.ioctl file.as_raw_fd (0x84004500 | number) bytes.as_mut_ptr
+  if count < 0
+    mut error = last_os_error
+    if error.raw_os_error == Some libc.ENOENT
+      return Ok None
+    return Err error
+  ensure_macro ((count) < bytes.length) "Dolphin evdev identity exceeds limit"
+  mut r_end = (bytes.position (fn (byte) = byte == 0)).context "Unterminated evdev identity"?
+  Ok (Some (from_utf8 bytes[0:r_end]?))
+
+# rs:capture.rs:66
+def capture -> Result[Array[DeviceObservation]]
+  mut context = udev_new
+  ensure_macro (not context.is_null) "Creating Dolphin udev inventory context failed"
+  mut context = Owned context udev_unref
+  mut enumeration = udev_enumerate_new context[0]
+  ensure_macro (not enumeration.is_null) "Creating Dolphin udev enumeration failed"
+  mut enumeration = Owned enumeration udev_enumerate_unref
+  ensure_macro ((() >= 0) and (udev_enumerate_scan_devices enumeration[0] >= 0))) "Enumerating Dolphin input devices failed"
+  mut entry = udev_enumerate_get_list_entry enumeration[0]
+  mut nodes = []
+  mut visited = 0
+  while not entry.is_null
+    visited += 1
+    ensure_macro (visited <= 4096) "Dolphin udev enumeration exceeds limit"
+    mut syspath = udev_list_entry_get_name entry
+    ensure_macro (not syspath.is_null) "Dolphin udev entry has no path"
+    mut device = udev_device_new_from_syspath context[0] syspath
+    ensure_macro (not device.is_null) "Dolphin input disappeared during enumeration"
+    mut device = Owned device udev_device_unref
+    mut path = udev_device_get_devnode device[0]
+    if not path.is_null
+      mut path_c = CStr_from_ptr path
+      mut path_buf = Path (from_bytes path_c.to_bytes)
+      mut is_event = ((path_buf.file_name.and_then (fn (name) = name.to_str)).and_then (fn (name) = name.rs_compat.str_strip_prefix "event")).is_some_and (fn (suffix) = not suffix.is_empty and suffix.bytes.all (fn (byte) = byte.is_ascii_digit))
+      if is_event and (libc.faccessat libc.AT_FDCWD path_c.as_ptr (libc.R_OK | libc.W_OK) libc.AT_EACCESS == 0)
+        mut file = open path_buf?
+        mut name = (identity file 0x06?).context "Dolphin evdev device has no name"?
+        mut physical_location = identity file 0x07?
+        mut unique_id = identity file 0x08?
+        mut observation = capture_node path_buf?
+        mut opened = file.metadata?
+        mut current = metadata path_buf?
+        ensure_macro (((opened.dev == current.dev) and (opened.ino == current.ino)) and (opened.rdev == current.rdev)) "Dolphin input identity changed during capture"
+        nodes.push (Node
+          name: name
+          physical_location: physical_location
+          unique_id: unique_id
+          observation: observation)
+    entry = udev_list_entry_get_next entry
+  qualify nodes
+

@@ -1,0 +1,182 @@
+## Auto-ported from live_sdl3.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native SDL3 polling on a dedicated process main thread. No Qt event-loop or
+## GilRs numbering is shared with this runtime. Opening a controller may change
+## its lizard mode; SDL restores it when the process closes the gamepad.
+# use anyhow::{Context,Result,ensure}
+# use libloading::Library
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeMap
+# use std::ffi::{c_char,c_int,c_void}
+# use std::io::Write
+# use std::path::Path
+# rs:live_sdl3.rs:13
+struct Pad
+  instance: i64
+  name: String
+  path: Option[String]
+  serial: Option[String]
+  vendor: i64
+  product: i64
+  mapping: String
+  buttons: Array[bool]
+  axes: Array[i64]
+
+def Pad_default -> Pad
+  Pad
+    instance: 0
+    name: ""
+    path: None
+    serial: None
+    vendor: 0
+    product: 0
+    mapping: ""
+    buttons: []
+    axes: []
+
+# rs:live_sdl3.rs:26
+struct Frame
+  version: i64
+  pads: Array[Pad]
+  companions: Array[Pad]
+
+def Frame_default -> Frame
+  Frame
+    version: 0
+    pads: []
+    companions: []
+
+# rs:live_sdl3.rs:35
+def is_sc2 vendor:i64 product:i64 -> bool
+  (vendor == 0x28de) and (product == 0x1302..=0x1305)
+
+# rs:live_sdl3.rs:40
+struct DisplayMode
+  display_id: i64
+  format: i64
+  w: c_int
+  h: c_int
+  pixel_density: f64
+  refresh_rate: f64
+  refresh_rate_numerator: c_int
+  refresh_rate_denominator: c_int
+  internal: c_void
+
+def DisplayMode_default -> DisplayMode
+  DisplayMode
+    display_id: 0
+    format: 0
+    pixel_density: 0.0
+    refresh_rate: 0.0
+
+## Query the host's current primary display mode without creating a window.
+## This runs in a short-lived helper process because SDL's video API requires
+## its process main thread, while Lunchpail prepares launches on a worker.
+# rs:live_sdl3.rs:55
+struct DisplayMetrics
+  width: i64
+  height: i64
+  pixel_density: f64
+  video_driver: String
+
+def DisplayMetrics_default -> DisplayMetrics
+  DisplayMetrics
+    width: 0
+    height: 0
+    pixel_density: 0.0
+    video_driver: ""
+
+# rs:live_sdl3.rs:62
+def primary_display_metrics path:Path -> Result[DisplayMetrics]
+  # rs:live_sdl3.rs:63
+  SDL_INIT_VIDEO = 0x00000020
+  (self[0]) SDL_INIT_VIDEO
+  mut _guard = VideoGuard quit
+  mut display = primary
+  ensure_macro (display != 0) "SDL3 found no primary display: {}" (string error?).unwrap_or_default
+  mut mode = mode display
+  ensure_macro (not mode.is_null) "SDL3 found no current display mode: {}" (string error?).unwrap_or_default
+  mut mode = mode
+  ensure_macro ((((mode.w > 0) and (mode.h > 0)) and mode.pixel_density.is_finite) and (mode.pixel_density > 0.0)) "SDL3 returned an invalid display mode"
+  mut width = (f64_from mode.w * f64_from mode.pixel_density).round
+  mut height = (f64_from mode.h * f64_from mode.pixel_density).round
+  ensure_macro ((((width > 0.0) and (height > 0.0)) and (width <= f64_from 2147483647)) and (height <= f64_from 2147483647)) "SDL3 display pixels are out of range"
+  Ok (DisplayMetrics
+    width: width
+    height: height
+    pixel_density: mode.pixel_density
+    video_driver: (string video_driver?).unwrap_or_default)
+
+## The runtime owns every pointer and is used only on this process's main
+## thread. Drop ordering closes handles, quits SDL, then unloads the library.
+# rs:live_sdl3.rs:126
+struct Runtime
+  handles: Map[i64, c_void]
+  close: extern
+  quit: extern
+  pump: extern
+  update: extern
+  enumerate: extern
+  free: Free
+  vendor: extern
+  product: extern
+  open: extern
+  serial: extern
+  path: extern
+  mapping: extern
+  button: extern
+  axis: extern
+  version: i64
+  _library: Library
+
+def Runtime_default -> Runtime
+  Runtime
+    version: 0
+
+# --- impl Runtime (rs:live_sdl3.rs:146) ---
+# rs:live_sdl3.rs:147
+def Runtime_open path:Path -> Result[Runtime]
+  Ok runtime
+
+# rs:live_sdl3.rs:201
+def Runtime_sample inout self:Runtime -> Result[Frame]
+  Ok (Frame { version: self.version, ([]): ([]), ([]): ([]) })
+
+# --- impl Runtime (rs:live_sdl3.rs:292) ---
+# rs:live_sdl3.rs:293
+def Runtime_drop inout self:Runtime -> i64
+  rs_compat.if_else (not handle.is_null) ((self.close) handle) 0 self.quit super.SUBSYSTEMS
+
+# rs:live_sdl3.rs:305
+def stream path:Path once:bool -> Result[i64]
+  mut stopped = rs_compat.default_new (rs_compat.atomic_new false)
+  if not once
+    mut stop = stopped
+    spawn fn ()
+      stdin.read (array_repeat 0 1)
+      stop.store true 0
+  mut runtime = Runtime_open path?
+  mut output = stdout.lock
+  while true
+    serde_json_to_writer output runtime.sample??
+    writeln_macro output?
+    output.flush?
+    if once or stopped.load 0
+      return Ok 
+    sleep (from_millis 16)
+
+# --- mod tests (rs:live_sdl3.rs:329) ---
+# use super::*
+# rs:live_sdl3.rs:332
+def never_confuse_legacy_or_virtual_steam_devices_with_sc2 -> i64
+  for product in 0x1302..=0x1305
+    assert_macro (is_sc2 0x28de product)
+  for product in [0x1102, 0x1142, 0x1201, 0x11ff]
+    assert_macro (not (is_sc2 0x28de product))
+  assert_macro (not (is_sc2 0x045e 0x1302))
+

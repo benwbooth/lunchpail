@@ -1,0 +1,96 @@
+## Auto-ported from hover_preview.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::fs
+# use std::path::{Path,PathBuf}
+# use anyhow::{Context,Result,bail}
+# rs:hover_preview.rs:7
+struct CachedVideoPreview
+  path: Path
+  source: String
+
+def CachedVideoPreview_default -> CachedVideoPreview
+  CachedVideoPreview
+    path: ""
+    source: ""
+
+# rs:hover_preview.rs:12
+def requested_cached_video game_uid:String launchbox_db_id:i64 -> Result[Option[CachedVideoPreview]]
+  mut media = crate_media_supplemental_media game_uid launchbox_db_id?
+  Ok (media.video |> map (fn (video) = CachedVideoPreview { path: video.path, source: video.source }))
+
+# rs:hover_preview.rs:23
+def prepare_ui_probe -> Result[Option[Path]]
+  mut media_root = (crate_catalog_requested_path "--media-directory" "LUNCHPAIL_MEDIA_DIRECTORY").context "the hover-preview UI probe requires an explicit --media-directory"?
+  prepare_artwork_fixture media_root?
+  _opt0 = crate_catalog_requested_path "--preview-video-fixture" "LUNCHPAIL_PREVIEW_VIDEO_FIXTURE"
+  if _opt0.is_none
+    return Ok None
+  mut fixture = _opt0.unwrap
+  mut metadata = fixture.metadata.with_context (fn () = "inspecting preview fixture ${fixture.display}")?
+  if not metadata.is_file or (metadata.length == 0)
+    bail_macro "preview fixture must be a non-empty regular file"
+  if metadata.length > ((64 * 1024) * 1024)
+    bail_macro "preview fixture must be at most 64 MiB"
+  mut extension = ((fixture.extension.and_then (fn (value) = value.to_str)) |> map str_to_ascii_lowercase).context "preview fixture requires a supported video extension"?
+  if not (rs_compat.matches_pat extension)
+    bail_macro "preview fixture has an unsupported video extension"
+  mut target_directory = (media_root.join "game-9697a5eb-e0b4-4f24-8d43-672701414ee7").join "ui-probe"
+  (fs_create_dir_all target_directory).with_context (fn () = "creating hover-preview probe directory ${target_directory.display}")?
+  mut target = target_directory.join "video.$extension"
+  publish_probe_fixture fixture target?
+  Ok (Some target)
+
+# rs:hover_preview.rs:72
+def prepare_artwork_fixture media_root:Path -> Result[Option[Path]]
+  _opt1 = crate_catalog_requested_path "--preview-artwork-fixture" "LUNCHPAIL_PREVIEW_ARTWORK_FIXTURE"
+  if _opt1.is_none
+    return Ok None
+  mut fixture = _opt1.unwrap
+  mut metadata = fixture.metadata.with_context (fn () = "inspecting artwork fixture ${fixture.display}")?
+  if not metadata.is_file or (metadata.length == 0)
+    bail_macro "artwork fixture must be a non-empty regular file"
+  if metadata.length > ((16 * 1024) * 1024)
+    bail_macro "artwork fixture must be at most 16 MiB"
+  mut extension = ((fixture.extension.and_then (fn (value) = value.to_str)) |> map str_to_ascii_lowercase).context "artwork fixture requires a supported image extension"?
+  if not (rs_compat.matches_pat extension)
+    bail_macro "artwork fixture has an unsupported image extension"
+  mut target_directory = (media_root.join "lb-140").join "local"
+  (fs_create_dir_all target_directory).with_context (fn () = "creating hover artwork probe directory ${target_directory.display}")?
+  mut target = target_directory.join "box-front.$extension"
+  publish_probe_fixture fixture target?
+  Ok (Some target)
+
+# rs:hover_preview.rs:112
+def publish_probe_fixture source:Path target:Path -> Result[i64]
+  if (target.is_file and ((fs_metadata source?).length == (fs_metadata target?).length)) and (fs_read source? == fs_read target?)
+    return Ok 
+  mut parent = target.parent.context "preview probe target has no parent"?
+  mut temporary = parent.join ("." + ((target.file_name.and_then (fn (value) = value.to_str)) ?? "video") + ".tmp")
+  (fs_copy source temporary).with_context (fn () = "copying hover-preview fixture ${source.display} to ${temporary.display}")?
+  if target.is_file
+    (fs_remove_file target).with_context (fn () = "removing the previous hover-preview fixture ${target.display}")?
+  (fs_rename temporary target).with_context (fn () = "publishing hover-preview fixture ${target.display}")?
+  Ok 
+
+# --- mod tests (rs:hover_preview.rs:150) ---
+# use super::*
+# rs:hover_preview.rs:154
+def probe_fixture_is_idempotent_and_replaces_changed_content -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut source = directory.path.join "fixture.webm"
+  mut target = directory.path.join "cache/video.webm"
+  (fs_create_dir_all target.parent.unwrap).unwrap
+  (fs_write source "first-video").unwrap
+  (publish_probe_fixture source target).unwrap
+  (publish_probe_fixture source target).unwrap
+  assert_eq_macro (fs_read target).unwrap "first-video"
+  (fs_write source "replacement-video").unwrap
+  (publish_probe_fixture source target).unwrap
+  assert_eq_macro (fs_read target).unwrap "replacement-video"
+  assert_macro (not (target.with_file_name ".video.webm.tmp").exists)
+

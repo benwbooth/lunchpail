@@ -1,0 +1,171 @@
+## Auto-ported from arcade_settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Per-game native arcade preferences. Overrides live in a private MAME
+## session, never in the ROM archive or a hand-edited emulator save file.
+# use std::path::{Path,PathBuf}
+# use anyhow::{Context,Result,ensure}
+# use crate::emulator::{EmulatorExecutable,LaunchPlan}
+# rs:arcade_settings.rs:11
+enum BloodMode
+  Game
+  Red
+  Censored
+
+# --- impl BloodMode (rs:arcade_settings.rs:18) ---
+# rs:arcade_settings.rs:19
+def BloodMode_parse value:String -> Result[BloodMode]
+  _m0 = value
+  match _m0
+    "game" -> Ok BloodMode.Game
+    "red" -> Ok BloodMode.Red
+    "censored" -> Ok BloodMode.Censored
+    _ -> bail_macro "Unknown arcade blood preference"
+
+# rs:arcade_settings.rs:28
+def BloodMode_key self:BloodMode -> String
+  _m1 = self
+  match _m1
+    Self.Game -> "game"
+    Self.Red -> "red"
+    Self.Censored -> "censored"
+
+## Limit the UI to the Neo Geo Metal Slug releases and known MAME clones.
+## Atomiswave (Metal Slug 6), console ports and arbitrary renamed archives
+## are not compatible. Runtime ROM metadata is independently validated.
+# rs:arcade_settings.rs:40
+def blood_available content:Path -> bool
+  rs_compat.matches_pat (content.extension.and_then (fn (ext) = ext.to_str)) and rs_compat.matches_pat (content.file_stem.and_then (fn (name) = name.to_str))
+
+# rs:arcade_settings.rs:63
+struct ArcadeSession
+  _directory: TempDir
+
+# --- impl ArcadeSession (rs:arcade_settings.rs:67) ---
+# rs:arcade_settings.rs:68
+def ArcadeSession_attach inout plan:LaunchPlan executable:EmulatorExecutable mode:BloodMode calibrated:Option[CalibratedLaunch] -> Result[Option[ArcadeSession]]
+  if mode == BloodMode.Game
+    return Ok None
+  mut content = (plan.retroarch_content.as_ref.context "Missing arcade content"?).content
+  ensure_macro (blood_available content) "Blood preference is not supported for this arcade machine"
+  mut base = (crate_app_paths_project_dirs.context "Finding Lunchpail arcade settings directory"?).data_local_dir.join "launch-display"
+  create_dir_all base?
+  mut directory = (tempfile_Builder_new.prefix "arcade-settings-").tempdir_in base?
+  _tup2 = stage plan executable mode directory.path?
+  mut staged = _tup2[0]
+  mut files = _tup2[1]
+  _if3 = calibrated
+  if _if3.is_some
+    mut session = _if3.unwrap
+    session.retain_mame_session_transform plan staged files?
+  plan = staged
+  Ok (Some (ArcadeSession { _directory: directory }))
+
+# rs:arcade_settings.rs:106
+def stage plan:LaunchPlan executable:EmulatorExecutable mode:BloodMode directory:Path -> Result[Tuple[LaunchPlan, Array[Path]]]
+  mut content = (plan.retroarch_content.as_ref.context "Missing MAME content"?).content
+  mut script = directory.join "neogeo-blood.lua"
+  write script ("local adapter = (function()\n" + (include_str_macro "arcade_settings/neogeo_blood.lua") + "\nend)()\nadapter.start(${mode == BloodMode.Red})\n")?
+  mut machine = (content.file_stem.and_then (fn (v) = v.to_str)).context "Missing machine name"?
+  mut remainder = match_expr (content.extension.and_then (fn (s) = s.to_str))
+  mut command = crate_mame_command_build machine "-autoboot_delay 0 -autoboot_script ${quote script?} $remainder"?
+  mut command_path = (directory.join (content.file_stem.context "Missing machine name"?)).with_extension "cmd"
+  write command_path command?
+  mut staged = plan
+  mut positions = staged.arguments.enumerate |> filter_map (fn (index, arg) = (arg == content.as_os_str).then_some index)
+  ensure_macro (positions.length == 1) "Arcade preferences require one exact content argument"
+  staged.arguments[positions[0]] = command_path.into_os_string
+  staged.retroarch_content.as_mut.unwrap.content = command_path
+  mut config = directory.join "arcade.cfg"
+  write config "savefiles_in_content_dir = \"false\"\nsavestates_in_content_dir = \"false\"\nsort_savefiles_enable = \"false\"\nsort_savestates_enable = \"false\"\nsort_savefiles_by_content_enable = \"false\"\nsort_savestates_by_content_enable = \"false\"\n"?
+  crate_controller_launch_attach_config staged executable config?
+  Ok [staged, [script, command_path, config]]
+
+# rs:arcade_settings.rs:189
+def quote path:Path -> Result[String]
+  mut value = (path.to_str.context "Arcade path is not UTF-8"?).replace ["\\", "/"]
+  ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = c.is_control or rs_compat.matches_pat c))) "Unsupported character in arcade path"
+  Ok "\"$value\""
+
+# --- mod tests (rs:arcade_settings.rs:204) ---
+# use super::*
+# use crate::emulator::PreparedRetroarchContent
+# rs:arcade_settings.rs:209
+def blood_scope_excludes_other_hardware_and_ports -> i64
+  for name in ["mslug", "mslug2", "mslugx", "mslug3", "mslug4", "mslug5h"]
+    assert_macro (blood_available (Path_new "/roms/$name.zip"))
+  for name in ["mslug6", "mslug7", "Metal Slug", "mslug-malicious", "kof98"]
+    assert_macro (not (blood_available (Path_new "/roms/$name.zip")))
+  assert_macro (BloodMode_parse "invalid").is_none
+  assert_macro (not (blood_available (Path_new "/roms/mslug.iso")))
+
+# rs:arcade_settings.rs:220
+def plan content:Path -> LaunchPlan
+  LaunchPlan
+    emulator_name: "RetroArch"
+    program: "/retroarch"
+    arguments: ["-L", "/cores/mame_libretro.so", content]
+    current_directory: "/roms"
+    environment: []
+    cleanup_paths: []
+    retroarch_content: (Some (PreparedRetroarchContent { core: "/cores/mame_libretro.so", content: content }))
+
+# rs:arcade_settings.rs:240
+def blood_session_preserves_controller_and_scheduled_resume_command -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut content = root.path.join "mslug.cmd"
+  mut original = "mame -state \"/saves/resume.sta\" -ctrlrpath \"/controllers\" -nvram_directory \"/saves/nvram\" -rompath \"/roms\" mslug\n"
+  (write content original).unwrap
+  mut out = tempfile_tempdir.unwrap
+  _tup4 = (stage (plan content) (EmulatorExecutable.Native "/retroarch") BloodMode.Red out.path).unwrap
+  mut staged = _tup4[0]
+  mut files = _tup4[1]
+  assert_eq_macro (read_to_string content).unwrap original
+  mut command_path = staged.retroarch_content.unwrap.content
+  assert_eq_macro command_path.file_name.unwrap "mslug.cmd"
+  mut command = (read_to_string command_path).unwrap
+  assert_macro (command.starts_with "mslug -autoboot_delay ")
+  assert_macro (command.trim.ends_with (crate_mame_command_options original "mslug").unwrap)
+  assert_macro (command.contains "-autoboot_delay 0 -autoboot_script")
+  assert_eq_macro files.length 3
+  assert_macro ((read_to_string files[0]).unwrap.ends_with "adapter.start(true)\n")
+
+# rs:arcade_settings.rs:273
+def blood_session_rejects_competing_scripts_and_ambiguous_content -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut content = root.path.join "mslug.cmd"
+  (write content "mame -script custom.lua mslug").unwrap
+  mut out = tempfile_tempdir.unwrap
+  mut exe = EmulatorExecutable.Native "/retroarch"
+  assert_macro (stage (plan content) exe BloodMode.Red out.path).is_none
+  mut content = root.path.join "mslug.zip"
+  mut input = plan content
+  input.arguments.push content
+  assert_macro (stage input exe BloodMode.Red out.path).is_none
+  assert_macro (quote (Path_new "/bad\npath")).is_none
+
+# rs:arcade_settings.rs:288
+def blood_session_flatpak_keeps_rom_path_and_shared_session_files -> i64
+  mut root = tempfile_tempdir.unwrap
+  mut content = root.path.join "mslug2.zip"
+  mut original = plan content
+  mut input = original
+  input.program = "/usr/bin/flatpak"
+  input.arguments.splice (0..0) ["run", "org.libretro.RetroArch"]
+  mut out = tempfile_tempdir.unwrap
+  mut exe = EmulatorExecutable.Flatpak { app_id: "org.libretro.RetroArch", command: "/usr/bin/flatpak" }
+  _tup5 = (stage input exe BloodMode.Censored out.path).unwrap
+  mut staged = _tup5[0]
+  mut files = _tup5[1]
+  mut command = (read_to_string files[1]).unwrap
+  assert_macro (command.starts_with "mslug2 -autoboot_delay ")
+  assert_macro (command.contains "-rompath ${(quote root.path).unwrap}")
+  assert_macro ((read_to_string files[0]).unwrap.ends_with "adapter.start(false)\n")
+  assert_macro (staged.arguments.contains "--appendconfig")
+  assert_eq_macro staged.retroarch_content.unwrap.content.file_stem.unwrap "mslug2"
+  assert_eq_macro input.retroarch_content original.retroarch_content
+

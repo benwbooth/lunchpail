@@ -1,0 +1,252 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native SDL3 launch-time inventory, calibration ownership and the private
+## config file. The user's own xemu.toml is never opened.
+# use super::{BTreeMapRef,Standard,settings}
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{Snapshot,file_hash}
+# use std::{collections::HashMap,process::Command,sync::atomic::AtomicBool}
+# rs:session.rs:17
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  (((command.arg "--sdl-library").arg setup.sdl_library).arg "--hint").arg "SDL_JOYSTICK_LINUX_CLASSIC=1"
+  _if0 = path
+  if _if0.is_some
+    mut path = _if0.unwrap
+    (command.arg "--bindings-for-path").arg path
+  _tup1 = capture command cancel?
+  mut output = _tup1[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid xemu SDL capture"?
+  ensure_macro (((snapshot.library.canonicalize? == setup.sdl_library.canonicalize?) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) and ((snapshot.effective_hints.get "SDL_JOYSTICK_LINUX_CLASSIC").and_then Option_as_deref == Some "1")) "xemu helper inspected a different SDL runtime or backend"
+  Ok snapshot
+
+# rs:session.rs:46
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.resolved = None
+    device.linux_classic = None
+  snapshot
+
+## Match a raw joystick control against a resolved gamepad binding and
+## return the standard index the binding feeds.
+# rs:session.rs:56
+def standard_for resolved:ResolvedGamepad raw:Raw -> Option[Standard]
+  resolved.bindings.find_map fn (binding)
+    mut matches = match_expr [binding.input, raw]
+    matches.then (fn () = match_expr binding.output)
+
+# rs:session.rs:90
+enum Raw
+  Button(i64)
+  Axis(i64)
+  Hat { hat: i64, mask: i64 }
+
+## Translate one player's calibrated controls into the per-controller
+## standard-index mapping fields.
+# rs:session.rs:98
+def calibrated_mapping calibration:Calibration snapshot:Snapshot runtime_path:String -> Result[BTreeMapRef]
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "xemu native calibration requires Linux"
+  mut device = (snapshot.devices.rs_compat.str_find (fn (device) = device.path.as_deref == Some runtime_path)).context "xemu device disappeared from the snapshot"?
+  mut resolved = device.resolved.as_ref.context "xemu SDL gamepad bindings are absent; the device is not a gamepad"?
+  resolved.validate?
+  mut classic = device.linux_classic.as_ref.context "xemu classic joystick numbering is absent; the pinned classic backend did not capture it"?
+  mut physical = PhysicalMap.Classic classic
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == settings.PROFILE_ID)).context "Missing native xemu profile"?
+  mut plan = calibration.plan_profile profile?
+  mut fields = BTreeMapRef_default
+  mut raws: Map[String, Raw] = Dict {}
+  for row in plan.rows
+    mut input = row.input.as_ref.context "xemu gameplay control is not calibrated"?
+    mut native = input.native.as_ref.context "xemu requires measured native controls"?
+    mut raw = match_expr (physical.control native.code?)
+    raws.insert row.target_id raw
+  for _for2 in super.BUTTON_FIELDS.chain super.OPTIONAL_BUTTON_FIELDS
+    mut control = _for2[0]
+    mut field = _for2[1]
+    _tup3 = [control, field]
+    mut control = _tup3[0]
+    mut field = _tup3[1]
+    _if4 = raws.get control
+    if _if4.is_some
+      mut raw = _if4.unwrap
+      _m5 = standard_for resolved raw
+      match _m5
+        Some ->
+          mut index = _m5.unwrap
+          fields.buttons.insert field index
+        Some -> bail_macro "xemu control {control} has no standard gamepad button on this device"
+  for _for6 in super.TRIGGER_FIELDS
+    mut control = _for6[0]
+    mut field = _for6[1]
+    _tup7 = [control, field]
+    mut control = _tup7[0]
+    mut field = _tup7[1]
+    _if8 = raws.get control
+    if _if8.is_some
+      mut raw = _if8.unwrap
+      _m9 = standard_for resolved raw
+      match _m9
+        Some ->
+          mut index = _m9.unwrap
+          fields.axes.insert field index
+        Some -> bail_macro "xemu trigger {control} has no standard gamepad axis on this device"
+  for _for10 in super.AXIS_PAIRS
+    mut negative = _for10[0]
+    mut positive = _for10[1]
+    mut field = _for10[2]
+    mut invert_field = _for10[3]
+    _tup11 = [negative, positive, field, invert_field]
+    mut negative = _tup11[0]
+    mut positive = _tup11[1]
+    mut field = _tup11[2]
+    mut invert_field = _tup11[3]
+    _opt12 = [raws.get negative, raws.get positive]
+    if (_opt12[0].is_none) or (_opt12[1].is_none)
+      continue
+    mut neg = _opt12[0].unwrap
+    mut pos = _opt12[1].unwrap
+    _opt13 = [neg, pos]
+    if false
+      bail_macro "xemu stick directions for {field} must live on axes"
+    ensure_macro (neg_axis == pos_axis) "xemu stick directions for {field} span two different axes"
+    _opt14 = standard_for resolved neg
+    if _opt14.is_none
+      bail_macro "xemu stick {field} has no standard gamepad axis"
+    fields.axes.insert field index
+    mut binding = (resolved.bindings.rs_compat.str_find (fn (binding) = rs_compat.matches_pat binding.output)).context "xemu standard axis binding disappeared"?
+    _le15 = binding.input
+    match _le15
+      lunchpail_controller_probe.bindings.Input.Axis { min } -> 0
+      _ ->
+        bail_macro "xemu standard axis is not bound to a raw axis"
+    mut standard_positive = min < 0
+    mut calibrated_positive_on_positive_half = rs_compat.matches_pat pos and calibrated_half_positive plan positive?
+    if standard_positive != calibrated_positive_on_positive_half
+      fields.inverted.insert invert_field
+  Ok fields
+
+# rs:session.rs:232
+def calibrated_half_positive plan:MappingPlan control:String -> Result[bool]
+  mut row = (plan.rows.rs_compat.str_find (fn (row) = row.target_id == control)).context "xemu stick control disappeared from the plan"?
+  mut native = (row.input.as_ref.and_then (fn (input) = input.native.as_ref)).context "xemu stick control lacks a native binding"?
+  Ok (native.direction > 0)
+
+# rs:session.rs:249
+struct PreparedSession
+  directory: TempDir
+  config_path: Path
+  runtime_paths: Array[String]
+  device_indices: Array[Option[i64]]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_path: ""
+    runtime_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:session.rs:261) ---
+# rs:session.rs:262
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro (setup.mcpx_bootrom.is_file and setup.flashrom.is_file) "xemu needs the declared MCPX boot ROM and flash image to exist"
+  mut selected = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    mut device = matches.next.context "xemu selected controller is disconnected"?
+    ensure_macro (matches.next.is_none and not device.is_virtual) "xemu requires an unambiguous physical controller"
+    selected.push device.device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut guids: Array[Tuple[i64, String, BTreeMapRef]] = []
+  mut runtime_paths = []
+  mut device_indices = []
+  for _for16 in setup.players.zip selected
+    mut player = _for16[0]
+    mut selected = _for16[1]
+    mut path = topology.resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "xemu physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (runtime_paths.contains path)) "xemu players resolved to the same native controller"
+    mut captured = observe setup (Some path) cancel?
+    topology.verify?
+    mut device = captured.device_at_path path?
+    device_indices.push device.gamepad_index
+    platform_require_unique_sdl3_path captured.devices path?
+    mut guid = device.guid
+    mut mapping = calibrated_mapping ((calibrations.get player.controller_id).context "xemu calibration disappeared"?) captured path?
+    ensure_macro (guids.all (fn (_, existing, _) = existing != guid)) "xemu cannot distinguish controllers sharing one SDL GUID"
+    guids.push [usize_from player.player, guid, mapping]
+    runtime_paths.push path
+  mut references = guids |> map (fn (port, guid, mapping) = [port, guid, mapping])
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-xemu-").tempdir?
+  mut config_path = directory.path.join "xemu.toml"
+  write config_path (config_toml references setup.content setup.mcpx_bootrom setup.flashrom?)?
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.content, setup.mcpx_bootrom, setup.flashrom]
+    hashes.insert path (file_hash path?)
+  hashes.insert config_path (file_hash config_path?)
+  mut session = (PreparedSession
+    directory: directory
+    config_path: config_path
+    runtime_paths: runtime_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:session.rs:389
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for17 in self.hashes
+    mut path = _for17[0]
+    mut expected = _for17[1]
+    ensure_macro (file_hash path? == expected) "xemu launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  for _for18 in self.runtime_paths.zip self.device_indices
+    mut path = _for18[0]
+    mut index = _for18[1]
+    mut device = (fresh.device_at_path path).with_context (fn () = "xemu controller disappeared: $path")?
+    ensure_macro (device.gamepad_index == index) "xemu SDL joystick moved before launch"
+    platform_require_unique_sdl3_path fresh.devices path?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:session.rs:418
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:session.rs:426
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  for path in self.runtime_paths
+    platform_require_unique_sdl3_path fresh.devices path?
+  Ok 
+

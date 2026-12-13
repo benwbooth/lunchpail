@@ -1,0 +1,76 @@
+## Auto-ported from guided.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## First-launch discovery for the audited Nestopia UE Flatpak. Synthesizes a
+## launch-scoped saved setup instead of failing for a missing hand-written
+## entry (mgba/gopher64 precedent). Settings review never calls this.
+# use super::{flatpak,settings::{Player,SavedSetup},}
+# use crate::{controller_native_process::{cancelled,capture},emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},platform_process::host_command,}
+# use anyhow::{Context,Result,ensure}
+# use std::{path::{Component,PathBuf},sync::atomic::AtomicBool,}
+# rs:guided.rs:20
+def flatpak_output command:Path args:Array[String] -> Result[String]
+  mut process = host_command command
+  process.args args
+  _tup0 = capture process (rs_compat.atomic_new false)?
+  mut output = _tup0[0]
+  ((String_from_utf8 output).context "Nestopia Flatpak info was not UTF-8") |> map (fn (value) = value.trim)
+
+## Probe helper: explicit override for integration tests, else the sibling
+## controller-probe binary beside the Lunchpail executable.
+# rs:guided.rs:31
+def helper -> Result[Path]
+  _if1 = var_os "LUNCHPAIL_CONTROLLER_PROBE"
+  if _if1.is_some
+    mut path = _if1.unwrap
+    mut path = Path path
+    ensure_macro path.is_file "LUNCHPAIL_CONTROLLER_PROBE does not name a file"
+    return Ok path
+  mut path = (current_exe?.parent.context "Missing Lunchpail application directory"?).join "lunchpail-controller-probe"
+  ensure_macro path.is_file "This Lunchpail installation is missing lunchpail-controller-probe; install the full package"
+  Ok path
+
+# rs:guided.rs:51
+def discover option:RomEmulatorOption plan:LaunchPlan ids:Array[String] cancel:AtomicBool -> Result[SavedSetup]
+  cancelled cancel?
+  ensure_macro ((1..=2).contains ids.length) "Nestopia UE supports one or two players; assign players in Controller setup"
+  _le2 = option.executable
+  match _le2
+    EmulatorExecutable.Flatpak { command, app_id } -> 0
+    _ ->
+      bail_macro "Nestopia automatic discovery supports only its audited Flatpak"
+  ensure_macro (app_id == flatpak.APP_ID) "Nestopia adapter supports only the audited Flathub application"
+  ensure_macro (plan.environment.is_empty and plan.retroarch_content.is_none) "Custom Nestopia launcher environments need explicit runtime resolution"
+  ensure_macro (((plan.arguments.length == 4) and (plan.arguments[0] == "run")) and (plan.arguments[2] == flatpak.APP_ID)) "Nestopia Flatpak launch requires the ordinary one-ROM argument plan"
+  mut grant = (plan.arguments[1].to_str.and_then (fn (value) = value.rs_compat.str_strip_prefix "--filesystem=")).context "Nestopia Flatpak launch is missing its ROM-directory grant"?
+  ensure_macro (not (grant.contains ":") and ((Path grant).canonicalize? == plan.current_directory.canonicalize?)) "Nestopia Flatpak launch grants a directory other than its exact launch directory"
+  mut content = Path plan.arguments[3]
+  ensure_macro ((content.is_absolute and not (content.components.any (fn (part) = part == Component.ParentDir))) and content.is_file) "Nestopia needs the selected ROM's absolute file path"
+  ensure_macro (content.parent.is_some_and (fn (parent) = parent.canonicalize.ok.as_ref == plan.current_directory.canonicalize.ok.as_ref)) "Nestopia ROM must sit directly in its launch directory"
+  mut home = (directories_BaseDirs_new.context "Finding the Nestopia Flatpak profile"?).home_dir.to_path_buf
+  mut config_dir = ((home.join ".var/app").join flatpak.APP_ID).join "config/nestopia"
+  mut source_main_config = config_dir.join "nestopia.conf"
+  mut source_input_config = config_dir.join "input.conf"
+  ensure_macro (source_main_config.is_file and source_input_config.is_file) "Open Nestopia UE once to create nestopia.conf and input.conf, then launch through Lunchpail again"
+  mut commit = flatpak_output command ["info", "--show-commit", flatpak.APP_ID]?
+  ensure_macro (commit == flatpak.APP_COMMIT) "Nestopia Flatpak application is outside the audited deployment"
+  mut runtime_location = flatpak_output command ["info", "--show-location", flatpak.RUNTIME_REF]?
+  mut sdl_library = ((Path runtime_location).join "files").join flatpak.SDL_RELATIVE
+  ensure_macro sdl_library.is_file "Nestopia Flatpak SDL2 library could not be located in the audited runtime"
+  mut setup = SavedSetup
+    emulator_id: option.emulator_id
+    content: content
+    source_main_config: source_main_config
+    source_input_config: source_input_config
+    probe_program: helper?
+    sdl_library: sdl_library
+    executable_sha256: flatpak.APP_EXECUTABLE_SHA256
+    players: (ids.enumerate |> map (fn (index, id) = Player { player: (u8_try_from (index + 1)).unwrap, controller_id: id }))
+  setup.validate?
+  cancelled cancel?
+  Ok setup
+

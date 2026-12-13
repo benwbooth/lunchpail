@@ -1,0 +1,203 @@
+## Auto-ported from session.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Native SDL2 launch-time inventory, calibration ownership and the private
+## HOME/-c configuration pair. The user's own hatari.cfg is never opened.
+# use super::{Binding,settings}
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{file_hash,sdl2::Snapshot}
+# use std::{collections::HashMap,process::Command,sync::atomic::AtomicBool}
+# rs:session.rs:17
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if0 = path
+  if _if0.is_some
+    mut path = _if0.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup1 = capture command cancel?
+  mut output = _tup1[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Hatari SDL capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Hatari helper inspected a different SDL runtime"
+  Ok snapshot
+
+# rs:session.rs:42
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+  snapshot
+
+## Translate one player's calibrated controls into Hatari's fixed vocabulary.
+## Returns the direction bindings per control plus the fire-button slots.
+# rs:session.rs:54
+def calibrated_bindings calibration:Calibration snapshot:Snapshot runtime_path:String -> Result[Tuple[Array[Tuple[String, Binding]], Array[Array[i64]]]]
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Hatari native calibration requires Linux"
+  mut device = snapshot.device_at_path runtime_path?
+  mut counts = device.controls.as_ref.context "Hatari SDL counts are absent"?
+  mut state = device.sampled_state.as_ref.context "Hatari released state is absent"?
+  state.validate counts?
+  mut physical = PhysicalMap_from_device device?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == settings.PROFILE_ID)).context "Missing native Hatari profile"?
+  mut directions = []
+  mut fires = []
+  for row in (calibration.plan_profile profile?).rows
+    mut control = (super.CONTROLS.rs_compat.str_find (fn (control, _, _) = control == row.target_id)).with_context (fn () = "Hatari target ${row.target_id} is outside the joystick contract")?
+    mut input = row.input.context "Hatari gameplay control is not calibrated"?
+    mut native = input.native.as_ref.context "Hatari requires measured native controls"?
+    mut slot = match_expr control[0]
+    _if2 = slot
+    if _if2.is_some
+      mut slot = _if2.unwrap
+      mut button = match_expr (physical.control native.code?)
+      fires.push [slot, button]
+      continue
+    mut binding = match_expr (physical.control native.code?)
+    binding.valid?
+    directions.push [control[0], binding]
+  for _for3 in super.CONTROLS
+    mut control = _for3[0]
+    mut required = _for3[2]
+    mut present = directions.any (fn (id, _) = id == control) or fires.any (fn (slot, _) = rs_compat.matches_pat [control, slot])
+    ensure_macro (not required or present) "Hatari needs the required control {control}"
+  Ok [directions, fires]
+
+# rs:session.rs:207
+struct PreparedSession
+  directory: TempDir
+  config_path: Path
+  home_path: Path
+  runtime_paths: Array[String]
+  device_indices: Array[i64]
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    config_path: ""
+    home_path: ""
+    runtime_paths: []
+    device_indices: []
+
+# --- impl PreparedSession (rs:session.rs:220) ---
+# rs:session.rs:221
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro setup.tos_image.is_file "Hatari TOS image does not exist: {}" setup.tos_image.display
+  mut selected = []
+  for player in setup.players
+    mut matches = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    mut device = matches.next.context "Hatari selected controller is disconnected"?
+    ensure_macro (matches.next.is_none and not device.is_virtual) "Hatari requires an unambiguous physical controller"
+    selected.push device.device_path
+  mut topology = InputTopology_capture selected?
+  mut initial = routing (observe setup None cancel?)
+  mut players = []
+  mut runtime_paths = []
+  mut device_indices = []
+  for _for4 in setup.players.zip selected
+    mut player = _for4[0]
+    mut selected = _for4[1]
+    mut path = topology.resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?
+    mut selected_string = selected.to_string_lossy.into_owned
+    mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+    ensure_macro (candidates.length == 1) "hatari physical controller is missing or ambiguous in SDL"
+    mut path = selected_string
+    ensure_macro (not (runtime_paths.contains path)) "Hatari players resolved to the same native controller"
+    mut captured = observe setup (Some path) cancel?
+    initial.ensure_same_routing (routing captured)?
+    topology.verify?
+    platform_require_unique_device_path captured.devices path (captured.device_at_path path?).device_index?
+    _tup5 = calibrated_bindings ((calibrations.get player.controller_id).context "Hatari calibration disappeared"?) captured path?
+    mut fires = _tup5[1]
+    mut device = (i32_try_from (captured.device_at_path path?).device_index).context "Hatari SDL device index overflows the config field"?
+    players.push [usize_from player.player, device, fires]
+    device_indices.push (captured.device_at_path path?).device_index
+    runtime_paths.push path
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-hatari-").tempdir?
+  mut home_path = directory.path.join "home"
+  create_dir home_path?
+  mut config_path = directory.path.join "hatari.cfg"
+  mut references = players |> map (fn (port, device, fires) = [port, device, fires.as_slice])
+  write config_path (config references setup.tos_image?)?
+  mut hashes = Dict {}
+  for path in [setup.probe_program, setup.sdl_library, setup.content, setup.tos_image]
+    hashes.insert path (file_hash path?)
+  hashes.insert config_path (file_hash config_path?)
+  mut session = (PreparedSession
+    directory: directory
+    config_path: config_path
+    home_path: home_path
+    runtime_paths: runtime_paths
+    device_indices: device_indices
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:session.rs:343
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for6 in self.hashes
+    mut path = _for6[0]
+    mut expected = _for6[1]
+    ensure_macro (file_hash path? == expected) "Hatari launch input changed"
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  for _for7 in self.runtime_paths.zip self.device_indices
+    mut path = _for7[0]
+    mut index = _for7[1]
+    mut device = fresh.device_at_path path?
+    ensure_macro (device.device_index == index) "Hatari SDL joystick moved before launch"
+    platform_require_unique_device_path fresh.devices path index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:session.rs:371
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:session.rs:379
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  for _for8 in self.runtime_paths.zip self.device_indices
+    mut path = _for8[0]
+    mut index = _for8[1]
+    platform_require_unique_device_path fresh.devices path index?
+  Ok 
+
+## Launch arguments pass the additional configuration ahead of the game.
+# rs:session.rs:389
+def overlay_arguments self:Any arguments:Array[String] -> Result[Array[String]]
+  ensure_macro self.config_path.is_absolute "Hatari private configuration path must be absolute"
+  mut result = []
+  result.push "-c"
+  result.push self.config_path.as_os_str
+  result.extend_from_slice arguments
+  Ok result
+

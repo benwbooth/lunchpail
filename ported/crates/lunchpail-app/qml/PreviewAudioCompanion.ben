@@ -1,0 +1,20 @@
+## Auto-ported from PreviewAudioCompanion.qml via ben-port (QML -> BenUI).
+import ui
+
+# qml_import QtQuick
+# qml_import QtMultimedia
+# qml:PreviewAudioCompanion.qml:6 (QtObject)
+ui.QtObject
+  id = companion
+  mut videoSource: String = ""
+  mut videoPosition: i64 = 0
+  mut previewPlaying: bool = false
+  mut unmuted: bool = false
+  mut volume: Any = soundOutput.volume
+  audioSource: Any = audioPlayer.source
+  audioPlaybackState: Any = audioPlayer.playbackState
+  audioMuted: Any = soundOutput.muted
+  # signal playbackError(string message)
+  onVideoPositionChanged = audioPlayer.syncPosition(false)
+  mut output: AudioOutput = DefaultAudioOutput { id : soundOutput muted : !companion.unmuted volume : 0.34 }
+  mut player: MediaPlayer = MediaPlayer { id : audioPlayer property bool positionedForSource : false source : companion.unmuted and companion.previewPlaying ? companion.videoSource : "" audioOutput : soundOutput activeVideoTrack : - 1 loops : MediaPlayer.Infinite function syncPosition(force) { if(!companion.unmuted or !companion.previewPlaying or !seekable or(!force and(!positionedForSource or playbackState != = MediaPlayer.PlayingState))) return const target = duration > 0 ? Math.min(Math.max(0, companion.videoPosition), duration) : Math.max(0, companion.videoPosition) if(force or Math.abs(position - target) > 500) position = target } function startIfReady() { if(!companion.unmuted or !companion.previewPlaying or source.toString().length == = 0 or(mediaStatus != = MediaPlayer.LoadedMedia and mediaStatus != = MediaPlayer.BufferedMedia)) return if(!positionedForSource) { positionedForSource = true syncPosition(true) } if(playbackState != = MediaPlayer.PlayingState) play() } onSourceChanged : { positionedForSource = false if(source.toString().length == = 0) stop() else Qt.callLater(startIfReady) } onMediaStatusChanged : startIfReady() onSeekableChanged : { if(audioPlayer.seekable and positionedForSource) syncPosition(true) } onErrorOccurred : function(error, errorString) { companion.playbackError(errorString) } }

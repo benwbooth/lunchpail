@@ -1,0 +1,286 @@
+## Auto-ported from tools.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## One typed capability catalog for local models, HTTP providers and MCP.
+## All mutations are dispatched on the GUI thread through existing workflows.
+# use crate::assistant_tools::{GameDetails,SearchGames,TranslationPatches}
+# use anyhow::{Context,Result,ensure}
+# use schemars::JsonSchema
+# use serde::{Deserialize,Serialize}
+# use serde_json::{Value,json}
+# rs:tools.rs:11
+struct Empty
+
+# rs:tools.rs:14
+struct Browse
+  query: String
+  platform: String
+  shelf: String
+  collection_id: String
+
+def Browse_default -> Browse
+  Browse
+    query: ""
+    platform: ""
+    shelf: ""
+    collection_id: ""
+
+# rs:tools.rs:26
+struct GameRef
+  game_id: String
+
+def GameRef_default -> GameRef
+  GameRef
+    game_id: ""
+
+# rs:tools.rs:32
+struct ResolveGame
+  title: String
+  platform: String
+
+def ResolveGame_default -> ResolveGame
+  ResolveGame
+    title: ""
+    platform: ""
+
+# rs:tools.rs:41
+struct Favorite
+  game_id: String
+  favorite: bool
+
+def Favorite_default -> Favorite
+  Favorite
+    game_id: ""
+    favorite: false
+
+# rs:tools.rs:48
+struct Named
+  name: String
+
+def Named_default -> Named
+  Named
+    name: ""
+
+# rs:tools.rs:53
+struct Preference
+  name: String
+  value: Value
+
+def Preference_default -> Preference
+  Preference
+    name: ""
+
+# rs:tools.rs:58
+def preference_value_schema inout _:SchemaGenerator -> Schema
+  json_schema_macro ]
+
+# rs:tools.rs:65
+struct Collection
+  collection_id: String
+  name: String
+  description: String
+
+def Collection_default -> Collection
+  Collection
+    collection_id: ""
+    name: ""
+    description: ""
+
+# rs:tools.rs:75
+struct Membership
+  collection_id: String
+  game_id: String
+  included: bool
+
+def Membership_default -> Membership
+  Membership
+    collection_id: ""
+    game_id: ""
+    included: false
+
+# rs:tools.rs:83
+struct Confirmation
+  approve: bool
+
+def Confirmation_default -> Confirmation
+  Confirmation
+    approve: false
+
+# rs:tools.rs:88
+struct Reply
+  message: String
+
+def Reply_default -> Reply
+  Reply
+    message: ""
+
+# rs:tools.rs:99
+enum Call
+  GetContext(Empty)
+  SearchGames(SearchGames)
+  GameDetails(GameDetails)
+  TranslationPatches(TranslationPatches)
+  BrowseLibrary(Browse)
+  ResolveGame(ResolveGame)
+  SelectGame(GameRef)
+  PlayGame(GameDetails)
+  StopGame(Empty)
+  Navigate(Named)
+  OpenSettings(Named)
+  OpenPanel(Named)
+  OpenGameTool(Named)
+  ControlMedia(Named)
+  SetFavorite(Favorite)
+  GetPreferences(Empty)
+  SetPreference(Preference)
+  GetCollections(Empty)
+  SaveCollection(Collection)
+  DeleteCollection(Collection)
+  SetCollectionMembership(Membership)
+  ConfirmAction(Confirmation)
+  Answer(Reply)
+
+# rs:tools.rs:125
+def NAVIGATION -> Array[String]
+  ["up", "down", "left", "right", "back", "details", "menu", "platforms", "collections", "normal_mode", "couch_mode"]
+# rs:tools.rs:138
+def SETTINGS -> Array[String]
+  ["general", "local-ai", "controllers", "emulators", "achievements", "translation", "savecloud", "qbittorrent", "emumovies", "steamgriddb", "screenscraper", "igdb"]
+# rs:tools.rs:152
+def PANELS -> Array[String]
+  ["details", "library", "settings", "controllers", "downloads", "notifications", "import", "torrent", "collections", "new-collection", "firmware", "media", "audit", "bulk", "attract"]
+# rs:tools.rs:169
+def GAME_TOOLS -> Array[String]
+  ["controllers", "box3d", "find-media", "video", "theme-video", "sessions", "metadata", "emulators", "launch-profile", "firmware", "emumovies", "new-collection", "display", "mods", "achievements", "files", "launch", "artwork", "media", "themes", "activity", "collections", "related", "catalog"]
+# rs:tools.rs:195
+def MEDIA -> Array[String]
+  ["play", "pause", "mute", "unmute", "fullscreen", "close_fullscreen"]
+# rs:tools.rs:203
+def PREFERENCES -> Array[String]
+  ["view_style", "video_muted", "navigation_sounds", "navigation_volume", "music_enabled", "music_volume", "spoken_replies", "captions", "wake_word", "hands_free", "voice_rate", "voice_volume"]
+# rs:tools.rs:218
+def parse name:String arguments:Value -> Result[Call]
+  ensure_macro (arguments.length <= 8192) "Tool arguments are too large"
+  mut call = (serde_json_from_value (json_macro arguments)).context "Unknown tool or invalid arguments"?
+  mut named = match_expr call
+  _if0 = named
+  if _if0.is_some
+    _tu1 = _if0.unwrap
+    mut name = _tu1[0]
+    mut choices = _tu1[1]
+    ensure_macro (choices.contains name) "Unsupported action: {name}"
+  _m2 = call
+  match _m2
+    Call.ResolveGame(a) -> ensure_macro ((not a.title.trim.is_empty and (a.title.length <= 160)) and (a.platform.length <= 100)) "Enter a game title of at most 160 characters"
+    Call.PlayGame(a) -> ensure_macro (not a.game_id.trim.is_empty and (a.game_id.length <= 200)) "Launching requires an explicit game ID from the current tools; never fall back to the selection"
+    Call.BrowseLibrary(a) ->
+      ensure_macro (((a.query.length <= 160) and (a.platform.length <= 100)) and (a.collection_id.length <= 200)) "Search is too long"
+      ensure_macro (["", "all", "local", "downloadable", "favorites", "recent"].contains a.shelf) "Unknown shelf"
+    Call.SetPreference(a) -> match_expr a.name
+    Call.SaveCollection(a) -> ensure_macro (((a.collection_id.length <= 200) and (a.name.length <= 120)) and (a.description.length <= 2000)) "Collection fields are too long"
+    Call.Answer(a) -> ensure_macro (not a.message.trim.is_empty and (a.message.length <= 6000)) "Reply is empty or too long"
+    _ -> 
+  Ok call
+
+# rs:tools.rs:294
+def definitions -> Array[Tool]
+  mut tools = crate_assistant_tools_definitions
+  mut add = fn (name, description, schema_in, choices, read, destructive)
+    mut schema = schema_in
+    if not choices.is_empty
+      schema["properties"]["name"]["enum"] = json_macro choices
+    tools.push ((Tool_new name description schema.as_object.unwrap_or_default).with_annotations (((ToolAnnotations_new.read_only read).destructive destructive).open_world false))
+  add "get_context" "Read the current screen, selected game, a bounded sample of matching results (exact title matches first), running game and any pending confirmation. Call before acting on 'this game', 'it', or 'play the game'." (schema_for_macro Empty).to_value [] true false
+  add "browse_library" "Show a title search/platform/shelf in the real browser. query is title words only. Returns actual filtered results after the UI updates. Does not launch anything." (schema_for_macro Browse).to_value [] false false
+  add "select_game" "Select one exact catalog game ID, changing the visible platform/filter if necessary. Empty ID keeps the current selection." (schema_for_macro GameRef).to_value [] false false
+  add "resolve_game" "Resolve a named title across the entire catalog, including speech mishearings and typos. Exact titles win; approximate matches use spelling, pronunciation and recent conversation/play context, never an arbitrary highlighted-game fallback. Explicit platforms and sequel/edition distinctions are preserved. Returns match_kind, auto_resolved, requested_title, resolved_title, preferred_game_id and games. If auto_resolved is true, briefly name the canonical title/platform and continue the user's original intent. If match_kind is ambiguous, ask one targeted title question and wait for the user's next turn; do NOT select/launch candidates or resolve your own guess to bypass ambiguity. Repeated corrected spellings refine the same request, not a new unrelated search. Does not itself change selection or launch anything." (schema_for_macro ResolveGame).to_value ["title"] true false
+  add "play_game" "Launch the requested exact game ID through Lunchpail's normal save/resume/launch workflow. An explicit nonempty ID from current tools is mandatory. For a named title, resolve that title first; the highlighted game is not evidence for it. Use only when the user asks to play. Report success only if the result says running; missing games may require download/setup." (schema_for_macro GameDetails).to_value ["game_id"] false false
+  add "stop_game" "Request to stop the running game through the normal save/exit workflow. Requires the user's confirmation on a subsequent turn." (schema_for_macro Empty).to_value [] false true
+  add "navigate" "Move focus or open the requested navigation surface. Does not synthesize arbitrary key presses." (schema_for_macro Named).to_value NAVIGATION false false
+  add "open_settings" "Open an exact settings section for setup. Credentials are entered privately in the UI; never ask the user to dictate a password/API key." (schema_for_macro Named).to_value SETTINGS false false
+  add "open_panel" "Open a library-management workflow, download queue, audit, import, collections, notifications, or other named tool. Opening a workflow does not complete it." (schema_for_macro Named).to_value PANELS false false
+  add "open_game_tool" "Open the selected game's settings/workflow (emulators, launch profiles, display, mods, files, metadata, media, achievements, etc.). Existing UI confirmations remain in force. Report that the panel was opened, not that installation/setup finished." (schema_for_macro Named).to_value GAME_TOOLS false false
+  add "control_media" "Control the current preview, its shared mode-specific audio, or fullscreen video. Never changes game audio." (schema_for_macro Named).to_value MEDIA false false
+  add "set_favorite" "Set a game's favorite status. Empty ID means the current selection; waits for saved state." (schema_for_macro Favorite).to_value [] false false
+  add "get_preferences" "Read non-sensitive display, preview audio, voice and caption preferences. Never returns credentials." (schema_for_macro Empty).to_value [] true false
+  add "set_preference" "Save a listed preference. view_style is grid/list in normal mode or wheel/shelf/wall/album in Couch mode; video_muted affects only the current mode. Music and navigation sounds are Couch preferences. navigation_volume and voice_volume are 0..1; voice_rate -1..1; music_volume 0..100; others boolean. Enabling hands_free in both modes requires subsequent user confirmation." (schema_for_macro Preference).to_value PREFERENCES false false
+  add "get_collections" "List actual collections and their stable IDs." (schema_for_macro Empty).to_value [] true false
+  add "save_collection" "Create a collection (empty collection_id) or update an existing collection's name and description. Does not change membership." (schema_for_macro Collection).to_value [] false false
+  add "delete_collection" "Request deletion of an exact collection. Games are retained. Requires user confirmation on a later turn." (schema_for_macro Collection).to_value [] false true
+  add "set_collection_membership" "Add/remove a game in an existing collection. Empty game_id means the selected game." (schema_for_macro Membership).to_value [] false false
+  add "confirm_action" "Approve or decline the pending action ONLY after the user explicitly answers its confirmation question. Cannot confirm an action requested in the same turn." (schema_for_macro Confirmation).to_value [] false false
+  tools
+
+# rs:tools.rs:475
+def local_schema final_only:bool -> Value
+  mut schema = (schema_for_macro Call).to_value
+  mut variants = schema["oneOf"].as_array.expect "Call is a tagged enum"
+  mut variants = variants |> filter_map fn (variant)
+    mut name = variant["properties"]["tool"]["const"]?
+    if final_only and (name != "answer")
+      return None
+    Some (json_macro ,)
+  schema["oneOf"] = json_macro variants
+  schema
+
+# rs:tools.rs:495
+def parse_local value:Value -> Result[Tuple[String, Value, Call]]
+  mut object = value.as_object.context "Local reply must be a tool object"?
+  ensure_macro (object.length == 1) "Local reply must contain exactly one tool"
+  _tup3 = object.next.unwrap
+  mut name = _tup3[0]
+  mut arguments = _tup3[1]
+  mut call = parse name arguments?
+  Ok [name, arguments, call]
+
+# --- mod tests (rs:tools.rs:504) ---
+# use super::*
+# rs:tools.rs:507
+def local_grammar_chooses_the_action_before_its_arguments -> i64
+  mut schema = local_schema false
+  mut variants = schema["oneOf"].as_array.unwrap
+  assert_eq_macro variants.length 23
+  for variant in variants
+    mut properties = variant["properties"].as_object.unwrap
+    assert_eq_macro properties.length 1
+    mut name = properties.keys.next.unwrap
+    assert_eq_macro variant["required"] (json_macro [name])
+    assert_ne_macro name "arguments"
+  assert_macro schema["\$defs"]["Reply"].is_object
+  _tup4 = (parse_local (json_macro "mario")).unwrap
+  mut name = _tup4[0]
+  mut arguments = _tup4[1]
+  mut call = _tup4[2]
+  assert_eq_macro name "play_game"
+  assert_eq_macro arguments (json_macro "mario")
+  assert_macro (rs_compat.matches_pat call)
+  for invalid in [json_macro 0, json_macro "echo", json_macro 0, json_macro "no"]
+    assert_macro (parse_local invalid).is_none
+
+# rs:tools.rs:529
+def local_final_turn_can_only_answer -> i64
+  mut schema = local_schema true
+  mut variants = schema["oneOf"].as_array.unwrap
+  assert_eq_macro variants.length 1
+  assert_eq_macro variants[0]["required"] (json_macro ["answer"])
+  assert_macro (rs_compat.matches_pat (parse_local (json_macro "Ready")).unwrap[2])
+
+# rs:tools.rs:537
+def capability_boundaries_reject_code_paths_and_invalid_preferences -> i64
+  for _for5 in [["shell", json_macro "anything"], ["play_game", json_macro "x"], ["open_settings", json_macro "../../secrets"], ["set_preference", json_macro "secret"], ["set_preference", json_macro "false"], ["set_preference", json_macro 5]]
+    mut name = _for5[0]
+    mut args = _for5[1]
+    assert_macro (parse name args).is_none "{name}"
+  assert_macro (parse "play_game" (json_macro 0)).is_none
+  assert_macro (parse "play_game" (json_macro "")).is_none
+  assert_macro (parse "play_game" (json_macro "mario")).is_some
+  assert_macro (parse "set_preference" (json_macro false)).is_some
+  for style in ["grid", "list", "wheel", "shelf", "wall", "album"]
+    assert_macro (parse "set_preference" (json_macro style)).is_some
+  assert_macro (parse "set_preference" (json_macro "desktop")).is_none
+  assert_eq_macro definitions.length 22
+

@@ -1,0 +1,134 @@
+## Auto-ported from controller_hatari.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Read-only prerequisites for Hatari's explicit libretro input contracts.
+## This does not install firmware or rewrite the user's native configuration.
+# use anyhow::{Context,Result,ensure}
+# use sha2::{Digest,Sha256}
+# use std::io::Read
+# use std::path::{Path,PathBuf}
+# rs:controller_hatari.rs:9
+struct FileState
+  canonical: Path
+  sha256: Array[i64]
+
+def FileState_default -> FileState
+  FileState
+    canonical: ""
+    sha256: []
+
+# rs:controller_hatari.rs:14
+def inspect_file path:Path maximum:i64 required:bool validate:Any -> Result[Option[FileState]]
+  _m0 = symlink_metadata path
+  match _m0
+    Err ->
+      mut error = _m0.unwrap
+      if (error.kind == NotFound) and not required
+        return Ok None
+    Err ->
+      mut error = _m0.unwrap
+      return (Err error).with_context (fn () = "Inspecting Hatari input prerequisite ${path.display}")
+    Ok ->
+      0
+  mut canonical = path.canonicalize.with_context (fn () = "Resolving ${path.display}")?
+  mut file = open canonical?
+  mut metadata = file.metadata?
+  ensure_macro ((metadata.is_file and (metadata.length <= maximum)) and (not required or (metadata.length > 0))) "Hatari prerequisite must be a bounded regular file: {}" path.display
+  mut bytes = []
+  (file.take (maximum + 1)).read_to_end bytes?
+  ensure_macro ((bytes.length <= maximum) and (bytes.length == metadata.length)) "Hatari prerequisite changed while reading: {}" path.display
+  ensure_macro (path.canonicalize? == canonical) "Hatari prerequisite was redirected while reading"
+  validate bytes?
+  Ok (Some (FileState { canonical: canonical, sha256: (Sha256_digest bytes) }))
+
+## Require user settings that override the build-specific global configuration.
+## Hatari loads the first matching section, with the last assignment winning.
+## Accept a deliberately unambiguous subset instead of guessing at malformed INI.
+# rs:controller_hatari.rs:60
+def validate_extra_ports bytes:Array[i64] -> Result[i64]
+  mut text = (from_utf8 bytes).context "Hatari configuration must be UTF-8"?
+  ensure_macro (not (text.starts_with "\u{feff}") and not (text.contains "\0")) "Hatari configuration contains an ambiguous BOM or NUL"
+  mut seen = array_repeat false 4
+  mut disabled = array_repeat false 4
+  mut section = None
+  for line in text.split_inclusive "\n"
+    ensure_macro (line.length < 1023) "Hatari configuration line exceeds the supported parser limit"
+    mut line = line.trim_matches (fn (c) = c.is_ascii_whitespace)
+    if line.is_empty or line.starts_with "#"
+      continue
+    if line.starts_with "["
+      ensure_macro (line.ends_with "]" and not (line[1:line.length - 1].contains ["[", "]"])) "Hatari configuration has an ambiguous section header"
+      section = match_expr line
+      _if1 = section
+      if _if1.is_some
+        mut index = _if1.unwrap
+        ensure_macro (not seen[index]) "Hatari configuration repeats an extra joystick section"
+        seen[index] = true
+    else
+      _if2 = section
+      if _if2.is_some
+        mut index = _if2.unwrap
+        _if3 = line.split_once "="
+        if _if3.is_some
+          _tu4 = _if3.unwrap
+          mut key = _tu4[0]
+          mut value = _tu4[1]
+          if key.trim_matches (fn (c) = c.is_ascii_whitespace) == "nJoystickMode"
+            ensure_macro (value.trim_matches (fn (c) = c.is_ascii_whitespace) == "0") "Hatari extra joystick ports 2 through 5 must be explicitly disabled (nJoystickMode = 0); saved settings were not changed"
+            disabled[index] = true
+  ensure_macro (disabled.all (fn (value) = value)) "Hatari needs explicit nJoystickMode = 0 in each [Joystick2] through [Joystick5] section of hatari.cfg to override global input settings; use native setup to configure these ports"
+  Ok 
+
+# rs:controller_hatari.rs:118
+struct InputSnapshot
+  system: Path
+  save: Path
+  canonical_system: Path
+  canonical_save: Path
+  bios: Option[FileState]
+  user_config: Option[FileState]
+
+def InputSnapshot_default -> InputSnapshot
+  InputSnapshot
+    system: ""
+    save: ""
+    canonical_system: ""
+    canonical_save: ""
+    bios: None
+    user_config: None
+
+# --- impl InputSnapshot (rs:controller_hatari.rs:127) ---
+# rs:controller_hatari.rs:128
+def InputSnapshot_verify self:InputSnapshot -> Result[i64]
+  ensure_macro (((self.system.is_dir and self.save.is_dir) and (self.system.canonicalize? == self.canonical_system)) and (self.save.canonicalize? == self.canonical_save)) "Hatari system or save directory changed during input preparation"
+  ensure_macro (inspect_file (self.system.join "tos.img") ((16 * 1024) * 1024) true (fn (_) = Ok )? == self.bios) "Hatari TOS image changed during input preparation"
+  ensure_macro (inspect_file (self.save.join "hatari.cfg") (1024 * 1024) true validate_extra_ports? == self.user_config) "Hatari native configuration changed during input preparation"
+  Ok 
+
+# rs:controller_hatari.rs:157
+def InputSnapshot_append_config self:InputSnapshot -> Result[String]
+  mut encode = fn (path)
+    mut value = path.to_str.context "Hatari directories must be UTF-8"?
+    ensure_macro (not (value.rs_compat.str_chars.any (fn (c) = c.is_control or rs_compat.matches_pat c))) "Hatari directory cannot be represented in RetroArch configuration"
+    Ok value
+  Ok "system_directory = \"${encode self.system?}\"\nsavefile_directory = \"${encode self.save?}\"\nsort_savefiles_enable = \"false\"\nsort_savefiles_by_content_enable = \"false\"\nsavefiles_in_content_dir = \"false\"\n"
+
+# rs:controller_hatari.rs:176
+def prepare system:Path save:Path -> Result[InputSnapshot]
+  ensure_macro (((system.is_absolute and system.is_dir) and save.is_absolute) and save.is_dir) "Hatari input preparation requires existing absolute system and save directories"
+  mut snapshot = InputSnapshot
+    system: system
+    save: save
+    canonical_system: system.canonicalize?
+    canonical_save: save.canonicalize?
+    bios: (inspect_file (system.join "tos.img") ((16 * 1024) * 1024) true (fn (_) = Ok )?)
+    user_config: (inspect_file (save.join "hatari.cfg") (1024 * 1024) true validate_extra_ports?)
+  snapshot.append_config?
+  snapshot.verify?
+  Ok snapshot
+

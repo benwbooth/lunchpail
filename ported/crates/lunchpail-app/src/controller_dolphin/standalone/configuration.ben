@@ -1,0 +1,79 @@
+## Auto-ported from configuration.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Session configuration replacements. Preparation reads but never edits sources.
+# use super::{Pad,render,render_profile,select_game_profiles,settings::SavedSetup}
+# use crate::controller_dolphin::{NativeIni,NativePaths,NativeSnapshot,merge_native_ini,profile_choices,snapshot_native,}
+# use anyhow::{Context,Result,ensure}
+# use std::{collections::BTreeMap,path::{Path,PathBuf},}
+# rs:configuration.rs:12
+struct PreparedConfiguration
+  source: NativeSnapshot
+  replacements: Map[Path, Array[i64]]
+
+# --- impl PreparedConfiguration (rs:configuration.rs:19) ---
+# rs:configuration.rs:20
+def PreparedConfiguration_verify self:PreparedConfiguration -> Result[i64]
+  self.source.verify
+
+# rs:configuration.rs:25
+def document snapshot:NativeSnapshot path:Path -> Result[String]
+  _tup0 = (snapshot.documents.rs_compat.str_find (fn (candidate, _) = candidate == path)).with_context (fn () = "Dolphin configuration was not captured: ${path.display}")?
+  mut bytes = _tup0[1]
+  Ok (from_utf8 bytes?)
+
+# rs:configuration.rs:34
+def section values:NativeIni name:String -> Map[String, String]
+  (values |> filter (fn (section, _, _) = section == name)) |> map (fn (_, key, value) = [key, value])
+
+# rs:configuration.rs:42
+def prepare setup:SavedSetup pads:Array[Pad] -> Result[PreparedConfiguration]
+  setup.validate?
+  ensure_macro ((pads.length == setup.players.length) and pads.all (fn (pad) = setup.players.any (fn (player) = (player.port == pad.port) and (player.device_qualifier == pad.device)))) "Dolphin resolved pads do not match the saved setup"
+  mut id = setup.game_id
+  mut names = ["${id[0:1]}.ini", "${id[0:3]}.ini", "$id.ini", "${id}r${setup.revision}.ini"]
+  mut paths = NativePaths
+    user: setup.user_directory
+    assets: setup.system_directory
+    game_settings: ([setup.system_directory, setup.user_directory].flat_map (fn (root) = names |> map (fn (name) = (root.join "GameSettings").join name)))
+    controller_settings: (setup.user_directory.join "Config/GCPadNew.ini")
+    main_settings: (setup.user_directory.join "Config/Dolphin.ini")
+  mut source = snapshot_native paths?
+  mut global = document source paths.controller_settings?
+  _tup1 = render global (document source paths.main_settings?) pads?
+  mut controller = _tup1[0]
+  mut main = _tup1[1]
+  mut replacements = BTreeMap_from [[paths.controller_settings, controller.into_bytes], [paths.main_settings, main.into_bytes]]
+  mut base = NativeIni_new
+  merge_native_ini base global?
+  mut game = source.game_settings paths?
+  mut root = paths.user.join "Config/Profiles/GCPad"
+  mut selections = Dict {}
+  for pad in pads
+    mut key = "padprofile${pad.port}"
+    mut effective = rs_compat.if_else (game.get ["controls", key].is_some) (section (NativeIni_new) "profile") (section base "gcpad${pad.port}")
+    for files in paths.game_settings.chunks 4
+      mut layer = NativeIni_new
+      for path in files
+        merge_native_ini layer (document source path?)?
+      effective.extend (section layer "gcpad.gcpad${pad.port}")
+      _if2 = layer.get ["gcpad.controls", key]
+      if _if2.is_some
+        mut name = _if2.unwrap
+        mut profile = Path ("" + (root.to_str.context "Dolphin profile path must be UTF-8"?) + "/$name.ini")
+        mut parsed = NativeIni_new
+        merge_native_ini parsed (document source profile?)?
+        effective.extend (section parsed "profile")
+    mut original = patch_section "" "Profile" effective?
+    mut name = "Lunchpail-$uuid_Uuid_new_v4-P${pad.port}"
+    replacements.insert (root.join "$name.ini") (render_profile original pad?).into_bytes
+    selections.insert pad.port name
+  mut final_game = paths.game_settings.last.context "Dolphin revision INI is missing"?
+  replacements.insert final_game (select_game_profiles (document source final_game?) selections?).into_bytes
+  source.verify?
+  Ok (PreparedConfiguration { source: source, replacements: replacements })
+

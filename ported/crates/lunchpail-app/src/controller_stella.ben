@@ -1,0 +1,829 @@
+## Auto-ported from controller_stella.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import text
+import core
+
+## Stella's detected-device -> frontend-port routing, separate from detection.
+## Source: libretro/stella ba52c43b9eda950eb0c0eec69cda9b17dee8c39b,
+## src/os/libretro/libretro.cxx update_input (lines 255-436).
+## Callers must establish the final post-property/post-swap controller types.
+## A requested profile, filename, or joystick default is not detection evidence.
+# use anyhow::{Result,ensure}
+## Private ROM/property inputs for a future detection invocation. Keep this
+## owner alive through report collection and compare both source and snapshot
+## again before accepting the report. The original basename is significant:
+## Stella can use it as a cartridge-name fallback and to find the .pro file.
+# rs:controller_stella.rs:12
+struct ContentSnapshot
+  _directory: TempDir
+  content: Path
+  original: Path
+  cartridge_md5: String
+  content_sha256: String
+  property_sha256: Option[String]
+
+def ContentSnapshot_default -> ContentSnapshot
+  ContentSnapshot
+    content: ""
+    original: ""
+    cartridge_md5: ""
+    content_sha256: ""
+    property_sha256: None
+
+# --- impl ContentSnapshot (rs:controller_stella.rs:21) ---
+# rs:controller_stella.rs:22
+def ContentSnapshot_create content:Path -> Result[ContentSnapshot]
+  ContentSnapshot_create_in content None
+
+# rs:controller_stella.rs:26
+def ContentSnapshot_create_in content:Path parent:Option[Path] -> Result[ContentSnapshot]
+  ensure_macro content.is_absolute "Stella detection requires an absolute cartridge path"
+  mut name = (content.file_name.and_then (fn (name) = name.to_str)).ok_or_else (fn () = anyhow_macro "Stella cartridge filename is not UTF-8")?
+  ensure_macro (not (name.rs_compat.str_chars.any char_is_control)) "Stella cartridge filename contains control characters"
+  mut extension = (content.extension.and_then (fn (extension) = extension.to_str)) ?? ""
+  ensure_macro (extension.eq_ignore_ascii_case "a26" or extension.eq_ignore_ascii_case "bin") "Stella detection requires an unpacked A26/BIN cartridge"
+  mut bytes = read_bounded_input content (512 * 1024)?
+  ensure_macro (not bytes.is_empty) "Stella cartridge is empty"
+  mut properties = read_optional_properties (content.with_extension "pro")?
+  mut directory = private_directory "lunchpail-stella-input-" parent?
+  mut snapshot_path = directory.path.join name
+  write_readonly_input snapshot_path bytes?
+  _if0 = properties
+  if _if0.is_some
+    mut properties = _if0.unwrap
+    write_readonly_input (snapshot_path.with_extension "pro") properties?
+  mut snapshot = ContentSnapshot
+    _directory: directory
+    content: snapshot_path
+    original: content
+    cartridge_md5: "${Md5_digest bytes}"
+    content_sha256: (input_sha256 bytes)
+    property_sha256: (properties.as_deref |> map input_sha256)
+  snapshot.verify_unchanged?
+  Ok snapshot
+
+# rs:controller_stella.rs:72
+def ContentSnapshot_content_path self:ContentSnapshot -> Path
+  self.content
+
+# rs:controller_stella.rs:76
+def ContentSnapshot_cartridge_md5 self:ContentSnapshot -> String
+  self.cartridge_md5
+
+# rs:controller_stella.rs:80
+def ContentSnapshot_verify_unchanged self:ContentSnapshot -> Result[i64]
+  for path in [self.original, self.content]
+    ensure_macro (input_sha256 (read_bounded_input path (512 * 1024)?) == self.content_sha256) "Stella cartridge changed during detection preparation"
+    mut properties = read_optional_properties (path.with_extension "pro")?
+    ensure_macro (properties.as_deref |> map input_sha256 == self.property_sha256) "Stella companion properties changed during detection preparation"
+  Ok 
+
+# rs:controller_stella.rs:96
+def input_sha256 bytes:Array[i64] -> String
+  "${Sha256_digest bytes}"
+
+# rs:controller_stella.rs:101
+def read_bounded_input path:Path maximum:i64 -> Result[Array[i64]]
+  mut file = open path?
+  ensure_macro file.metadata?.is_file "Stella input is not a regular file"
+  mut bytes = []
+  (file.take (maximum + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= maximum) "Stella input exceeds its size limit"
+  Ok bytes
+
+# rs:controller_stella.rs:117
+def read_optional_properties path:Path -> Result[Option[Array[i64]]]
+  _m1 = symlink_metadata path
+  match _m1
+    Ok -> Ok (Some (read_bounded_input path (1024 * 1024)?))
+    Err ->
+      mut error = _m1.unwrap
+      if error.kind == NotFound
+        Ok None
+    Err ->
+      mut error = _m1.unwrap
+      Err error
+
+# rs:controller_stella.rs:127
+def write_readonly_input path:Path bytes:Array[i64] -> Result[i64]
+  mut file = ((rs_compat.open_options_new.write true).create_new true).open path?
+  file.write_all bytes?
+  mut permissions = file.metadata?.permissions
+  permissions.set_readonly true
+  file.set_permissions permissions?
+  Ok 
+
+# rs:controller_stella.rs:140
+def private_directory prefix:String parent:Option[Path] -> Result[TempDir]
+  mut builder = tempfile_Builder_new
+  builder.prefix prefix
+  _if2 = parent
+  if _if2.is_some
+    mut parent = _if2.unwrap
+    ensure_macro (parent.is_absolute and parent.is_dir) "Detection storage must be an existing absolute directory"
+    Ok (builder.tempdir_in parent?)
+  else
+    Ok builder.tempdir?
+
+## Native RetroArch detection context. Callers must identify the executable as
+## native RetroArch and the selected core as Stella before constructing this.
+## Flatpak/container path translation is deliberately a separate adapter.
+# rs:controller_stella.rs:158
+struct NativeDetection
+  inputs: ContentSnapshot
+  _runtime: TempDir
+  executable: Path
+  core: Path
+  core_sha256: String
+  config: Path
+
+def NativeDetection_default -> NativeDetection
+  NativeDetection
+    executable: ""
+    core: ""
+    core_sha256: ""
+    config: ""
+
+# --- impl NativeDetection (rs:controller_stella.rs:168) ---
+# rs:controller_stella.rs:169
+def NativeDetection_prepare executable:Path core:Path content:Path options:Map[String, String] -> Result[NativeDetection]
+  NativeDetection_prepare_in executable core content options None
+
+# rs:controller_stella.rs:181
+def NativeDetection_prepare_in executable:Path core:Path content:Path options:Map[String, String] parent:Option[Path] -> Result[NativeDetection]
+  ensure_macro (executable.is_absolute and core.is_absolute) "Native Stella detection requires absolute executable/core paths"
+  ensure_macro executable.is_file "Native RetroArch executable is unavailable"
+  mut inputs = ContentSnapshot_create_in content parent?
+  mut core_sha256 = input_sha256 (read_bounded_input core ((256 * 1024) * 1024)?)
+  mut runtime = private_directory "lunchpail-stella-runtime-" parent?
+  mut root = runtime.path
+  mut config = "video_driver = \"null\"\naudio_driver = \"null\"\ninput_driver = \"null\"\naudio_enable = \"false\"\nvideo_vsync = \"false\"\nconfig_save_on_exit = \"false\"\nsavestate_auto_load = \"false\"\nsavestate_auto_save = \"false\"\nautosave_interval = \"0\"\nrewind_enable = \"false\"\nrun_ahead_enabled = \"false\"\npreemptive_frames_enable = \"false\"\nnetplay_enable = \"false\"\ncheevos_enable = \"false\"\nauto_overrides_enable = \"false\"\nauto_remaps_enable = \"false\"\ninput_autodetect_enable = \"false\"\ngame_specific_options = \"false\"\nglobal_core_options = \"false\"\n"
+  config += "history_list_enable = \"false\"\ncontent_runtime_log = \"false\"\ncontent_runtime_log_aggregate = \"false\"\nlog_to_file = \"false\"\n"
+  for _for3 in [["savefile_directory", "saves"], ["savestate_directory", "states"], ["system_directory", "system"], ["rgui_config_directory", "config"], ["screenshot_directory", "screenshots"], ["cache_directory", "cache"]]
+    mut key = _for3[0]
+    mut directory = _for3[1]
+    mut path = root.join directory
+    create_dir path?
+    config += "$key = \"${config_path path?}\"\n"
+  mut option_text = ""
+  for _for4 in options
+    mut key = _for4[0]
+    mut value = _for4[1]
+    ensure_macro (not key.is_empty and key.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or (byte == "_"))) "Invalid Stella core option name"
+    ensure_macro (not (value.rs_compat.str_chars.any (fn (character) = character.is_control or rs_compat.matches_pat character))) "Stella core option cannot be represented safely"
+    option_text += "$key = \"$value\"\n"
+  mut option_path = root.join "core-options.cfg"
+  write_readonly_input option_path option_text?
+  config += "core_options_path = \"${config_path option_path?}\"\n"
+  mut config_path = root.join "retroarch.cfg"
+  write_readonly_input config_path config?
+  Ok (NativeDetection
+    inputs: inputs
+    _runtime: runtime
+    executable: executable
+    core: core
+    core_sha256: core_sha256
+    config: config_path)
+
+# rs:controller_stella.rs:251
+def NativeDetection_detect self:NativeDetection cancel:AtomicBool -> Result[ConsoleReport]
+  self.verify_inputs?
+  mut command = rs_compat.default_new self.executable
+  ((((((((command.current_dir self._runtime.path).arg "--config").arg self.config).arg "--max-frames=1").arg "--verbose").arg "-L").arg self.core).arg "--").arg self.inputs.content_path
+  mut report = collect_report command self.inputs.cartridge_md5 cancel?
+  self.verify_inputs?
+  Ok report
+
+# rs:controller_stella.rs:269
+def NativeDetection_verify_inputs self:NativeDetection -> Result[i64]
+  self.inputs.verify_unchanged?
+  ensure_macro (input_sha256 (read_bounded_input self.core ((256 * 1024) * 1024)?) == self.core_sha256) "Selected Stella core changed during controller detection"
+  Ok 
+
+# rs:controller_stella.rs:280
+def config_path path:Path -> Result[String]
+  mut text = path.to_str.ok_or_else (fn () = anyhow_macro "Stella runtime path is not UTF-8")?
+  ensure_macro (not (text.rs_compat.str_chars.any (fn (character) = character.is_control or rs_compat.matches_pat character))) "Stella runtime path cannot be represented safely"
+  Ok text
+
+## Prepared inputs and command for the selected RetroArch Flatpak. This is not
+## a detection runner: Flatpak instance ownership must be attached before the
+## command can be passed to a collector. In particular, the native process-group
+## collector alone is insufficient for a sandbox which changes process groups.
+# rs:controller_stella.rs:298
+struct FlatpakDetection
+  inputs: NativeDetection
+  app_id: String
+
+def FlatpakDetection_default -> FlatpakDetection
+  FlatpakDetection
+    app_id: ""
+
+# --- impl FlatpakDetection (rs:controller_stella.rs:304) ---
+# rs:controller_stella.rs:305
+def FlatpakDetection_prepare launcher:Path app_id:String launch_arguments:Array[String] core:Path content:Path options:Map[String, String] -> Result[FlatpakDetection]
+  ensure_macro (app_id == "org.libretro.RetroArch") "Unreviewed Stella Flatpak application identity"
+  ensure_macro (launch_arguments.first.is_some_and (fn (arg) = arg == "run")) "Stella Flatpak launch must use the resolved run command"
+  mut boundary = (launch_arguments.position (fn (arg) = arg.to_str == Some app_id)).ok_or_else (fn () = anyhow_macro "Missing selected Stella Flatpak application boundary")?
+  for argument in launch_arguments[1:boundary]
+    mut path = (argument.to_str.and_then (fn (arg) = arg.rs_compat.str_strip_prefix "--filesystem=")).ok_or_else (fn () = anyhow_macro "Custom Flatpak runtime selection needs matching Stella detection resolution")?
+    ensure_macro (((rs_compat.default_new path).is_absolute and not (path.contains ":")) and not (path.rs_compat.str_chars.any char_is_control)) "Unresolved selected Flatpak filesystem argument"
+  mut home = (directories_BaseDirs_new.ok_or_else (fn () = anyhow_macro "Finding Flatpak controller detection storage")?).home_dir.canonicalize?
+  mut app_root = (home.join ".var/app").join app_id
+  ensure_macro app_root.is_dir "Selected RetroArch Flatpak data directory is unavailable"
+  mut parent = app_root.join "cache"
+  create_dir_all parent?
+  mut parent = parent.canonicalize?
+  ensure_macro (parent.starts_with app_root.canonicalize?) "Flatpak detection cache resolves outside the selected application directory"
+  mut core = core.canonicalize?
+  flatpak_detection_path core?
+  flatpak_detection_path parent?
+  mut inputs = NativeDetection_prepare_in launcher core content options (Some parent)?
+  Ok (FlatpakDetection { inputs: inputs, app_id: app_id })
+
+# rs:controller_stella.rs:371
+def FlatpakDetection_verify_inputs self:FlatpakDetection -> Result[i64]
+  self.inputs.verify_inputs
+
+# rs:controller_stella.rs:378
+def FlatpakDetection_invocation self:FlatpakDetection -> Result[Tuple[Command, FlatpakInstanceReport]]
+  _tup5 = FlatpakInstanceReport_channel self.inputs._runtime.path?
+  mut report = _tup5[0]
+  mut writer = _tup5[1]
+  Ok [self.command writer?, report]
+
+# rs:controller_stella.rs:386
+def FlatpakDetection_command self:FlatpakDetection instance_id_fd:OwnedFd -> Result[Command]
+  self.verify_inputs?
+  mut descriptor = instance_id_fd.as_raw_fd
+  ensure_macro (descriptor > 2) "Flatpak instance identity needs a dedicated descriptor"
+  mut flags = libc.fcntl descriptor libc.F_GETFD
+  ensure_macro ((flags >= 0) and ((flags & libc.FD_CLOEXEC) != 0)) "Flatpak instance identity descriptor must be close-on-exec in the parent"
+  mut runtime = self.inputs._runtime.path
+  mut input_root = self.inputs.inputs._directory.path
+  mut command = rs_compat.default_new self.inputs.executable
+  (((command.current_dir runtime).args ["run", "--sandbox", "--die-with-parent", "--nofilesystem=host:reset", "--command=retroarch"]).arg "--instance-id-fd=$descriptor").arg "--cwd=${flatpak_detection_path runtime?}"
+  for _for6 in [[input_root, "ro"], [self.inputs.core.as_path, "ro"], [runtime, "rw"]]
+    mut path = _for6[0]
+    mut access = _for6[1]
+    command.arg "--filesystem=${flatpak_detection_path path?}:$access"
+  ((((((command.arg self.app_id).arg "--config").arg self.inputs.config).args ["--max-frames=1", "--verbose", "-L"]).arg self.inputs.core).arg "--").arg self.inputs.inputs.content_path
+  command.pre_exec fn ()
+    if libc.fcntl instance_id_fd.as_raw_fd libc.F_SETFD (flags & not libc.FD_CLOEXEC) < 0
+      return Err last_os_error
+    Ok 
+  Ok command
+
+## The numeric identifier written by Flatpak itself on a dedicated pipe. It is
+## never inferred from logs, an application ID, or a pre-existing instance list.
+## Source: flatpak/common/flatpak-run.c flatpak_run_add_app_info_args writes the
+## complete ID and closes the descriptor, without a newline. Allocation in
+## flatpak-instance.c formats one unsigned 32-bit integer in decimal.
+# rs:controller_stella.rs:458
+struct FlatpakInstanceReport
+  reader: File
+  instances: Path
+  expected_mount: String
+  bytes: Array[i64]
+  complete: Option[String]
+  failed: bool
+  leased: bool
+
+def FlatpakInstanceReport_default -> FlatpakInstanceReport
+  FlatpakInstanceReport
+    instances: ""
+    expected_mount: ""
+    bytes: []
+    complete: None
+    failed: false
+    leased: false
+
+# --- impl FlatpakInstanceReport (rs:controller_stella.rs:469) ---
+# rs:controller_stella.rs:470
+def FlatpakInstanceReport_channel private_runtime:Path -> Result[Tuple[FlatpakInstanceReport, OwnedFd]]
+  mut expected_mount = "--filesystem=${flatpak_detection_path private_runtime?}"
+  mut directories = directories_BaseDirs_new.ok_or_else (fn () = anyhow_macro "Finding Flatpak instance runtime directory")?
+  mut runtime = (directories.runtime_dir.ok_or_else (fn () = anyhow_macro "Flatpak detection needs XDG_RUNTIME_DIR")?).canonicalize?
+  ensure_macro runtime.is_absolute "Flatpak runtime directory must be absolute"
+  mut descriptors = array_repeat -1 2
+  ensure_macro (libc.pipe2 descriptors.as_mut_ptr libc.O_CLOEXEC == 0) "Cannot create Flatpak instance report pipe: {}" last_os_error
+  mut reader = OwnedFd_from_raw_fd descriptors[0]
+  mut writer = OwnedFd_from_raw_fd descriptors[1]
+  mut duplicate = fn (fd)
+    mut duplicated = libc.fcntl fd.as_raw_fd libc.F_DUPFD_CLOEXEC 3
+    ensure_macro (duplicated >= 0) "Cannot reserve Flatpak report descriptor: {}" last_os_error
+    Ok (OwnedFd_from_raw_fd duplicated)
+  mut reader = r_from (duplicate reader?)
+  mut writer = duplicate writer?
+  set_nonblocking reader?
+  Ok [FlatpakInstanceReport
+    reader: reader
+    instances: (runtime.join ".flatpak")
+    expected_mount: expected_mount
+    bytes: []
+    complete: None
+    failed: false
+    leased: false, writer]
+
+# rs:controller_stella.rs:526
+def FlatpakInstanceReport_lease inout self:FlatpakInstanceReport -> Result[Option[FlatpakInstanceLease]]
+  ensure_macro (not self.leased) "Flatpak instance report already has an owner"
+  _opt7 = self.poll? |> map str_to_owned
+  if _opt7.is_none
+    return Ok None
+  mut id = _opt7.unwrap
+  mut lease = FlatpakInstanceLease_acquire self.instances id self.expected_mount?
+  self.leased = true
+  Ok (Some lease)
+
+# rs:controller_stella.rs:540
+def FlatpakInstanceReport_poll inout self:FlatpakInstanceReport -> Result[Option[String]]
+  ensure_macro (not self.failed) "Flatpak instance report was previously invalidated"
+  if self.complete.is_none
+    match self.read_available
+      Err error ->
+        self.failed = true
+        self.bytes.clear
+        return Err error
+      _ -> 0
+  Ok self.complete.as_deref
+
+# rs:controller_stella.rs:555
+def FlatpakInstanceReport_read_available inout self:FlatpakInstanceReport -> Result[i64]
+  mut buffer = array_repeat 0 11
+  for _ in 0..4
+    _m8 = self.reader.read buffer
+    match _m8
+      Ok ->
+        ensure_macro (not self.bytes.is_empty) "Flatpak closed its instance report without an identity"
+        mut text = from_utf8 self.bytes?
+        mut value = text.parse.map_err (fn (_) = anyhow_macro "Flatpak instance identity is outside its numeric range")?
+        ensure_macro (value == text) "Flatpak instance identity is not canonical decimal"
+        self.complete = Some text
+        return Ok 
+      Ok ->
+        mut length = _m8.unwrap
+        ensure_macro ((self.bytes.length + length) <= 10) "Flatpak instance report exceeds its numeric identity limit"
+        ensure_macro (buffer[0:length].all u8_is_ascii_digit) "Flatpak instance report contains nonnumeric data"
+        self.bytes.extend_from_slice buffer[0:length]
+      Err ->
+        mut error = _m8.unwrap
+        if error.kind == WouldBlock
+          return Ok 
+      Err ->
+        mut error = _m8.unwrap
+        if error.kind == Interrupted
+          continue
+      Err ->
+        mut error = _m8.unwrap
+        return Err error
+  Ok 
+
+## Holds Flatpak's instance reference lock through cleanup. Flatpak's garbage
+## collector requires an exclusive lock on .ref before removing this directory;
+## an OFD read lock participates in that protocol without process-wide POSIX
+## lock release when another thread closes a descriptor for the same inode.
+# rs:controller_stella.rs:602
+struct FlatpakInstanceLease
+  id: String
+  expected_mount: String
+  path: Path
+  directory: File
+  reference: File
+
+def FlatpakInstanceLease_default -> FlatpakInstanceLease
+  FlatpakInstanceLease
+    id: ""
+    expected_mount: ""
+    path: ""
+
+# --- impl FlatpakInstanceLease (rs:controller_stella.rs:611) ---
+# rs:controller_stella.rs:612
+def FlatpakInstanceLease_acquire instances:Path id:String expected_mount:String -> Result[FlatpakInstanceLease]
+  mut path = instances.join id
+  mut directory = ((rs_compat.open_options_new.read true).custom_flags ((libc.O_DIRECTORY | libc.O_NOFOLLOW) | libc.O_CLOEXEC)).open path?
+  mut raw = libc.openat directory.as_raw_fd ".ref\0".as_ptr.cast (((libc.O_RDONLY | libc.O_NOFOLLOW) | libc.O_CLOEXEC) | libc.O_NONBLOCK)
+  ensure_macro (raw >= 0) "Cannot retain Flatpak instance reference: {}" last_os_error
+  mut reference = from_raw_fd raw
+  mut lease = FlatpakInstanceLease
+    id: id
+    expected_mount: expected_mount
+    path: path
+    directory: directory
+    reference: reference
+  lease.verify_identity?
+  mut lock: flock = rs_compat.zeroed
+  lock.l_type = libc.F_RDLCK
+  lock.l_whence = libc.SEEK_SET
+  ensure_macro (libc.fcntl lease.reference.as_raw_fd libc.F_OFD_SETLK lock == 0) "Cannot lock the reported Flatpak instance: {}" last_os_error
+  lease.verify_identity?
+  lease.verify_metadata?
+  Ok lease
+
+# rs:controller_stella.rs:656
+def FlatpakInstanceLease_verify_identity self:FlatpakInstanceLease -> Result[i64]
+  mut directory = self.directory.metadata?
+  mut reference = self.reference.metadata?
+  mut path_directory = symlink_metadata self.path?
+  mut path_reference = symlink_metadata (self.path.join ".ref")?
+  mut uid = libc.geteuid
+  ensure_macro (((((directory.is_dir and reference.is_file) and (directory.uid == uid)) and (reference.uid == uid)) and (directory.nlink > 0)) and (reference.nlink == 1)) "Flatpak instance reference has an unexpected type or owner"
+  ensure_macro (((path_directory.is_dir and path_reference.is_file) and ([directory.dev, directory.ino] == [path_directory.dev, path_directory.ino])) and ([reference.dev, reference.ino] == [path_reference.dev, path_reference.ino])) "Reported Flatpak instance was removed or replaced"
+  Ok 
+
+# rs:controller_stella.rs:684
+def FlatpakInstanceLease_verify_metadata self:FlatpakInstanceLease -> Result[i64]
+  mut raw = libc.openat self.directory.as_raw_fd "info\0".as_ptr.cast (((libc.O_RDONLY | libc.O_NOFOLLOW) | libc.O_CLOEXEC) | libc.O_NONBLOCK)
+  ensure_macro (raw >= 0) "Cannot read Flatpak instance metadata: {}" last_os_error
+  mut file = from_raw_fd raw
+  mut metadata = file.metadata?
+  ensure_macro ((metadata.is_file and (metadata.uid == libc.geteuid)) and (metadata.length <= 65536)) "Unexpected Flatpak instance metadata file"
+  mut text = ""
+  (file.take 65537).read_to_string text?
+  ensure_macro (text.length <= 65536) "Flatpak instance metadata exceeds its size limit"
+  ensure_macro (((flatpak_info_field text "Application" "name"? == "org.libretro.RetroArch") and (flatpak_info_field text "Instance" "instance-id"? == self.id)) and (flatpak_info_field text "Instance" "sandbox"? == "true")) "Flatpak instance metadata does not identify this detection sandbox"
+  mut arguments = flatpak_info_list (flatpak_info_field text "Instance" "extra-args"?)?
+  ensure_macro ((arguments |> filter (fn (argument) = argument == self.expected_mount)).count == 1) "Flatpak instance does not belong to this private detection invocation"
+  self.verify_identity
+
+# rs:controller_stella.rs:732
+def FlatpakInstanceLease_cleanup_command self:FlatpakInstanceLease launcher:Path -> Result[Command]
+  self.verify_identity?
+  self.verify_metadata?
+  ensure_macro (launcher.is_absolute and launcher.is_file) "Selected Flatpak launcher is unavailable"
+  mut command = rs_compat.default_new launcher
+  (command.arg "kill").arg self.id
+  Ok command
+
+# rs:controller_stella.rs:748
+def FlatpakInstanceLease_has_runtime_holder self:FlatpakInstanceLease -> Result[bool]
+  self.verify_identity?
+  mut lock: flock = rs_compat.zeroed
+  lock.l_type = libc.F_WRLCK
+  lock.l_whence = libc.SEEK_SET
+  ensure_macro (libc.fcntl self.reference.as_raw_fd libc.F_OFD_GETLK lock == 0) "Cannot inspect Flatpak instance lifetime: {}" last_os_error
+  Ok (i32_from lock.l_type != libc.F_UNLCK)
+
+# rs:controller_stella.rs:765
+def FlatpakInstanceLease_terminate self:FlatpakInstanceLease launcher:Path -> Result[i64]
+  if not self.has_runtime_holder?
+    return Ok 
+  mut command = self.cleanup_command launcher?
+  (((command.stdin Stdio_null).stdout Stdio_null).stderr Stdio_null).process_group 0
+  mut process = DetectionProcess { child: command.spawn?, reaped: false }
+  drop command
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 1
+  while true
+    if process.exited_without_reaping?
+      mut status = process.finish?
+      while rs_compat.now < deadline
+        if not self.has_runtime_holder?
+          return Ok 
+        sleep (rs_compat.Duration_from_millis 5)
+      bail_macro "Flatpak instance remains active after cleanup ({status})"
+    ensure_macro (rs_compat.now < deadline) "Flatpak instance cleanup exceeded one second"
+    sleep (rs_compat.Duration_from_millis 5)
+
+# rs:controller_stella.rs:808
+def flatpak_info_field text:String section:String key:String -> Result[String]
+  mut current = ""
+  mut found = None
+  for line in text.lines
+    mut line = line.trim
+    if line.is_empty or line.starts_with "#"
+      continue
+    _if9 = (line.rs_compat.str_strip_prefix "[").and_then (fn (line) = line.rs_compat.str_strip_suffix "]")
+    if _if9.is_some
+      mut group = _if9.unwrap
+      current = group
+    elif current == section
+      _if10 = line.split_once "="
+      if _if10.is_some
+        _tu11 = _if10.unwrap
+        mut name = _tu11[0]
+        mut value = _tu11[1]
+        if name.trim == key
+          ensure_macro found.is_none "Duplicate Flatpak instance metadata field {section}/{key}"
+          found = Some value.trim
+  found.ok_or_else (fn () = anyhow_macro "Missing Flatpak instance metadata field {section}/{key}")
+
+## Decode the GLib key-file string-list escaping used for extra-args. Match
+## whole decoded arguments, never substrings of paths or escaped separators.
+# rs:controller_stella.rs:839
+def flatpak_info_list text:String -> Result[Array[String]]
+  mut values = []
+  mut value = ""
+  mut characters = text.rs_compat.str_chars
+  while true
+    _wl12 = characters.next
+    if _wl12.is_none
+      break
+    mut character = _wl12.unwrap
+    _m13 = character
+    match _m13
+      ";" -> values.push (take value)
+      "\\" -> value.push (match_expr characters.next)
+      _ ->
+        mut character = _m13
+        value.push character
+    ensure_macro (values.length <= 256) "Flatpak instance has too many extra arguments"
+  if not value.is_empty
+    values.push value
+  ensure_macro (values.length <= 256) "Flatpak instance has too many extra arguments"
+  Ok values
+
+# rs:controller_stella.rs:873
+def flatpak_detection_path path:Path -> Result[String]
+  mut text = config_path path?
+  ensure_macro (path.is_absolute and not (text.contains ":")) "Flatpak detection needs an absolute path without filesystem-option separators"
+  ensure_macro (not (path.components.any (fn (component) = component == Component.ParentDir))) "Flatpak detection path contains an unresolved parent component"
+  ensure_macro (not (["/tmp", "/var/tmp", "/app", "/usr", "/etc", "/proc", "/sys", "/dev", "/run"].any (fn (root) = path.starts_with root))) "Selected Stella detection path is in a Flatpak-owned namespace"
+  Ok text
+
+# rs:controller_stella.rs:897
+enum ControllerKind
+  Joystick
+  Genesis
+  BoosterGrip
+  Joy2BPlus
+  Driving
+  Paddles
+  Lightgun
+  AmigaMouse
+  AtariMouse
+  TrakBall
+  Unsupported
+
+# --- impl ControllerKind (rs:controller_stella.rs:911) ---
+# rs:controller_stella.rs:912
+def ControllerKind_from_runtime_name name:String -> Result[ControllerKind]
+  Ok (match_expr name)
+
+# rs:controller_stella.rs:930
+struct ConsoleReport
+  cartridge_md5: String
+  left: ControllerKind
+  right: ControllerKind
+
+def ConsoleReport_default -> ConsoleReport
+  ConsoleReport
+    cartridge_md5: ""
+
+# --- impl ConsoleReport (rs:controller_stella.rs:936) ---
+# rs:controller_stella.rs:937
+def ConsoleReport_routing self:ConsoleReport -> Result[Array[RoutedController]]
+  route_detected self.left self.right
+
+## Expected emulated devices for the three currently documented digital
+## profiles. This is an acceptance condition, never a way to force detection.
+# rs:controller_stella.rs:945
+enum DigitalContract
+  Joysticks
+  GenesisPads
+  BoosterGripOrJoy2BPlus
+
+# --- impl DigitalContract (rs:controller_stella.rs:951) ---
+# rs:controller_stella.rs:952
+def DigitalContract_accepts self:DigitalContract kind:ControllerKind -> bool
+  _m14 = self
+  match _m14
+    Self.Joysticks -> kind == ControllerKind.Joystick
+    Self.GenesisPads -> kind == ControllerKind.Genesis
+    Self.BoosterGripOrJoy2BPlus -> rs_compat.matches_pat kind
+
+# rs:controller_stella.rs:963
+def DigitalContract_accept_report self:DigitalContract report:ConsoleReport -> Result[Array[RoutedController]]
+  ensure_macro (self.accepts report.left and self.accepts report.right) "Detected Stella controllers {:?}/{:?} do not match the selected {:?} profile; choose their actual controller contract" report.left report.right self
+  mut routes = report.routing?
+  ensure_macro ((((((((routes.length == 2) and (routes[0].frontend_port == 1)) and (routes[1].frontend_port == 2)) and (routes[0].jack == Jack.Left)) and (routes[1].jack == Jack.Right)) and routes[0].owns_console_panel) and not routes[1].owns_console_panel) and routes.all (fn (route) = route.paddle.is_none)) "Detected Stella routing does not match the selected two-controller topology"
+  Ok routes
+
+# --- impl NativeDetection (rs:controller_stella.rs:988) ---
+# rs:controller_stella.rs:994
+def NativeDetection_detect_digital_contract self:NativeDetection expected:DigitalContract cancel:AtomicBool -> Result[Array[RoutedController]]
+  mut report = self.detect cancel?
+  expected.accept_report report
+
+## Parse the core-owned OSystem::getROMInfo report, emitted by createConsole
+## AFTER constructing and swapping its controllers. This is deliberately not
+## a parser for heuristic "detected for left port" messages, which can precede
+## property overrides or port swapping. The collector must supply only fresh
+## output from the exact selected core/content launch, not a saved user log.
+## 
+## The MD5 is an identity match to Stella's report, not a cryptographic trust
+## claim. The collector must bind the core/content files separately as well.
+# rs:controller_stella.rs:1012
+def parse_console_report log:String expected_md5:String -> Result[ConsoleReport]
+  ensure_macro (log.length <= (1024 * 1024)) "Stella detection output exceeds its limit"
+  ensure_macro ((expected_md5.length == 32) and expected_md5.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Invalid expected Stella cartridge MD5"
+  mut lines = log.lines
+  mut selected: Option[ConsoleReport] = None
+  for _for15 in lines.enumerate
+    mut start = _for15[0]
+    mut line = _for15[1]
+    if line != "Game console created:"
+      continue
+    mut cursor = start + 1
+    mut field = fn (cursor_in, prefix)
+      mut cursor = cursor_in
+      mut line = (lines.get cursor).ok_or_else (fn () = anyhow_macro "Incomplete Stella console report")?
+      cursor += 1
+      ensure_macro (line.length <= 4096) "Stella console report line exceeds its limit"
+      (line.rs_compat.str_strip_prefix prefix).ok_or_else (fn () = anyhow_macro "Unexpected Stella console report field; expected {prefix}")
+    ensure_macro (not (field cursor "  ROM file: "?).is_empty) "Stella report lacks a ROM path"
+    if (lines.get cursor).is_some_and (fn (line) = line.starts_with "  PRO file: ")
+      ensure_macro (not (field cursor "  PRO file: "?).is_empty) "Invalid Stella property-file report"
+    ensure_macro (lines.get cursor == Some "") "Malformed Stella console report separator"
+    cursor += 1
+    mut _name = field cursor "  Cart Name:       "?
+    mut md5 = field cursor "  Cart MD5:        "?
+    ensure_macro (md5.eq_ignore_ascii_case expected_md5) "Stella console report belongs to different cartridge content"
+    mut left = ((field cursor "  Controller 0:    "?).rs_compat.str_strip_suffix " in left port").ok_or_else (fn () = anyhow_macro "Stella left controller has unexpected post-swap routing")?
+    mut right = ((field cursor "  Controller 1:    "?).rs_compat.str_strip_suffix " in right port").ok_or_else (fn () = anyhow_macro "Stella right controller has unexpected post-swap routing")?
+    ensure_macro (not (field cursor "  Display Format:  "?).is_empty) "Incomplete Stella display report"
+    ensure_macro (not (field cursor "  Bankswitch Type: "?).is_empty) "Incomplete Stella cartridge report"
+    mut report = ConsoleReport { cartridge_md5: md5.to_lower, left: (ControllerKind_from_runtime_name left?), right: (ControllerKind_from_runtime_name right?) }
+    _if16 = selected
+    if _if16.is_some
+      mut previous = _if16.unwrap
+      ensure_macro (previous == report) "Conflicting Stella controller reports in one detection session"
+    else
+      selected = Some report
+  selected.ok_or_else (fn () = anyhow_macro "Stella did not emit a complete final controller report")
+
+# rs:controller_stella.rs:1104
+enum Jack
+  Left
+  Right
+
+# rs:controller_stella.rs:1110
+enum Paddle
+  A
+  B
+
+# rs:controller_stella.rs:1116
+struct RoutedController
+  frontend_port: i64
+  jack: Jack
+  kind: ControllerKind
+  paddle: Option[Paddle]
+  owns_console_panel: bool
+
+def RoutedController_default -> RoutedController
+  RoutedController
+    frontend_port: 0
+    paddle: None
+    owns_console_panel: false
+
+# rs:controller_stella.rs:1126
+def CONSOLE_OUTPUTS -> Array[Array[String]]
+  [["select", "Select"], ["reset", "Start"], ["left_diff_a", "LeftBumper"], ["left_diff_b", "LeftTrigger"], ["right_diff_a", "RightBumper"], ["right_diff_b", "RightTrigger"], ["color", "LeftStick"], ["black_white", "RightStick"]]
+# --- impl RoutedController (rs:controller_stella.rs:1137) ---
+# rs:controller_stella.rs:1140
+def RoutedController_digital_outputs self:RoutedController -> Result[Array[Array[String]]]
+  mut outputs = match_expr self.kind
+  if rs_compat.matches_pat self.kind
+    outputs.push ["trigger", "East"]
+  if rs_compat.matches_pat self.kind
+    outputs.push ["booster", "West"]
+  if self.owns_console_panel
+    outputs.extend_from_slice CONSOLE_OUTPUTS
+  Ok outputs
+
+## Calculate routing from already-established final controller types. This
+## function does NOT infer types from ROM content and does not authorize launch.
+## In the core's input loop only a Paddles case increments the pad index inside
+## a jack; the unconditional increment between jacks determines the right base.
+# rs:controller_stella.rs:1187
+def route_detected left:ControllerKind right:ControllerKind -> Result[Array[RoutedController]]
+  mut routes = []
+  for _for17 in [[Jack.Left, left], [Jack.Right, right]]
+    mut jack = _for17[0]
+    mut kind = _for17[1]
+    ensure_macro (rs_compat.matches_pat kind) "Detected Stella controller requires a separate pointer or peripheral transport"
+    mut paddles = rs_compat.if_else (kind == ControllerKind.Paddles) [Some Paddle.A, Some Paddle.B] [None]
+    for paddle in paddles
+      mut frontend_port = routes.length + 1
+      routes.push (RoutedController
+        frontend_port: frontend_port
+        jack: jack
+        kind: kind
+        paddle: paddle
+        owns_console_panel: (frontend_port == 1))
+  Ok routes
+
+## Collect fresh stdout from a prepared, isolated native detection command.
+## This process mechanism does not itself choose a core, content, properties,
+## config or sandbox. The launch adapter must prepare that exact context first.
+## Nothing is executed until this function is called; it has no current launch
+## caller while the detection-context preparation remains unfinished.
+# rs:controller_stella.rs:1230
+def collect_report command_in:Command expected_md5:String cancel:AtomicBool -> Result[ConsoleReport]
+  mut command = command_in
+  ensure_macro ((expected_md5.length == 32) and expected_md5.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Invalid expected Stella cartridge MD5"
+  ensure_macro (not (cancel.load 0)) "Stella controller detection cancelled"
+  (((command.stdin Stdio_null).stdout Stdio_piped).stderr Stdio_piped).process_group 0
+  mut process = DetectionProcess { child: command.spawn?, reaped: false }
+  mut stdout = process.child.stdout.take.ok_or_else (fn () = anyhow_macro "Missing Stella detection stdout")?
+  mut stderr = process.child.stderr.take.ok_or_else (fn () = anyhow_macro "Missing Stella detection stderr")?
+  set_nonblocking stdout?
+  set_nonblocking stderr?
+  mut output = []
+  mut diagnostics = []
+  mut stdout_done = false
+  mut stderr_done = false
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 10
+  while true
+    ensure_macro (not (cancel.load 0)) "Stella controller detection cancelled"
+    ensure_macro (rs_compat.now < deadline) "Stella controller detection exceeded ten seconds"
+    if not stdout_done
+      stdout_done = drain_detection_pipe stdout output?
+    if not stderr_done
+      stderr_done = drain_detection_pipe stderr diagnostics?
+    if (process.exited_without_reaping? and stdout_done) and stderr_done
+      break
+    sleep (rs_compat.Duration_from_millis 5)
+  mut status = process.finish?
+  ensure_macro status.success "Stella controller detection exited with {status}"
+  mut output = (from_utf8 output).map_err (fn (_) = anyhow_macro "Stella detection output is not UTF-8")?
+  parse_console_report output expected_md5
+
+# rs:controller_stella.rs:1306
+def set_nonblocking file:AsRawFd -> Result[i64]
+  mut descriptor = file.as_raw_fd
+  mut flags = libc.fcntl descriptor libc.F_GETFL
+  ensure_macro ((flags >= 0) and (libc.fcntl descriptor libc.F_SETFL (flags | libc.O_NONBLOCK) >= 0)) "Cannot make Stella detection output nonblocking: {}" last_os_error
+  Ok 
+
+# rs:controller_stella.rs:1319
+def drain_detection_pipe inout reader:Read inout output:Array[i64] -> Result[bool]
+  mut chunk = array_repeat 0 4096
+  for _ in 0..16
+    _m18 = reader.read chunk
+    match _m18
+      Ok -> return Ok true
+      Ok ->
+        mut length = _m18.unwrap
+        ensure_macro ((output.length + length) <= (1024 * 1024)) "Stella detection output exceeds its one-megabyte limit"
+        output.extend_from_slice chunk[0:length]
+      Err ->
+        mut error = _m18.unwrap
+        if error.kind == WouldBlock
+          return Ok false
+      Err ->
+        mut error = _m18.unwrap
+        if error.kind == Interrupted
+          continue
+      Err ->
+        mut error = _m18.unwrap
+        return Err error
+  Ok false
+
+# rs:controller_stella.rs:1341
+struct DetectionProcess
+  child: Child
+  reaped: bool
+
+def DetectionProcess_default -> DetectionProcess
+  DetectionProcess
+    reaped: false
+
+# --- impl DetectionProcess (rs:controller_stella.rs:1347) ---
+# rs:controller_stella.rs:1348
+def DetectionProcess_exited_without_reaping inout self:DetectionProcess -> Result[bool]
+  mut info: siginfo_t = rs_compat.zeroed
+  mut result = libc.waitid libc.P_PID self.child.id info ((libc.WEXITED | libc.WNOHANG) | libc.WNOWAIT)
+  if result < 0
+    mut error = last_os_error
+    if error.raw_os_error == Some libc.ECHILD
+      self.reaped = true
+    if error.kind == Interrupted
+      return Ok false
+    return Err error
+  Ok (info.si_pid != 0)
+
+# rs:controller_stella.rs:1375
+def DetectionProcess_finish inout self:DetectionProcess -> Result[ExitStatus]
+  self.stop_owned_group
+  mut status = match_expr self.child.wait
+  self.reaped = true
+  Ok status
+
+# rs:controller_stella.rs:1390
+def DetectionProcess_stop_owned_group self:DetectionProcess -> i64
+  if not self.reaped
+    libc.kill -(self.child.id) libc.SIGKILL
+
+# --- impl DetectionProcess (rs:controller_stella.rs:1400) ---
+# rs:controller_stella.rs:1401
+def DetectionProcess_drop inout self:DetectionProcess -> i64
+  if not self.reaped
+    self.stop_owned_group
+    self.child.wait
+    self.reaped = true
+

@@ -1,0 +1,96 @@
+## Auto-ported from controller_denise_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Denise standalone-native controller settings writer.
+## 
+## Pinned upstream: `piciji/denise@1cb7d45117893c76025d32260edb6008001344f9`.
+## Denise's GUIKIT settings backend persists one `ident:value` record per line
+## in `settings.ini`.  Input mappings use `anded|device-id|group|input|qualifier`
+## records; the udev backend derives `device-id` from the physical device path,
+## vendor and product, rather than from enumeration order.
+# use anyhow::{Result,ensure}
+# use std::collections::BTreeMap
+# rs:controller_denise_native.rs:12
+def PROFILE_ID -> String
+  "denise:standalone-native-settings-v1"
+# rs:controller_denise_native.rs:13
+def SOURCE_COMMIT -> String
+  "1cb7d45117893c76025d32260edb6008001344f9"
+# rs:controller_denise_native.rs:14
+def SETTINGS_FILE -> String
+  "settings.ini"
+# rs:controller_denise_native.rs:17
+struct Assignment
+  device_id: i64
+  group: i64
+  input: i64
+  qualifier: i64
+
+def Assignment_default -> Assignment
+  Assignment
+    device_id: 0
+    group: 0
+    input: 0
+    qualifier: 0
+
+# rs:controller_denise_native.rs:27
+def valid_ident ident:String -> bool
+  (not ident.is_empty and (ident.length <= 128)) and ident.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or "_-".contains byte)
+
+# rs:controller_denise_native.rs:35
+def mapping_value assignments:Array[Assignment] -> Result[String]
+  ensure_macro (not assignments.is_empty) "Denise mapping must have an assignment"
+  mut out = "0"
+  for assignment in assignments
+    out += "|${assignment.device_id}|${assignment.group}|${assignment.input}|${assignment.qualifier}"
+  Ok out
+
+## Render source-shaped `settings.ini` mapping records.  The caller supplies
+## emulator mapping identifiers (for example `joystick_0`) from the same
+## Denise build; unrelated settings and roots must be preserved by the launch
+## layer when this fragment is merged into an existing profile.
+# rs:controller_denise_native.rs:54
+def config_text mappings:Map[String, Array[Assignment]] -> Result[String]
+  ensure_macro (not mappings.is_empty) "Denise requires at least one mapping"
+  mut out = ""
+  for _for0 in mappings
+    mut ident = _for0[0]
+    mut assignments = _for0[1]
+    ensure_macro (valid_ident ident) "invalid Denise setting identifier"
+    out += ident
+    out.push ":"
+    out += mapping_value assignments?
+    out += "\r\n"
+  Ok out
+
+# rs:controller_denise_native.rs:67
+def source_boundary -> String
+  "Use the pinned Denise executable and matching settings.ini grammar. Resolve device ids from the same native backend before writing; preserve all unrelated settings, firmware/ROM selections, mounted media, guest-save locations and snapshot/state roots. A rendered fragment is not proof of startup or effective gameplay input."
+
+# --- mod tests (rs:controller_denise_native.rs:72) ---
+# use super::*
+# rs:controller_denise_native.rs:76
+def emits_source_settings_records -> i64
+  mut mappings = BTreeMap_from [["joystick_0", [Assignment
+    device_id: 0x1234
+    group: 3
+    input: 0
+    qualifier: 0]]]
+  mut text = (config_text mappings).unwrap
+  assert_eq_macro text "joystick_0:0|4660|3|0|0\r\n"
+  assert_eq_macro SETTINGS_FILE "settings.ini"
+  assert_macro (source_boundary.contains "device ids")
+
+# rs:controller_denise_native.rs:93
+def rejects_untrusted_identifiers_and_empty_bindings -> i64
+  assert_macro (config_text (BTreeMap_from [["bad:key", [Assignment
+    device_id: 1
+    group: 0
+    input: 0
+    qualifier: 0]]])).is_none
+  assert_macro (config_text (BTreeMap_from [["joystick_0", []]])).is_none
+

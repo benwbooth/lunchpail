@@ -1,0 +1,193 @@
+## Auto-ported from controller_virtualc64_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## VirtualC64 6 standalone-native macOS controller writers.
+## 
+## Pinned source: dirkwhoffmann/virtualc64 commit
+## daab78ff6059df44d3bf33d944b3fb2014c91338. `GUI/Defaults.swift` and
+## `VCCore/Infrastructure/Defaults.cpp` load `virtualc64.ini` and define
+## `[Peripherals] ControlPort1/ControlPort2`. `GUI/Input/DeviceDatabase.swift`
+## stores an SDL-gamecontrollerdb descriptor table as JSON-encoded
+## `[GUID:String]` data under the `Devices.Schemes` standard-defaults key.
+## Physical HID devices occupy dynamic slots 3 through 6, so the caller must
+## measure and recheck a slot immediately before launch; this module never
+## guesses one from a controller name or USB IDs alone.
+# use anyhow::{Context,Result,ensure}
+# use serde_json::{Map,Value}
+# use std::collections::BTreeSet
+# rs:controller_virtualc64_native.rs:17
+def SOURCE_COMMIT -> String
+  "daab78ff6059df44d3bf33d944b3fb2014c91338"
+# rs:controller_virtualc64_native.rs:18
+def BUNDLE_ID -> String
+  "de.dirkwhoffmann.VC64"
+# rs:controller_virtualc64_native.rs:19
+def DEVICE_SCHEMES_KEY -> String
+  "Devices.Schemes"
+# rs:controller_virtualc64_native.rs:22
+struct AxisBinding
+  axis: i64
+  reversed: bool
+
+def AxisBinding_default -> AxisBinding
+  AxisBinding
+    axis: 0
+    reversed: false
+
+# rs:controller_virtualc64_native.rs:31
+struct DeviceScheme
+  guid: String
+  name: String
+  horizontal: AxisBinding
+  vertical: AxisBinding
+  fire_button: i64
+
+def DeviceScheme_default -> DeviceScheme
+  DeviceScheme
+    guid: ""
+    name: ""
+    fire_button: 0
+
+# rs:controller_virtualc64_native.rs:45
+def canonical_guid guid:String -> Result[String]
+  ensure_macro (guid.length == 32) "VirtualC64 HID GUID must contain 32 hex digits"
+  ensure_macro (guid.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "VirtualC64 HID GUID contains a non-hex character"
+  Ok guid.to_lower
+
+# --- impl DeviceScheme (rs:controller_virtualc64_native.rs:57) ---
+# rs:controller_virtualc64_native.rs:58
+def DeviceScheme_descriptor self:DeviceScheme -> Result[Array[String]]
+  mut guid = canonical_guid self.guid?
+  ensure_macro (not self.name.trim.is_empty and (self.name.length <= 128)) "VirtualC64 device name is empty or too long"
+  ensure_macro (not (self.name.bytes.any (fn (byte) = (((byte == ",") or (byte == "\n")) or (byte == "\r")) or (byte == 0)))) "VirtualC64 device name contains a descriptor delimiter"
+  ensure_macro ((self.horizontal.axis <= 5) and (self.vertical.axis <= 5)) "VirtualC64 supports HID axes a0 through a5"
+  ensure_macro (self.horizontal.axis != self.vertical.axis) "VirtualC64 horizontal and vertical axes must be distinct"
+  ensure_macro (self.fire_button <= 16) "VirtualC64 supports HID buttons b0 through b16"
+  mut axis = fn (binding) = "a${binding.axis}" + (rs_compat.if_else binding.reversed "~" "") + ""
+  mut descriptor = "$guid,${self.name},leftx:${axis self.horizontal},lefty:${axis self.vertical},a:b${self.fire_button},platform:Mac OS X"
+  Ok [guid, descriptor]
+
+## Encode the exact JSON shape Foundation uses for `[GUID:String]` when GUID
+## is a non-String `Codable` dictionary key: an unkeyed array alternating the
+## encoded key object (`{"guid":"..."}`) and its descriptor value. The
+## returned bytes are the `Data` value stored at `Devices.Schemes`, not a
+## property-list wrapper.
+# rs:controller_virtualc64_native.rs:107
+def device_schemes_json schemes:Array[DeviceScheme] -> Result[Array[i64]]
+  ensure_macro (not schemes.is_empty and (schemes.length <= 4)) "VirtualC64 supports one through four physical HID devices"
+  mut seen = Set {}
+  mut encoded = []
+  for scheme in schemes
+    _tup0 = scheme.descriptor?
+    mut guid = _tup0[0]
+    mut descriptor = _tup0[1]
+    ensure_macro (seen.insert guid) "VirtualC64 HID GUID is duplicated"
+    mut key = Map_new
+    key.insert "guid" (Value.String guid)
+    encoded.push (Value.Object key)
+    encoded.push (Value.String descriptor)
+  (serde_json_to_vec (Value.Array encoded)).context "encode VirtualC64 device schemes"
+
+## Render the JSON data as the hexadecimal argument accepted by macOS
+## `defaults write <domain> <key> -data <hex>`. The launch layer is
+## responsible for writing the correct app-container defaults domain while
+## VirtualC64 is stopped and verifying the value through CFPreferences before
+## starting the app.
+# rs:controller_virtualc64_native.rs:133
+def device_schemes_defaults_hex schemes:Array[DeviceScheme] -> Result[String]
+  Ok (hex_encode (device_schemes_json schemes?))
+
+# rs:controller_virtualc64_native.rs:137
+def slot_value slot:Option[i64] -> Result[i64]
+  _m1 = slot
+  match _m1
+    Some ->
+      mut slot = _m1.unwrap
+      ensure_macro ((3..=6).contains slot) "VirtualC64 physical HID slot must be 3 through 6"
+      Ok slot
+    None -> Ok -1
+
+## Patch only the two source-defined controller-port keys in a copied
+## `virtualc64.ini`. All ROM paths, drives, media, capture, audio, video,
+## server and machine settings remain represented by the baseline. A physical
+## slot may be used by at most one emulated port.
+# rs:controller_virtualc64_native.rs:154
+def patch_control_ports baseline:Array[i64] control_port_1:Option[i64] control_port_2:Option[i64] -> Result[String]
+  ensure_macro (baseline.length <= (1024 * 1024)) "VirtualC64 INI is too large"
+  mut port_1 = slot_value control_port_1?
+  mut port_2 = slot_value control_port_2?
+  ensure_macro (((port_1 < 0) or (port_2 < 0)) or (port_1 != port_2)) "VirtualC64 physical HID slot cannot drive both ports"
+  mut original = (from_utf8 baseline).context "VirtualC64 INI is not UTF-8"?
+  ensure_macro (not (original.contains "\0")) "VirtualC64 INI contains a NUL byte"
+  _tup2 = (original.rs_compat.str_strip_prefix "\u{feff}").map_or ["", original] (fn (text) = ["\u{feff}", text])
+  mut bom = _tup2[0]
+  mut text = _tup2[1]
+  mut newline = rs_compat.if_else (text.contains "\r\n") "\r\n" "\n"
+  mut fields = [["ControlPort1", port_1], ["ControlPort2", port_2]]
+  mut output = bom
+  mut active = false
+  mut inserted = false
+  for line in text.split_inclusive "\n"
+    _if3 = (line.trim_start.rs_compat.str_strip_prefix "[").and_then (fn (line) = (line.split_once "]") |> map (fn (name, _) = name.trim))
+    if _if3.is_some
+      mut header = _if3.unwrap
+      active = header == "Peripherals"
+      output += line
+      if active and not inserted
+        if not (output.ends_with "\n")
+          output += newline
+        for _for4 in fields
+          mut key = _for4[0]
+          mut value = _for4[1]
+          output += "$key=$value$newline"
+        inserted = true
+      continue
+    mut owned = active and (line.split_once "=").is_some_and (fn (key, _) = fields.any (fn (known, _) = key.trim == known))
+    if not owned
+      output += line
+  if not inserted
+    if not output.is_empty and not (output.ends_with "\n")
+      output += newline
+    output += "[Peripherals]$newline"
+    for _for5 in fields
+      mut key = _for5[0]
+      mut value = _for5[1]
+      output += "$key=$value$newline"
+  Ok output
+
+# --- mod tests (rs:controller_virtualc64_native.rs:226) ---
+# use super::*
+# rs:controller_virtualc64_native.rs:229
+def scheme guid:String -> DeviceScheme
+  DeviceScheme
+    guid: guid
+    name: "Example Pad"
+    horizontal: (AxisBinding { axis: 0, reversed: false })
+    vertical: (AxisBinding { axis: 1, reversed: true })
+    fire_button: 2
+
+# rs:controller_virtualc64_native.rs:246
+def emits_swift_dictionary_shape_and_source_descriptor -> i64
+  mut data = (device_schemes_json [scheme "030000005e0400008e02000000010000"]).unwrap
+  assert_eq_macro (String_from_utf8 data).unwrap "[{\"guid\":\"030000005e0400008e02000000010000\"},\"030000005e0400008e02000000010000,Example Pad,leftx:a0,lefty:a1~,a:b2,platform:Mac OS X\"]"
+
+# rs:controller_virtualc64_native.rs:255
+def patches_only_peripheral_ports_and_preserves_newlines -> i64
+  mut baseline = "# VirtualC64\r\n[Peripherals]\r\nDrive8=1\r\nControlPort1=-1\r\nControlPort2=1\r\n[Audio]\r\nVolume=75\r\n"
+  mut output = (patch_control_ports baseline (Some 3) (Some 4)).unwrap
+  assert_macro (output.contains "[Peripherals]\r\nControlPort1=3\r\nControlPort2=4\r\nDrive8=1\r\n")
+  assert_macro (output.contains "[Audio]\r\nVolume=75\r\n")
+  assert_macro (not (output.contains "ControlPort1=-1"))
+
+# rs:controller_virtualc64_native.rs:266
+def refuses_unmeasured_or_ambiguous_identity -> i64
+  assert_macro (patch_control_ports "" (Some 2) None).is_none
+  assert_macro (patch_control_ports "" (Some 3) (Some 3)).is_none
+  assert_macro (device_schemes_json [scheme "not-a-guid"]).is_none
+  assert_macro (device_schemes_json [scheme "030000005e0400008e02000000010000", scheme "030000005e0400008e02000000010000"]).is_none
+

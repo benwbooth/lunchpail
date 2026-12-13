@@ -1,0 +1,66 @@
+## Auto-ported from configuration.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## FCEUX Qt's flat key/value profile selections, not an INI section format.
+# use anyhow::{Result,ensure}
+# use std::collections::{BTreeMap,BTreeSet}
+# rs:configuration.rs:5
+struct Selection
+  player: i64
+  guid: String
+  profile: String
+
+def Selection_default -> Selection
+  Selection
+    player: 0
+    guid: ""
+    profile: ""
+
+## Interpret explicit assignments using native configSys.cpp's name/value
+## boundaries. Values are not unquoted and trailing whitespace is significant.
+# rs:configuration.rs:13
+def assignments text:String -> Result[Map[String, String]]
+  ensure_macro (not (text.contains "\0")) "FCEUX configuration contains NUL"
+  mut values = Dict {}
+  for line in text.split "\n"
+    ensure_macro (line.length < 4095) "FCEUX config line exceeds native reader capacity"
+    if line.starts_with "#"
+      continue
+    _opt0 = line.rs_compat.str_find "="
+    if _opt0.is_none
+      continue
+    mut equal = _opt0.unwrap
+    mut r_end = (line.rs_compat.str_find " ").map_or equal (fn (space) = space.rs_compat.min_i64 equal)
+    if r_end == 0
+      continue
+    values.insert line[0:r_end] (line[rs_compat.range_from (equal + 1)].trim_start_matches " ")
+  Ok values
+
+# rs:configuration.rs:39
+def render original:String selections:Array[Selection] -> Result[String]
+  assignments original?
+  ensure_macro (not selections.is_empty and (selections.length <= 4)) "FCEUX needs one to four selected profiles"
+  mut players = Set {}
+  mut result = original
+  if not result.is_empty and not (result.ends_with "\n")
+    result.push "\n"
+  result += "SDL.AutoInputPreset = 0\nSDL.ABStartSelectExit = 0\n\\n         SDL.Input.0 = GamePad.0\nSDL.Input.1 = GamePad.1\nSDL.Input.2 = None\n"
+  result += "SDL.FourScore = ${u8_from (selections.any (fn (selection) = selection.player >= 3))}\n"
+  for selection in selections
+    ensure_macro ((1..=4).contains selection.player and players.insert selection.player) "FCEUX profile players must be distinct and within 1–4"
+    ensure_macro ((selection.guid.length == 32) and selection.guid.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "FCEUX selected native GUID is invalid"
+    ensure_macro ((not selection.profile.is_empty and (selection.profile.length <= 48)) and selection.profile.bytes.all (fn (byte) = byte.is_ascii_alphanumeric or rs_compat.matches_pat byte)) "FCEUX needs a safe private profile basename"
+    mut prefix = "SDL.Input.GamePad.${selection.player - 1}"
+    result += "$prefix.DeviceType = Joystick\n$prefix.DeviceGUID = ${selection.guid}\n$prefix.Profile = ${selection.profile}\n"
+  Ok result
+
+## Call on the effective merged assignments, including native cfg.d layers.
+# rs:configuration.rs:90
+def port_guids values:Map[String, String] -> Array[String]
+  from_fn (fn (port) = (values.get "SDL.Input.GamePad.$port.DeviceGUID").unwrap_or_default)
+

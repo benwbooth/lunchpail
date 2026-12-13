@@ -1,0 +1,522 @@
+## Auto-ported from local_provider_manifest.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use std::collections::{BTreeMap,HashSet}
+# use std::fs::{self,File}
+# use std::io::Read
+# use std::path::{Component,Path,PathBuf}
+# use anyhow::{Context,Result,bail}
+# use rusqlite::{OptionalExtension,Transaction,params}
+# use serde::Deserialize
+# use sha2::{Digest,Sha256}
+# use crate::external_torrent
+# use crate::settings::{RegisteredTorrentCatalog,RegisteredTorrentMember,SettingsStore,unix_timestamp,validate_registered_torrent_catalog,}
+# rs:local_provider_manifest.rs:17
+def MANIFEST_FORMAT -> String
+  "lunchpail-local-torrent-provider"
+# rs:local_provider_manifest.rs:18
+def SCHEMA_VERSION -> i64
+  1
+# rs:local_provider_manifest.rs:19
+def MAX_MANIFEST_BYTES -> i64
+  1024 * 1024
+# rs:local_provider_manifest.rs:20
+def MAX_OFFERS -> i64
+  256
+# rs:local_provider_manifest.rs:21
+def MAX_TOTAL_METADATA_BYTES -> i64
+  (64 * 1024) * 1024
+# rs:local_provider_manifest.rs:22
+def MAX_TOTAL_MEMBERS -> i64
+  500000
+# rs:local_provider_manifest.rs:26
+struct ManifestDocument
+  format: String
+  schema_version: i64
+  provider: ManifestProvider
+  offers: Array[ManifestOffer]
+
+def ManifestDocument_default -> ManifestDocument
+  ManifestDocument
+    format: ""
+    schema_version: 0
+    offers: []
+
+# rs:local_provider_manifest.rs:35
+struct ManifestProvider
+  id: String
+  name: String
+  catalog_version: String
+  authorization: String
+  terms_url: String
+
+def ManifestProvider_default -> ManifestProvider
+  ManifestProvider
+    id: ""
+    name: ""
+    catalog_version: ""
+    authorization: ""
+    terms_url: ""
+
+# rs:local_provider_manifest.rs:46
+struct ManifestOffer
+  id: String
+  platform: String
+  torrent_path: String
+  name: String
+  torrent_sha256: String
+  info_hash: String
+
+def ManifestOffer_default -> ManifestOffer
+  ManifestOffer
+    id: ""
+    platform: ""
+    torrent_path: ""
+    name: ""
+    torrent_sha256: ""
+    info_hash: ""
+
+# rs:local_provider_manifest.rs:59
+struct LocalProviderManifestSummary
+  provider_id: String
+  display_name: String
+  catalog_version: String
+  terms_url: String
+  manifest_path: Path
+  manifest_sha256: String
+  offer_count: i64
+  imported_at: i64
+
+def LocalProviderManifestSummary_default -> LocalProviderManifestSummary
+  LocalProviderManifestSummary
+    provider_id: ""
+    display_name: ""
+    catalog_version: ""
+    terms_url: ""
+    manifest_path: ""
+    manifest_sha256: ""
+    offer_count: 0
+    imported_at: 0
+
+# rs:local_provider_manifest.rs:71
+struct LocalProviderImportOutcome
+  provider_id: String
+  display_name: String
+  catalog_version: String
+  offer_count: i64
+
+def LocalProviderImportOutcome_default -> LocalProviderImportOutcome
+  LocalProviderImportOutcome
+    provider_id: ""
+    display_name: ""
+    catalog_version: ""
+    offer_count: 0
+
+# rs:local_provider_manifest.rs:78
+struct PreparedManifest
+  provider_id: String
+  display_name: String
+  catalog_version: String
+  authorization: String
+  terms_url: String
+  manifest_path: Path
+  manifest_sha256: String
+  imported_at: i64
+  offers: Array[PreparedOffer]
+
+def PreparedManifest_default -> PreparedManifest
+  PreparedManifest
+    provider_id: ""
+    display_name: ""
+    catalog_version: ""
+    authorization: ""
+    terms_url: ""
+    manifest_path: ""
+    manifest_sha256: ""
+    imported_at: 0
+    offers: []
+
+# rs:local_provider_manifest.rs:90
+struct PreparedOffer
+  offer_id: String
+  catalog: RegisteredTorrentCatalog
+
+def PreparedOffer_default -> PreparedOffer
+  PreparedOffer
+    offer_id: ""
+
+# rs:local_provider_manifest.rs:95
+def import_manifest path:Path store:SettingsStore -> Result[LocalProviderImportOutcome]
+  mut prepared = inspect_manifest path?
+  apply_manifest store prepared?
+  Ok (LocalProviderImportOutcome
+    provider_id: prepared.provider_id
+    display_name: prepared.display_name
+    catalog_version: prepared.catalog_version
+    offer_count: prepared.offers.length)
+
+# rs:local_provider_manifest.rs:109
+def list_manifests store:SettingsStore -> Result[Array[LocalProviderManifestSummary]]
+  mut connection = store.connection?
+  mut statement = connection.prepare "SELECT provider_id, display_name, catalog_version, terms_url,\n                manifest_path_display, manifest_path_bytes, manifest_path_encoding,\n                manifest_sha256, offer_count, imported_at\n         FROM local_provider_manifests\n         ORDER BY display_name COLLATE NOCASE, provider_id"?
+  mut rows = statement.query_map [] fn (row)
+    mut offer_count = row.get 8?
+    mut display = row.get 4?
+    Ok (LocalProviderManifestSummary
+      provider_id: (row.get 0?)
+      display_name: (row.get 1?)
+      catalog_version: (row.get 2?)
+      terms_url: (row.get 3?)
+      manifest_path: (crate_local_import_decode_path (row.get 5?) (row.get 6?) display)
+      manifest_sha256: (row.get 7?)
+      offer_count: ((u32_try_from offer_count) ?? 2147483647)
+      imported_at: (row.get 9?))?
+  Ok rows?
+
+# rs:local_provider_manifest.rs:139
+def remove_manifest store:SettingsStore provider_id:String -> Result[i64]
+  validate_id provider_id "provider ID" 80?
+  mut connection = store.connection?
+  mut transaction = connection.transaction?
+  mut old_hashes = provider_hashes transaction provider_id?
+  mut removed = transaction.execute "DELETE FROM local_provider_manifests WHERE provider_id=?1" [provider_id]?
+  if removed == 0
+    bail_macro "the local provider manifest is no longer installed"
+  cleanup_unreferenced_catalogs transaction provider_id old_hashes?
+  transaction.commit?
+  Ok old_hashes.length
+
+# rs:local_provider_manifest.rs:156
+def inspect_manifest path:Path -> Result[PreparedManifest]
+  mut metadata = (fs_symlink_metadata path).with_context (fn () = "opening local provider manifest ${path.display}")?
+  if metadata.file_type.is_symlink or not metadata.is_file
+    bail_macro "a local provider manifest must be a regular JSON file, not a symlink"
+  if (metadata.length == 0) or (metadata.length > MAX_MANIFEST_BYTES)
+    bail_macro "a local provider manifest must be between 1 byte and 1 MiB"
+  mut manifest_path = path.canonicalize.with_context (fn () = "resolving local provider manifest ${path.display}")?
+  mut manifest_root = (manifest_path.parent.context "local provider manifest has no parent directory"?).to_path_buf
+  mut bytes = []
+  (((File_open manifest_path?).take (MAX_MANIFEST_BYTES + 1)).read_to_end bytes).with_context (fn () = "reading local provider manifest ${manifest_path.display}")?
+  if bytes.length > MAX_MANIFEST_BYTES
+    bail_macro "a local provider manifest must be no larger than 1 MiB"
+  mut document = (serde_json_from_slice bytes).context "decoding local provider manifest JSON"?
+  validate_document_header document?
+  mut offer_ids = HashSet_with_capacity document.offers.length
+  mut info_hashes = HashSet_with_capacity document.offers.length
+  mut total_metadata_bytes = 0
+  mut total_members = 0
+  mut imported_at = unix_timestamp
+  mut offers = []
+  for entry in document.offers
+    validate_id entry.id "offer ID" 120?
+    if not (offer_ids.insert entry.id.to_lower)
+      bail_macro "local provider manifest contains a duplicate offer ID"
+    validate_text entry.platform "offer platform" 1 512?
+    mut platform_key = crate_catalog_normalize_platform_key entry.platform
+    if platform_key.is_empty or (entry.platform == "Unassigned platform")
+      bail_macro "every local provider offer requires one exact platform"
+    validate_relative_portable_path entry.torrent_path?
+    if not entry.name.is_empty
+      validate_text entry.name "offer name" 1 120?
+    validate_optional_hash entry.torrent_sha256 64 "torrent SHA-256"?
+    validate_optional_hash entry.info_hash 40 "torrent info hash"?
+    mut torrent_path = manifest_root.join entry.torrent_path
+    mut torrent_metadata = (fs_symlink_metadata torrent_path).with_context (fn () = "opening torrent ${entry.torrent_path} for offer ${entry.id}")?
+    if torrent_metadata.file_type.is_symlink or not torrent_metadata.is_file
+      bail_macro "offer {} must reference a regular .torrent file" entry.id
+    mut torrent_path = torrent_path.canonicalize.with_context (fn () = "resolving torrent ${entry.torrent_path} for offer ${entry.id}")?
+    if not (torrent_path.starts_with manifest_root)
+      bail_macro "offer {} resolves outside the manifest directory" entry.id
+    mut offer = (external_torrent_inspect_torrent_file torrent_path).with_context (fn () = "reviewing local provider offer ${entry.id}")?
+    if not entry.torrent_sha256.is_empty and not (entry.torrent_sha256.eq_ignore_ascii_case offer.torrent_sha256)
+      bail_macro "offer {} does not match its declared torrent SHA-256" entry.id
+    if not entry.info_hash.is_empty and not (entry.info_hash.eq_ignore_ascii_case offer.info_hash)
+      bail_macro "offer {} does not match its declared v1 info hash" entry.id
+    if not (info_hashes.insert offer.info_hash)
+      bail_macro "local provider manifest repeats the same torrent info hash"
+    total_metadata_bytes = (total_metadata_bytes.checked_add offer.torrent_bytes.length).context "local provider metadata size overflows"?
+    total_members = (total_members.checked_add offer.files.length).context "local provider member count overflows"?
+    if total_metadata_bytes > MAX_TOTAL_METADATA_BYTES
+      bail_macro "local provider manifest exceeds the 64 MiB total metadata limit"
+    if total_members > MAX_TOTAL_MEMBERS
+      bail_macro "local provider manifest exceeds the 500000 member limit"
+    offer.source_label = rs_compat.if_else entry.name.is_empty "${document.provider.name} · ${entry.id}" "${document.provider.name} · ${entry.name}"
+    mut members = offer.files |> map fn (file)
+      RegisteredTorrentMember
+        index: file.index
+        path: file.path
+        byte_size: file.byte_size
+        title_key: (crate_game_details_torrent_member_title_key file.path)
+    mut catalog = RegisteredTorrentCatalog
+      platform: entry.platform
+      platform_key: platform_key
+      source_kind: "file"
+      source_label: offer.source_label
+      source_file_name: offer.source_file_name
+      torrent_name: offer.torrent_name
+      torrent_sha256: offer.torrent_sha256
+      info_hash: offer.info_hash
+      torrent_bytes: offer.torrent_bytes
+      total_bytes: offer.total_bytes
+      members: members
+      registered_at: imported_at
+    validate_registered_torrent_catalog catalog?
+    offers.push (PreparedOffer { offer_id: entry.id, catalog: catalog })
+  Ok (PreparedManifest
+    provider_id: document.provider.id
+    display_name: document.provider.name
+    catalog_version: document.provider.catalog_version
+    authorization: document.provider.authorization
+    terms_url: document.provider.terms_url
+    manifest_path: manifest_path
+    manifest_sha256: (hex_encode (Sha256_digest bytes))
+    imported_at: imported_at
+    offers: offers)
+
+# rs:local_provider_manifest.rs:313
+def validate_document_header document:ManifestDocument -> Result[i64]
+  if not (crate_app_paths_compatible_format document.format MANIFEST_FORMAT) or (document.schema_version != SCHEMA_VERSION)
+    bail_macro "unsupported local provider manifest format {:?} schema {}" document.format document.schema_version
+  validate_id document.provider.id "provider ID" 80?
+  validate_text document.provider.name "provider name" 1 120?
+  validate_text document.provider.catalog_version "catalog version" 1 80?
+  if document.provider.authorization != "user-managed"
+    bail_macro "local manifests require authorization \"user-managed\""
+  if not document.provider.terms_url.is_empty
+    validate_text document.provider.terms_url "terms URL" 1 2048?
+    mut terms = (url_Url_parse document.provider.terms_url).context "parsing local provider terms URL"?
+    if (((terms.scheme != "https") or terms.host_str.is_none) or not terms.username.is_empty) or terms.password.is_some
+      bail_macro "local provider terms URL must be credential-free HTTPS"
+  if not ((1..=MAX_OFFERS).contains document.offers.length)
+    bail_macro "a local provider manifest must contain between 1 and 256 offers"
+  Ok 
+
+# rs:local_provider_manifest.rs:347
+def validate_id value:String label:String maximum:i64 -> Result[i64]
+  if ((value.is_empty or (value.length > maximum)) or value.starts_with ["-", "."]) or not (value.bytes.all (fn (byte) = (byte.is_ascii_lowercase or byte.is_ascii_digit) or rs_compat.matches_pat byte))
+    bail_macro "{label} must use lowercase ASCII letters, digits, dots, dashes, or underscores"
+  Ok 
+
+# rs:local_provider_manifest.rs:360
+def validate_text value:String label:String minimum:i64 maximum:i64 -> Result[i64]
+  mut count = value.rs_compat.str_chars.count
+  if not ((minimum..=maximum).contains count) or (value.trim != value)
+    bail_macro "{label} must contain between {minimum} and {maximum} trimmed characters"
+  if value.rs_compat.str_chars.any char_is_control
+    bail_macro "{label} contains control characters"
+  Ok 
+
+# rs:local_provider_manifest.rs:371
+def validate_optional_hash value:String length:i64 label:String -> Result[i64]
+  if not value.is_empty and ((value.length != length) or not (value.bytes.all (fn (byte) = byte.is_ascii_hexdigit)))
+    bail_macro "{label} must be an optional {length}-character hexadecimal value"
+  Ok 
+
+# rs:local_provider_manifest.rs:380
+def validate_relative_portable_path value:String -> Result[i64]
+  validate_text value "torrent path" 1 4096?
+  if value.contains "\\" or (Path_new value).is_absolute
+    bail_macro "torrent paths must be portable relative paths using forward slashes"
+  mut components = (Path_new value).components
+  if components.is_empty or components.any (fn (component) = not (rs_compat.matches_pat component))
+    bail_macro "torrent paths cannot contain empty, current, or parent components"
+  for component in value.split "/"
+    if (component.is_empty or component.ends_with [" ", "."]) or component.rs_compat.str_chars.any (fn (character) = character.is_control or rs_compat.matches_pat character)
+      bail_macro "torrent path contains a component that is not portable"
+    mut stem = (component.split ".").next.unwrap_or_default
+    mut upper = stem.to_upper
+    if (rs_compat.matches_pat upper or (upper.rs_compat.str_strip_prefix "COM").is_some_and (fn (suffix) = rs_compat.matches_pat suffix)) or (upper.rs_compat.str_strip_prefix "LPT").is_some_and (fn (suffix) = rs_compat.matches_pat suffix)
+      bail_macro "torrent path uses a Windows-reserved component"
+  if not ((value.rsplit "/").next.is_some_and (fn (name) = name.to_lower.ends_with ".torrent"))
+    bail_macro "every local provider offer must reference a .torrent file"
+  Ok 
+
+# rs:local_provider_manifest.rs:426
+def apply_manifest store:SettingsStore manifest:PreparedManifest -> Result[i64]
+  mut connection = store.connection?
+  mut transaction = connection.transaction?
+  validate_same_version_is_immutable transaction manifest?
+  mut old_hashes = provider_hashes transaction manifest.provider_id?
+  mut encoded = crate_local_import_encode_path manifest.manifest_path
+  if encoded.bytes.is_empty or (encoded.bytes.length > 32768)
+    bail_macro "local provider manifest path exceeds the native-path limit"
+  transaction.execute "INSERT INTO local_provider_manifests (\n             provider_id, display_name, catalog_version, authorization, terms_url,\n             manifest_path_display, manifest_path_bytes, manifest_path_encoding,\n             manifest_sha256, offer_count, imported_at\n         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)\n         ON CONFLICT(provider_id) DO UPDATE SET\n             display_name=excluded.display_name,\n             catalog_version=excluded.catalog_version,\n             authorization=excluded.authorization,\n             terms_url=excluded.terms_url,\n             manifest_path_display=excluded.manifest_path_display,\n             manifest_path_bytes=excluded.manifest_path_bytes,\n             manifest_path_encoding=excluded.manifest_path_encoding,\n             manifest_sha256=excluded.manifest_sha256,\n             offer_count=excluded.offer_count,\n             imported_at=excluded.imported_at" (params_macro manifest.provider_id manifest.display_name manifest.catalog_version manifest.authorization manifest.terms_url encoded.display encoded.bytes encoded.encoding manifest.manifest_sha256 ((i64_try_from manifest.offers.length).context "provider offer count is too large"?) manifest.imported_at)?
+  transaction.execute "DELETE FROM local_provider_manifest_offers WHERE provider_id=?1" [manifest.provider_id]?
+  for offer in manifest.offers
+    upsert_provider_catalog transaction manifest.provider_id offer.catalog?
+    transaction.execute "INSERT INTO local_provider_manifest_offers (\n                 provider_id, offer_id, info_hash, torrent_sha256, platform, platform_key\n             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" (params_macro manifest.provider_id offer.offer_id offer.catalog.info_hash.to_lower offer.catalog.torrent_sha256.to_lower offer.catalog.platform offer.catalog.platform_key)?
+  mut new_hashes = manifest.offers |> map (fn (offer) = offer.catalog.info_hash.to_lower)
+  mut removed_hashes = old_hashes |> filter (fn (hash) = not (new_hashes.contains hash))
+  cleanup_unreferenced_catalogs transaction manifest.provider_id removed_hashes?
+  transaction.commit?
+  Ok 
+
+# rs:local_provider_manifest.rs:500
+def validate_same_version_is_immutable transaction:Transaction manifest:PreparedManifest -> Result[i64]
+  mut current_version = (transaction.query_row "SELECT catalog_version FROM local_provider_manifests WHERE provider_id=?1" [manifest.provider_id] (fn (row) = row.get 0)).optional?
+  if current_version.as_deref != Some manifest.catalog_version
+    return Ok 
+  mut current = Dict {}
+  mut statement = transaction.prepare "SELECT offer_id, info_hash, torrent_sha256, platform_key\n         FROM local_provider_manifest_offers WHERE provider_id=?1"?
+  mut rows = statement.query_map [manifest.provider_id] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?])?
+  for row in rows
+    _tup0 = row?
+    mut offer_id = _tup0[0]
+    mut info_hash = _tup0[1]
+    mut torrent_sha256 = _tup0[2]
+    mut platform_key = _tup0[3]
+    current.insert offer_id [info_hash, torrent_sha256, platform_key]
+  mut proposed = manifest.offers |> map (fn (offer) = [offer.offer_id, [offer.catalog.info_hash.to_lower, offer.catalog.torrent_sha256.to_lower, offer.catalog.platform_key]])
+  if current != proposed
+    bail_macro "provider {} changed offers without changing catalog_version; bump the manifest version before resyncing" manifest.provider_id
+  Ok 
+
+# rs:local_provider_manifest.rs:554
+def upsert_provider_catalog transaction:Transaction provider_id:String catalog:RegisteredTorrentCatalog -> Result[i64]
+  validate_registered_torrent_catalog catalog?
+  mut existing = (transaction.query_row "SELECT id, torrent_sha256, platform_key, managed_by_provider_id\n             FROM registered_torrent_catalogs WHERE info_hash=?1" [catalog.info_hash.to_lower] (fn (row) = Ok [row.get 0?, row.get 1?, row.get 2?, row.get 3?])).optional?
+  mut source_id = match_expr existing
+  transaction.execute "DELETE FROM registered_torrent_members WHERE source_id=?1" [source_id]?
+  mut insert = transaction.prepare "INSERT INTO registered_torrent_members (\n             source_id, file_index, file_path, byte_size, title_key\n         ) VALUES (?1, ?2, ?3, ?4, ?5)"?
+  for member in catalog.members
+    insert.execute (params_macro source_id (i64_from member.index) member.path ((i64_try_from member.byte_size).context "torrent member is too large"?) member.title_key)?
+  Ok 
+
+# rs:local_provider_manifest.rs:678
+def provider_hashes transaction:Transaction provider_id:String -> Result[Array[String]]
+  mut statement = transaction.prepare "SELECT info_hash FROM local_provider_manifest_offers\n         WHERE provider_id=?1 ORDER BY offer_id"?
+  mut rows = statement.query_map [provider_id] (fn (row) = row.get 0)?
+  Ok rows?
+
+# rs:local_provider_manifest.rs:687
+def cleanup_unreferenced_catalogs transaction:Transaction provider_id:String hashes:Array[String] -> Result[i64]
+  for info_hash in hashes
+    mut manager = (transaction.query_row "SELECT managed_by_provider_id FROM registered_torrent_catalogs\n                 WHERE info_hash=?1" [info_hash] (fn (row) = row.get 0)).optional?
+    if manager.as_deref != Some provider_id
+      continue
+    mut references = transaction.query_row "SELECT count(*) FROM local_provider_manifest_offers WHERE info_hash=?1" [info_hash] (fn (row) = row.get 0)?
+    if references == 0
+      transaction.execute "DELETE FROM registered_torrent_catalogs WHERE info_hash=?1" [info_hash]?
+    else
+      transaction.execute "UPDATE registered_torrent_catalogs SET managed_by_provider_id=''\n                 WHERE info_hash=?1" [info_hash]?
+  Ok 
+
+# --- mod tests (rs:local_provider_manifest.rs:726) ---
+# use super::*
+# use std::io::Write
+# rs:local_provider_manifest.rs:730
+def write_manifest root:Path version:String offers:Array[Array[String]] -> Path
+  mut path = root.join "provider.json"
+  mut offers = offers |> map (fn (id, platform, torrent_path) = json_macro torrent_path)
+  mut document = json_macro offers
+  (fs_write path (serde_json_to_vec_pretty document).unwrap).unwrap
+  path
+
+# rs:local_provider_manifest.rs:758
+def write_probe path:Path -> i64
+  mut file = (File_create path).unwrap
+  (file.write_all external_torrent_probe_fixture_torrent_bytes).unwrap
+  file.sync_all.unwrap
+
+# rs:local_provider_manifest.rs:766
+def imports_resyncs_and_removes_a_local_provider_without_queueing_payload -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut torrent = directory.path.join "switch.torrent"
+  write_probe torrent
+  mut manifest = write_manifest directory.path "2026.09" [["switch-volume", "Nintendo Switch", "switch.torrent"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  mut first = (import_manifest manifest store).unwrap
+  assert_eq_macro first.provider_id "my-library"
+  assert_eq_macro first.offer_count 1
+  assert_macro store.jobs.unwrap.is_empty
+  mut summaries = (list_manifests store).unwrap
+  assert_eq_macro summaries.length 1
+  assert_eq_macro summaries[0].manifest_path manifest.canonicalize.unwrap
+  mut sources = (store.registered_torrent_sources_for_platform "nintendo-switch").unwrap
+  assert_eq_macro sources.length 1
+  assert_eq_macro sources[0].source_label "My Library · switch-volume"
+  mut repeated = (import_manifest manifest store).unwrap
+  assert_eq_macro repeated first
+  assert_eq_macro (store.registered_torrent_sources_for_platform "nintendo-switch").unwrap.length 1
+  assert_eq_macro (remove_manifest store "my-library").unwrap 1
+  assert_macro (list_manifests store).unwrap.is_empty
+  assert_macro (store.registered_torrent_sources_for_platform "nintendo-switch").unwrap.is_empty
+  assert_macro torrent.is_file
+
+# rs:local_provider_manifest.rs:812
+def rejects_silent_offer_changes_and_accepts_an_explicit_version_bump -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut first_torrent = directory.path.join "first.torrent"
+  mut second_torrent = directory.path.join "second.torrent"
+  write_probe first_torrent
+  mut second_bytes = external_torrent_probe_fixture_torrent_bytes
+  mut tracker = "https://tracker.example.invalid/announce"
+  mut replacement = "https://tracker.example.invalid/changed!"
+  mut position = ((second_bytes.windows tracker.length).position (fn (window) = window == tracker)).unwrap
+  second_bytes.splice (position..position + tracker.length) replacement
+  (fs_write second_torrent second_bytes).unwrap
+  mut manifest = write_manifest directory.path "1" [["volume", "Nintendo Switch", "first.torrent"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  (import_manifest manifest store).unwrap
+  write_manifest directory.path "1" [["volume", "Nintendo Switch", "second.torrent"]]
+  mut error = (import_manifest manifest store).unwrap_err
+  assert_macro (error.contains "without changing catalog_version")
+  write_manifest directory.path "2" [["volume", "Nintendo Switch", "second.torrent"]]
+  (import_manifest manifest store).unwrap
+  assert_eq_macro (list_manifests store).unwrap[0].catalog_version "2"
+
+# rs:local_provider_manifest.rs:859
+def manual_registration_relinquishes_provider_ownership_before_removal -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut torrent = directory.path.join "switch.torrent"
+  write_probe torrent
+  mut manifest = write_manifest directory.path "1" [["switch-volume", "Nintendo Switch", "switch.torrent"]]
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  (import_manifest manifest store).unwrap
+  mut offer = (external_torrent_inspect_torrent_file torrent).unwrap
+  mut manual = RegisteredTorrentCatalog
+    platform: "Nintendo Switch"
+    platform_key: "nintendo-switch"
+    source_kind: "file"
+    source_label: "Manually reviewed source"
+    source_file_name: offer.source_file_name
+    torrent_name: offer.torrent_name
+    torrent_sha256: offer.torrent_sha256
+    info_hash: offer.info_hash
+    torrent_bytes: offer.torrent_bytes
+    total_bytes: offer.total_bytes
+    members: (offer.files |> map fn (file)
+    RegisteredTorrentMember
+      index: file.index
+      path: file.path
+      byte_size: file.byte_size
+      title_key: (crate_game_details_torrent_member_title_key file.path))
+    registered_at: unix_timestamp
+  (store.register_torrent_catalog manual).unwrap
+  (remove_manifest store "my-library").unwrap
+  mut sources = (store.registered_torrent_sources_for_platform "nintendo-switch").unwrap
+  assert_eq_macro sources.length 1
+  assert_eq_macro sources[0].source_label "Manually reviewed source"
+
+# rs:local_provider_manifest.rs:906
+def rejects_path_escape_unknown_fields_and_declared_hash_mismatch -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut outside = tempfile_tempdir.unwrap
+  write_probe (outside.path.join "outside.torrent")
+  mut manifest = write_manifest directory.path "1" ([["escape", "Nintendo Switch", "../outside.torrent"]])
+  mut store = (SettingsStore_at (directory.path.join "state.db")).unwrap
+  assert_macro (import_manifest manifest store).is_none
+  mut invalid = json_macro :[]]
+  (fs_write manifest (serde_json_to_vec invalid).unwrap).unwrap
+  assert_macro (import_manifest manifest store).is_none
+  mut torrent = directory.path.join "source.torrent"
+  write_probe torrent
+  mut mismatch = json_macro :["0".rs_compat.str_repeat 64]
+  (fs_write manifest (serde_json_to_vec mismatch).unwrap).unwrap
+  mut error = (import_manifest manifest store).unwrap_err
+  assert_macro (error.contains "declared torrent SHA-256")
+

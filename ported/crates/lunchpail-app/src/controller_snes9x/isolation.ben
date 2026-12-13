@@ -1,0 +1,111 @@
+## Auto-ported from isolation.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Retain a native Snes9x GTK config overlay without changing the user's INI or saves.
+# use anyhow::{Context,Result,ensure}
+# use std::io::{Read,Write}
+# use std::os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}
+# use std::path::{Path,PathBuf}
+# rs:isolation.rs:8
+struct PreparedConfig
+  directory: TempDir
+  source: Path
+  canonical_source: Path
+  original: Array[i64]
+
+def PreparedConfig_default -> PreparedConfig
+  PreparedConfig
+    source: ""
+    canonical_source: ""
+    original: []
+
+# rs:isolation.rs:15
+def read path:Path -> Result[Array[i64]]
+  mut file = open path?
+  ensure_macro file.metadata?.is_file "Snes9x GTK config must be a regular file"
+  mut bytes = []
+  (file.take (((2 * 1024) * 1024) + 1)).read_to_end bytes?
+  ensure_macro (bytes.length <= ((2 * 1024) * 1024)) "Snes9x GTK config exceeds size limit"
+  Ok bytes
+
+# rs:isolation.rs:30
+def set_mode path:Path mode:i64 -> Result[i64]
+  set_permissions path (from_mode mode)?
+  [path, mode]
+  Ok 
+
+# rs:isolation.rs:38
+def ensure_mode path:Path mode:i64 directory:bool -> Result[i64]
+  mut metadata = symlink_metadata path?
+  ensure_macro (rs_compat.if_else directory metadata.is_dir metadata.is_file) "Snes9x private staging type or mode changed for {}" path.display
+  ensure_macro ((metadata.mode & 0o7777) == mode) "Snes9x private staging type or mode changed for {}" path.display
+  mode
+  Ok 
+
+# --- impl PreparedConfig (rs:isolation.rs:60) ---
+# rs:isolation.rs:63
+def PreparedConfig_native_path cwd:Path -> Result[Path]
+  ensure_macro cwd.is_absolute "Snes9x launch directory must be absolute"
+  mut root = rs_compat.if_else (var_os "XDG_CONFIG_HOME".is_some) ((Path (var_os "XDG_CONFIG_HOME".unwrap)).join "snes9x") (rs_compat.if_else (var_os "HOME".is_some) ((Path (var_os "HOME".unwrap)).join ".config/snes9x") (Path ".snes9x"))
+  Ok ((cwd.join root).join "snes9x.conf")
+
+# rs:isolation.rs:78
+def PreparedConfig_prepare setup:SavedSetup pads:Array[Pad] -> Result[PreparedConfig]
+  setup.validate?
+  mut source = setup.source_config
+  mut canonical_source = source.canonicalize?
+  mut original = read source?
+  mut config = configuration.render ((from_utf8 original).context "Snes9x GTK configuration is not UTF-8"?) pads?
+  mut home = (directories_BaseDirs_new.context "Finding the user home for Snes9x controller staging"?).home_dir.to_path_buf
+  mut cache = home.join ".cache/lunchpail/controller-launch"
+  create_dir_all cache?
+  mut directory = (tempfile_Builder_new.prefix "snes9x-config-").tempdir_in cache?
+  set_mode directory.path 0o700?
+  for name in ["snes9x", "cache", "data", "state"]
+    mut path = directory.path.join name
+    create_dir path?
+    set_mode path 0o700?
+  mut config_path = directory.path.join "snes9x/snes9x.conf"
+  mut options = rs_compat.open_options_new
+  (options.write true).create_new true
+  options.mode 0o600
+  mut config_file = options.open config_path?
+  config_file.set_permissions (from_mode 0o600)?
+  config_file.write_all config?
+  mut prepared = PreparedConfig
+    directory: directory
+    source: source
+    canonical_source: canonical_source
+    original: original
+  prepared.verify?
+  Ok prepared
+
+# rs:isolation.rs:127
+def PreparedConfig_config_path self:PreparedConfig -> Path
+  self.directory.path.join "snes9x/snes9x.conf"
+
+# rs:isolation.rs:131
+def PreparedConfig_root self:PreparedConfig -> Path
+  self.directory.path
+
+# rs:isolation.rs:135
+def PreparedConfig_verify self:PreparedConfig -> Result[i64]
+  ensure_mode self.root 0o700 true?
+  for name in ["snes9x", "cache", "data", "state"]
+    ensure_mode (self.root.join name) 0o700 true?
+  ensure_mode self.config_path 0o600 false?
+  ensure_macro ((self.source.canonicalize? == self.canonical_source) and (read self.source? == self.original)) "Snes9x GTK native config changed during preparation"
+  Ok 
+
+# rs:isolation.rs:152
+def PreparedConfig_overlay_arguments self:PreparedConfig executable:Path arguments:Array[String] cwd:Path -> Result[Array[String]]
+  self.verify?
+  ensure_macro (executable.is_absolute and cwd.is_absolute) "Snes9x GTK overlay needs absolute launch paths"
+  mut result = ["--die-with-parent", "--bind", "/", "/", "--bind", self.config_path.into_os_string, self.canonical_source.as_os_str, "--chdir", cwd.as_os_str, "--", executable.as_os_str]
+  result.extend_from_slice arguments
+  Ok result
+

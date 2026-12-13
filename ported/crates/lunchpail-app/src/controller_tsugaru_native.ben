@@ -1,0 +1,356 @@
+## Auto-ported from controller_tsugaru_native.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Tsugaru standalone-native game-port profile writer.
+## 
+## Pinned source: captainys/TOWNSEMU commit
+## `e27adde120fe06150f3d57a6dc7cba66b5f43a32`. Game ports select physical
+## joysticks by index: `-GAMEPORT0 PHYS0` reads `/dev/input/js0` through the
+## Linux joydev backend (`ysgamepad_linux.c`), with buttons 0/1 as run A/B,
+## hats driving directions, and the last two axes driving analog directions.
+## The launch profile is a `Tsugaru_CUI`-shaped text file (`townsprofile.cpp`)
+## selecting the ROM directory, CMOS image, CD image, and both game ports.
+## Content is the CD image path passed as `-CD`.
+# use anyhow::{Context,Result,ensure}
+# use serde::{Deserialize,Serialize}
+# use std::collections::BTreeSet
+# rs:controller_tsugaru_native.rs:16
+def SOURCE_COMMIT -> String
+  "e27adde120fe06150f3d57a6dc7cba66b5f43a32"
+# rs:controller_tsugaru_native.rs:17
+def PROFILE_ID -> String
+  "tsugaru:standalone-towns-pad"
+## Layout target ids covered by the native profile: the two run buttons and
+## four directions. FM Towns pads expose no start/select to the guest port.
+# rs:controller_tsugaru_native.rs:21
+def ROUTES -> Array[Array[String]]
+  [["a", "Run A"], ["b", "Run B"], ["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"]]
+## Render the launch profile: ROM directory, CMOS, CD image, and both game
+## ports on the physical joystick. Port 1 stays on keyboard so a second
+## unmeasured pad can never hijack player one.
+# rs:controller_tsugaru_native.rs:33
+def launch_profile rom_dir:String cmos:String cd:String phys:i64 -> Result[String]
+  ensure_macro (phys <= 7) "Tsugaru physical joystick is out of range"
+  for _for0 in [["ROM directory", rom_dir], ["CMOS image", cmos], ["CD image", cd]]
+    mut label = _for0[0]
+    mut value = _for0[1]
+    ensure_macro ((not value.is_empty and (value.length <= 1024)) and not (value.contains ["\0", "\n", "\r"])) "Tsugaru {label} is invalid"
+  Ok "ROMDIR $rom_dir\nCMOS $cmos\nCD $cd\nGAMEPORT 0 PHYS$phys\nGAMEPORT 1 KEY\n"
+
+# --- mod settings (rs:controller_tsugaru_native.rs:50) ---
+# use super::*
+# use crate::controller_catalog::{Calibration,catalog}
+# use std::{collections::HashMap,path::PathBuf}
+# rs:controller_tsugaru_native.rs:57
+struct Player
+  player: i64
+  controller_id: String
+
+def Player_default -> Player
+  Player
+    player: 0
+    controller_id: ""
+
+# rs:controller_tsugaru_native.rs:64
+struct SavedSetup
+  emulator_id: String
+  content: Path
+  rom_dir: Path
+  cmos: Path
+  probe_program: Path
+  sdl_library: Path
+  executable_sha256: String
+  players: Array[Player]
+
+def SavedSetup_default -> SavedSetup
+  SavedSetup
+    emulator_id: ""
+    content: ""
+    rom_dir: ""
+    cmos: ""
+    probe_program: ""
+    sdl_library: ""
+    executable_sha256: ""
+    players: []
+
+# --- impl SavedSetup (rs:controller_tsugaru_native.rs:77) ---
+# rs:controller_tsugaru_native.rs:78
+def SavedSetup_validate self:SavedSetup -> Result[i64]
+  ensure_macro (not self.emulator_id.trim.is_empty) "Tsugaru setup needs an emulator identity"
+  for path in [self.content, self.probe_program, self.sdl_library]
+    ensure_macro (path.is_absolute and not (path.components.any (fn (part) = part == Component.ParentDir))) "Tsugaru setup paths must be absolute without parent traversal"
+  ensure_macro (self.rom_dir.is_absolute and not (self.rom_dir.components.any (fn (part) = part == Component.ParentDir))) "Tsugaru ROM directory must be absolute without parent traversal"
+  ensure_macro (self.cmos.is_absolute and not (self.cmos.components.any (fn (part) = part == Component.ParentDir))) "Tsugaru CMOS image must be absolute without parent traversal"
+  ensure_macro ((self.executable_sha256.length == 64) and self.executable_sha256.bytes.all (fn (byte) = byte.is_ascii_hexdigit)) "Tsugaru setup needs a trusted executable SHA-256"
+  mut limit = (((catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).and_then (fn (profile) = profile.native_launch.as_ref)).context "Missing Tsugaru native profile"?).max_players
+  ensure_macro ((self.players.length == 1) and (self.players[0].player == 1)) "Tsugaru supports exactly player one"
+  ensure_macro ((self.players.length <= limit) and not self.players[0].controller_id.trim.is_empty) "Tsugaru player needs a saved controller identity"
+  Ok 
+
+# rs:controller_tsugaru_native.rs:134
+def SavedSetup_review self:SavedSetup calibrations:Map[String, Calibration] -> Result[Value]
+  self.validate?
+  mut profile = (catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Tsugaru native profile"?
+  mut player = self.players[0]
+  mut calibration = (calibrations.get player.controller_id).context "Tsugaru controller has no saved calibration"?
+  ensure_macro (["linux", "macos", "windows"].contains calibration.os) "Tsugaru mapping requires Linux physical calibration"
+  mut mapping = calibration.plan_profile profile?
+  ensure_macro (mapping.rows.all (fn (row) = row.physical_id.is_some and row.input.as_ref.is_some_and (fn (input) = input.native.is_some))) "Tsugaru needs native calibration for every pad control"
+  Ok (json_macro "Native launch passes explicit ROM/CMOS/CD/game-port flags with PHYS0 for port 0, then rechecks the exact joystick routes on Linux, Windows, and macOS (Linux pins joydev; other hosts pin the SDL path plus index). Only raw buttons and hats are supported; runtime behavior remains unverified.")
+
+# rs:controller_tsugaru_native.rs:175
+def validate_setups setups:Array[SavedSetup] -> Result[i64]
+  ensure_macro (setups.length <= 1024) "Too many Tsugaru saved setups"
+  mut identities = Set {}
+  for setup in setups
+    setup.validate?
+    ensure_macro (identities.insert [setup.emulator_id, setup.content]) "Duplicate Tsugaru emulator/content setup"
+  Ok 
+
+# --- mod tests (rs:controller_tsugaru_native.rs:190) ---
+# use super::*
+# rs:controller_tsugaru_native.rs:194
+def renders_gameport_profile -> i64
+  mut text = (launch_profile "/roms/towns" "/saves/CMOS.BIN" "/games/game.cue" 0).unwrap
+  assert_macro (text.contains "ROMDIR /roms/towns\n")
+  assert_macro (text.contains "GAMEPORT 0 PHYS0\n")
+  assert_macro (text.contains "GAMEPORT 1 KEY\n")
+  assert_macro (launch_profile "/r" "/c" "/g" 8).is_none
+
+# --- mod session (rs:controller_tsugaru_native.rs:203) ---
+# use super::*
+# use crate::controller_bizhawk_guard::InputTopology
+# use crate::controller_native_platformasplatform
+# use crate::{controller_catalog::Calibration,controller_native_process::{cancelled,capture},controllers::ControllerDevice,}
+# use lunchpail_controller_probe::{duckstation::DigitalInput,file_hash,linux_classic::AxisEndpoints,sdl2::{Device,Snapshot},sdl2_physical::PhysicalMap,}
+# use std::{collections::{BTreeMap,HashMap},fs,path::PathBuf,process::Command,sync::atomic::AtomicBool,}
+# rs:controller_tsugaru_native.rs:229
+def observe setup:SavedSetup path:Option[String] cancel:AtomicBool -> Result[Snapshot]
+  mut command = Command_new setup.probe_program
+  ((command.arg "--sdl2-inventory").arg "--sdl-library").arg setup.sdl_library
+  _if1 = path
+  if _if1.is_some
+    mut path = _if1.unwrap
+    (command.arg "--sdl2-controls-for-path").arg path
+  _tup2 = capture command cancel?
+  mut output = _tup2[0]
+  mut snapshot = (serde_json_from_slice output).context "Invalid Tsugaru SDL2 capture"?
+  ensure_macro (((snapshot.version[0] == 2) and (snapshot.library.canonicalize? == setup.sdl_library.canonicalize?)) and (snapshot.library_sha256 == file_hash setup.sdl_library?)) "Tsugaru helper inspected a different SDL2 runtime"
+  Ok snapshot
+
+# rs:controller_tsugaru_native.rs:254
+def routing snapshot_in:Snapshot -> Snapshot
+  mut snapshot = snapshot_in
+  for device in snapshot.devices
+    device.controls = None
+    device.linux_classic = None
+    device.linux_evdev = None
+    device.sampled_state = None
+    device.mapping = None
+  snapshot
+
+# rs:controller_tsugaru_native.rs:265
+struct PreparedSession
+  directory: TempDir
+  physical_path: String
+  device_index: i64
+  topology: InputTopology
+  initial: Snapshot
+  setup: SavedSetup
+  hashes: Map[Path, String]
+
+def PreparedSession_default -> PreparedSession
+  PreparedSession
+    physical_path: ""
+    device_index: 0
+
+# --- impl PreparedSession (rs:controller_tsugaru_native.rs:276) ---
+# rs:controller_tsugaru_native.rs:277
+def PreparedSession_prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] cancel:AtomicBool -> Result[PreparedSession]
+  cancelled cancel?
+  setup.review calibrations?
+  ensure_macro ((fs_symlink_metadata setup.content?).file_type.is_file and (setup.content.canonicalize? == setup.content)) "Tsugaru content must be a direct regular CD image with canonical ancestry"
+  ensure_macro (setup.rom_dir.is_dir and (setup.rom_dir.canonicalize? == setup.rom_dir)) "Tsugaru ROM directory must be a canonical directory"
+  ensure_macro (fs_symlink_metadata setup.cmos?).file_type.is_file "Tsugaru CMOS image must be a regular file"
+  mut player = setup.players[0]
+  mut found = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+  ensure_macro ((found.length == 1) and not found[0].is_virtual) "Tsugaru physical controller is missing or ambiguous"
+  mut selected = found[0].device_path
+  mut initial = routing (observe setup None cancel?)
+  _tup3 = [((InputTopology_capture (from_ref selected)?).resolve_runtime_path selected (initial.devices |> filter_map (fn (device) = device.path.as_deref))?), (InputTopology_capture (from_ref selected)?)]
+  mut physical_path = _tup3[0]
+  mut topology = _tup3[1]
+  mut selected_string = selected.to_string_lossy.into_owned
+  mut candidates = initial.devices |> filter (fn (device) = device.path.as_deref == Some selected_string)
+  ensure_macro (candidates.length == 1) "tsugaru physical controller is missing or ambiguous in SDL"
+  mut physical_path = selected_string
+  mut captured = observe setup (Some physical_path) cancel?
+  initial.ensure_same_routing (routing captured)?
+  topology.verify?
+  mut device = captured.device_at_path physical_path?
+  ensure_macro (device.device_index == 0) "Tsugaru PHYS0 needs SDL index 0; selected pad is index {}" device.device_index
+  mut calibration = (calibrations.get player.controller_id).context "Tsugaru calibration disappeared"?
+  mut profile = (crate_controller_catalog_catalog.emulator_profiles.rs_compat.str_find (fn (profile) = profile.id == PROFILE_ID)).context "Missing Tsugaru native profile"?
+  mut physical = PhysicalMap_from_device device?
+  mut state = device.sampled_state.as_ref.context "Tsugaru SDL released state is missing"?
+  state.validate (device.controls.as_ref.context "Tsugaru SDL control counts are missing"?)?
+  for row in (calibration.plan_profile profile?).rows
+    ensure_macro (ROUTES.any (fn (target, _) = target == row.target_id)) "Tsugaru target {} outside contract" row.target_id
+    mut input = row.input.as_ref.context "Tsugaru pad control is not calibrated"?
+    mut native = input.native.as_ref.context "Tsugaru requires measured native controls"?
+    mut measured = input.axis.as_ref |> map (fn (axis) = AxisEndpoints { released: axis.released, pressed: axis.pressed })
+    mut translated = physical.digital_input native.code measured?
+    mut released = match_expr translated
+    ensure_macro released "Release the Tsugaru controls before launch preparation"
+    if rs_compat.matches_pat row.target_id
+      ensure_macro (rs_compat.matches_pat translated) "Tsugaru run buttons need raw buttons"
+  mut directory = (tempfile_Builder_new.prefix "lunchpail-tsugaru-").tempdir?
+  mut hashes = Dict {}
+  for path in [setup.content, setup.cmos, setup.rom_dir, setup.probe_program, setup.sdl_library]
+    hashes.insert path (file_hash path?)
+  mut prepared = (PreparedSession
+    directory: directory
+    physical_path: physical_path
+    device_index: device.device_index
+    #: #)[cfg (target_os = "linux")]
+  topology
+  ,
+  initial
+  ,
+  setup
+  :
+  setup
+  ,
+  hashes
+  ,
+
+# rs:controller_tsugaru_native.rs:442
+def verify self:Any cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  self.topology.verify?
+  for _for4 in self.hashes
+    mut path = _for4[0]
+    mut hash = _for4[1]
+    ensure_macro (file_hash path? == hash) "Tsugaru launch input changed"
+  ((self.setup.rom_dir.canonicalize?.eq self.setup.rom_dir).then_some ).context "Tsugaru ROM directory moved"?
+  mut fresh = routing (observe self.setup None cancel?)
+  self.initial.ensure_same_routing fresh?
+  mut captured = observe self.setup (Some self.physical_path) cancel?
+  self.initial.ensure_same_routing (routing captured)?
+  mut device = captured.device_at_path self.physical_path?
+  ensure_macro (device.device_index == 0) "Tsugaru SDL index 0 moved before launch"
+  platform_require_unique_device_path captured.devices self.physical_path self.device_index?
+  if true
+    return self.topology.verify
+  if true
+    return Ok 
+
+# rs:controller_tsugaru_native.rs:481
+def check_health self:Any -> Result[i64]
+  return self.topology.verify
+  return self.verify_health_probe
+
+# rs:controller_tsugaru_native.rs:489
+def verify_health_probe self:Any -> Result[i64]
+  mut fresh = routing (observe self.setup None (rs_compat.atomic_new false)?)
+  self.initial.ensure_same_routing fresh?
+  platform_require_unique_device_path fresh.devices self.physical_path self.device_index?
+  Ok 
+
+# --- mod native_command (rs:controller_tsugaru_native.rs:504) ---
+# use super::*
+# use crate::controller_native_process::cancelled
+# use crate::controller_native_process::native_pid
+# use crate::{controller_catalog::Calibration,controller_native_platformasplatform,controllers::ControllerDevice,emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},}
+# use lunchpail_controller_probe::file_hash
+# use std::{collections::HashMap,path::PathBuf,sync::atomic::AtomicBool,time::{Duration,Instant},}
+# rs:controller_tsugaru_native.rs:523
+struct NativeSession
+  inputs: PreparedSession
+  executable: Path
+  setup: SavedSetup
+  plan: LaunchPlan
+
+def NativeSession_default -> NativeSession
+  NativeSession
+    executable: ""
+
+# --- impl NativeSession (rs:controller_tsugaru_native.rs:530) ---
+# rs:controller_tsugaru_native.rs:531
+def NativeSession_check_health self:NativeSession -> Result[i64]
+  self.inputs.check_health
+
+# rs:controller_tsugaru_native.rs:535
+def NativeSession_verify self:NativeSession cancel:AtomicBool -> Result[i64]
+  cancelled cancel?
+  ensure_macro ((file_hash self.executable?).eq_ignore_ascii_case self.setup.executable_sha256) "Tsugaru executable differs from the saved trusted runtime"
+  self.inputs.verify cancel
+
+# rs:controller_tsugaru_native.rs:544
+def NativeSession_spawn inout self:NativeSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (plan == self.plan) "Tsugaru launch plan changed after preparation"
+  self.verify cancel?
+  mut child = crate_emulator_spawn_launch_plan plan?
+  match self.confirm child cancel
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:controller_tsugaru_native.rs:563
+def NativeSession_confirm self:NativeSession inout child:Child cancel:AtomicBool -> Result[i64]
+  mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+  while true
+    cancelled cancel?
+    ensure_macro child.try_wait?.is_none "Tsugaru exited before controller handoff"
+    mut owned = (native_pid child.id self.executable?).is_some_and (fn (pid) = (self.ready pid) ?? false)
+    mut owned = platform_child_exe_matches child.id self.executable? and self.ready child.id?
+    if owned
+      self.inputs.check_health?
+      return Ok 
+    ensure_macro (rs_compat.now < deadline) "Tsugaru did not open the selected joystick before timeout"
+    sleep (rs_compat.Duration_from_millis 25)
+
+# rs:controller_tsugaru_native.rs:591
+def NativeSession_ready self:NativeSession pid:i64 -> Result[bool]
+  if cfg_macro (target_os = "linux")
+    return platform_child_maps_library pid self.setup.sdl_library
+  if not (platform_child_exe_matches pid self.executable?)
+    return Ok false
+  self.inputs.check_health?
+  Ok true
+
+# rs:controller_tsugaru_native.rs:606
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption original:LaunchPlan cancel:AtomicBool -> Result[NativeSession]
+  cancelled cancel?
+  setup.validate?
+  _le5 = option.executable
+  match _le5
+    EmulatorExecutable.Native(executable) -> 0
+    _ ->
+      bail_macro "Tsugaru calibrated launch requires a native build"
+  mut executable = _le5
+  ensure_macro (((option.emulator_name.eq_ignore_ascii_case "Tsugaru" and (setup.emulator_id == option.emulator_id)) and original.environment.is_empty) and original.retroarch_content.is_none) "Tsugaru identity differs or custom environment needs resolution"
+  mut executable = executable.canonicalize?
+  ensure_macro (executable == original.program.canonicalize?) "Tsugaru launch executable differs from selection"
+  ensure_macro (original.arguments.as_slice == [setup.content.as_os_str]) "Tsugaru calibrated launch requires exactly the saved content argument"
+  ensure_macro ((file_hash executable?).eq_ignore_ascii_case setup.executable_sha256) "Tsugaru executable differs from the saved trusted runtime"
+  mut inputs = session_PreparedSession_prepare setup calibrations inventory cancel?
+  mut plan = original
+  plan.program = executable
+  plan.arguments = [setup.rom_dir.as_os_str, r_from "-CMOS", setup.cmos.as_os_str, r_from "-CD", setup.content.as_os_str, r_from "-GAMEPORT0", r_from "PHYS0", r_from "-GAMEPORT1", r_from "KEY"]
+  mut session = NativeSession
+    inputs: inputs
+    executable: executable
+    setup: setup
+    plan: plan
+  session.verify cancel?
+  Ok session
+

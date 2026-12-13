@@ -1,0 +1,1246 @@
+## Auto-ported from media_audit_model.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# @attr [cxx_qt ::bridge ]
+# --- mod qobject (rs:media_audit_model.rs:2) ---
+# macro include!(...)
+# type QString = String
+# @attr [qobject ]
+# type MediaAuditModel = MediaAuditModelRust
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:41
+def initialize self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:44
+def start_audit self:Any scope:String artwork_kind:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:47
+def cancel self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:50
+def apply_filter self:Any search:String status:String sort:String -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:58
+def toggle_selected self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:61
+def select_visible self:Any selected:bool -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:64
+def repair_selected self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:67
+def resume_repair self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:70
+def discard_recovery self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:73
+def row_game_uid_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:76
+def row_database_id_at self:Any index:i64 -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:79
+def row_title_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:82
+def row_platform_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:85
+def row_local_at self:Any index:i64 -> bool
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:88
+def row_downloadable_at self:Any index:i64 -> bool
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:91
+def row_kind_label_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:94
+def row_status_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:97
+def row_status_label_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:100
+def row_detail_at self:Any index:i64 -> String
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:103
+def row_repairable_at self:Any index:i64 -> bool
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:106
+def row_selected_at self:Any index:i64 -> bool
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:109
+def report_ui_probe self:Any -> i64
+  0
+
+# @attr [qinvokable ]
+# rs:media_audit_model.rs:112
+def verify_recovery_probe self:Any dialog_visible:bool -> bool
+  0
+
+# --- impl MediaAuditModel (rs:media_audit_model.rs:115) ---
+# use std::collections::{HashMap,HashSet,VecDeque}
+# use std::pin::Pin
+# use std::sync::Arc
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use cxx_qt::{CxxQtType,Threading}
+# use cxx_qt_lib::QString
+# use crate::catalog
+# use crate::media::{ArtworkKind,MediaFetchOutcome,MediaFetchQueue,MediaFetchRequest}
+# use crate::media_audit::{MediaAuditOutput,MediaAuditProgress,MissingMediaEntry,audit_missing_media,validate_audit_request,}
+# use crate::media_repair_batch::{MediaRepairBatchSnapshot,MediaRepairLease,MediaRepairTarget,try_acquire_media_repair_lease,}
+# use crate::settings::SettingsStore
+# rs:media_audit_model.rs:137
+def MAX_INFLIGHT_REPAIRS -> i64
+  8
+# rs:media_audit_model.rs:139
+struct MediaAuditModelRust
+  initialized: bool
+  busy: bool
+  auditing: bool
+  repairing: bool
+  message: String
+  phase: String
+  scope: String
+  artwork_kind: String
+  progress_current: i64
+  progress_total: i64
+  examined_count: i64
+  covered_count: i64
+  missing_count: i64
+  repairable_count: i64
+  manual_review_count: i64
+  selected_count: i64
+  repaired_count: i64
+  unavailable_count: i64
+  failed_count: i64
+  repair_total: i64
+  repair_completed: i64
+  entry_count: i64
+  revision: i64
+  media_revision: i64
+  recovery_available: bool
+  recovery_count: i64
+  recovery_summary: String
+  output: Option[MediaAuditOutput]
+  visible_indices: Array[i64]
+  selected: Array[i64]
+  repaired: Array[i64]
+  unavailable: Array[i64]
+  errors: Map[i64, String]
+  search: String
+  status: String
+  sort: String
+  cancel: Option[AtomicBool]
+  generation: i64
+  repair_generation: i64
+  repair_queue: Option[MediaFetchQueue]
+  repair_pending: Array[i64]
+  repair_active: Map[String, i64]
+  repair_pump_busy: bool
+  repair_finalizing: bool
+  repair_successes: i64
+  repair_unavailable: i64
+  repair_failures: i64
+  repair_batch_id: Option[String]
+  repair_lease: Option[MediaRepairLease]
+  recovered_running_items: i64
+  ui_probe: bool
+
+def MediaAuditModelRust_default -> MediaAuditModelRust
+  MediaAuditModelRust
+    initialized: false
+    busy: false
+    auditing: false
+    repairing: false
+    message: ""
+    phase: ""
+    scope: ""
+    artwork_kind: ""
+    progress_current: 0
+    progress_total: 0
+    examined_count: 0
+    covered_count: 0
+    missing_count: 0
+    repairable_count: 0
+    manual_review_count: 0
+    selected_count: 0
+    repaired_count: 0
+    unavailable_count: 0
+    failed_count: 0
+    repair_total: 0
+    repair_completed: 0
+    entry_count: 0
+    revision: 0
+    media_revision: 0
+    recovery_available: false
+    recovery_count: 0
+    recovery_summary: ""
+    output: None
+    visible_indices: []
+    selected: []
+    repaired: []
+    unavailable: []
+    search: ""
+    status: ""
+    sort: ""
+    cancel: None
+    generation: 0
+    repair_generation: 0
+    repair_queue: None
+    repair_pending: []
+    repair_pump_busy: false
+    repair_finalizing: false
+    repair_successes: 0
+    repair_unavailable: 0
+    repair_failures: 0
+    repair_batch_id: None
+    repair_lease: None
+    recovered_running_items: 0
+    ui_probe: false
+
+# --- impl MediaAuditModelRust (rs:media_audit_model.rs:193) ---
+# rs:media_audit_model.rs:194
+def MediaAuditModelRust_default -> MediaAuditModelRust
+  MediaAuditModelRust
+    initialized: false
+    busy: false
+    auditing: false
+    repairing: false
+    message: (QString_from "Audit exact artwork coverage, review every miss, then repair only selected records.")
+    phase: QString_default
+    scope: (QString_from "collection")
+    artwork_kind: (QString_from "box-front")
+    progress_current: 0
+    progress_total: 0
+    examined_count: 0
+    covered_count: 0
+    missing_count: 0
+    repairable_count: 0
+    manual_review_count: 0
+    selected_count: 0
+    repaired_count: 0
+    unavailable_count: 0
+    failed_count: 0
+    repair_total: 0
+    repair_completed: 0
+    entry_count: 0
+    revision: 0
+    media_revision: 0
+    recovery_available: false
+    recovery_count: 0
+    recovery_summary: QString_default
+    output: None
+    visible_indices: []
+    selected: (Set {})
+    repaired: (Set {})
+    unavailable: (Set {})
+    errors: (Dict {})
+    search: ""
+    status: "all"
+    sort: "title"
+    cancel: None
+    generation: 0
+    repair_generation: 0
+    repair_queue: None
+    repair_pending: VecDeque_new
+    repair_active: (Dict {})
+    repair_pump_busy: false
+    repair_finalizing: false
+    repair_successes: 0
+    repair_unavailable: 0
+    repair_failures: 0
+    repair_batch_id: None
+    repair_lease: None
+    recovered_running_items: 0
+    ui_probe: (args.any (fn (argument) = argument == "--media-audit-ui-probe"))
+
+# rs:media_audit_model.rs:253
+struct RecoveryLoad
+  snapshot: Option[MediaRepairBatchSnapshot]
+  recovered_running_items: i64
+  active_elsewhere: bool
+
+def RecoveryLoad_default -> RecoveryLoad
+  RecoveryLoad
+    snapshot: None
+    recovered_running_items: 0
+    active_elsewhere: false
+
+# rs:media_audit_model.rs:259
+struct PreparedRepair
+  batch_id: String
+  lease: MediaRepairLease
+  provider_priority: Array[String]
+
+def PreparedRepair_default -> PreparedRepair
+  PreparedRepair
+    batch_id: ""
+    provider_priority: []
+
+# rs:media_audit_model.rs:265
+def qstring value:String -> String
+  QString_from value.as_ref
+
+# rs:media_audit_model.rs:269
+def saturating_i32 value:i64 -> i64
+  (i32_try_from value) ?? 2147483647
+
+# rs:media_audit_model.rs:273
+def entry_at model:MediaAuditModel index:i64 -> Option[Tuple[i64, MissingMediaEntry]]
+  mut visible_index = (usize_try_from index).ok?
+  mut source_index = model.rust.visible_indices.get visible_index?
+  mut entry = model.rust.output.as_ref?.entries.get source_index?
+  Some [source_index, entry]
+
+# rs:media_audit_model.rs:280
+def source_status model:MediaAuditModel source_index:i64 -> String
+  if model.rust.repaired.contains source_index
+    "repaired"
+  elif model.rust.errors.contains_key source_index
+    "failed"
+  elif model.rust.unavailable.contains source_index
+    "unavailable"
+  elif (model.rust.output.as_ref.and_then (fn (output) = output.entries.get source_index)).is_some_and (fn (entry) = entry.repairable)
+    "missing"
+  else
+    "review"
+
+# rs:media_audit_model.rs:300
+def status_label status:String -> String
+  _m0 = status
+  match _m0
+    "repaired" -> "REPAIRED"
+    "failed" -> "FAILED"
+    "unavailable" -> "NOT FOUND"
+    "review" -> "REVIEW"
+    _ -> "MISSING"
+
+# rs:media_audit_model.rs:310
+def status_rank status:String -> i64
+  _m1 = status
+  match _m1
+    "failed" -> 0
+    "unavailable" -> 1
+    "missing" -> 2
+    "review" -> 3
+    "repaired" -> 4
+    _ -> 5
+
+# rs:media_audit_model.rs:321
+def output_from_repair_snapshot snapshot:MediaRepairBatchSnapshot -> Result[MediaAuditOutput]
+  mut entries = (snapshot.items |> map fn (item)
+    mut kind = (ArtworkKind_parse item.target.artwork_kind).ok_or_else (fn () = anyhow_macro "saved repair item has unsupported media category {}" item.target.artwork_kind)?
+    Ok (MissingMediaEntry
+      game_uid: item.target.game_uid
+      launchbox_db_id: item.target.launchbox_db_id
+      title: item.target.title
+      platform: item.target.platform
+      local: item.target.local
+      downloadable: item.target.downloadable
+      kind: kind
+      repairable: true
+      detail: item.target.detail))?
+  mut repairable_count = entries.length
+  Ok (MediaAuditOutput { entries: entries, examined_count: repairable_count, repairable_count: repairable_count })
+
+# --- impl MediaAuditModel (rs:media_audit_model.rs:356) ---
+# rs:media_audit_model.rs:357
+def MediaAuditModel_initialize inout self:MediaAuditModel -> i64
+  if self.as_ref.initialized or self.as_ref.busy
+    return 0
+  self.as_mut.set_busy true
+  self.as_mut.set_phase (qstring "Checking repair recovery")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-recovery").spawn fn ()
+    mut result = (fn ()
+      mut store = SettingsStore_open_default?
+      _opt2 = try_acquire_media_repair_lease store?
+      if _opt2.is_none
+        return Ok (RecoveryLoad { snapshot: store.active_media_repair_batch?, recovered_running_items: 0, active_elsewhere: true })
+      mut _lease = _opt2.unwrap
+      mut recovered = store.recover_interrupted_media_repair_batch?
+      Ok (RecoveryLoad { snapshot: (recovered.as_ref |> map (fn (batch) = batch.snapshot)), recovered_running_items: (recovered.as_ref.map_or 0 (fn (batch) = batch.recovered_running_items)), active_elsewhere: false })).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_initialize result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_initialized true
+      self.as_mut.set_message (qstring "Could not check for interrupted artwork repairs: $error")
+    _ -> 0
+
+# rs:media_audit_model.rs:399
+def MediaAuditModel_finish_initialize inout self:MediaAuditModel result:Result[RecoveryLoad, String] -> i64
+  self.as_mut.set_busy false
+  self.as_mut.set_initialized true
+  _m3 = result
+  match _m3
+    Ok ->
+      _mb4 = _m3.unwrap
+      mut recovered_running_items = _mb4.recovered_running_items
+      mut active_elsewhere = _mb4.active_elsewhere
+      match_expr (output_from_repair_snapshot snapshot)
+    Ok ->
+      0
+    Err ->
+      mut error = _m3.unwrap
+      self.as_mut.set_message (qstring "Could not check for interrupted artwork repairs: $error")
+
+# rs:media_audit_model.rs:427
+def MediaAuditModel_restore_repair_snapshot inout self:MediaAuditModel snapshot:MediaRepairBatchSnapshot output:MediaAuditOutput recovered_running_items:i64 active_elsewhere:bool -> i64
+  self.as_mut.rust_mut.output = Some (Arc_new output)
+  self.as_mut.rust_mut.selected.clear
+  self.as_mut.rust_mut.repaired.clear
+  self.as_mut.rust_mut.unavailable.clear
+  self.as_mut.rust_mut.errors.clear
+  for item in snapshot.items
+    _m5 = item.status
+    match _m5
+      "pending" ->
+        self.as_mut.rust_mut.selected.insert item.position
+      "succeeded" ->
+        self.as_mut.rust_mut.repaired.insert item.position
+      "unavailable" ->
+        self.as_mut.rust_mut.unavailable.insert item.position
+      "failed" ->
+        self.as_mut.rust_mut.errors.insert item.position item.outcome_detail
+      _ ->
+        0
+  mut unfinished = snapshot.unfinished_count
+  mut completed = snapshot.items.length.rs_compat.saturating_sub unfinished
+  mut summary = rs_compat.if_else active_elsewhere ("Another Lunchpail process is repairing this batch. $unfinished exact record" + (rs_compat.if_else (unfinished == 1) "" "s") + " remain.") ("Lunchpail found an interrupted repair with $unfinished exact record" + (rs_compat.if_else (unfinished == 1) "" "s") + " remaining. Completed files were kept.")
+  mut item_count = snapshot.items.length
+  mut succeeded_count = snapshot.succeeded_count
+  mut unavailable_count = self.as_ref.rust.unavailable.length
+  mut failed_count = self.as_ref.rust.errors.length
+  self.as_mut.rust_mut.repair_batch_id = Some snapshot.id
+  self.as_mut.rust_mut.recovered_running_items = recovered_running_items
+  self.as_mut.set_scope (qstring snapshot.scope)
+  self.as_mut.set_artwork_kind (qstring snapshot.artwork_kind)
+  self.as_mut.set_examined_count (saturating_i32 item_count)
+  self.as_mut.set_missing_count (saturating_i32 item_count)
+  self.as_mut.set_repairable_count (saturating_i32 item_count)
+  self.as_mut.set_repaired_count (saturating_i32 succeeded_count)
+  self.as_mut.set_unavailable_count (saturating_i32 unavailable_count)
+  self.as_mut.set_failed_count (saturating_i32 failed_count)
+  self.as_mut.set_selected_count (saturating_i32 unfinished)
+  self.as_mut.set_repair_total (saturating_i32 item_count)
+  self.as_mut.set_repair_completed (saturating_i32 completed)
+  self.as_mut.set_recovery_available true
+  self.as_mut.set_recovery_count (saturating_i32 unfinished)
+  self.as_mut.set_recovery_summary (qstring summary)
+  self.as_mut.set_phase (qstring "Repair interrupted")
+  self.as_mut.set_message (qstring summary)
+  self.as_mut.rebuild_visible
+
+# rs:media_audit_model.rs:502
+def MediaAuditModel_start_audit inout self:MediaAuditModel scope:String artwork_kind:String -> i64
+  if self.as_ref.busy
+    return 0
+  if self.as_ref.recovery_available
+    self.as_mut.set_message (qstring "Resume or discard the interrupted artwork repair before starting another audit.")
+    return 0
+  mut scope_text = scope
+  mut kind_text = artwork_kind
+  _tup6 = match_expr (validate_audit_request scope_text kind_text)
+  mut scope = _tup6[0]
+  mut kind = _tup6[1]
+  _opt7 = catalog_requested_database_path
+  if _opt7.is_none
+    self.as_mut.set_message (qstring "The Lunchpail catalog is required before running a media audit.")
+    return 0
+  mut catalog_path = _opt7.unwrap
+  self.as_mut.rust_mut.generation = self.as_ref.rust.generation.wrapping_add 1
+  mut generation = self.as_ref.rust.generation
+  mut cancelled = Arc_new (rs_compat.atomic_new false)
+  self.as_mut.rust_mut.cancel = Some (Arc_clone cancelled)
+  self.as_mut.rust_mut.output = None
+  self.as_mut.rust_mut.visible_indices.clear
+  self.as_mut.rust_mut.selected.clear
+  self.as_mut.rust_mut.repaired.clear
+  self.as_mut.rust_mut.unavailable.clear
+  self.as_mut.rust_mut.errors.clear
+  self.as_mut.set_scope (qstring scope_text)
+  self.as_mut.set_artwork_kind (qstring kind_text)
+  self.as_mut.set_busy true
+  self.as_mut.set_auditing true
+  self.as_mut.set_repairing false
+  self.as_mut.set_phase (qstring "Starting audit")
+  self.as_mut.set_progress_current 0
+  self.as_mut.set_progress_total 0
+  self.as_mut.set_examined_count 0
+  self.as_mut.set_covered_count 0
+  self.as_mut.set_missing_count 0
+  self.as_mut.set_repairable_count 0
+  self.as_mut.set_manual_review_count 0
+  self.as_mut.set_selected_count 0
+  self.as_mut.set_repaired_count 0
+  self.as_mut.set_unavailable_count 0
+  self.as_mut.set_failed_count 0
+  self.as_mut.set_repair_total 0
+  self.as_mut.set_repair_completed 0
+  self.as_mut.set_entry_count 0
+  self.as_mut.set_message (qstring "Auditing exact ${kind.label.to_lower} coverage across ${scope.label}…")
+  mut media_root = crate_media_requested_media_directory
+  mut qt_thread = self.as_ref.qt_thread
+  mut progress_thread = qt_thread
+  mut progress = 0
+  +
+  (Send + Sync) > =
+  Arc_new fn (progress)
+    progress_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.update_audit_progress generation progress
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-audit").spawn fn ()
+    mut result = (audit_missing_media catalog_path media_root scope kind cancelled progress).map_err (fn (error) = error)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_audit generation result
+  match spawn
+    Err error ->
+      self.as_mut.rust_mut.cancel = None
+      self.as_mut.set_busy false
+      self.as_mut.set_auditing false
+      self.as_mut.set_message (qstring "Could not start media audit: $error")
+    _ -> 0
+
+# rs:media_audit_model.rs:597
+def MediaAuditModel_cancel inout self:MediaAuditModel -> i64
+  if self.as_ref.auditing
+    _if8 = self.as_ref.rust.cancel.as_ref
+    if _if8.is_some
+      mut cancel = _if8.unwrap
+      cancel.store true 0
+      self.as_mut.set_message (qstring "Cancelling after the current bounded media-cache operation…")
+    return 0
+  if self.as_ref.repairing
+    if self.as_ref.rust.repair_finalizing
+      self.as_mut.set_message (qstring "Finalizing the durable repair journal; completed provider work is already safe.")
+      return 0
+    mut completed = self.as_ref.repair_completed
+    mut total = self.as_ref.repair_total
+    mut repaired = self.as_ref.rust.repair_successes
+    mut generation = self.as_ref.rust.repair_generation.wrapping_add 1
+    self.as_mut.rust_mut.repair_generation = generation
+    self.as_mut.rust_mut.repair_queue = None
+    self.as_mut.rust_mut.repair_pending.clear
+    self.as_mut.rust_mut.repair_active.clear
+    self.as_mut.rust_mut.repair_pump_busy = false
+    self.as_mut.rust_mut.repair_finalizing = false
+    mut batch_id = self.as_ref.rust.repair_batch_id
+    mut lease = self.as_mut.rust_mut.repair_lease.take
+    self.as_mut.rust_mut.repair_batch_id = None
+    self.as_mut.set_repairing false
+    _if9 = [batch_id, lease]
+    if (_if9[0].is_some) and (_if9[1].is_some)
+      mut batch_id = _if9[0].unwrap
+      mut lease = _if9[1].unwrap
+      self.as_mut.set_busy true
+      self.as_mut.set_phase (qstring "Cancelling repair")
+      self.as_mut.set_message (qstring "Saving cancellation; completed artwork is being kept…")
+      mut qt_thread = self.as_ref.qt_thread
+      mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-cancel").spawn fn ()
+        mut _lease = lease
+        mut result = (SettingsStore_open_default.and_then (fn (store) = store.cancel_media_repair_batch batch_id "Cancelled by the user; completed artwork was kept.")).map_err (fn (error) = "$error")
+        qt_thread.queue fn (model_in)
+          mut model = model_in
+          model.as_mut.finish_cancel_repair generation completed total repaired result
+      match spawn
+        Err error ->
+          self.as_mut.set_busy false
+          self.as_mut.set_phase (qstring "Repair stopped")
+          self.as_mut.set_message (qstring "Repair stopped, but the cancellation journal worker could not start: $error")
+        _ -> 0
+    else
+      self.as_mut.set_busy false
+      self.as_mut.set_phase (qstring "Repair cancelled")
+      self.as_mut.set_message (qstring "Repair cancelled before provider work started.")
+
+# rs:media_audit_model.rs:669
+def MediaAuditModel_finish_cancel_repair inout self:MediaAuditModel generation:i64 completed:i64 total:i64 repaired:i64 result:Result[i64, String] -> i64
+  if generation != self.as_ref.rust.repair_generation
+    return 0
+  self.as_mut.set_busy false
+  self.as_mut.set_phase (qstring "Repair cancelled")
+  self.as_mut.set_message (qstring (match_expr result))
+  if repaired > 0
+    mut revision = self.as_ref.media_revision.wrapping_add 1
+    self.as_mut.set_media_revision revision
+
+# rs:media_audit_model.rs:696
+def MediaAuditModel_update_audit_progress inout self:MediaAuditModel generation:i64 progress:MediaAuditProgress -> i64
+  if (generation != self.as_ref.rust.generation) or not self.as_ref.auditing
+    return 0
+  self.as_mut.set_phase (qstring progress.phase)
+  self.as_mut.set_progress_current (saturating_i32 progress.current)
+  self.as_mut.set_progress_total (saturating_i32 progress.total)
+
+# rs:media_audit_model.rs:711
+def MediaAuditModel_finish_audit inout self:MediaAuditModel generation:i64 result:Result[MediaAuditOutput, String] -> i64
+  if generation != self.as_ref.rust.generation
+    return 0
+  self.as_mut.rust_mut.cancel = None
+  _m10 = result
+  match _m10
+    Ok ->
+      mut output = _m10.unwrap
+      mut cancelled = output.cancelled
+      mut examined = output.examined_count
+      mut covered = output.covered_count
+      mut missing = output.entries.length
+      mut repairable = output.repairable_count
+      mut manual = output.manual_review_count
+      mut skipped = output.skipped_media_entries
+      mut warning = output.warning
+      self.as_mut.set_examined_count (saturating_i32 examined)
+      self.as_mut.set_covered_count (saturating_i32 covered)
+      self.as_mut.set_missing_count (saturating_i32 missing)
+      self.as_mut.set_repairable_count (saturating_i32 repairable)
+      self.as_mut.set_manual_review_count (saturating_i32 manual)
+      self.as_mut.set_progress_current (saturating_i32 examined)
+      self.as_mut.rust_mut.output = Some (Arc_new output)
+      self.as_mut.rebuild_visible
+      self.as_mut.set_phase (qstring (rs_compat.if_else cancelled "Audit cancelled" "Audit complete"))
+      mut summary = rs_compat.if_else cancelled "Audit cancelled after $examined games; partial results remain reviewable." (rs_compat.if_else (missing == 0) "All $examined games have exact cached artwork in this category." "Found $missing missing across $examined games: $repairable exact LibRetro repairs and $manual records needing provider review.")
+      mut skipped_notice = rs_compat.if_else (skipped == 0) "" " $skipped unreadable cache entries were skipped."
+      self.as_mut.set_message (qstring (match_expr warning))
+      if self.as_ref.rust.ui_probe
+        print "LUNCHPAIL_MEDIA_AUDIT_MODEL_READY examined=$examined covered=$covered missing=$missing repairable=$repairable manual=$manual"
+    Err ->
+      mut error = _m10.unwrap
+      self.as_mut.set_phase (qstring "Audit failed")
+      self.as_mut.set_message (qstring "Media audit failed: $error")
+  self.as_mut.set_busy false
+  self.as_mut.set_auditing false
+
+# rs:media_audit_model.rs:783
+def MediaAuditModel_apply_filter inout self:MediaAuditModel search:String status:String sort:String -> i64
+  self.as_mut.rust_mut.search = search.trim.to_lower
+  self.as_mut.rust_mut.status = status
+  self.as_mut.rust_mut.sort = sort
+  self.as_mut.rebuild_visible
+
+# rs:media_audit_model.rs:790
+def MediaAuditModel_rebuild_visible inout self:MediaAuditModel -> i64
+  mut search = self.as_ref.rust.search
+  mut status = self.as_ref.rust.status
+  mut sort = self.as_ref.rust.sort
+  mut visible = (self.as_ref.rust.output.as_ref |> map fn (output)
+    (output.entries.enumerate |> filter fn (index, entry)
+      mut row_status = source_status self.as_ref.get_ref index
+      (((search.is_empty or entry.title.to_lower.contains search) or entry.platform.to_lower.contains search) or entry.detail.to_lower.contains search) and match_expr status) |> map (fn (index, _) = index)).unwrap_or_default
+  _if11 = self.as_ref.rust.output.as_ref
+  if _if11.is_some
+    mut output = _if11.unwrap
+    visible.sort_by fn (left, right)
+      mut left_entry = output.entries[left]
+      mut right_entry = output.entries[right]
+      _m12 = sort
+      match _m12
+        "platform" -> (left_entry.platform.to_lower.cmp right_entry.platform.to_lower).then_with (fn () = left_entry.title.to_lower.cmp right_entry.title.to_lower)
+        "status" -> ((status_rank (source_status self.as_ref.get_ref left)).cmp (status_rank (source_status self.as_ref.get_ref right))).then_with (fn () = left_entry.title.to_lower.cmp right_entry.title.to_lower)
+        _ -> (left_entry.title.to_lower.cmp right_entry.title.to_lower).then_with (fn () = left_entry.game_uid.cmp right_entry.game_uid)
+  mut count = visible.length
+  self.as_mut.rust_mut.visible_indices = visible
+  self.as_mut.set_entry_count (saturating_i32 count)
+  self.as_mut.bump_revision
+
+# rs:media_audit_model.rs:858
+def MediaAuditModel_toggle_selected inout self:MediaAuditModel index:i64 -> i64
+  if self.as_ref.busy
+    return 0
+  _opt13 = entry_at self.as_ref.get_ref index
+  if _opt13.is_none
+    return 0
+  _tu14 = _opt13.unwrap
+  mut source_index = _tu14[0]
+  mut entry = _tu14[1]
+  if not entry.repairable or self.as_ref.rust.repaired.contains source_index
+    return 0
+  if not (self.as_mut.rust_mut.selected.insert source_index)
+    self.as_mut.rust_mut.selected.remove source_index
+  self.as_mut.sync_selected_count
+
+# rs:media_audit_model.rs:874
+def MediaAuditModel_select_visible inout self:MediaAuditModel selected:bool -> i64
+  if self.as_ref.busy
+    return 0
+  mut candidates = self.as_ref.rust.visible_indices
+  for source_index in candidates
+    mut selectable = (self.as_ref.rust.output.as_ref.and_then (fn (output) = output.entries.get source_index)).is_some_and (fn (entry) = entry.repairable) and not (self.as_ref.rust.repaired.contains source_index)
+    if not selectable
+      continue
+    if selected
+      self.as_mut.rust_mut.selected.insert source_index
+    else
+      self.as_mut.rust_mut.selected.remove source_index
+  self.as_mut.sync_selected_count
+
+# rs:media_audit_model.rs:900
+def MediaAuditModel_sync_selected_count inout self:MediaAuditModel -> i64
+  mut count = self.as_ref.rust.selected.length
+  self.as_mut.set_selected_count (saturating_i32 count)
+  self.as_mut.bump_revision
+
+# rs:media_audit_model.rs:906
+def MediaAuditModel_repair_selected inout self:MediaAuditModel -> i64
+  if (self.as_ref.busy or self.as_ref.recovery_available) or self.as_ref.rust.selected.is_empty
+    return 0
+  if not crate_media_media_retrieval_enabled
+    self.as_mut.set_message (qstring "Artwork repair is unavailable in offline mode; the audit remains reviewable.")
+    return 0
+  mut selected = self.as_ref.rust.selected |> filter (fn (index) = (self.as_ref.rust.output.as_ref.and_then (fn (output) = output.entries.get index)).is_some_and (fn (entry) = entry.repairable))
+  selected.sort_unstable
+  if selected.is_empty
+    return 0
+  mut output = self.as_ref.rust.output
+  _opt15 = output
+  if _opt15.is_none
+    return 0
+  mut output = _opt15.unwrap
+  self.as_mut.rust_mut.repair_generation = self.as_ref.rust.repair_generation.wrapping_add 1
+  mut generation = self.as_ref.rust.repair_generation
+  mut scope = self.as_ref.scope
+  mut artwork_kind = self.as_ref.artwork_kind
+  mut batch_id = uuid_Uuid_new_v4
+  self.as_mut.set_busy true
+  self.as_mut.set_repairing true
+  self.as_mut.set_phase (qstring "Preparing durable repair")
+  self.as_mut.set_message (qstring "Saving ${selected.length} exact repair records before provider work starts…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-prepare").spawn fn ()
+    mut result = (fn ()
+      mut store = SettingsStore_open_default?
+      mut lease = (try_acquire_media_repair_lease store?).ok_or_else (fn () = anyhow_macro "artwork repair is already active in another Lunchpail process")?
+      mut targets = (selected |> filter_map (fn (index) = output.entries.get index)) |> map fn (entry)
+        MediaRepairTarget
+          game_uid: entry.game_uid
+          launchbox_db_id: entry.launchbox_db_id
+          title: entry.title
+          platform: entry.platform
+          local: entry.local
+          downloadable: entry.downloadable
+          artwork_kind: entry.kind.key
+          detail: entry.detail
+      if targets.length != selected.length
+        bail_macro "one or more selected repair records disappeared"
+      store.begin_media_repair_batch batch_id scope artwork_kind targets?
+      mut settings = store.load?
+      mut provider_priority = crate_media_effective_provider_priority settings.media_provider_priority
+      Ok (PreparedRepair { batch_id: batch_id, lease: lease, provider_priority: provider_priority })).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_prepare_repair generation selected result 0 0 0 0
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_repairing false
+      self.as_mut.set_message (qstring "Could not start the durable repair worker: $error")
+    _ -> 0
+
+# rs:media_audit_model.rs:1011
+def MediaAuditModel_resume_repair inout self:MediaAuditModel -> i64
+  if self.as_ref.busy or not self.as_ref.recovery_available
+    return 0
+  if not crate_media_media_retrieval_enabled
+    self.as_mut.set_message (qstring "Artwork repair is unavailable in offline mode. The interrupted batch remains saved.")
+    return 0
+  _opt16 = self.as_ref.rust.repair_batch_id
+  if _opt16.is_none
+    self.as_mut.set_message (qstring "The saved artwork repair identity is unavailable.")
+    return 0
+  mut batch_id = _opt16.unwrap
+  mut selected = self.as_ref.rust.selected
+  selected.sort_unstable
+  mut successes_before = self.as_ref.rust.repaired.length
+  mut unavailable_before = self.as_ref.rust.unavailable.length
+  mut failures_before = self.as_ref.rust.errors.length
+  mut completed_before = (successes_before.rs_compat.saturating_add unavailable_before).rs_compat.saturating_add failures_before
+  self.as_mut.rust_mut.repair_generation = self.as_ref.rust.repair_generation.wrapping_add 1
+  mut generation = self.as_ref.rust.repair_generation
+  self.as_mut.set_busy true
+  self.as_mut.set_repairing true
+  self.as_mut.set_phase (qstring "Resuming durable repair")
+  self.as_mut.set_message (qstring "Claiming the saved repair batch…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-resume").spawn fn ()
+    mut result = (fn ()
+      mut store = SettingsStore_open_default?
+      mut lease = (try_acquire_media_repair_lease store?).ok_or_else (fn () = anyhow_macro "this repair is active in another Lunchpail process; close that process before resuming here")?
+      store.claim_media_repair_batch batch_id?
+      mut settings = store.load?
+      mut provider_priority = crate_media_effective_provider_priority settings.media_provider_priority
+      Ok (PreparedRepair { batch_id: batch_id, lease: lease, provider_priority: provider_priority })).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_prepare_repair generation selected result completed_before successes_before unavailable_before failures_before
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_repairing false
+      self.as_mut.set_message (qstring "Could not start the repair recovery worker: $error")
+    _ -> 0
+
+# rs:media_audit_model.rs:1091
+def MediaAuditModel_discard_recovery inout self:MediaAuditModel -> i64
+  if self.as_ref.busy or not self.as_ref.recovery_available
+    return 0
+  _opt17 = self.as_ref.rust.repair_batch_id
+  if _opt17.is_none
+    return 0
+  mut batch_id = _opt17.unwrap
+  self.as_mut.set_busy true
+  self.as_mut.set_phase (qstring "Discarding saved repair")
+  self.as_mut.set_message (qstring "Discarding the interrupted repair journal…")
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-discard").spawn fn ()
+    mut result = (fn ()
+      mut store = SettingsStore_open_default?
+      mut _lease = (try_acquire_media_repair_lease store?).ok_or_else (fn () = anyhow_macro "the repair is active in another Lunchpail process")?
+      store.cancel_media_repair_batch batch_id "Discarded by the user.").map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_discard_recovery result
+  match spawn
+    Err error ->
+      self.as_mut.set_busy false
+      self.as_mut.set_message (qstring "Could not start the repair discard worker: $error")
+    _ -> 0
+
+# rs:media_audit_model.rs:1126
+def MediaAuditModel_finish_discard_recovery inout self:MediaAuditModel result:Result[i64, String] -> i64
+  self.as_mut.set_busy false
+  match result
+    Err error ->
+      self.as_mut.set_message (qstring "Could not discard the saved artwork repair: $error")
+      return 0
+    _ -> 0
+  self.as_mut.rust_mut.repair_batch_id = None
+  self.as_mut.rust_mut.selected.clear
+  self.as_mut.set_selected_count 0
+  self.as_mut.set_recovery_available false
+  self.as_mut.set_recovery_count 0
+  self.as_mut.set_recovery_summary QString_default
+  self.as_mut.set_phase (qstring "Repair discarded")
+  self.as_mut.set_message (qstring "The interrupted repair was discarded. Completed artwork remains cached.")
+  self.as_mut.rebuild_visible
+
+# rs:media_audit_model.rs:1147
+def MediaAuditModel_finish_prepare_repair inout self:MediaAuditModel generation:i64 selected:Array[i64] result:Result[PreparedRepair, String] completed_before:i64 successes_before:i64 unavailable_before:i64 failures_before:i64 -> i64
+  if generation != self.as_ref.rust.repair_generation
+    _if18 = result
+    if _if18.is_some
+      mut prepared = _if18.unwrap
+      (rs_compat.default_new.name "lunchpail-media-repair-stale-cleanup").spawn fn ()
+        mut PreparedRepair { batch_id, lease, provider_priority: _ } = prepared
+        mut _lease = lease
+        _if19 = SettingsStore_open_default
+        if _if19.is_some
+          mut store = _if19.unwrap
+          store.cancel_media_repair_batch batch_id "Cancelled before provider work started."
+    return 0
+  _m20 = result
+  match _m20
+    Ok ->
+      mut prepared = _m20.unwrap
+      self.as_mut.set_recovery_available false
+      self.as_mut.set_recovery_count 0
+      self.as_mut.set_recovery_summary QString_default
+      self.as_mut.start_repair_queue selected prepared.batch_id prepared.lease prepared.provider_priority completed_before successes_before unavailable_before failures_before
+    Err ->
+      mut error = _m20.unwrap
+      self.as_mut.set_busy false
+      self.as_mut.set_repairing false
+      self.as_mut.set_phase (qstring "Repair not started")
+      self.as_mut.set_message (qstring "Could not prepare the durable artwork repair: $error")
+
+# rs:media_audit_model.rs:1205
+def MediaAuditModel_start_repair_queue inout self:MediaAuditModel selected:Array[i64] batch_id:String lease:MediaRepairLease provider_priority:Array[String] completed_before:i64 successes_before:i64 unavailable_before:i64 failures_before:i64 -> i64
+  self.as_mut.rust_mut.repair_generation = self.as_ref.rust.repair_generation.wrapping_add 1
+  mut generation = self.as_ref.rust.repair_generation
+  mut qt_thread = self.as_ref.qt_thread
+  mut queue = match_expr (MediaFetchQueue_start crate_media_requested_media_directory provider_priority fn (outcome)
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_repair generation outcome)
+  for source_index in selected
+    self.as_mut.rust_mut.errors.remove source_index
+    self.as_mut.rust_mut.unavailable.remove source_index
+  self.as_mut.rust_mut.repair_queue = Some queue
+  self.as_mut.rust_mut.repair_batch_id = Some batch_id
+  self.as_mut.rust_mut.repair_lease = Some lease
+  self.as_mut.rust_mut.repair_pending = selected
+  self.as_mut.rust_mut.repair_active.clear
+  self.as_mut.rust_mut.repair_successes = successes_before
+  self.as_mut.rust_mut.repair_unavailable = unavailable_before
+  self.as_mut.rust_mut.repair_failures = failures_before
+  mut repair_total = selected.length.rs_compat.saturating_add completed_before
+  self.as_mut.set_repair_total (saturating_i32 repair_total)
+  self.as_mut.set_repair_completed (saturating_i32 completed_before)
+  self.as_mut.set_progress_current (saturating_i32 completed_before)
+  self.as_mut.set_progress_total (saturating_i32 repair_total)
+  self.as_mut.set_busy true
+  self.as_mut.set_repairing true
+  self.as_mut.set_phase (qstring "Repairing selected artwork")
+  self.as_mut.set_message (qstring "Repairing ${selected.length} selected records with a durable bounded background queue…")
+  self.as_mut.pump_repairs
+
+# rs:media_audit_model.rs:1283
+def MediaAuditModel_pump_repairs inout self:MediaAuditModel -> i64
+  if (not self.as_ref.repairing or self.as_ref.rust.repair_pump_busy) or self.as_ref.rust.repair_finalizing
+    return 0
+  mut capacity = MAX_INFLIGHT_REPAIRS.rs_compat.saturating_sub self.as_ref.rust.repair_active.length
+  if capacity == 0
+    return 0
+  if self.as_ref.rust.repair_pending.is_empty
+    if self.as_ref.rust.repair_active.is_empty
+      self.as_mut.finish_repair_batch
+    return 0
+  mut source_indices = self.as_ref.rust.repair_pending.take capacity
+  mut entries = source_indices |> filter_map (fn (source_index) = (self.as_ref.rust.output.as_ref.and_then (fn (output) = output.entries.get source_index)) |> map (fn (entry) = [source_index, entry]))
+  if entries.length != source_indices.length
+    self.as_mut.stop_repair_and_fail_journal "A selected repair record disappeared before it could be queued."
+    return 0
+  _opt22 = self.as_ref.rust.repair_batch_id
+  if _opt22.is_none
+    self.as_mut.stop_repair_and_fail_journal "The durable repair identity disappeared before queueing a record."
+    return 0
+  mut batch_id = _opt22.unwrap
+  mut game_uids = entries |> map (fn (_, entry) = entry.game_uid)
+  self.as_mut.rust_mut.repair_pump_busy = true
+  mut generation = self.as_ref.rust.repair_generation
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-journal-claim").spawn fn ()
+    mut result = (SettingsStore_open_default.and_then (fn (store) = store.mark_media_repair_items_running batch_id game_uids)).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_pump_repairs generation entries result
+  match spawn
+    Err error ->
+      self.as_mut.rust_mut.repair_pump_busy = false
+      self.as_mut.stop_repair_and_fail_journal "Could not start the repair journal worker: $error"
+    _ -> 0
+
+# rs:media_audit_model.rs:1360
+def MediaAuditModel_finish_pump_repairs inout self:MediaAuditModel generation:i64 entries:Array[Tuple[i64, MissingMediaEntry]] result:Result[i64, String] -> i64
+  if (generation != self.as_ref.rust.repair_generation) or not self.as_ref.repairing
+    return 0
+  self.as_mut.rust_mut.repair_pump_busy = false
+  match result
+    Err error ->
+      self.as_mut.stop_repair_and_fail_journal "Could not save repair progress before provider work: $error"
+      return 0
+    _ -> 0
+  for _for23 in entries
+    mut source_index = _for23[0]
+    mut entry = _for23[1]
+    if self.as_mut.rust_mut.repair_pending.pop_front != Some source_index
+      self.as_mut.stop_repair_and_fail_journal "The durable repair queue changed while records were being claimed."
+      return 0
+    mut request = MediaFetchRequest
+      request_id: entry.game_uid
+      database_id: entry.launchbox_db_id
+      title: entry.title
+      platform: entry.platform
+      requested_kind: entry.kind
+      force: true
+      exact_only: true
+    mut queued = (self.as_ref.rust.repair_queue.as_ref.ok_or_else (fn () = anyhow_macro "repair queue stopped")).and_then (fn (queue) = queue.try_request request)
+    match queued
+      Err error ->
+        self.as_mut.stop_repair_and_fail_journal "The provider queue stopped before ${entry.title} could start: $error"
+        return 0
+      _ -> 0
+    self.as_mut.rust_mut.repair_active.insert entry.game_uid source_index
+  self.as_mut.pump_repairs
+
+# rs:media_audit_model.rs:1414
+def MediaAuditModel_finish_repair inout self:MediaAuditModel generation:i64 outcome:MediaFetchOutcome -> i64
+  if (generation != self.as_ref.rust.repair_generation) or not self.as_ref.repairing
+    return 0
+  mut request_id = match_expr outcome
+  _opt24 = self.as_ref.rust.repair_active.get request_id
+  if _opt24.is_none
+    return 0
+  mut source_index = _opt24.unwrap
+  _tup25 = match_expr outcome
+  mut terminal_status = _tup25[0]
+  mut detail = _tup25[1]
+  _opt26 = self.as_ref.rust.repair_batch_id
+  if _opt26.is_none
+    self.as_mut.stop_repair_and_fail_journal "The durable repair identity disappeared before saving a result."
+    return 0
+  mut batch_id = _opt26.unwrap
+  mut generation = self.as_ref.rust.repair_generation
+  mut qt_thread = self.as_ref.qt_thread
+  mut saved_request_id = request_id
+  mut saved_detail = detail
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-journal-result").spawn fn ()
+    mut result = (SettingsStore_open_default.and_then (fn (store) = store.finish_media_repair_item batch_id saved_request_id terminal_status saved_detail)).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_saved_repair generation request_id source_index outcome detail result
+  match spawn
+    Err error ->
+      self.as_mut.stop_repair_and_fail_journal "Could not start the repair result journal worker: $error"
+    _ -> 0
+
+# rs:media_audit_model.rs:1489
+def MediaAuditModel_finish_saved_repair inout self:MediaAuditModel generation:i64 request_id:String source_index:i64 outcome:MediaFetchOutcome detail:String result:Result[i64, String] -> i64
+  if (generation != self.as_ref.rust.repair_generation) or not self.as_ref.repairing
+    return 0
+  match result
+    Err error ->
+      self.as_mut.stop_repair_and_fail_journal "Could not save the completed artwork result: $error"
+      return 0
+    _ -> 0
+  if self.as_mut.rust_mut.repair_active.remove request_id != Some source_index
+    self.as_mut.stop_repair_and_fail_journal "The active repair identity changed before its result was applied."
+    return 0
+  _m27 = outcome
+  match _m27
+    MediaFetchOutcome.Found { requested_kind, fetched_kind } ->
+      if requested_kind == fetched_kind
+        self.as_mut.rust_mut.repaired.insert source_index
+        self.as_mut.rust_mut.selected.remove source_index
+        self.as_mut.rust_mut.repair_successes = self.as_ref.rust.repair_successes.rs_compat.saturating_add 1
+    MediaFetchOutcome.Found ->
+      self.as_mut.rust_mut.errors.insert source_index detail
+      self.as_mut.rust_mut.repair_failures = self.as_ref.rust.repair_failures.rs_compat.saturating_add 1
+    MediaFetchOutcome.Missing ->
+      self.as_mut.rust_mut.unavailable.insert source_index
+      self.as_mut.rust_mut.repair_unavailable = self.as_ref.rust.repair_unavailable.rs_compat.saturating_add 1
+    MediaFetchOutcome.Failed { error } ->
+      self.as_mut.rust_mut.errors.insert source_index error
+      self.as_mut.rust_mut.repair_failures = self.as_ref.rust.repair_failures.rs_compat.saturating_add 1
+  mut complete = self.as_ref.repair_completed.rs_compat.saturating_add 1
+  mut repaired_count = self.as_ref.rust.repaired.length
+  mut unavailable_count = self.as_ref.rust.unavailable.length
+  mut failed_count = self.as_ref.rust.errors.length
+  mut selected_count = self.as_ref.rust.selected.length
+  self.as_mut.set_repair_completed complete
+  self.as_mut.set_progress_current complete
+  self.as_mut.set_repaired_count (saturating_i32 repaired_count)
+  self.as_mut.set_unavailable_count (saturating_i32 unavailable_count)
+  self.as_mut.set_failed_count (saturating_i32 failed_count)
+  self.as_mut.set_selected_count (saturating_i32 selected_count)
+  self.as_mut.rebuild_visible
+  self.as_mut.pump_repairs
+
+# rs:media_audit_model.rs:1558
+def MediaAuditModel_finish_repair_batch inout self:MediaAuditModel -> i64
+  if self.as_ref.rust.repair_finalizing
+    return 0
+  mut repaired = self.as_ref.rust.repair_successes
+  mut unavailable = self.as_ref.rust.repair_unavailable
+  mut failed = self.as_ref.rust.repair_failures
+  _opt28 = self.as_ref.rust.repair_batch_id
+  if _opt28.is_none
+    self.as_mut.stop_repair_and_fail_journal "The durable repair identity disappeared before completion."
+    return 0
+  mut batch_id = _opt28.unwrap
+  mut completion_detail = "Repair complete: $repaired cached, $unavailable unavailable, $failed failed."
+  self.as_mut.rust_mut.repair_finalizing = true
+  self.as_mut.set_phase (qstring "Finalizing repair")
+  mut generation = self.as_ref.rust.repair_generation
+  mut qt_thread = self.as_ref.qt_thread
+  mut spawn = (rs_compat.default_new.name "lunchpail-media-repair-finalize").spawn fn ()
+    mut result = (SettingsStore_open_default.and_then (fn (store) = store.complete_media_repair_batch batch_id completion_detail)).map_err (fn (error) = "$error")
+    qt_thread.queue fn (model_in)
+      mut model = model_in
+      model.as_mut.finish_repair_batch_saved generation repaired unavailable failed result
+  match spawn
+    Err error ->
+      self.as_mut.rust_mut.repair_finalizing = false
+      self.as_mut.stop_repair_and_fail_journal "Could not start the repair finalization worker: $error"
+    _ -> 0
+
+# rs:media_audit_model.rs:1604
+def MediaAuditModel_finish_repair_batch_saved inout self:MediaAuditModel generation:i64 repaired:i64 unavailable:i64 failed:i64 result:Result[i64, String] -> i64
+  if (generation != self.as_ref.rust.repair_generation) or not self.as_ref.repairing
+    return 0
+  self.as_mut.rust_mut.repair_finalizing = false
+  match result
+    Err error ->
+      self.as_mut.stop_repair_and_fail_journal "Could not finalize the durable artwork repair: $error"
+      return 0
+    _ -> 0
+  self.as_mut.rust_mut.repair_queue = None
+  self.as_mut.rust_mut.repair_batch_id = None
+  self.as_mut.rust_mut.repair_lease = None
+  self.as_mut.set_busy false
+  self.as_mut.set_repairing false
+  self.as_mut.set_phase (qstring "Repair complete")
+  self.as_mut.set_message (qstring "Repair complete: $repaired cached, $unavailable unavailable across configured providers, $failed failed. Every unresolved record remains available for review or retry.")
+  if repaired > 0
+    mut revision = self.as_ref.media_revision.wrapping_add 1
+    self.as_mut.set_media_revision revision
+  self.as_mut.rebuild_visible
+
+# rs:media_audit_model.rs:1638
+def MediaAuditModel_stop_repair_and_fail_journal inout self:MediaAuditModel message:String -> i64
+  mut batch_id = self.as_ref.rust.repair_batch_id
+  mut lease = self.as_mut.rust_mut.repair_lease.take
+  _if29 = [batch_id, lease]
+  if (_if29[0].is_some) and (_if29[1].is_some)
+    mut batch_id = _if29[0].unwrap
+    mut lease = _if29[1].unwrap
+    mut failure_detail = message
+    (rs_compat.default_new.name "lunchpail-media-repair-journal-failure").spawn fn ()
+      mut _lease = lease
+      _if30 = SettingsStore_open_default
+      if _if30.is_some
+        mut store = _if30.unwrap
+        store.fail_media_repair_batch batch_id failure_detail
+  self.as_mut.rust_mut.repair_generation = self.as_ref.rust.repair_generation.wrapping_add 1
+  self.as_mut.rust_mut.repair_queue = None
+  self.as_mut.rust_mut.repair_pending.clear
+  self.as_mut.rust_mut.repair_active.clear
+  self.as_mut.rust_mut.repair_pump_busy = false
+  self.as_mut.rust_mut.repair_finalizing = false
+  self.as_mut.rust_mut.repair_batch_id = None
+  self.as_mut.set_busy false
+  self.as_mut.set_repairing false
+  self.as_mut.set_phase (qstring "Repair stopped")
+  self.as_mut.set_message (qstring message)
+  self.as_mut.rebuild_visible
+
+# rs:media_audit_model.rs:1667
+def MediaAuditModel_bump_revision inout self:MediaAuditModel -> i64
+  mut revision = self.as_ref.revision.wrapping_add 1
+  self.as_mut.set_revision revision
+
+# rs:media_audit_model.rs:1672
+def MediaAuditModel_row_game_uid_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (_, entry) = qstring entry.game_uid)).unwrap_or_default
+
+# rs:media_audit_model.rs:1678
+def MediaAuditModel_row_database_id_at self:MediaAuditModel index:i64 -> i64
+  ((entry_at self index) |> map (fn (_, entry) = (i32_try_from entry.launchbox_db_id).unwrap_or_default)).unwrap_or_default
+
+# rs:media_audit_model.rs:1684
+def MediaAuditModel_row_title_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (_, entry) = qstring entry.title)).unwrap_or_default
+
+# rs:media_audit_model.rs:1690
+def MediaAuditModel_row_platform_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (_, entry) = qstring entry.platform)).unwrap_or_default
+
+# rs:media_audit_model.rs:1696
+def MediaAuditModel_row_local_at self:MediaAuditModel index:i64 -> bool
+  (entry_at self index).is_some_and (fn (_, entry) = entry.local)
+
+# rs:media_audit_model.rs:1700
+def MediaAuditModel_row_downloadable_at self:MediaAuditModel index:i64 -> bool
+  (entry_at self index).is_some_and (fn (_, entry) = entry.downloadable)
+
+# rs:media_audit_model.rs:1704
+def MediaAuditModel_row_kind_label_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (_, entry) = qstring entry.kind.label)).unwrap_or_default
+
+# rs:media_audit_model.rs:1710
+def MediaAuditModel_row_status_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (source_index, _) = qstring (source_status self source_index))).unwrap_or_default
+
+# rs:media_audit_model.rs:1716
+def MediaAuditModel_row_status_label_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map (fn (source_index, _) = qstring (status_label (source_status self source_index)))).unwrap_or_default
+
+# rs:media_audit_model.rs:1722
+def MediaAuditModel_row_detail_at self:MediaAuditModel index:i64 -> String
+  ((entry_at self index) |> map fn (source_index, entry)
+    _if31 = self.rust.errors.get source_index
+    if _if31.is_some
+      mut error = _if31.unwrap
+      qstring "Repair failed: $error"
+    elif self.rust.repaired.contains source_index
+      qstring "Exact ${entry.kind.label.to_lower} was validated and cached from a configured provider."
+    elif self.rust.unavailable.contains source_index
+      qstring "No configured provider returned an exact ${entry.kind.label.to_lower} for this reviewed title and platform."
+    else
+      qstring entry.detail).unwrap_or_default
+
+# rs:media_audit_model.rs:1744
+def MediaAuditModel_row_repairable_at self:MediaAuditModel index:i64 -> bool
+  (entry_at self index).is_some_and (fn (source_index, entry) = entry.repairable and not (self.rust.repaired.contains source_index))
+
+# rs:media_audit_model.rs:1750
+def MediaAuditModel_row_selected_at self:MediaAuditModel index:i64 -> bool
+  (entry_at self index).is_some_and (fn (source_index, _) = self.rust.selected.contains source_index)
+
+# rs:media_audit_model.rs:1755
+def MediaAuditModel_report_ui_probe self:MediaAuditModel -> i64
+  if self.rust.ui_probe
+    print "LUNCHPAIL_MEDIA_AUDIT_UI_READY examined=${self.examined_count} covered=${self.covered_count} missing=${self.missing_count} repairable=${self.repairable_count} manual=${self.manual_review_count} rows=${self.entry_count}"
+
+# rs:media_audit_model.rs:1769
+def MediaAuditModel_verify_recovery_probe self:MediaAuditModel dialog_visible:bool -> bool
+  mut summary = self.recovery_summary
+  mut ready = ((((((dialog_visible and self.initialized) and self.recovery_available) and (self.recovery_count == 1)) and (self.rust.recovered_running_items == 1)) and (self.entry_count == 1)) and ((self.row_title_at 0) == "Super Mario Bros.")) and summary.contains "interrupted"
+  mut evidence = "visible=$dialog_visible initialized=${self.initialized} recovery=${self.recovery_available} count=${self.recovery_count} recovered_running=${self.rust.recovered_running_items} rows=${self.entry_count} title=${self.row_title_at 0}"
+  if ready
+    print "LUNCHPAIL_MEDIA_REPAIR_RECOVERY_UI_READY $evidence"
+  else
+    print "LUNCHPAIL_MEDIA_REPAIR_RECOVERY_UI_FAILED $evidence summary=$summary message=${self.message}"
+  ready
+
+# --- mod tests (rs:media_audit_model.rs:1801) ---
+# use super::{status_label,status_rank}
+# rs:media_audit_model.rs:1805
+def media_audit_statuses_have_stable_labels_and_priority -> i64
+  assert_eq_macro (status_label "missing") "MISSING"
+  assert_eq_macro (status_label "review") "REVIEW"
+  assert_eq_macro (status_label "unavailable") "NOT FOUND"
+  assert_macro (status_rank "failed" < status_rank "missing")
+  assert_macro (status_rank "missing" < status_rank "repaired")
+

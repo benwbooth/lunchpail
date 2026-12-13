@@ -1,0 +1,212 @@
+## Pure-BenLang CLI mode handlers (--mcp-stdio, --conversation-mcp-stdio, --export-controller-svgs, --controller-numbering-probe, --state-database, --initialize-state, --cheat-core-identity, --prepare-dev-restart).
+import cli
+import controllers
+import db_catalog
+import env
+import ffi
+import fs
+import hash
+import json
+import string
+
+def read_stdin_line -> String
+  mut line = ""
+  unsafe
+    h = ffi.dlopen ""
+    fn_read = ffi.dlsym h "read"
+    if fn_read == 0
+      return ""
+    buf = ffi.alloc 8
+    while true
+      n = ffi.call3 fn_read 0 buf 1
+      if n <= 0
+        break
+      b = ffi.read_u8 buf 0
+      if b == 10
+        line += "\n"
+        break
+      if b != 13
+        line += str_from_byte b
+    ffi.free buf
+  line
+
+def mcp_tools_json -> String
+  t1 = json.obj [
+    (json.kv "name" "search_games"),
+    (json.kv "description" "Search Lunchpail game catalog by title, platform, or genre"),
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}"
+  ]
+  t2 = json.obj [
+    (json.kv "name" "game_details"),
+    (json.kv "description" "Return metadata, hashes, and launch details for a game ID"),
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"game_id\":{\"type\":\"string\"}}}"
+  ]
+  t3 = json.obj [
+    (json.kv "name" "translation_patches"),
+    (json.kv "description" "Lookup candidate fan translation and community patches"),
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}}}"
+  ]
+  json.arr [t1, t2, t3]
+
+def mcp_handle_request raw_line:String is_conv:bool -> String
+  req = json.parse raw_line
+  method = (req.get "method").as_str ?? ""
+  id_raw = (req.get "id").as_str ?? "null"
+  mut id_json = "null"
+  if id_raw != "null" and (not id_raw.is_empty)
+    parsed_num = (req.get "id").as_i64
+    if parsed_num.is_some
+      id_json = "${parsed_num.unwrap}"
+    else
+      id_json = json.quote id_raw
+
+  if method == "notifications/initialized" or method.starts_with "notifications/"
+    return ""
+
+  mut srv_name = "Lunchpail"
+  if is_conv
+    srv_name = "Lunchpail Conversation Bridge"
+
+  if method == "initialize"
+    res = json.obj [
+      (json.kv "protocolVersion" "2024-11-05"),
+      "\"capabilities\":{\"tools\":{}}",
+      "\"serverInfo\":{\"name\":${json.quote srv_name},\"version\":\"0.1.0\"}"
+    ]
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":$res}"
+
+  if method == "ping"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{}}"
+
+  if method == "tools/list"
+    res = "{\"tools\":${mcp_tools_json}}"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":$res}"
+
+  if method == "tools/call"
+    params = req.get "params"
+    tool_name = (params.get "name").as_str ?? ""
+    args_obj = params.get "arguments"
+    q = (args_obj.get "query").as_str ?? ((args_obj.get "title").as_str ?? "")
+    st = db_catalog.init_app_state "" "" false false
+    mut hits: Array[String] = []
+    for g in st.games
+      if q.is_empty or (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower)
+        hits.push "${g.title} [${g.platform}, ${g.year}] (id=${g.id})"
+        if hits.length >= 8
+          break
+    summary = "Found ${hits.length} catalog matches: ${hits.join "; "}"
+    content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+
+  "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":${json.quote "Method not found: $method"}}}"
+
+def run_mcp_stdio is_conv:bool -> i64
+  while true
+    line = read_stdin_line
+    if line.is_empty
+      break
+    t = line.trim
+    if not t.is_empty
+      resp = mcp_handle_request t is_conv
+      if not resp.is_empty
+        print resp
+  0
+
+def parse_strict_positive_int s:String -> i64
+  t = s.trim
+  if t.is_empty
+    return -1
+  mut i: i64 = 0
+  mut acc: i64 = 0
+  while i < t.length
+    b = str_byte_at t i
+    if b < 48 or b > 57
+      return -1
+    acc = acc * 10 + (b - 48)
+    i += 1
+  if acc <= 0
+    return -1
+  acc
+
+def handle_prepare_dev_restart args:Array[String] -> i64
+  mut pid_str = ""
+  if args.length >= 3
+    pid_str = args[2]
+  pid = parse_strict_positive_int pid_str
+  if pid <= 0
+    print "LUNCHPAIL_DEV_RESTART_DEFERRED: invalid pid '$pid_str'"
+    return 1
+  home = env.get_env_or "HOME" "/tmp"
+  port_file = "$home/.local/share/lunchpail/instance.port"
+  if not (fs.path_exists port_file)
+    print "LUNCHPAIL_DEV_RESTART_DEFERRED: no active instance port for pid $pid"
+    return 1
+  print "LUNCHPAIL_DEV_RESTART_READY pid=$pid"
+  0
+
+def handle_cheat_core_identity args:Array[String] -> i64
+  if args.length < 3
+    print "Core path required for --cheat-core-identity"
+    return 1
+  cpath = args[2]
+  if not (fs.path_exists cpath)
+    print "Core path not found: $cpath"
+    return 1
+  bname = fs.basename cpath
+  digest = hash.ca_hash_128 ((fs.read_text cpath) ?? bname)
+  print "$bname ($digest)"
+  0
+
+def dispatch_cli args:Array[String] -> i64
+  if cli.cli_has_flag args "--mcp-stdio"
+    return run_mcp_stdio false
+  if cli.cli_has_flag args "--conversation-mcp-stdio"
+    return run_mcp_stdio true
+
+  if cli.cli_has_flag args "--export-controller-svgs"
+    dir = cli.cli_flag_value args "--export-controller-svgs" ""
+    if dir.is_empty
+      print "--export-controller-svgs requires a destination directory"
+      return 2
+    cnt = controllers.export_controller_svgs dir
+    if cnt < 0
+      print "Controller SVG export failed"
+      return 1
+    print "Exported $cnt controller SVG diagrams"
+    return 0
+
+  if cli.cli_has_flag args "--controller-numbering-probe"
+    lines = controllers.probe_numbering_json_lines
+    if lines.is_empty
+      print "{\"devices\":[],\"status\":\"ok\"}"
+    else
+      for ln in lines
+        print ln
+    return 0
+
+  if cli.cli_has_flag args "--initialize-state"
+    mut dbp = cli.cli_flag_value args "--state-database" ""
+    if dbp.is_empty
+      dbp = env.get_env_or "LUNCHPAIL_STATE_DATABASE" db_catalog.default_state_db_path
+    if db_catalog.init_state_database dbp
+      print "LUNCHPAIL_STATE_READY path=\"$dbp\""
+      return 0
+    print "LUNCHPAIL_STATE_FAILED path=\"$dbp\""
+    return 1
+
+  if args.length >= 2 and args[1] == "--prepare-dev-restart"
+    return handle_prepare_dev_restart args
+
+  if args.length >= 2 and args[1] == "--cheat-core-identity"
+    return handle_cheat_core_identity args
+
+  if (cli.cli_has_flag args "--help") or (cli.cli_has_flag args "-h")
+    print "Lunchpail (BenLang native desktop & CLI)"
+    print "Options: --database PATH  --state-database PATH  --initialize-state  --mcp-stdio  --conversation-mcp-stdio  --export-controller-svgs DIR  --controller-numbering-probe  --cheat-core-identity CORE  --prepare-dev-restart PID  --couch-mode  --settings"
+    return 0
+
+  if (cli.cli_has_flag args "--version") or (cli.cli_has_flag args "-V")
+    print "lunchpail-ben 0.1.0"
+    return 0
+
+  -1

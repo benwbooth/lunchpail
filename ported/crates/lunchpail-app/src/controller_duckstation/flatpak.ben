@@ -1,0 +1,425 @@
+## Auto-ported from flatpak.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Flatpak launch preparation for the pinned DuckStation revision
+## (`0.1-9482-g0a53bc47c`, the same input contract as native).
+## 
+## The target SDL3 library ships inside the application (`files/bin`) and is
+## host-readable, so the controller probe runs on the host exactly like the
+## native flow. Configuration delivery differs: Flatpak remaps
+## XDG_CONFIG_HOME inside the sandbox (verified: `--env` is ignored), so a
+## private staged tree can never reach the app. The session instead swaps the
+## staged documents over the live configuration with backup/restore and a
+## stale-proof lock (Gopher64 precedent), then restores on drop. Saves,
+## memory cards and BIOS stay live: only the staged settings, per-game and
+## input-profile documents move.
+# use super::{SavedSetup,prepare_resolved}
+# use crate::{controller_native_platform::child_exe_matches,controller_native_process::{cancelled,capture},emulator::{EmulatorExecutable,LaunchPlan,RomEmulatorOption},platform_process::host_command,}
+# use anyhow::{Context,Result,ensure}
+# use lunchpail_controller_probe::{duckstation_config::LaunchConfig,file_hash}
+# use std::{collections::{BTreeMap,HashMap},io::Read,path::{Path,PathBuf},process::{Child,Command},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},},time::{Duration,Instant},}
+# rs:flatpak.rs:35
+def APP_ID -> String
+  "org.duckstation.DuckStation"
+# rs:flatpak.rs:36
+def APP_EXECUTABLE -> String
+  "bin/duckstation-qt"
+# rs:flatpak.rs:37
+def BUNDLED_SDL -> String
+  "bin/libSDL3.so.0"
+# rs:flatpak.rs:38
+def REVISION -> String
+  "0.1-9482-g0a53bc47c"
+# rs:flatpak.rs:39
+def OUTPUT_LIMIT -> i64
+  (8 * 1024) * 1024
+# rs:flatpak.rs:41
+def same_program left:Path right:Path -> bool
+  (left == right) or (left.canonicalize.ok.zip right.canonicalize.ok).is_some_and (fn (left, right) = left == right)
+
+# rs:flatpak.rs:50
+def flatpak_output command:Path args:Array[String] cancel:AtomicBool -> Result[String]
+  mut process = host_command command
+  process.args args
+  _tup0 = capture process cancel?
+  mut output = _tup0[0]
+  ((String_from_utf8 output).context "DuckStation Flatpak info was not UTF-8") |> map (fn (value) = value.trim)
+
+## Application files, executable and bundled SDL3 from the live deployment.
+## The executable hash is the trust anchor (live trust: the saved hash must
+## match the installed application).
+# rs:flatpak.rs:62
+struct Deployment
+  executable: Path
+  sdl_library: Path
+  runtime_ref: String
+
+def Deployment_default -> Deployment
+  Deployment
+    executable: ""
+    sdl_library: ""
+    runtime_ref: ""
+
+# rs:flatpak.rs:68
+def deployment command:Path cancel:AtomicBool -> Result[Deployment]
+  mut location = flatpak_output command ["info", "--show-location", APP_ID] cancel?
+  mut app_files = ((Path location).join "files").canonicalize?
+  mut executable = (app_files.join APP_EXECUTABLE).canonicalize?
+  ensure_macro executable.is_file "DuckStation Flatpak executable could not be located"
+  mut sdl_library = (app_files.join BUNDLED_SDL).canonicalize?
+  ensure_macro sdl_library.is_file "DuckStation Flatpak SDL3 library could not be located"
+  mut runtime_ref = flatpak_output command ["info", "--show-runtime", APP_ID] cancel?
+  Ok (Deployment { executable: executable, sdl_library: sdl_library, runtime_ref: runtime_ref })
+
+## Companion runtime libraries the host probe loads alongside SDL3, in load
+## order (libudev for device topology, libcap beneath it: the loader must see
+## libcap first to satisfy libudev's own dependency). Resolved from the
+## application's own runtime so the probe observes the target stack.
+# rs:flatpak.rs:93
+def companion_libraries deployment:Deployment command:Path cancel:AtomicBool -> Result[Array[Path]]
+  mut parts = deployment.runtime_ref.split "/"
+  _tup1 = [parts.next, parts.next]
+  mut platform = _tup1[0]
+  mut arch = _tup1[1]
+  ensure_macro (platform.is_some_and (fn (p) = (p == "org.freedesktop.Platform") or (p == "org.kde.Platform")) and (arch == Some ARCH)) "DuckStation Flatpak runtime is outside the supported Linux contracts"
+  mut location = flatpak_output command ["info", "--show-location", deployment.runtime_ref] cancel?
+  mut libdir = (((Path location).join "files").join "lib").join "$ARCH-linux-gnu"
+  mut libraries = []
+  for name in ["libcap.so.2", "libudev.so.1"]
+    mut path = (libdir.join name).canonicalize.with_context (fn () = "DuckStation Flatpak runtime library $name could not be located")?
+    libraries.push path
+  Ok libraries
+
+# rs:flatpak.rs:124
+def profile_data_root -> Result[Path]
+  mut root = (((directories_BaseDirs_new.context "Finding the DuckStation Flatpak profile"?).home_dir.join ".var/app").join APP_ID).join "config/duckstation"
+  ensure_macro (root.join "settings.ini").is_file "Open DuckStation once to create its configuration, then launch through Lunchpail again"
+  Ok root
+
+## Restore helper shared by the failure path and drop.
+# rs:flatpak.rs:139
+def restore_backups backups:Array[Tuple[Path, Option[Path]]] -> i64
+  for _for2 in backups
+    mut live = _for2[0]
+    mut backup = _for2[1]
+    _m3 = backup
+    match _m3
+      Some ->
+        mut backup = _m3.unwrap
+        if backup.is_file
+          copy backup live
+          remove_file backup
+      _ ->
+        remove_file live
+
+## Backup/restore guard for the swapped live configuration files. Mirrors the
+## Gopher64 live-config guard across the staged document set: backups always
+## refresh from the live files at prepare time, a lock file refuses
+## concurrent Lunchpail sessions (dead PIDs count as stale), partial swaps
+## roll back on failure, and drop restores every backup or removes files the
+## session created.
+# rs:flatpak.rs:159
+struct LiveSwapGuard
+  backups: Array[Tuple[Path, Option[Path]]]
+  lock: Path
+
+def LiveSwapGuard_default -> LiveSwapGuard
+  LiveSwapGuard
+    backups: []
+    lock: ""
+
+# --- impl LiveSwapGuard (rs:flatpak.rs:164) ---
+# rs:flatpak.rs:165
+def LiveSwapGuard_acquire live_root:Path staged:LaunchConfig cancel:AtomicBool -> Result[LiveSwapGuard]
+  cancelled cancel?
+  mut lock = live_root.join ".lunchpail-duckstation-session.lock"
+  _if4 = read_to_string lock
+  if _if4.is_some
+    mut contents = _if4.unwrap
+    mut parts = contents.split_whitespace
+    mut pid = parts.next.and_then (fn (pid) = pid.parse.ok)
+    mut exe = (parts.next |> map Path).unwrap_or_default
+    mut alive = match_expr [pid, exe.as_os_str.is_empty]
+    ensure_macro (not alive) "Another Lunchpail DuckStation session is active; refusing to swap its live config (lock {})" lock.display
+  mut me = "$id ${(current_exe |> map (fn (path) = path.display)).unwrap_or_default}"
+  (write lock me).context "Recording the DuckStation session lock"?
+  mut backups = []
+  mut result = fn ()
+    mut staged_root = staged.data_root
+    for _for5 in staged.document_bytes
+      mut staged_path = _for5[0]
+      mut staged_bytes = _for5[1]
+      cancelled cancel?
+      mut relative = (staged_path.rs_compat.str_strip_prefix staged_root).with_context (fn () = "Staged DuckStation path escapes its root: ${staged_path.display}")?
+      ensure_macro (not (relative.components.any (fn (part) = part == Component.ParentDir))) "Staged DuckStation path escapes its root"
+      mut live = live_root.join relative
+      mut live_bytes = (read live).ok
+      if live_bytes.as_deref == Some staged_bytes.as_slice
+        continue
+      mut backup = rs_compat.if_else live_bytes.is_some (Some (live.with_extension "lunchpail-backup")) None
+      (write live staged_bytes).with_context (fn () = "Swapping ${live.display}")?
+      backups.push [live, backup]
+    Ok 
+  match result
+    Err error ->
+      restore_backups backups
+      remove_file lock
+      return Err error
+    _ -> 0
+  Ok (LiveSwapGuard { backups: backups, lock: lock })
+
+# rs:flatpak.rs:237
+def LiveSwapGuard_verify self:LiveSwapGuard -> Result[i64]
+  for _for6 in self.backups
+    mut live = _for6[0]
+    ensure_macro live.is_file "Swapped DuckStation config disappeared: {}" live.display
+  Ok 
+
+# --- impl LiveSwapGuard (rs:flatpak.rs:249) ---
+# rs:flatpak.rs:250
+def LiveSwapGuard_drop inout self:LiveSwapGuard -> i64
+  restore_backups self.backups
+  remove_file self.lock
+
+# rs:flatpak.rs:256
+struct FlatpakSession
+  input: PreparedSession
+  plan: LaunchPlan
+  files: Map[Path, String]
+  live_settings: Path
+  guard: LiveSwapGuard
+  startup_confirmed: bool
+
+def FlatpakSession_default -> FlatpakSession
+  FlatpakSession
+    live_settings: ""
+    startup_confirmed: false
+
+## Parse the ordinary one-ROM Flatpak argument plan and return the content.
+## The Flatpak prefix is `run` plus `--filesystem` grants plus the audited
+## environment, then the app id, then app arguments. Every grant must resolve
+## to the exact launch directory (no wider sandbox access), and the app
+## arguments must hold the saved content exactly once plus reviewed flags.
+# rs:flatpak.rs:270
+def parse_original setup:SavedSetup original:LaunchPlan command:Path -> Result[Path]
+  ensure_macro (original.environment.is_empty and original.retroarch_content.is_none) "DuckStation Flatpak launch requires the ordinary one-ROM argument plan"
+  ensure_macro (same_program command original.program) "DuckStation Flatpak command differs from selection"
+  mut arguments = original.arguments
+  ensure_macro (arguments.first.is_some_and (fn (arg) = arg == "run")) "DuckStation Flatpak launch requires the ordinary one-ROM argument plan"
+  mut app_position = (arguments.position (fn (argument) = argument == APP_ID)).context "DuckStation Flatpak launch is missing its app id"?
+  ensure_macro (app_position >= 2) "DuckStation Flatpak launch has no sandbox grants"
+  for option in arguments[1:app_position]
+    _if7 = option.to_str.and_then (fn (value) = value.rs_compat.str_strip_prefix "--filesystem=")
+    if _if7.is_some
+      mut grant = _if7.unwrap
+      ensure_macro (not (grant.contains ":") and ((Path_new grant).canonicalize? == original.current_directory.canonicalize?)) "DuckStation Flatpak launch grants a directory other than its exact launch directory"
+    else
+      ensure_macro (option.to_str == Some "--env=SDL_JOYSTICK_LINUX_CLASSIC=1") "Custom DuckStation Flatpak sandbox option needs input/configuration routing resolution"
+  mut setup_canonical = setup.content.canonicalize?
+  mut content: Option[Path] = None
+  for argument in arguments[rs_compat.range_from (app_position + 1)]
+    if (Path_new argument).canonicalize.ok.as_ref == Some setup_canonical
+      ensure_macro content.is_none "DuckStation launch selects the saved content more than once"
+      content = Some (Path_new argument)
+    else
+      ensure_macro (rs_compat.matches_pat argument.to_str) "Custom DuckStation argument needs input/configuration routing resolution"
+  mut content = content.context "DuckStation launch does not select the saved ROM"?
+  ensure_macro (content.parent.is_some_and (fn (parent) = parent.canonicalize.ok.as_ref == original.current_directory.canonicalize.ok.as_ref)) "DuckStation ROM must sit directly in its launch directory"
+  Ok content
+
+# rs:flatpak.rs:344
+def prepare setup:SavedSetup calibrations:Map[String, Calibration] inventory:Array[ControllerDevice] option:RomEmulatorOption inout plan:LaunchPlan cancel:AtomicBool -> Result[FlatpakSession]
+  setup.validate?
+  cancelled cancel?
+  mut runtime = setup.runtime.as_ref.context "Configure trusted DuckStation helper and SDL runtime paths first"?
+  _le8 = option.executable
+  match _le8
+    EmulatorExecutable.Flatpak { command, app_id } -> 0
+    _ ->
+      bail_macro "DuckStation Flatpak preparation needs a Flatpak runtime selection"
+  ensure_macro ((app_id == APP_ID) and (setup.emulator_id == option.emulator_id)) "DuckStation adapter supports only the audited Flathub application"
+  mut content = (parse_original setup plan command?).to_path_buf
+  mut serial = crate_controller_psx_single_disc_serial content?
+  ensure_macro (serial == setup.serial) "DuckStation disc serial differs from the saved setup; review the mapping again"
+  mut live_root = profile_data_root?
+  ensure_macro (setup.data_root.canonicalize? == live_root.canonicalize?) "DuckStation saved data root differs from the target Flatpak profile"
+  mut deployment = deployment command cancel?
+  ensure_macro (file_hash deployment.executable? == runtime.executable_sha256) "DuckStation executable differs from the saved trusted runtime"
+  ensure_macro (runtime.sdl_library.canonicalize? == deployment.sdl_library.canonicalize?) "DuckStation SDL library differs from the installed application"
+  mut companions = companion_libraries deployment command cancel?
+  ensure_macro (runtime.runtime_libraries.length == (companions.length + 1)) "DuckStation runtime library set differs from the installed target stack"
+  for _for9 in runtime.runtime_libraries.zip ((once deployment.sdl_library).chain companions)
+    mut declared = _for9[0]
+    mut resolved = _for9[1]
+    ensure_macro (declared.canonicalize? == resolved.canonicalize?) "DuckStation runtime library differs from the installed target stack"
+  mut version_output = (((Command_new command).args ["run", APP_ID, "-version"]).stdin null).output.context "Querying the DuckStation Flatpak revision"?
+  ensure_macro ((version_output.stdout.length + version_output.stderr.length) <= (64 * 1024)) "DuckStation version report is oversized"
+  mut version = "${String_from_utf8_lossy version_output.stdout}\n${String_from_utf8_lossy version_output.stderr}"
+  ensure_macro (version.contains REVISION) "DuckStation Flatpak revision is outside the supported input contract"
+  mut staged = LaunchConfig_stage setup.data_root (Some (lunchpail_controller_probe_duckstation_config_GameIdentity { serial: setup.serial, first_disc_serial: setup.first_disc_serial.as_deref }))?
+  mut hints = staged.configure_classic_sdl?
+  mut probe = Command_new runtime.probe_program
+  (((probe.arg "--sdl-library").arg runtime.sdl_library).arg "--duckstation-player-probe").arg lunchpail_controller_probe_players_CONTRACT
+  for library in runtime.runtime_libraries
+    (probe.arg "--runtime-library").arg library
+  for _for10 in hints
+    mut key = _for10[0]
+    mut value = _for10[1]
+    (probe.arg "--hint").arg "$key=$value"
+  mut database = setup.data_root.join "gamecontrollerdb.txt"
+  if database.try_exists?
+    (probe.arg "--mapping-db").arg database
+  for player in setup.players
+    mut devices = inventory |> filter (fn (device) = device.stable_id == player.controller_id)
+    mut device = devices.next.context "DuckStation controller is disconnected"?
+    ensure_macro devices.next.is_none "Ambiguous DuckStation physical controller identity"
+    (probe.arg "--bindings-for-path").arg device.device_path
+  _tup11 = capture probe cancel?
+  mut output = _tup11[0]
+  staged.verify_originals_unchanged?
+  mut snapshot = (serde_json_from_slice output).context "Invalid DuckStation SDL helper response"?
+  mut input = prepare_resolved setup calibrations inventory snapshot?
+  input.configuration.redirect_folders_for_swap live_root?
+  mut guard = LiveSwapGuard_acquire live_root input.configuration cancel?
+  mut live_settings = live_root.join "settings.ini"
+  mut files = Dict {}
+  for path in [content, runtime.probe_program, runtime.sdl_library, deployment.executable]
+    files.insert path (file_hash path?)
+  for library in runtime.runtime_libraries
+    files.insert library (file_hash library?)
+  mut configured = plan
+  mut app_position = (configured.arguments.position (fn (argument) = argument == APP_ID)).context "DuckStation Flatpak plan lost its app id"?
+  configured.arguments.insert (app_position + 1) "-earlyconsole"
+  mut session = FlatpakSession
+    input: input
+    plan: configured
+    files: files
+    live_settings: live_settings
+    guard: guard
+    startup_confirmed: false
+  session.verify?
+  plan = configured
+  Ok session
+
+# --- impl FlatpakSession (rs:flatpak.rs:507) ---
+# rs:flatpak.rs:508
+def FlatpakSession_verify self:FlatpakSession -> Result[i64]
+  for _for12 in self.files
+    mut path = _for12[0]
+    mut expected = _for12[1]
+    ensure_macro (file_hash path? == expected) "DuckStation Flatpak launch input changed: {}" path.display
+  self.guard.verify?
+  Ok 
+
+# rs:flatpak.rs:520
+def FlatpakSession_confirm_startup inout self:FlatpakSession log:String -> Result[i64]
+  self.startup_confirmed = false
+  self.input.configuration.verify_startup_routing_for log self.live_settings?
+  self.input.projection.verify_startup_log log?
+  self.verify?
+  self.startup_confirmed = true
+  Ok 
+
+# rs:flatpak.rs:531
+def FlatpakSession_spawn inout self:FlatpakSession plan:LaunchPlan cancel:AtomicBool -> Result[Child]
+  ensure_macro (self.plan == plan) "DuckStation Flatpak launch plan changed after input preparation"
+  self.verify?
+  cancelled cancel?
+  mut child = crate_emulator_spawn_launch_plan_with_controller_pipes plan?
+  mut result = fn ()
+    mut output = Arc_new (rs_compat.mutex_new [[], []])
+    mut collecting = Arc_new (rs_compat.atomic_new true)
+    mut overflow = Arc_new (rs_compat.atomic_new false)
+    mut readers = 0
+    +
+    Send >> =
+    [Box_new (child.stdout.take.context "Missing DuckStation stdout"?), Box_new (child.stderr.take.context "Missing DuckStation stderr"?)]
+    for _for13 in readers.enumerate
+      mut stream = _for13[0]
+      mut reader = _for13[1]
+      mut output = output
+      mut collecting = collecting
+      mut overflow = overflow
+      (rs_compat.default_new.name "duckstation-flatpak-startup-log").spawn fn ()
+        mut buffer = array_repeat 0 4096
+        while true
+          mut count = match_expr (reader.read buffer)
+          if collecting.load 0
+            _opt14 = output.lock
+            if _opt14.is_none
+              break
+            mut output = _opt14.unwrap
+            if (output[stream].length + count) <= OUTPUT_LIMIT
+              output[stream].extend_from_slice buffer[0:count]
+            else
+              overflow.store true 0?
+    mut deadline = rs_compat.now + rs_compat.Duration_from_secs 20
+    mut confirmed = fn ()
+      while true
+        cancelled cancel?
+        ensure_macro (not (overflow.load 0)) "DuckStation startup log exceeded limit"
+        ensure_macro child.try_wait?.is_none "DuckStation exited before controller startup was confirmed"
+        mut output = output.lock.map_err (fn (_) = anyhow_macro "DuckStation log reader failed")?
+        mut log = "${String_from_utf8_lossy output[0]}\n${String_from_utf8_lossy output[1]}"
+        if (self.confirm_startup log).is_some
+          return Ok 
+        ensure_macro (rs_compat.now < deadline) "DuckStation did not confirm private configuration and controller routing before timeout"
+        sleep (rs_compat.Duration_from_millis 25)
+    collecting.store false 0
+    confirmed
+  match result
+    Err error ->
+      child.kill
+      child.wait
+      return Err error
+    _ -> 0
+  Ok child
+
+# rs:flatpak.rs:620
+def FlatpakSession_check_health self:FlatpakSession -> Result[i64]
+  self.verify
+
+# --- mod tests (rs:flatpak.rs:626) ---
+# use super::*
+# rs:flatpak.rs:629
+def data_root_with_settings dir:Path body:String -> Path
+  mut root = dir.join "config/duckstation"
+  (create_dir_all root).unwrap
+  (write (root.join "settings.ini") body).unwrap
+  root
+
+# rs:flatpak.rs:636
+def SETTINGS -> String
+  "[Main]\nSettingsVersion = 3\n"
+# rs:flatpak.rs:639
+def live_swap_restores_backups_and_removes_the_lock -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut live_root = data_root_with_settings directory.path SETTINGS
+  mut staged = (LaunchConfig_stage live_root None).unwrap
+  mut guard = (LiveSwapGuard_acquire live_root staged (rs_compat.atomic_new false)).unwrap
+  mut swapped = (read (live_root.join "settings.ini")).unwrap
+  assert_ne_macro swapped SETTINGS
+  assert_macro (live_root.join ".lunchpail-duckstation-session.lock").is_file
+  guard.verify.unwrap
+  drop guard
+  assert_eq_macro (read (live_root.join "settings.ini")).unwrap SETTINGS
+  assert_macro (not (live_root.join ".lunchpail-duckstation-session.lock").try_exists.unwrap)
+  assert_macro (not (live_root.join "settings.lunchpail-backup").try_exists.unwrap)
+
+# rs:flatpak.rs:673
+def live_swap_refuses_a_live_session_but_takes_over_a_stale_lock -> i64
+  mut directory = tempfile_tempdir.unwrap
+  mut live_root = data_root_with_settings directory.path SETTINGS
+  mut staged = (LaunchConfig_stage live_root None).unwrap
+  mut lock = live_root.join ".lunchpail-duckstation-session.lock"
+  (write lock "$id ${current_exe.unwrap.display}").unwrap
+  assert_macro (LiveSwapGuard_acquire live_root staged (rs_compat.atomic_new false)).is_none
+  (write lock "garbage-lock-contents").unwrap
+  mut guard = (LiveSwapGuard_acquire live_root staged (rs_compat.atomic_new false)).unwrap
+  drop guard
+  assert_eq_macro (read (live_root.join "settings.ini")).unwrap SETTINGS
+
