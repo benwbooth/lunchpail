@@ -372,11 +372,9 @@ def persist_controller_profile state_db_path:String pid:String name:String layou
 
 def detect_binary names:Array[String] -> String
   for nm in names
-    res = process.run_sh "command -v $nm 2>/dev/null || true"
-    if res.is_ok
-      p = (res.value_or "").trim
-      if not p.is_empty
-        return p
+    p = process.which nm
+    if not p.is_empty
+      return p
   ""
 
 def detect_system_emulators state_db_path:String -> Array[EmulatorItem]
@@ -1356,9 +1354,10 @@ def launch_game inout s:AppState gid:String -> ()
 
       no_exec = env.get_env_or "LUNCHPAIL_NO_EXEC" ""
       if no_exec.is_empty
-        safe_bin = emu_bin.replace "'" "'\\''"
-        safe_rom = rom.replace "'" "'\\''"
-        _ = process.run_sh "nohup '$safe_bin' '$safe_rom' >/dev/null 2>&1 &"
+        pid = process.spawn_detached emu_bin [rom]
+        if pid <= 0
+          s.toast_msg = "Failed to launch ${g.title} via $emu_bin"
+          return ()
       s.toast_msg = "Launched ${g.title} via $emu_bin"
       return ()
     i += 1

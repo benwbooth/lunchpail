@@ -5,6 +5,7 @@ import controllers
 import db_catalog
 import fs
 import patching
+import process
 import string
 import ui
 import ui_library
@@ -240,6 +241,18 @@ def run_all_tests -> i64
   _ = patching.apply_patch_file src_f ups_f ups_o
   b_ups = patching.read_bytes ups_o 32
   check c "patch_ups_applies_xor_bytes" (b_ups.length == 6 and b_ups[2] == (67 ^ 1) and b_ups[3] == (68 ^ 2)) "ups len=${b_ups.length}"
+
+  ## 11. process.which (detect_binary) & process.spawn_detached verification
+  sh_bin = db_catalog.detect_binary ["sh"]
+  no_bin = db_catalog.detect_binary ["__lunchpail_nonexistent_bin_xyz__"]
+  check c "detect_binary_uses_process_which" ((not sh_bin.is_empty) and (sh_bin.ends_with "sh") and no_bin.is_empty) "sh_bin=$sh_bin no_bin=$no_bin"
+
+  spawn_marker = "/tmp/lp_spawn_detached_marker"
+  _ = fs.remove_file spawn_marker
+  sp_pid = process.spawn_detached sh_bin ["-c", "echo detached_ok > $spawn_marker"]
+  process.sleep_ms 150
+  check c "spawn_detached_runs_and_returns_pid" (sp_pid > 0 and (fs.path_exists spawn_marker)) "pid=$sp_pid exists=${fs.path_exists spawn_marker}"
+  _ = fs.remove_file spawn_marker
 
   # Cleanup temp test files
   _ = fs.remove_file src_f
