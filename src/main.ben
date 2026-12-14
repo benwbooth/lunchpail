@@ -1,11 +1,13 @@
 ## Pure-BenLang Lunchpail Desktop & CLI Entrypoint.
 import app_actions
+import artwork
 import cli
 import cli_modes
 import controllers
 import db_catalog
 import env
 import patching
+import rom_hash_scan
 import ui
 import ui_library
 
@@ -21,6 +23,17 @@ def run_app -> i64
   start_settings = cli.cli_has_flag args "--settings"
 
   mut state = db_catalog.init_app_state cli_db state_db start_couch start_settings
+
+  shot_path = env.get_env_or "BENUI_SCREENSHOT" ""
+  if not shot_path.is_empty
+    canvas = ui.canvas_new state.win_w state.win_h
+    tree = ui_library.build_app_tree state
+    ui_library.render_with_vector_polish canvas tree state
+    if ui.canvas_save_png canvas shot_path
+      print "Saved screenshot: $shot_path"
+      return 0
+    print "Failed saving screenshot: $shot_path"
+    return 1
 
   if not (ui.window_open_app "Lunchpail" "io.github.benwbooth.Lunchpail" true)
     print "lunchpail-ben: ready"

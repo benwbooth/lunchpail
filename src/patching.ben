@@ -1,7 +1,10 @@
-## Pure-BenLang non-destructive ROM patcher: real IPS, IPS32, BPS, UPS, and xdelta3 support.
+## Pure-BenLang non-destructive ROM patcher: real IPS, IPS32, BPS, UPS, PPF (PPF10/20/30), and xdelta3 support.
+## Ported from main:crates/lunchpail-patching/src/lib.rs via ben-port v2.
+import env
 import ffi
 import fs
 import process
+import rom_hash_scan
 import string
 
 def detect_format hdr:Array[i64] -> String
@@ -13,9 +16,19 @@ def detect_format hdr:Array[i64] -> String
     return "BPS"
   if hdr.length >= 4 and hdr[0] == 85 and hdr[1] == 80 and hdr[2] == 83 and hdr[3] == 49
     return "UPS"
+  if hdr.length >= 5 and hdr[0] == 80 and hdr[1] == 80 and hdr[2] == 70 and (hdr[3] == 49 or hdr[3] == 50 or hdr[3] == 51) and hdr[4] == 48
+    return "PPF"
   if hdr.length >= 4 and hdr[0] == 214 and hdr[1] == 195 and hdr[2] == 196 and hdr[3] == 0
     return "xdelta"
   "unknown"
+
+def read_u32_le buf:Array[i64] off:i64 -> i64
+  (buf[off] & 255) | ((buf[off + 1] & 255) << 8) | ((buf[off + 2] & 255) << 16) | ((buf[off + 3] & 255) << 24)
+
+def read_u64_le buf:Array[i64] off:i64 -> i64
+  lo = read_u32_le buf off
+  hi = read_u32_le buf (off + 4)
+  lo | (hi << 32)
 
 def read_bytes path:String max_len:i64 -> Array[i64]
   mut out: Array[i64] = []
@@ -271,6 +284,14 @@ def apply_bps_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
         out_off += 1
         j += 1
 
+  # Validate BPS CRC32 footer (matching lunchpail-patching/src/lib.rs) when non-zero
+  exp_src_crc = read_u32_le pat (pat.length - 12)
+  exp_tgt_crc = read_u32_le pat (pat.length - 8)
+  if exp_src_crc != 0 and (rom_hash_scan.crc32_bytes src) != exp_src_crc
+    return "Error: BPS source CRC32 mismatch"
+  if exp_tgt_crc != 0 and (rom_hash_scan.crc32_bytes out) != exp_tgt_crc
+    return "Error: BPS target CRC32 mismatch"
+
   if write_bytes out_path out
     return "Patched cleanly via BPS -> $out_path"
   "Error: failed writing $out_path"
@@ -313,8 +334,95 @@ def apply_ups_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
         out[off] = out[off] ^ xb
       off += 1
 
+  # Validate UPS CRC32 footer (matching lunchpail-patching/src/lib.rs) when non-zero
+  exp_in_crc = read_u32_le pat (pat.length - 12)
+  exp_out_crc = read_u32_le pat (pat.length - 8)
+  if exp_in_crc != 0 and (rom_hash_scan.crc32_bytes src) != exp_in_crc
+    return "Error: UPS source CRC32 mismatch"
+  if exp_out_crc != 0 and (rom_hash_scan.crc32_bytes out) != exp_out_crc
+    return "Error: UPS target CRC32 mismatch"
+
   if write_bytes out_path out
     return "Patched cleanly via UPS -> $out_path"
+  "Error: failed writing $out_path"
+
+## Pure-BenLang PPF (PPF10 / PPF20 / PPF30) decoder ported from lunchpail-patching/src/lib.rs.
+def apply_ppf_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+  if pat.length < 56
+    return "Error: truncated PPF patch"
+  version = pat[3] - 48
+  if pat[5] != (version - 1)
+    return "Error: invalid PPF encoding version"
+  mut pos: i64 = 56
+  mut block_check = false
+  mut undo = false
+  mut check_off: i64 = 0
+  if version == 3
+    if pat.length < 60
+      return "Error: truncated PPF3 header"
+    img_type = pat[pos]
+    block_check = pat[pos + 1] == 1
+    undo = pat[pos + 2] == 1
+    pos = pos + 4
+    if img_type == 0
+      check_off = 37664
+    else
+      check_off = 32928
+  elif version == 2
+    if pat.length < 60
+      return "Error: truncated PPF2 header"
+    pos = pos + 4
+    block_check = true
+    check_off = 37664
+  if block_check
+    if pos + 1024 > pat.length or check_off + 1024 > src.length
+      return "Error: PPF base image too short for block check"
+    mut bi: i64 = 0
+    while bi < 1024
+      if pat[pos + bi] != src[check_off + bi]
+        return "Error: PPF base image block mismatch"
+      bi += 1
+    pos = pos + 1024
+
+  mut out = src
+  while pos < pat.length
+    # Stop at optional @BEGIN_FILE_ID.DIZ trailer
+    if pos + 18 <= pat.length and pat[pos] == 64 and pat[pos + 1] == 66 and pat[pos + 2] == 69 and pat[pos + 3] == 71
+      break
+    mut at: i64 = 0
+    if version == 3
+      if pos + 9 > pat.length
+        return "Error: truncated PPF3 record"
+      at = read_u64_le pat pos
+      pos = pos + 8
+    else
+      if pos + 5 > pat.length
+        return "Error: truncated PPF record"
+      at = read_u32_le pat pos
+      pos = pos + 4
+    cnt = pat[pos] & 255
+    pos = pos + 1
+    if cnt <= 0 or pos + cnt > pat.length
+      return "Error: invalid PPF record count"
+    while out.length < at + cnt
+      out.push 0
+    mut j: i64 = 0
+    while j < cnt
+      out[at + j] = pat[pos + j]
+      j += 1
+    pos = pos + cnt
+    if undo
+      if pos + cnt > pat.length
+        return "Error: truncated PPF undo record"
+      mut uj: i64 = 0
+      while uj < cnt
+        if at + uj < src.length and src[at + uj] != pat[pos + uj]
+          return "Error: PPF undo data does not match base image"
+        uj += 1
+      pos = pos + cnt
+
+  if write_bytes out_path out
+    return "Patched cleanly via PPF -> $out_path"
   "Error: failed writing $out_path"
 
 def apply_patch_file src_path:String patch_path:String out_path:String -> String
@@ -331,10 +439,14 @@ def apply_patch_file src_path:String patch_path:String out_path:String -> String
     return apply_bps_bytes src pat out_path
   if fmt == "UPS"
     return apply_ups_bytes src pat out_path
+  if fmt == "PPF"
+    return apply_ppf_bytes src pat out_path
   if fmt == "xdelta"
-    xbin = process.which "xdelta3"
+    mut xbin = env.get_env_or "LUNCHPAIL_XDELTA3" ""
+    if xbin.is_empty
+      xbin = process.which "xdelta3"
     if not xbin.is_empty
-      res = process.run_cmd xbin ["-d", "-s", src_path, patch_path, out_path]
+      res = process.run_cmd xbin ["-d", "-D", "-R", "-s", src_path, patch_path, out_path]
       if res.is_ok and (fs.path_exists out_path)
         return "Patched cleanly via xdelta3 -> $out_path"
       return "Error: xdelta3 failed"

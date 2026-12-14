@@ -1,0 +1,716 @@
+## ROM Scanning, DAT/No-Intro/Redump/MAME Hashing (CRC32/MD5/SHA1/SHA256 via libcrypto.so.3 + pure BenLang),
+## Canonical Keys, Region Priority, and Phonetic Title Similarity.
+## Ported from main via ben-port v2:
+##   - crates/lunchpail-db/src/ids.rs
+##   - crates/lunchpail-app/src/region_priority.rs
+##   - crates/lunchpail-app/src/title_match.rs
+##   - crates/lunchpail-db/src/local_collection.rs
+import ffi
+import fs
+import hash
+import sqlite
+import string
+
+struct Similarity
+  spelling: f64
+  phonetic: f64
+  score: f64
+
+struct RomHashes
+  crc32: String
+  md5: String
+  sha1: String
+  sha256: String
+  byte_size: i64
+  header_stripped: i64
+
+struct DatRomEntry
+  name: String
+  size: i64
+  crc32: String
+  md5: String
+  sha1: String
+
+struct ScannedRom
+  path: String
+  filename: String
+  size: i64
+  crc32: String
+  md5: String
+  sha1: String
+  matched_game_id: String
+  matched_title: String
+  matched_platform: String
+  match_method: String
+
+## ============================================================================
+## 1. Canonical Key Normalization & Stable IDs (ported from lunchpail-db/src/ids.rs)
+## ============================================================================
+
+def is_alnum_byte b:i64 -> bool
+  (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+def is_digit_byte b:i64 -> bool
+  b >= 48 and b <= 57
+
+def to_lower_byte b:i64 -> i64
+  if b >= 65 and b <= 90
+    return b + 32
+  b
+
+def normalize_key value:String -> String
+  trimmed = value.trim
+  mut result = ""
+  mut sep_pending = false
+  mut i: i64 = 0
+  while i < trimmed.length
+    b = str_byte_at trimmed i
+    if b == 43
+      # '+' -> '-plus'
+      if not result.is_empty and (not (result.ends_with "-"))
+        result += "-"
+      result += "plus"
+      sep_pending = true
+    elif is_alnum_byte b
+      if sep_pending and (not result.is_empty) and (not (result.ends_with "-"))
+        result += "-"
+      result += str_from_byte (to_lower_byte b)
+      sep_pending = false
+    else
+      sep_pending = true
+    i += 1
+  # Trim trailing '-'
+  while result.ends_with "-" and result.length > 0
+    result = result[0:(result.length - 1)]
+  while result.starts_with "-" and result.length > 0
+    result = result[1:result.length]
+  result
+
+def stable_id kind:String key:String -> String
+  # Deterministic namespaced ID matching lunchpail-db::ids::stable_id contract
+  "$kind:${hash.ca_hash_128 "lunchpail:v5:$kind:$key"}"
+
+## ============================================================================
+## 2. Region Priority & Bitmasks (ported from lunchpail-app/src/region_priority.rs)
+## ============================================================================
+
+def default_region_priority -> Array[String]
+  [
+    "USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada", "Brazil",
+    "Korea", "China", "France", "Germany", "Italy", "Spain", "United Kingdom",
+    "Taiwan", "Netherlands", "Belgium", "Greece", "Portugal", "Austria", "Sweden",
+    "Finland", "Russia", "Switzerland", "Hong Kong", "Scandinavia", "Denmark",
+    "Poland", "Norway", "New Zealand", "Latin America", "South America",
+    "Oceania", "Unknown", ""
+  ]
+
+def canonical_region region:String -> String
+  lo = region.trim.to_lower
+  if lo == "usa" or lo == "us" or lo == "u.s." or lo == "u.s.a." or lo == "united states" or lo == "north america"
+    return "USA"
+  if lo == "japan" or lo == "jp" or lo == "jpn"
+    return "Japan"
+  if lo == "asia"
+    return "Asia"
+  if lo == "world" or lo == "global"
+    return "World"
+  if lo == "europe" or lo == "eu" or lo == "eur" or lo == "pal"
+    return "Europe"
+  if lo == "australia" or lo == "au" or lo == "aus"
+    return "Australia"
+  if lo == "canada" or lo == "ca"
+    return "Canada"
+  if lo == "brazil" or lo == "br"
+    return "Brazil"
+  if lo == "korea" or lo == "kr" or lo == "south korea"
+    return "Korea"
+  if lo == "china" or lo == "cn"
+    return "China"
+  if lo == "france" or lo == "fr"
+    return "France"
+  if lo == "germany" or lo == "de"
+    return "Germany"
+  if lo == "italy" or lo == "it"
+    return "Italy"
+  if lo == "spain" or lo == "es"
+    return "Spain"
+  if lo == "united kingdom" or lo == "uk" or lo == "gb" or lo == "britain"
+    return "United Kingdom"
+  if lo == "taiwan" or lo == "tw"
+    return "Taiwan"
+  if lo == "netherlands" or lo == "the netherlands" or lo == "nl" or lo == "holland"
+    return "Netherlands"
+  if lo == "belgium" or lo == "be"
+    return "Belgium"
+  if lo == "greece" or lo == "gr"
+    return "Greece"
+  if lo == "portugal" or lo == "pt"
+    return "Portugal"
+  if lo == "austria" or lo == "at"
+    return "Austria"
+  if lo == "sweden" or lo == "se"
+    return "Sweden"
+  if lo == "finland" or lo == "fi"
+    return "Finland"
+  if lo == "russia" or lo == "ru"
+    return "Russia"
+  if lo == "switzerland" or lo == "ch"
+    return "Switzerland"
+  if lo == "hong kong" or lo == "hk"
+    return "Hong Kong"
+  if lo == "scandinavia"
+    return "Scandinavia"
+  if lo == "denmark" or lo == "dk"
+    return "Denmark"
+  if lo == "poland" or lo == "pl"
+    return "Poland"
+  if lo == "norway" or lo == "no"
+    return "Norway"
+  if lo == "new zealand" or lo == "nz"
+    return "New Zealand"
+  if lo == "latin america"
+    return "Latin America"
+  if lo == "south america"
+    return "South America"
+  if lo == "oceania"
+    return "Oceania"
+  if lo == "unknown"
+    return "Unknown"
+  ""
+
+def region_bit region:String -> i64
+  canon = canonical_region region
+  if canon.is_empty
+    return 0
+  defaults = default_region_priority
+  mut i: i64 = 0
+  while i < defaults.length
+    if defaults[i] == canon
+      return 1 << i
+    i += 1
+  0
+
+def split_region_tokens raw:String -> Array[String]
+  mut out: Array[String] = []
+  mut cur = ""
+  mut i: i64 = 0
+  while i < raw.length
+    b = str_byte_at raw i
+    if b == 44 or b == 47 or b == 38 or b == 43
+      t = cur.trim
+      if not t.is_empty
+        out.push t
+      cur = ""
+    else
+      cur += str_from_byte b
+    i += 1
+  t_end = cur.trim
+  if not t_end.is_empty
+    out.push t_end
+  out
+
+def regions_mask value:String -> i64
+  mut mask: i64 = 0
+  for tok in (split_region_tokens value)
+    mask = mask | (region_bit tok)
+  mask
+
+def effective_region_priority custom_order:Array[String] -> Array[String]
+  mut order: Array[String] = []
+  for r in custom_order
+    c = canonical_region r
+    if not c.is_empty
+      mut dup = false
+      for ex in order
+        if ex.to_lower == c.to_lower
+          dup = true
+          break
+      if not dup
+        order.push c
+  for d in default_region_priority
+    mut dup = false
+    for ex in order
+      if ex.to_lower == d.to_lower
+        dup = true
+        break
+    if not dup
+      order.push d
+  order
+
+def priority_for_region region:String custom_order:Array[String] -> i64
+  order = effective_region_priority custom_order
+  t = region.trim
+  if t.is_empty
+    mut i: i64 = 0
+    while i < order.length
+      if order[i].is_empty
+        return i
+      i += 1
+    return order.length
+  mut parts: Array[String] = []
+  for tok in (split_region_tokens t)
+    c = canonical_region tok
+    if not c.is_empty
+      parts.push c
+  mut idx: i64 = 0
+  while idx < order.length
+    cand = order[idx]
+    for p in parts
+      if p.to_lower == cand.to_lower
+        return idx
+    idx += 1
+  order.length
+
+## ============================================================================
+## 3. Phonetic & Damerau-Levenshtein Title Similarity (ported from title_match.rs)
+## ============================================================================
+
+def title_words text:String -> Array[String]
+  mut out: Array[String] = []
+  mut cur = ""
+  mut i: i64 = 0
+  while i < text.length
+    b = str_byte_at text i
+    if is_alnum_byte b
+      cur += str_from_byte (to_lower_byte b)
+    else
+      if not cur.is_empty
+        out.push cur
+        cur = ""
+    i += 1
+  if not cur.is_empty
+    out.push cur
+  out
+
+def title_key text:String -> String
+  mut out = ""
+  for w in (title_words text)
+    if w == "brothers"
+      out += "bros"
+    else
+      out += w
+  out
+
+def damerau_distance a:String b:String -> i64
+  na = a.length
+  nb = b.length
+  if na == 0
+    return nb
+  if nb == 0
+    return na
+  mut older: Array[i64] = []
+  mut prev: Array[i64] = []
+  mut curr: Array[i64] = []
+  mut j: i64 = 0
+  while j <= nb
+    older.push 0
+    prev.push j
+    curr.push 0
+    j += 1
+  mut i: i64 = 0
+  while i < na
+    ca = str_byte_at a i
+    curr[0] = i + 1
+    mut k: i64 = 0
+    while k < nb
+      cb = str_byte_at b k
+      mut cost: i64 = 1
+      if ca == cb
+        cost = 0
+      mut best = prev[k + 1] + 1
+      ins = curr[k] + 1
+      if ins < best
+        best = ins
+      sub = prev[k] + cost
+      if sub < best
+        best = sub
+      if i > 0 and k > 0 and ca == (str_byte_at b (k - 1)) and (str_byte_at a (i - 1)) == cb
+        trans = older[k - 1] + 1
+        if trans < best
+          best = trans
+      curr[k + 1] = best
+      k += 1
+    mut m: i64 = 0
+    while m <= nb
+      older[m] = prev[m]
+      prev[m] = curr[m]
+      m += 1
+    i += 1
+  prev[nb]
+
+def phonetic_code text:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = text.length
+  while i < n
+    b = str_byte_at text i
+    mut nxt: i64 = 0
+    if i + 1 < n
+      nxt = str_byte_at text (i + 1)
+    mut emit = ""
+    mut adv: i64 = 1
+    if b == 112 and nxt == 104
+      emit = "f"
+      adv = 2
+    elif b == 99 and (nxt == 101 or nxt == 105 or nxt == 121)
+      emit = "s"
+    elif b == 99 or b == 113 or b == 107
+      emit = "k"
+    elif b == 120
+      emit = "ks"
+    elif b == 118
+      emit = "f"
+    elif b == 122
+      emit = "s"
+    elif b == 97 or b == 101 or b == 105 or b == 111 or b == 117 or b == 121
+      if i == 0
+        emit = "a"
+      else
+        emit = ""
+    else
+      emit = str_from_byte b
+    if not emit.is_empty
+      mut j: i64 = 0
+      while j < emit.length
+        ch = emit[j:(j + 1)]
+        if not (out.ends_with ch)
+          out += ch
+        j += 1
+    i += adv
+  out
+
+def title_similarity left:String right:String -> Similarity
+  ka = title_key left
+  kb = title_key right
+  if ka.is_empty or kb.is_empty
+    return Similarity { spelling: 0.0, phonetic: 0.0, score: 0.0 }
+  if ka == kb
+    return Similarity { spelling: 1.0, phonetic: 1.0, score: 1.0 }
+  mut max_len = ka.length
+  mut min_len = kb.length
+  if kb.length > max_len
+    max_len = kb.length
+    min_len = ka.length
+  if min_len < 3 or max_len > 80
+    return Similarity { spelling: 0.0, phonetic: 0.0, score: 0.0 }
+  dist = damerau_distance ka kb
+  spelling = 1.0 - ((dist as f64) / (max_len as f64))
+  if spelling < 0.45
+    return Similarity { spelling: 0.0, phonetic: 0.0, score: 0.0 }
+  pa = phonetic_code ka
+  pb = phonetic_code kb
+  if pa.is_empty or pb.is_empty
+    return Similarity { spelling: 0.0, phonetic: 0.0, score: 0.0 }
+  mut pmax = pa.length
+  if pb.length > pmax
+    pmax = pb.length
+  pdist = damerau_distance pa pb
+  phonetic = 1.0 - ((pdist as f64) / (pmax as f64))
+  score = (0.35 * spelling) + (0.65 * phonetic)
+  if phonetic < 0.65 or score < 0.70
+    return Similarity { spelling: 0.0, phonetic: 0.0, score: 0.0 }
+  Similarity { spelling: spelling, phonetic: phonetic, score: score }
+
+## ============================================================================
+## 4. Real ROM Hashing: Pure-BenLang IEEE 802.3 CRC32 + libcrypto.so.3 MD5/SHA1/SHA256
+## ============================================================================
+
+def byte_to_hex b:i64 -> String
+  digits = "0123456789abcdef"
+  hi = (b >> 4) & 15
+  lo = b & 15
+  "${str_from_byte (str_byte_at digits hi)}${str_from_byte (str_byte_at digits lo)}"
+
+def u32_to_hex v:i64 -> String
+  "${byte_to_hex ((v >> 24) & 255)}${byte_to_hex ((v >> 16) & 255)}${byte_to_hex ((v >> 8) & 255)}${byte_to_hex (v & 255)}"
+
+## Pure-BenLang IEEE 802.3 CRC32 (polynomial 0xEDB88320).
+def crc32_bytes data:Array[i64] -> i64
+  mut crc: i64 = 4294967295
+  mut i: i64 = 0
+  while i < data.length
+    crc = (crc ^ (data[i] & 255)) & 4294967295
+    mut bit: i64 = 0
+    while bit < 8
+      if (crc & 1) != 0
+        crc = ((crc >> 1) ^ 3988292384) & 4294967295
+      else
+        crc = (crc >> 1) & 4294967295
+      bit += 1
+    i += 1
+  (crc ^ 4294967295) & 4294967295
+
+def crc32_ptr ptr:i64 len:i64 -> i64
+  mut crc: i64 = 4294967295
+  if ptr == 0 or len <= 0
+    return 0
+  unsafe
+    mut i: i64 = 0
+    while i < len
+      b = ffi.read_u8 ptr i
+      crc = (crc ^ (b & 255)) & 4294967295
+      mut bit: i64 = 0
+      while bit < 8
+        if (crc & 1) != 0
+          crc = ((crc >> 1) ^ 3988292384) & 4294967295
+        else
+          crc = (crc >> 1) & 4294967295
+        bit += 1
+      i += 1
+  (crc ^ 4294967295) & 4294967295
+
+def crc32_hex data:Array[i64] -> String
+  u32_to_hex (crc32_bytes data)
+
+def open_libcrypto -> i64
+  mut h: i64 = 0
+  unsafe
+    h = ffi.dlopen "libcrypto.so.3"
+    if h == 0
+      h = ffi.dlopen "libcrypto.so"
+    if h == 0
+      h = ffi.dlopen "libcrypto.so.1.1"
+  h
+
+def digest_ptr_libcrypto algo:String data_ptr:i64 data_len:i64 -> String
+  mut out_len: i64 = 20
+  mut sym_name = "SHA1"
+  if algo == "md5"
+    out_len = 16
+    sym_name = "MD5"
+  elif algo == "sha256"
+    out_len = 32
+    sym_name = "SHA256"
+
+  mut hex = ""
+  unsafe
+    h = open_libcrypto
+    if h != 0
+      fn_hash = ffi.dlsym h sym_name
+      if fn_hash != 0
+        out_buf = ffi.alloc out_len
+        if out_buf != 0
+          _ = ffi.call3 fn_hash data_ptr data_len out_buf
+          mut i: i64 = 0
+          while i < out_len
+            hex += byte_to_hex (ffi.read_u8 out_buf i)
+            i += 1
+          ffi.free out_buf
+      ffi.dlclose h
+  hex
+
+## Computes CRC32, MD5, SHA1, and SHA256 for a file on disk.
+## If `strip_copier_header` is true, strips 16-byte iNES ("NES\x1a") or 512-byte SNES copier headers for No-Intro DAT parity.
+def hash_rom_file path:String strip_copier_header:bool -> RomHashes
+  empty = RomHashes { crc32: "", md5: "", sha1: "", sha256: "", byte_size: 0, header_stripped: 0 }
+  if not (fs.path_exists path)
+    return empty
+  mut res = empty
+  unsafe
+    self_h = ffi.dlopen ""
+    fn_open = ffi.dlsym self_h "open"
+    fn_lseek = ffi.dlsym self_h "lseek"
+    fn_read = ffi.dlsym self_h "read"
+    fn_close = ffi.dlsym self_h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd = (ffi.call2 fn_open (ffi.cstr path) 0) & 4294967295
+      if fd < 2147483648
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        # Bound single-shot in-memory ROM hash to 128 MiB
+        if sz > 0 and sz <= 134217728
+          buf = ffi.alloc sz
+          if buf != 0
+            mut off: i64 = 0
+            while off < sz
+              n = ffi.call3 fn_read fd (buf + off) (sz - off)
+              if n <= 0
+                break
+              off += n
+            mut skip: i64 = 0
+            if strip_copier_header and off >= 16
+              # iNES header: 'N' 'E' 'S' 0x1A
+              if (ffi.read_u8 buf 0) == 78 and (ffi.read_u8 buf 1) == 69 and (ffi.read_u8 buf 2) == 83 and (ffi.read_u8 buf 3) == 26
+                skip = 16
+              elif (off % 1024) == 512 and off > 512
+                # SNES/SMC 512-byte copier header
+                skip = 512
+            payload_ptr = buf + skip
+            payload_len = off - skip
+            crc_v = crc32_ptr payload_ptr payload_len
+            res = RomHashes {
+              crc32: u32_to_hex crc_v,
+              md5: digest_ptr_libcrypto "md5" payload_ptr payload_len,
+              sha1: digest_ptr_libcrypto "sha1" payload_ptr payload_len,
+              sha256: digest_ptr_libcrypto "sha256" payload_ptr payload_len,
+              byte_size: payload_len,
+              header_stripped: skip
+            }
+            ffi.free buf
+        _ = ffi.call1 fn_close fd
+  res
+
+## ============================================================================
+## 5. DAT (No-Intro / Redump / MAME XML) Parser & Recursive ROM Scanner
+## ============================================================================
+
+def extract_xml_attr line:String attr:String -> String
+  needle = "$attr=\""
+  n = line.length
+  nl = needle.length
+  mut i: i64 = 0
+  while i + nl <= n
+    if line[i:(i + nl)] == needle
+      start = i + nl
+      mut j = start
+      while j < n and (str_byte_at line j) != 34
+        j += 1
+      return line[start:j]
+    i += 1
+  ""
+
+def parse_dat_entries dat_text:String -> Array[DatRomEntry]
+  mut out: Array[DatRomEntry] = []
+  for raw_line in (dat_text.split "\n")
+    t = raw_line.trim
+    if t.contains "<rom "
+      nm = extract_xml_attr t "name"
+      sz_s = extract_xml_attr t "size"
+      crc = (extract_xml_attr t "crc").to_lower
+      md5 = (extract_xml_attr t "md5").to_lower
+      sha1 = (extract_xml_attr t "sha1").to_lower
+      if not nm.is_empty and ((not crc.is_empty) or (not sha1.is_empty))
+        out.push (DatRomEntry {
+          name: nm,
+          size: string.parse_i64 sz_s 0,
+          crc32: crc,
+          md5: md5,
+          sha1: sha1
+        })
+  out
+
+def is_rom_extension fname:String -> bool
+  lo = fname.to_lower
+  exts = [
+    ".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba",
+    ".nds", ".3ds", ".md", ".gen", ".sms", ".gg", ".pce", ".chd", ".cue",
+    ".iso", ".cso", ".rvz", ".wbfs", ".zip", ".7z", ".a26", ".a78", ".lnx",
+    ".ngp", ".ngc", ".ws", ".wsc", ".rom", ".bin"
+  ]
+  for ext in exts
+    if lo.ends_with ext
+      return true
+  false
+
+def last_dot_index s:String -> i64
+  mut i: i64 = s.length - 1
+  while i >= 0
+    if (str_byte_at s i) == 46
+      return i
+    i -= 1
+  -1
+
+def sql_escape s:String -> String
+  s.replace "'" "''"
+
+def collect_rom_files_rec dir:String depth:i64 inout acc:Array[String] -> ()
+  if depth > 4 or (not (fs.path_exists dir))
+    return ()
+  for entry in (fs.list_dir dir)
+    if entry.starts_with "."
+      continue
+    full = "$dir/$entry"
+    if full.is_dir
+      collect_rom_files_rec full (depth + 1) acc
+    elif is_rom_extension entry
+      acc.push full
+
+def scan_rom_directory dir:String catalog_db:String state_db:String -> Array[ScannedRom]
+  mut results: Array[ScannedRom] = []
+  if dir.is_empty or (not (fs.path_exists dir))
+    return results
+  mut files: Array[String] = []
+  collect_rom_files_rec dir 0 files
+
+  mut cat_db = sqlite.open catalog_db
+  has_cat = (not catalog_db.is_empty) and (sqlite.is_open cat_db)
+  mut matched_count: i64 = 0
+
+  for fpath in files
+    bname = fs.basename fpath
+    h = hash_rom_file fpath true
+    mut gid = ""
+    mut gtitle = ""
+    mut gplat = ""
+    mut method = "unmatched"
+
+    if has_cat and ((not h.crc32.is_empty) or (not h.sha1.is_empty))
+      # 1. Exact SHA1 match (No-Intro / Redump / Libretro)
+      if not h.sha1.is_empty
+        rows = sqlite.query cat_db "SELECT g.id, g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE lower(COALESCE(g.libretro_sha1,'')) = '${h.sha1.to_lower}' LIMIT 1"
+        if rows.length > 0 and rows[0].length >= 3
+          gid = rows[0][0]
+          gtitle = rows[0][1]
+          gplat = rows[0][2]
+          method = "sha1"
+      # 2. Exact CRC32 match
+      if gid.is_empty and (not h.crc32.is_empty)
+        rows = sqlite.query cat_db "SELECT g.id, g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE lower(COALESCE(g.libretro_crc32,'')) = '${h.crc32.to_lower}' LIMIT 1"
+        if rows.length > 0 and rows[0].length >= 3
+          gid = rows[0][0]
+          gtitle = rows[0][1]
+          gplat = rows[0][2]
+          method = "crc32"
+      # 3. Title similarity fallback (filename stem)
+      if gid.is_empty
+        mut stem = bname
+        dot_idx = last_dot_index stem
+        if dot_idx > 0
+          stem = stem[0:dot_idx]
+        esc_stem = (sql_escape stem).trim
+        if not esc_stem.is_empty
+          rows = sqlite.query cat_db "SELECT g.id, g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE lower(g.title) LIKE '%${esc_stem.to_lower}%' LIMIT 5"
+          mut best_score: f64 = 0.0
+          for r in rows
+            if r.length >= 3
+              sim = title_similarity stem r[1]
+              if sim.score > best_score
+                best_score = sim.score
+                gid = r[0]
+                gtitle = r[1]
+                gplat = r[2]
+                method = "title_match"
+
+    if not gid.is_empty
+      matched_count += 1
+    results.push (ScannedRom {
+      path: fpath,
+      filename: bname,
+      size: h.byte_size,
+      crc32: h.crc32,
+      md5: h.md5,
+      sha1: h.sha1,
+      matched_game_id: gid,
+      matched_title: gtitle,
+      matched_platform: gplat,
+      match_method: method
+    })
+
+  if has_cat
+    sqlite.close cat_db
+
+  # Persist audit run and matched installed ROMs into state_db
+  if not state_db.is_empty and (fs.path_exists state_db)
+    mut sdb = sqlite.open state_db
+    if sqlite.is_open sdb
+      _ = sqlite.exec sdb "INSERT INTO library_audit_runs (total_roms, matched_roms) VALUES (${results.length}, $matched_count)"
+      for sr in results
+        if not sr.matched_game_id.is_empty
+          eg = sql_escape sr.matched_game_id
+          et = sql_escape sr.matched_title
+          ep = sql_escape sr.matched_platform
+          er = sql_escape sr.path
+          _ = sqlite.exec sdb "INSERT OR REPLACE INTO installed_games (game_id, title, platform, rom_path) VALUES ('$eg', '$et', '$ep', '$er')"
+      sqlite.close sdb
+
+  results

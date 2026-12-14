@@ -3,6 +3,7 @@ import env
 import fs
 import hash
 import process
+import rom_hash_scan
 import sqlite
 import string
 
@@ -1362,6 +1363,21 @@ def launch_game inout s:AppState gid:String -> ()
       return ()
     i += 1
 
+def scan_local_roms inout s:AppState dir:String -> i64
+  mut target_dir = dir
+  if target_dir.is_empty
+    home = env.get_env_or "HOME" "/tmp"
+    target_dir = "$home/.local/share/lunchpail/roms"
+  scanned = rom_hash_scan.scan_rom_directory target_dir s.db_path s.state_db_path
+  mut matched: i64 = 0
+  for sr in scanned
+    if not sr.matched_game_id.is_empty
+      matched += 1
+  if scanned.length > 0
+    refresh_catalog_view s
+  s.toast_msg = "Scanned ${scanned.length} ROM(s) in $target_dir ($matched matched via CRC32/SHA1/title)"
+  scanned.length
+
 def query_assistant_reply s:AppState q:String -> String
   # Search the REAL SQLite catalog across all games (not just current page!)
   mut hits: Array[String] = []
@@ -1372,6 +1388,14 @@ def query_assistant_reply s:AppState q:String -> String
   else
     for g in s.games
       if (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower) or (g.genre.to_lower.contains q.to_lower)
+        hits.push "${g.title} (${g.platform}, ${g.year})"
+        if hits.length >= 5
+          break
+  # Phonetic & Damerau-Levenshtein fallback (ported from main:title_match.rs)
+  if hits.length == 0
+    for g in s.games
+      sim = rom_hash_scan.title_similarity q g.title
+      if sim.score >= 0.72
         hits.push "${g.title} (${g.platform}, ${g.year})"
         if hits.length >= 5
           break

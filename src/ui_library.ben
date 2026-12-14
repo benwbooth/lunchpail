@@ -1,4 +1,6 @@
-## Main Lunchpail desktop shell: Unified Top Bar, Left Sidebar, Library Grid/List, AlphabetRail, Status Bar, and vector art polish (pure BenLang).
+## Main Lunchpail desktop shell: Unified Top Bar, Left Sidebar, Library Grid/List, AlphabetRail, Status Bar, and vector/artwork polish (pure BenLang).
+## Visual layout and color palette ported from main:crates/lunchpail-app/qml/Main.qml, SidebarNavButton.qml, AlphabetRail.qml, GamePlayHero.qml via ben-port v2.
+import artwork
 import db_catalog
 import ui
 import ui_theme
@@ -354,6 +356,16 @@ def render_with_vector_polish canvas:i64 tree:UiTree s:AppState -> ()
       ui.ui_fill_rect canvas (cx + 3) (cy - 2) 2 2 1 94 227 145 255
       ui.ui_fill_rect canvas (cx + 5) (cy) 2 2 1 255 180 84 255
       break
+  # Render real box-art or platform artwork PNG/JPEG via libcairo / libturbojpeg FFI in Details hero if present
+  if s.active_screen == "library" and s.details_visible
+    sel_g = db_catalog.find_selected_game s
+    art_path = artwork.resolve_game_artwork_path sel_g.id sel_g.platform
+    if not art_path.is_empty
+      for n in tree.nodes
+        if n.action == "details:toggle_3d" and n.rect.w > 120 and n.rect.h > 80
+          r = n.rect
+          _ = artwork.draw_artwork_file canvas art_path (r.x + 8) (r.y + 8) (r.w - 16) (r.h - 16)
+          break
   if s.box_3d_mode and s.active_screen == "library" and s.details_visible
     for n in tree.nodes
       if n.action == "details:toggle_3d" and n.kind == "column" and n.rect.w > 120

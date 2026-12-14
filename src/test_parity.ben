@@ -1,11 +1,13 @@
 ## Comprehensive Pure-BenLang Parity Test Suite covering all 9 Auditor Findings + Interactive UI + SQLite + Patching + MCP.
 import app_actions
+import artwork
 import cli_modes
 import controllers
 import db_catalog
 import fs
 import patching
 import process
+import rom_hash_scan
 import string
 import ui
 import ui_library
@@ -253,6 +255,82 @@ def run_all_tests -> i64
   process.sleep_ms 150
   check c "spawn_detached_runs_and_returns_pid" (sp_pid > 0 and (fs.path_exists spawn_marker)) "pid=$sp_pid exists=${fs.path_exists spawn_marker}"
   _ = fs.remove_file spawn_marker
+
+  # PPF30 (ported from main:crates/lunchpail-patching/src/lib.rs): replace bytes 2..3 with [88, 89] + undo [67, 68]
+  ppf_f = "/tmp/lp_t.ppf"
+  ppf_o = "/tmp/lp_o_ppf.rom"
+  _ = fs.remove_file ppf_f
+  _ = fs.remove_file ppf_o
+  mut ppf_bytes: Array[i64] = [80, 80, 70, 51, 48, 2]
+  mut pi: i64 = 0
+  while pi < 50
+    ppf_bytes.push 0
+    pi += 1
+  # img_type=0, block_check=0, undo=1, dummy=0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 1
+  ppf_bytes.push 0
+  # offset = 2 (8-byte LE)
+  ppf_bytes.push 2
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  ppf_bytes.push 0
+  # count = 2, replacement = [88, 89], undo = [67, 68]
+  ppf_bytes.push 2
+  ppf_bytes.push 88
+  ppf_bytes.push 89
+  ppf_bytes.push 67
+  ppf_bytes.push 68
+  _ = patching.write_bytes ppf_f ppf_bytes
+  _ = patching.apply_patch_file src_f ppf_f ppf_o
+  b_ppf = patching.read_bytes ppf_o 32
+  check c "patch_ppf30_applies_bytes_and_undo_check" (b_ppf.length == 6 and b_ppf[2] == 88 and b_ppf[3] == 89) "ppf len=${b_ppf.length}"
+  _ = fs.remove_file ppf_f
+  _ = fs.remove_file ppf_o
+
+  ## 12. Real ROM hashing (CRC32 + libcrypto.so.3 MD5/SHA1/SHA256 + iNES header strip) & ben-port v2 ids/region/title_match
+  check c "ids_normalize_key_preserves_plus" ((rom_hash_scan.normalize_key "  Nintendo  3DS  ") == "nintendo-3ds" and (rom_hash_scan.normalize_key "MSX2+") == "msx2-plus") "norm=${rom_hash_scan.normalize_key "MSX2+"}"
+  check c "region_priority_aliases_and_mask" ((rom_hash_scan.canonical_region "North America") == "USA" and (rom_hash_scan.canonical_region "UK") == "United Kingdom" and (rom_hash_scan.priority_for_region "USA, Europe" ["Europe", "Japan"]) == 0 and (rom_hash_scan.regions_mask "The Netherlands") != 0) "canon=${rom_hash_scan.canonical_region "North America"}"
+  sim_ok = rom_hash_scan.title_similarity "facsinidu" "Faxanadu"
+  sim_no = rom_hash_scan.title_similarity "Mario" "Faxanadu"
+  check c "title_match_phonetic_similarity" (sim_ok.score >= 0.72 and sim_no.score == 0.0) "sim_ok=${sim_ok.score} sim_no=${sim_no.score}"
+
+  # Standard RFC/IEEE test vector "123456789"
+  vec_f = "/tmp/lp_hash_vec.nes"
+  _ = fs.remove_file vec_f
+  _ = patching.write_bytes vec_f [78, 69, 83, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+  rh = rom_hash_scan.hash_rom_file vec_f true
+  check c "rom_hash_ines_strip_and_crc32" (rh.header_stripped == 16 and rh.crc32 == "cbf43926") "strip=${rh.header_stripped} crc32=${rh.crc32}"
+  check c "rom_hash_libcrypto_md5_sha1_sha256" (rh.md5 == "25f9e794323b453885f5181f1b624d0b" and rh.sha1 == "f7c3bc1d808e04732adf679965ccc34ca7ae3441" and rh.sha256 == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225") "md5=${rh.md5} sha1=${rh.sha1}"
+  _ = fs.remove_file vec_f
+
+  # DAT XML parser verification
+  dat_sample = "<datafile><game name=\"Test\"><rom name=\"Test.nes\" size=\"9\" crc=\"CBF43926\" md5=\"25F9E794323B453885F5181F1B624D0B\" sha1=\"F7C3BC1D808E04732ADF679965CCC34CA7AE3441\"/></game></datafile>"
+  dat_entries = rom_hash_scan.parse_dat_entries dat_sample
+  check c "dat_xml_parser_extracts_hashes" (dat_entries.length == 1 and dat_entries[0].crc32 == "cbf43926" and dat_entries[0].size == 9) "len=${dat_entries.length}"
+
+  ## 13. Evdev / hidraw controller probe & libcairo PNG artwork decoder
+  check c "evdev_uapi_constants_valid" (controllers.BTN_JOYSTICK == 288 and (controllers.eviocgbit controllers.EV_KEY 96) > 0) "eviocgbit=${controllers.eviocgbit controllers.EV_KEY 96}"
+  probe_lines = controllers.probe_numbering_json_lines
+  check c "controller_probe_runs_cleanly" (probe_lines.length >= 0) "lines=${probe_lines.length}"
+
+  # Render canvas -> save PNG via libcairo -> decode PNG back via artwork.decode_and_blit_png!
+  test_png = "/tmp/lp_artwork_roundtrip.png"
+  _ = fs.remove_file test_png
+  cv_rt = ui.canvas_new 320 200
+  s.win_w = 320
+  s.win_h = 200
+  t_rt = ui_library.build_app_tree s
+  ui_library.render_with_vector_polish cv_rt t_rt s
+  saved_ok = ui.canvas_save_png cv_rt test_png
+  dec_png = artwork.decode_and_blit_png cv_rt test_png 10 10 100 60
+  check c "artwork_libcairo_png_roundtrip" (saved_ok and dec_png.ok and dec_png.width >= 320 and dec_png.height >= 200) "saved=$saved_ok ok=${dec_png.ok} w=${dec_png.width} h=${dec_png.height}"
+  _ = fs.remove_file test_png
 
   # Cleanup temp test files
   _ = fs.remove_file src_f

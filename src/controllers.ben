@@ -1,8 +1,55 @@
-## Physical controller layouts, schematic SVG exporter, per-layout mappings, and Linux evdev/joydev probe (pure BenLang).
+## Physical controller layouts, schematic SVG exporter, per-layout mappings, and Linux evdev/hidraw/joydev probe.
+## Evdev UAPI & sysfs catalog ported from main:crates/lunchpail-controller-probe/src/evdev_catalog.rs via ben-port v2.
+import ffi
 import fs
 import hash
 import json
 import string
+
+## Kernel evdev UAPI constants (from evdev_catalog.rs)
+def BTN_MISC -> i64
+  256
+
+def BTN_JOYSTICK -> i64
+  288
+
+def KEY_MAX -> i64
+  767
+
+def ABS_MISC -> i64
+  40
+
+def EV_KEY -> i64
+  1
+
+def EV_ABS -> i64
+  3
+
+def EVIOCGABS -> i64
+  2149074240
+
+def EVIOCGUNIQ -> i64
+  2164278536
+
+def eviocgbit ev:i64 len:i64 -> i64
+  (2 << 30) | ((len & 16383) << 16) | (69 << 8) | (32 + ev)
+
+struct EvdevDeviceInfo
+  event_node: String
+  name: String
+  bustype: String
+  vendor: String
+  product: String
+  version: String
+  uniq: String
+  cap_key: String
+  cap_abs: String
+
+struct HidrawDeviceInfo
+  hidraw_node: String
+  name: String
+  hid_id: String
+  uniq: String
 
 struct ControllerControl
   id: String
@@ -130,31 +177,140 @@ def read_sys_str base:String attr:String -> String
     return ""
   ((fs.read_text p) ?? "").trim
 
+def probe_evdev_devices -> Array[EvdevDeviceInfo]
+  mut out: Array[EvdevDeviceInfo] = []
+  sys_inp = "/sys/class/input"
+  if not (fs.path_exists sys_inp)
+    return out
+  for entry in (fs.list_dir sys_inp)
+    if entry.starts_with "event"
+      dev_dir = "$sys_inp/$entry/device"
+      nm = read_sys_str dev_dir "name"
+      bus = read_sys_str "$dev_dir/id" "bustype"
+      vid = read_sys_str "$dev_dir/id" "vendor"
+      pid = read_sys_str "$dev_dir/id" "product"
+      ver = read_sys_str "$dev_dir/id" "version"
+      mut uniq = read_sys_str dev_dir "uniq"
+      cap_k = read_sys_str "$dev_dir/capabilities" "key"
+      cap_a = read_sys_str "$dev_dir/capabilities" "abs"
+      ev_path = "/dev/input/$entry"
+      # Optional read-only ioctl EVIOCGUNIQ probe when user has read access to /dev/input/eventN
+      if uniq.is_empty and (fs.path_exists ev_path)
+        unsafe
+          sh = ffi.dlopen ""
+          fn_open = ffi.dlsym sh "open"
+          fn_ioctl = ffi.dlsym sh "ioctl"
+          fn_close = ffi.dlsym sh "close"
+          if fn_open != 0 and fn_ioctl != 0 and fn_close != 0
+            fd = (ffi.call2 fn_open (ffi.cstr ev_path) 0) & 4294967295
+            if fd < 2147483648
+              buf = ffi.alloc 256
+              if buf != 0
+                rc = ffi.call3 fn_ioctl fd EVIOCGUNIQ buf
+                if rc > 0
+                  mut u_str = ""
+                  mut bi: i64 = 0
+                  while bi < 255
+                    b = ffi.read_u8 buf bi
+                    if b == 0
+                      break
+                    u_str += str_from_byte b
+                    bi += 1
+                  uniq = u_str
+                ffi.free buf
+              _ = ffi.call1 fn_close fd
+      mut label = nm
+      if label.is_empty
+        label = "Evdev $entry"
+      out.push (EvdevDeviceInfo {
+        event_node: ev_path,
+        name: label,
+        bustype: bus,
+        vendor: vid,
+        product: pid,
+        version: ver,
+        uniq: uniq,
+        cap_key: cap_k,
+        cap_abs: cap_a
+      })
+  out
+
+def probe_hidraw_devices -> Array[HidrawDeviceInfo]
+  mut out: Array[HidrawDeviceInfo] = []
+  sys_hid = "/sys/class/hidraw"
+  if not (fs.path_exists sys_hid)
+    return out
+  for entry in (fs.list_dir sys_hid)
+    if entry.starts_with "hidraw"
+      uevent = read_sys_str "$sys_hid/$entry/device" "uevent"
+      mut nm = ""
+      mut hid_id = ""
+      mut uniq = ""
+      for line in (uevent.split "\n")
+        t = line.trim
+        if t.starts_with "HID_NAME="
+          nm = t[9:t.length]
+        elif t.starts_with "HID_ID="
+          hid_id = t[7:t.length]
+        elif t.starts_with "HID_UNIQ="
+          uniq = t[9:t.length]
+      if nm.is_empty
+        nm = "HIDRaw $entry"
+      out.push (HidrawDeviceInfo {
+        hidraw_node: "/dev/$entry",
+        name: nm,
+        hid_id: hid_id,
+        uniq: uniq
+      })
+  out
+
 def probe_numbering_json_lines -> Array[String]
   mut lines: Array[String] = []
   sys_inp = "/sys/class/input"
-  if not (fs.path_exists sys_inp)
-    return lines
-  mut idx: i64 = 0
-  for entry in (fs.list_dir sys_inp)
-    if entry.starts_with "js"
-      name = read_sys_str "$sys_inp/$entry/device" "name"
-      mut label = name
-      if label.is_empty
-        label = "Joystick $entry"
-      lines.push (json.obj [
-        (json.kv "device" "/dev/input/$entry"),
-        (json.kv "name" label),
-        (json.kv_int "index" idx)
-      ])
-      idx += 1
+  if fs.path_exists sys_inp
+    mut idx: i64 = 0
+    for entry in (fs.list_dir sys_inp)
+      if entry.starts_with "js"
+        name = read_sys_str "$sys_inp/$entry/device" "name"
+        mut label = name
+        if label.is_empty
+          label = "Joystick $entry"
+        lines.push (json.obj [
+          (json.kv "kind" "joydev"),
+          (json.kv "device" "/dev/input/$entry"),
+          (json.kv "name" label),
+          (json.kv_int "index" idx)
+        ])
+        idx += 1
+  for ev in probe_evdev_devices
+    lines.push (json.obj [
+      (json.kv "kind" "evdev"),
+      (json.kv "device" ev.event_node),
+      (json.kv "name" ev.name),
+      (json.kv "vendor" ev.vendor),
+      (json.kv "product" ev.product),
+      (json.kv "bustype" ev.bustype)
+    ])
+  for hr in probe_hidraw_devices
+    lines.push (json.obj [
+      (json.kv "kind" "hidraw"),
+      (json.kv "device" hr.hidraw_node),
+      (json.kv "name" hr.name),
+      (json.kv "hid_id" hr.hid_id)
+    ])
   lines
 
 def first_detected_device_summary -> String
-  lines = probe_numbering_json_lines
-  if lines.length == 0
-    return "No /dev/input/js* gamepads detected"
-  "${lines.length} Linux input device(s): ${lines[0]}"
+  evs = probe_evdev_devices
+  hrs = probe_hidraw_devices
+  if evs.length == 0 and hrs.length == 0
+    return "No evdev/hidraw gamepads detected"
+  mut first_nm = ""
+  if evs.length > 0
+    first_nm = "${evs[0].name} (${evs[0].event_node})"
+  elif hrs.length > 0
+    first_nm = "${hrs[0].name} (${hrs[0].hidraw_node})"
+  "${evs.length} evdev + ${hrs.length} hidraw device(s) · $first_nm"
 
 def mrow tid:String lbl:String phys:String emu:String st:String -> MappingRow
   MappingRow { target_id: tid, target_label: lbl, physical_input: phys, emulator_key: emu, status: st }

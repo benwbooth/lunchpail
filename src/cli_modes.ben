@@ -7,6 +7,7 @@ import ffi
 import fs
 import hash
 import json
+import rom_hash_scan
 import sqlite
 import string
 
@@ -298,6 +299,43 @@ def dispatch_cli args:Array[String] -> i64
     else
       for ln in lines
         print ln
+    return 0
+
+  if cli.cli_has_flag args "--scan-roms"
+    dir = cli.cli_flag_value args "--scan-roms" ""
+    if dir.is_empty
+      print "--scan-roms requires a directory path"
+      return 2
+    db_path = db_catalog.resolve_catalog_db_path (cli.cli_flag_value args "--database" "")
+    sdb_path = cli.cli_flag_value args "--state-database" db_catalog.default_state_db_path
+    _ = db_catalog.init_state_database sdb_path
+    scanned = rom_hash_scan.scan_rom_directory dir db_path sdb_path
+    for sr in scanned
+      print (json.obj [
+        (json.kv "file" sr.filename),
+        (json.kv "crc32" sr.crc32),
+        (json.kv "md5" sr.md5),
+        (json.kv "sha1" sr.sha1),
+        (json.kv "match_method" sr.match_method),
+        (json.kv "matched_title" sr.matched_title)
+      ])
+    return 0
+
+  if cli.cli_has_flag args "--hash-rom"
+    fpath = cli.cli_flag_value args "--hash-rom" ""
+    if fpath.is_empty or (not (fs.path_exists fpath))
+      print "--hash-rom requires an existing file path"
+      return 2
+    h = rom_hash_scan.hash_rom_file fpath true
+    print (json.obj [
+      (json.kv "path" fpath),
+      (json.kv_int "size" h.byte_size),
+      (json.kv_int "header_stripped" h.header_stripped),
+      (json.kv "crc32" h.crc32),
+      (json.kv "md5" h.md5),
+      (json.kv "sha1" h.sha1),
+      (json.kv "sha256" h.sha256)
+    ])
     return 0
 
   if cli.cli_has_flag args "--initialize-state"
