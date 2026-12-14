@@ -1,0 +1,590 @@
+## Pure-BenLang Lunchpail interactive action, keyboard, and scroll event handlers.
+import db_catalog
+import string
+import ui
+
+def handle_action inout s:AppState act:String -> bool
+  if act.is_empty
+    return false
+  if act == "window:close"
+    return true
+  if act == "window:minimize"
+    ui.window_minimize
+    return false
+  if act == "window:maximize"
+    ui.window_toggle_maximize
+    return false
+
+  if act == "popup:close"
+    s.active_popup = ""
+    return false
+  if act == "modal:close"
+    s.active_modal = ""
+    if s.focus_field == "new_collection"
+      s.focus_field = ""
+    return false
+  if act == "modal:finish_onboarding"
+    s.onboarding_done = true
+    s.active_modal = ""
+    db_catalog.save_state_settings s
+    s.toast_msg = "Onboarding complete · preferences saved"
+    return false
+  if act.starts_with "popup:"
+    target = act[6:]
+    if s.active_popup == target
+      s.active_popup = ""
+    else
+      s.active_popup = target
+    return false
+  if act.starts_with "modal:"
+    target = act[6:]
+    s.active_modal = target
+    s.active_popup = ""
+    if target == "new_collection"
+      s.new_collection_name = ""
+      s.focus_field = "new_collection"
+    return false
+
+  s.active_popup = ""
+  if act == "brand:badge"
+    s.active_screen = "library"
+    s.selected_platform = ""
+    s.selected_collection = ""
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "toggle:sidebar"
+    s.sidebar_visible = not s.sidebar_visible
+    return false
+  if act == "toggle:details"
+    s.details_visible = not s.details_visible
+    return false
+  if act == "toggle:assistant"
+    s.assistant_open = not s.assistant_open
+    if s.assistant_open
+      s.focus_field = "assistant"
+    elif s.focus_field == "assistant"
+      s.focus_field = ""
+    return false
+
+  if act.starts_with "nav:"
+    s.active_screen = act[4:]
+    if s.active_screen != "library" and (s.focus_field == "search" or s.focus_field == "platform_search")
+      s.focus_field = ""
+    return false
+  if act.starts_with "settings_open:"
+    s.active_screen = "settings"
+    s.settings_tab = act[14:]
+    s.settings_scroll_y = 0
+    return false
+  if act.starts_with "view:"
+    s.view_mode = act[5:]
+    s.scroll_y = 0
+    return false
+  if act.starts_with "sort:"
+    s.sort_by = act[5:]
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "search:clear"
+    s.search_query = ""
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act.starts_with "couch_style:"
+    s.couch_style = act[12:]
+    return false
+  if act == "couch:prev"
+    gs = db_catalog.filtered_games s
+    if gs.length > 0
+      s.couch_index = (s.couch_index - 1 + gs.length) % gs.length
+    else
+      s.couch_index = 0
+    return false
+  if act == "couch:next"
+    gs = db_catalog.filtered_games s
+    if gs.length > 0
+      s.couch_index = (s.couch_index + 1) % gs.length
+    else
+      s.couch_index = 0
+    return false
+  if act.starts_with "couch:select:"
+    s.couch_index = string.parse_i64 act[13:] 0
+    return false
+
+  if act.starts_with "settings_tab:"
+    s.settings_tab = act[13:]
+    s.settings_scroll_y = 0
+    return false
+  if act.starts_with "details_tab:"
+    s.details_tab = act[12:]
+    s.details_scroll_y = 0
+    return false
+  if act.starts_with "ctrl_tab:"
+    s.controller_tab = act[9:]
+    s.ctrl_scroll_y = 0
+    return false
+  if act.starts_with "ctrl:layout:"
+    s.selected_controller_layout = act[12:]
+    s.toast_msg = "Selected controller layout: ${s.selected_controller_layout}"
+    return false
+  if act == "ctrl:calib_next"
+    if s.calib_step < 4
+      s.calib_step = s.calib_step + 1
+    else
+      s.calib_step = 1
+      s.toast_msg = "Controller calibration profile saved"
+    return false
+  if act == "ctrl:calib_prev"
+    if s.calib_step > 1
+      s.calib_step = s.calib_step - 1
+    return false
+  if act == "ctrl:auto_setup"
+    s.toast_msg = "Applied MAME/FBNeo automatic input contract"
+    return false
+
+  if act.starts_with "plat:"
+    s.active_screen = "library"
+    s.selected_collection = ""
+    s.selected_platform = act[5:]
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "col:create"
+    cname = s.new_collection_name.trim
+    if not cname.is_empty
+      cid = "col-user-${s.collections.length + 1}"
+      s.collections.push (CollectionItem { id: cid, name: cname, kind: "manual", count: 0 })
+      db_catalog.persist_collection s.state_db_path cid cname "manual"
+      s.toast_msg = "Created collection: $cname"
+    s.new_collection_name = ""
+    s.active_modal = ""
+    s.focus_field = ""
+    return false
+  if act.starts_with "col:toggle_member:"
+    cid = act[18:]
+    gid = s.selected_game_id
+    if not gid.is_empty
+      key = "$cid|$gid"
+      if db_catalog.is_in_collection s cid gid
+        mut next_m: Array[String] = []
+        for m in s.collection_members
+          if m != key
+            next_m.push m
+        s.collection_members = next_m
+        db_catalog.persist_collection_member s.state_db_path cid gid false
+        s.toast_msg = "Removed game from collection"
+      else
+        s.collection_members.push key
+        db_catalog.persist_collection_member s.state_db_path cid gid true
+        s.toast_msg = "Added game to collection"
+    return false
+  if act.starts_with "col:"
+    s.active_screen = "library"
+    s.selected_platform = ""
+    s.selected_collection = act[4:]
+    s.scroll_y = 0
+    return false
+  if act.starts_with "alpha:"
+    ch = act[6:]
+    if s.alpha_filter == ch
+      s.alpha_filter = ""
+    else
+      s.alpha_filter = ch
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+
+  if act.starts_with "filter:region:"
+    s.filter_region = act[14:]
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "filter:toggle_adult"
+    s.hide_adult = not s.hide_adult
+    db_catalog.save_state_settings s
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "filter:toggle_nonretail"
+    s.hide_non_retail = not s.hide_non_retail
+    db_catalog.save_state_settings s
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "filter:toggle_installed"
+    s.installed_only = not s.installed_only
+    s.scroll_y = 0
+    return false
+  if act == "filter:reset"
+    s.search_query = ""
+    s.platform_search = ""
+    s.selected_platform = ""
+    s.selected_collection = ""
+    s.alpha_filter = ""
+    s.filter_region = ""
+    s.installed_only = false
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+
+  if act.starts_with "focus:"
+    s.focus_field = act[6:]
+    return false
+
+  if act.starts_with "game:select:"
+    s.selected_game_id = act[12:]
+    s.details_visible = true
+    s.details_scroll_y = 0
+    return false
+  if act.starts_with "game:fav:"
+    db_catalog.toggle_favorite s act[9:]
+    return false
+  if act.starts_with "game:launch:"
+    db_catalog.toggle_installed s act[12:]
+    return false
+  if act == "game:random"
+    gs = db_catalog.filtered_games s
+    if gs.length > 0
+      idx = (os_monotonic_ms ()) % gs.length
+      s.selected_game_id = gs[idx].id
+      s.details_visible = true
+      s.toast_msg = "Picked random game: ${gs[idx].title}"
+    return false
+
+  if act == "details:toggle_3d"
+    s.box_3d_mode = not s.box_3d_mode
+    return false
+  if act == "details:toggle_preview"
+    s.media_preview_playing = not s.media_preview_playing
+    return false
+  if act == "details:toggle_music"
+    s.music_playing = not s.music_playing
+    return false
+
+  if act.starts_with "patch:toggle:"
+    pid = act[13:]
+    mut i: i64 = 0
+    while i < s.patches.length
+      mut p = s.patches[i]
+      if p.id == pid
+        p.applied = not p.applied
+        s.patches[i] = p
+        s.toast_msg = "Updated patch: ${p.name}"
+        break
+      i += 1
+    return false
+
+  if act.starts_with "cheat:toggle:"
+    cid = act[13:]
+    mut i: i64 = 0
+    while i < s.cheats.length
+      mut c = s.cheats[i]
+      if c.id == cid
+        c.enabled = not c.enabled
+        s.cheats[i] = c
+        mut st_txt = "Disabled"
+        if c.enabled
+          st_txt = "Enabled"
+        s.toast_msg = "$st_txt cheat: ${c.name}"
+        break
+      i += 1
+    return false
+
+  if act.starts_with "emu:install:"
+    eid = act[12:]
+    mut i: i64 = 0
+    while i < s.emulators.length
+      mut e = s.emulators[i]
+      if e.id == eid
+        e.installed = not e.installed
+        s.emulators[i] = e
+        if e.installed
+          s.toast_msg = "Installed emulator runtime: ${e.name}"
+        else
+          s.toast_msg = "Removed emulator runtime: ${e.name}"
+        break
+      i += 1
+    return false
+
+  if act.starts_with "dl:toggle:"
+    did = act[10:]
+    mut i: i64 = 0
+    while i < s.downloads.length
+      mut d = s.downloads[i]
+      if d.id == did
+        if d.state == "paused"
+          d.state = "downloading"
+          s.toast_msg = "Resumed download: ${d.title}"
+        else
+          d.state = "paused"
+          s.toast_msg = "Paused download: ${d.title}"
+        s.downloads[i] = d
+        break
+      i += 1
+    return false
+  if act.starts_with "dl:remove:"
+    did = act[10:]
+    mut kept: Array[DownloadJobItem] = []
+    for d in s.downloads
+      if d.id != did
+        kept.push d
+    s.downloads = kept
+    s.toast_msg = "Removed download from queue"
+    return false
+  if act == "dl:clear_done"
+    mut kept: Array[DownloadJobItem] = []
+    for d in s.downloads
+      if d.state != "completed"
+        kept.push d
+    s.downloads = kept
+    s.toast_msg = "Cleared completed downloads"
+    return false
+
+  if act.starts_with "bezel:select:"
+    s.selected_bezel = act[13:]
+    db_catalog.save_state_settings s
+    s.toast_msg = "Selected bezel: ${s.selected_bezel}"
+    return false
+  if act.starts_with "shader:select:"
+    s.selected_shader = act[14:]
+    db_catalog.save_state_settings s
+    s.toast_msg = "Selected shader: ${s.selected_shader}"
+    return false
+  if act.starts_with "settings:pref_region:"
+    s.preferred_region = act[21:]
+    db_catalog.save_state_settings s
+    s.toast_msg = "Preferred region set to ${s.preferred_region}"
+    return false
+
+  if act == "settings:toggle_cloud"
+    s.save_cloud_enabled = not s.save_cloud_enabled
+    db_catalog.save_state_settings s
+    return false
+  if act == "settings:toggle_ra"
+    s.ra_enabled = not s.ra_enabled
+    db_catalog.save_state_settings s
+    return false
+  if act == "settings:save_recovery"
+    s.toast_msg = "Verified 4 local save snapshots · 0 conflicts"
+    return false
+  if act == "assistant:toggle_captions"
+    s.voice_captions_on = not s.voice_captions_on
+    return false
+  if act == "assistant:send"
+    q = s.assistant_input.trim
+    if not q.is_empty
+      s.assistant_history.push (AssistantMessage { role: "user", text: q })
+      mut hits: Array[String] = []
+      for g in s.games
+        if (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower) or (g.genre.to_lower.contains q.to_lower)
+          hits.push "${g.title} (${g.platform}, ${g.year})"
+          if hits.length >= 3
+            break
+      mut reply = "Checked catalog: try Chrono Trigger, Super Metroid, or Castlevania: SotN."
+      if hits.length > 0
+        reply = "Catalog matches: ${hits.join "; "}."
+      s.assistant_history.push (AssistantMessage { role: "assistant", text: reply })
+      s.assistant_input = ""
+    return false
+
+  if act == "action:refresh"
+    db_catalog.refresh_catalog_view s
+    s.toast_msg = "Refreshed catalog (${s.total_catalog_games} games across ${s.total_catalog_platforms} platforms)"
+    return false
+  false
+
+def handle_key inout s:AppState kc:i64 ch:String -> ()
+  if kc == 1
+    if not s.active_modal.is_empty
+      s.active_modal = ""
+      if s.focus_field == "new_collection"
+        s.focus_field = ""
+    elif not s.active_popup.is_empty
+      s.active_popup = ""
+    elif not s.focus_field.is_empty
+      s.focus_field = ""
+    elif s.active_screen != "library"
+      s.active_screen = "library"
+    elif not s.search_query.is_empty
+      s.search_query = ""
+      s.scroll_y = 0
+      db_catalog.refresh_catalog_view s
+    return ()
+
+  if s.active_modal == "new_collection" or s.focus_field == "new_collection"
+    if kc == 28
+      _ = handle_action s "col:create"
+    else
+      s.new_collection_name = ui.key_edit s.new_collection_name kc ch
+    return ()
+
+  if s.focus_field == "platform_search"
+    if kc == 28
+      s.focus_field = ""
+    else
+      s.platform_search = ui.key_edit s.platform_search kc ch
+      s.sidebar_scroll_y = 0
+    return ()
+
+  if s.focus_field == "assistant"
+    if kc == 28
+      _ = handle_action s "assistant:send"
+    else
+      s.assistant_input = ui.key_edit s.assistant_input kc ch
+    return ()
+
+  if s.focus_field == "search"
+    if kc == 28
+      s.focus_field = ""
+    else
+      s.search_query = ui.key_edit s.search_query kc ch
+      s.scroll_y = 0
+      db_catalog.refresh_catalog_view s
+    return ()
+
+  if kc == 87
+    if s.active_screen == "couch"
+      s.active_screen = "library"
+    else
+      s.active_screen = "couch"
+    return ()
+
+  if s.active_screen == "couch"
+    if kc == 105
+      _ = handle_action s "couch:prev"
+    elif kc == 106
+      _ = handle_action s "couch:next"
+    elif kc == 28
+      gs = db_catalog.filtered_games s
+      if gs.length > 0
+        idx = (s.couch_index + gs.length) % gs.length
+        _ = handle_action s "game:launch:${gs[idx].id}"
+    elif ch == "f" or ch == "F"
+      gs = db_catalog.filtered_games s
+      if gs.length > 0
+        idx = (s.couch_index + gs.length) % gs.length
+        _ = handle_action s "game:fav:${gs[idx].id}"
+    return ()
+
+  if s.active_screen == "library"
+    if ch == "/"
+      s.focus_field = "search"
+    elif kc == 105 or kc == 103
+      gs = db_catalog.filtered_games s
+      if gs.length > 0
+        mut cur: i64 = 0
+        mut i: i64 = 0
+        while i < gs.length
+          if gs[i].id == s.selected_game_id
+            cur = i
+            break
+          i += 1
+        if cur > 0
+          s.selected_game_id = gs[cur - 1].id
+          s.details_scroll_y = 0
+    elif kc == 106 or kc == 108
+      gs = db_catalog.filtered_games s
+      if gs.length > 0
+        mut cur: i64 = 0
+        mut i: i64 = 0
+        while i < gs.length
+          if gs[i].id == s.selected_game_id
+            cur = i
+            break
+          i += 1
+        if cur + 1 < gs.length
+          s.selected_game_id = gs[cur + 1].id
+          s.details_scroll_y = 0
+    elif kc == 28 and (not s.selected_game_id.is_empty)
+      _ = handle_action s "game:launch:${s.selected_game_id}"
+    elif ch == "f" or ch == "F"
+      if not s.selected_game_id.is_empty
+        _ = handle_action s "game:fav:${s.selected_game_id}"
+    elif ch == "g" or ch == "G"
+      _ = handle_action s "view:grid"
+    elif ch == "l" or ch == "L"
+      _ = handle_action s "view:list"
+    elif ch == "c" or ch == "C"
+      _ = handle_action s "nav:couch"
+    elif ch == "a" or ch == "A"
+      _ = handle_action s "toggle:assistant"
+    elif ch == "i" or ch == "I"
+      _ = handle_action s "toggle:details"
+    elif ch == "b" or ch == "B"
+      _ = handle_action s "toggle:sidebar"
+
+def find_scroll_node_at tree:UiTree mx:i64 my:i64 -> i64
+  mut best: i64 = -1
+  mut i: i64 = 0
+  while i < tree.nodes.length
+    n = tree.nodes[i]
+    if n.kind == "scroll"
+      r = n.rect
+      if mx >= r.x and mx < r.x + r.w and my >= r.y and my < r.y + r.h
+        best = i
+    i += 1
+  best
+
+def handle_scroll inout s:AppState tree:UiTree mx:i64 my:i64 dy:i64 -> ()
+  sid = find_scroll_node_at tree mx my
+  if s.active_screen == "controllers"
+    mut ny = s.ctrl_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.ctrl_scroll_y = ny
+    return ()
+  if s.active_screen == "downloads"
+    mut ny = s.dl_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.dl_scroll_y = ny
+    return ()
+  if s.active_screen == "settings"
+    mut ny = s.settings_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.settings_scroll_y = ny
+    return ()
+  if s.active_screen == "couch"
+    if dy > 0
+      _ = handle_action s "couch:next"
+    elif dy < 0
+      _ = handle_action s "couch:prev"
+    return ()
+
+  mut det_edge: i64 = 365
+  if s.assistant_open
+    det_edge = 675
+  if s.sidebar_visible and mx < 245
+    mut ny = s.sidebar_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.sidebar_scroll_y = ny
+  elif s.assistant_open and mx > (s.win_w - 315)
+    mut ny = s.assistant_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.assistant_scroll_y = ny
+  elif s.details_visible and mx > (s.win_w - det_edge)
+    mut ny = s.details_scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.details_scroll_y = ny
+  else
+    mut ny = s.scroll_y + dy
+    if sid >= 0
+      ny = ui.ui_scroll_clamp tree sid ny
+    elif ny < 0
+      ny = 0
+    s.scroll_y = ny

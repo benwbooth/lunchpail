@@ -1,241 +1,13 @@
 ## Pure-BenLang Lunchpail Desktop & CLI Entrypoint.
-## Wires core subsystems: database.ben, ingest.ben, emulator.ben, lib.ben, save_sync.ben, media_acquisition.ben, assistant.ben.
-## Wires UI surface components: MomentumGridView, AlphabetRail, ReleaseFilterPanel, GamePlayHero, Box3DViewer, GameFilesCard,
-##   CouchModeView, CouchCoverFlowPath, CouchWheelLogo, ControllerMappingView, ControllerCalibrationWizard,
-##   DownloadReviewDialog, TorrentPayloadPicker, CommunityPatchesPane, RetroAchievementsPane,
-##   FirstRunSetup, BezelPickerDialog, SaveCloudSettings, DesktopAssistant, LocalAiSettings.
+import app_actions
 import cli
 import cli_modes
 import controllers
 import db_catalog
 import env
 import patching
-import string
 import ui
 import ui_library
-
-def handle_action inout s:AppState act:String -> bool
-  if act.is_empty
-    return false
-  if act == "window:close"
-    return true
-  if act == "window:minimize"
-    ui.window_minimize
-    return false
-  if act == "window:maximize"
-    ui.window_toggle_maximize
-    return false
-
-  if act == "popup:close"
-    s.active_popup = ""
-    return false
-  if act == "modal:close"
-    s.active_modal = ""
-    return false
-  if act.starts_with "popup:"
-    target = act[6:]
-    if s.active_popup == target
-      s.active_popup = ""
-    else
-      s.active_popup = target
-    return false
-  if act.starts_with "modal:"
-    s.active_modal = act[6:]
-    s.active_popup = ""
-    return false
-
-  s.active_popup = ""
-  if act == "toggle:sidebar"
-    s.sidebar_visible = not s.sidebar_visible
-    return false
-  if act == "toggle:details"
-    s.details_visible = not s.details_visible
-    return false
-  if act == "toggle:assistant"
-    s.assistant_open = not s.assistant_open
-    if s.assistant_open
-      s.focus_field = "assistant"
-    return false
-
-  if act.starts_with "nav:"
-    s.active_screen = act[4:]
-    return false
-  if act.starts_with "view:"
-    s.view_mode = act[5:]
-    s.scroll_y = 0
-    return false
-  if act.starts_with "couch_style:"
-    s.couch_style = act[12:]
-    return false
-  if act == "couch:prev"
-    s.couch_index = s.couch_index - 1
-    return false
-  if act == "couch:next"
-    s.couch_index = s.couch_index + 1
-    return false
-  if act.starts_with "couch:select:"
-    s.couch_index = string.parse_i64 act[13:] 0
-    return false
-
-  if act.starts_with "settings_tab:"
-    s.settings_tab = act[13:]
-    return false
-  if act.starts_with "details_tab:"
-    s.details_tab = act[12:]
-    s.details_scroll_y = 0
-    return false
-  if act.starts_with "ctrl_tab:"
-    s.controller_tab = act[9:]
-    return false
-  if act.starts_with "ctrl:layout:"
-    s.selected_controller_layout = act[12:]
-    s.toast_msg = "Selected controller layout: ${s.selected_controller_layout}"
-    return false
-  if act == "ctrl:calib_next"
-    if s.calib_step < 4
-      s.calib_step = s.calib_step + 1
-    else
-      s.calib_step = 1
-      s.toast_msg = "Controller calibration profile saved"
-    return false
-  if act == "ctrl:calib_prev"
-    if s.calib_step > 1
-      s.calib_step = s.calib_step - 1
-    return false
-  if act == "ctrl:auto_setup"
-    s.toast_msg = "Applied MAME/FBNeo automatic input contract"
-    return false
-
-  if act.starts_with "plat:"
-    s.active_screen = "library"
-    s.selected_collection = ""
-    s.selected_platform = act[5:]
-    s.scroll_y = 0
-    return false
-  if act.starts_with "col:"
-    s.active_screen = "library"
-    s.selected_platform = ""
-    s.selected_collection = act[4:]
-    s.scroll_y = 0
-    return false
-  if act.starts_with "alpha:"
-    ch = act[6:]
-    if s.alpha_filter == ch
-      s.alpha_filter = ""
-    else
-      s.alpha_filter = ch
-    s.scroll_y = 0
-    return false
-
-  if act.starts_with "filter:region:"
-    s.filter_region = act[14:]
-    s.scroll_y = 0
-    return false
-  if act == "filter:toggle_adult"
-    s.hide_adult = not s.hide_adult
-    return false
-  if act == "filter:toggle_nonretail"
-    s.hide_non_retail = not s.hide_non_retail
-    return false
-  if act == "filter:toggle_installed"
-    s.installed_only = not s.installed_only
-    return false
-  if act == "filter:reset"
-    s.search_query = ""
-    s.platform_search = ""
-    s.selected_platform = ""
-    s.selected_collection = ""
-    s.alpha_filter = ""
-    s.filter_region = ""
-    s.installed_only = false
-    s.scroll_y = 0
-    return false
-
-  if act.starts_with "focus:"
-    s.focus_field = act[6:]
-    return false
-
-  if act.starts_with "game:select:"
-    s.selected_game_id = act[12:]
-    s.details_visible = true
-    s.details_scroll_y = 0
-    return false
-  if act.starts_with "game:fav:"
-    db_catalog.toggle_favorite s act[9:]
-    return false
-  if act.starts_with "game:launch:"
-    db_catalog.toggle_installed s act[12:]
-    return false
-  if act == "game:random"
-    gs = db_catalog.filtered_games s
-    if gs.length > 0
-      idx = (os_monotonic_ms ()) % gs.length
-      s.selected_game_id = gs[idx].id
-      s.details_visible = true
-      s.toast_msg = "Picked random game: ${gs[idx].title}"
-    return false
-
-  if act == "details:toggle_3d"
-    s.box_3d_mode = not s.box_3d_mode
-    return false
-  if act == "details:toggle_preview"
-    s.media_preview_playing = not s.media_preview_playing
-    return false
-  if act == "details:toggle_music"
-    s.music_playing = not s.music_playing
-    return false
-
-  if act.starts_with "patch:toggle:"
-    pid = act[13:]
-    mut i: i64 = 0
-    while i < s.patches.length
-      mut p = s.patches[i]
-      if p.id == pid
-        p.applied = not p.applied
-        s.patches[i] = p
-        s.toast_msg = "Updated patch: ${p.name}"
-        break
-      i += 1
-    return false
-
-  if act.starts_with "bezel:select:"
-    s.selected_bezel = act[13:]
-    s.toast_msg = "Selected bezel: ${s.selected_bezel}"
-    return false
-
-  if act == "settings:toggle_cloud"
-    s.save_cloud_enabled = not s.save_cloud_enabled
-    return false
-  if act == "settings:toggle_ra"
-    s.ra_enabled = not s.ra_enabled
-    return false
-  if act == "settings:save_recovery"
-    s.toast_msg = "Verified 4 local save snapshots · 0 conflicts"
-    return false
-  if act == "assistant:toggle_captions"
-    s.voice_captions_on = not s.voice_captions_on
-    return false
-  if act == "assistant:send"
-    q = s.assistant_input.trim
-    if not q.is_empty
-      s.assistant_history.push (AssistantMessage { role: "user", text: q })
-      mut hits: Array[String] = []
-      for g in s.games
-        if (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower) or (g.genre.to_lower.contains q.to_lower)
-          hits.push "${g.title} (${g.platform}, ${g.year})"
-          if hits.length >= 3
-            break
-      mut reply = "Checked catalog: try Chrono Trigger, Super Metroid, or Castlevania: SotN."
-      if hits.length > 0
-        reply = "Catalog matches: ${hits.join "; "}."
-      s.assistant_history.push (AssistantMessage { role: "assistant", text: reply })
-      s.assistant_input = ""
-    return false
-
-  if act == "action:refresh"
-    s.toast_msg = "Refreshed catalog (${s.total_catalog_games} games across ${s.total_catalog_platforms} platforms)"
-    return false
-  false
 
 def run_app -> i64
   args = cli_args
@@ -261,11 +33,15 @@ def run_app -> i64
     state.win_h = init_h
 
   canvas = ui.canvas_new state.win_w state.win_h
+  mut tree = ui_library.build_app_tree state
+  mut dirty = true
   mut quit = false
   while not quit
-    tree = ui_library.build_app_tree state
-    ui_library.render_with_vector_polish canvas tree state
-    _ = ui.window_present canvas
+    if dirty
+      tree = ui_library.build_app_tree state
+      ui_library.render_with_vector_polish canvas tree state
+      _ = ui.window_present canvas
+      dirty = false
     ev = ui.window_wait_event
     if ev < 0
       quit = true
@@ -276,8 +52,9 @@ def run_app -> i64
       if my < 46 and hit.is_empty
         ui.window_start_move
       else
-        if handle_action state hit
+        if app_actions.handle_action state hit
           quit = true
+        dirty = true
     elif ev == 2
       nw = ui.window_width
       nh = ui.window_height
@@ -285,39 +62,25 @@ def run_app -> i64
         state.win_w = nw
         state.win_h = nh
         ui.canvas_resize canvas state.win_w state.win_h
+        dirty = true
     elif ev == 3
       dy = ui.ui_scroll_dy
       mx = ui.mouse_x
-      if state.sidebar_visible and mx < 245
-        state.sidebar_scroll_y = state.sidebar_scroll_y + dy
-        if state.sidebar_scroll_y < 0
-          state.sidebar_scroll_y = 0
-      elif state.details_visible and mx > (state.win_w - 350)
-        state.details_scroll_y = state.details_scroll_y + dy
-        if state.details_scroll_y < 0
-          state.details_scroll_y = 0
-      else
-        state.scroll_y = state.scroll_y + dy
-        if state.scroll_y < 0
-          state.scroll_y = 0
+      my = ui.mouse_y
+      app_actions.handle_scroll state tree mx my dy
+      dirty = true
     elif ev == 4
       kc = ui.key_code
       ch = ui.key_char
-      if state.focus_field == "platform_search"
-        state.platform_search = ui.key_edit state.platform_search kc ch
-        state.sidebar_scroll_y = 0
-      elif state.focus_field == "assistant"
-        if kc == 28
-          _ = handle_action state "assistant:send"
-        else
-          state.assistant_input = ui.key_edit state.assistant_input kc ch
-      else
-        state.search_query = ui.key_edit state.search_query kc ch
-        state.scroll_y = 0
+      app_actions.handle_key state kc ch
+      dirty = true
     elif ev == 5
       mx = ui.mouse_x
       my = ui.mouse_y
-      state.hovered_action = ui.hit_test tree mx my
+      nh = ui.hit_test tree mx my
+      if nh != state.hovered_action
+        state.hovered_action = nh
+        dirty = true
   0
 
 exit run_app

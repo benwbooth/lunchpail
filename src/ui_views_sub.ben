@@ -25,9 +25,9 @@ def build_details_pane s:AppState -> El
 
   mut box_tag = "BOX ART · $short_code"
   if s.box_3d_mode
-    box_tag = "Box3DViewer · $short_code 3D"
+    box_tag = "3D BOX · $short_code"
   if s.media_preview_playing
-    box_tag = "CouchVideoPreview · Playing 60fps"
+    box_tag = "VIDEO PREVIEW · 60fps"
 
   hero_art = ui.Card pad=12 spacing=6 height=154 radius=10 bg=(ui.rgb 18 26 40) border=p_col action="details:toggle_3d" children=[
     ui.Row spacing=6 height=22 children=[
@@ -57,7 +57,7 @@ def build_details_pane s:AppState -> El
   mut tab_body: Array[El] = []
   if s.details_tab == "overview"
     tab_body.push (ui.Card pad=12 spacing=6 radius=10 bg=ui_theme.c_raised border=ui_theme.c_line children=[
-      ui.Label "GameDetailsStatusCard" size=10 mono=true height=14 fg=ui_theme.c_amber,
+      ui.Label "OVERVIEW" size=10 bold=true height=14 fg=ui_theme.c_amber,
       ui.WrapLabel g.description size=12 fg=ui_theme.c_ink,
       ui.Divider,
       ui.Row spacing=8 height=18 children=[
@@ -75,8 +75,7 @@ def build_details_pane s:AppState -> El
       ui.Row spacing=8 height=18 children=[
         ui.Label "Status" size=11 width=74 height=16 fg=ui_theme.c_muted,
         ui.Label inst_lbl size=11 bold=true flex=1 height=16 fg=inst_col
-      ],
-      ui.Row height=18 children=[]
+      ]
     ])
     tab_body.push (ui.Card pad=12 spacing=6 radius=10 bg=ui_theme.c_raised border=ui_theme.c_line children=[
       ui.Row spacing=8 height=22 children=[
@@ -93,7 +92,7 @@ def build_details_pane s:AppState -> El
       ui.Label "SRAM + Save States · ${s.save_cloud_provider}" size=11 height=16 fg=ui_theme.c_muted
     ])
   elif s.details_tab == "patches"
-    tab_body.push (ui.Label "CommunityPatchesPane · Non-destructive ROM Patching" size=11 bold=true height=18 fg=ui_theme.c_amber)
+    tab_body.push (ui.Label "Community Patches · Non-destructive ROM Patching" size=11 bold=true height=18 fg=ui_theme.c_amber)
     for pat in s.patches
       st_lbl = ui_theme.sel_str pat.applied "✓ Applied" "Apply ${pat.kind}"
       tab_body.push (ui.Card pad=10 spacing=4 radius=8 bg=ui_theme.c_raised border=ui_theme.c_line children=[
@@ -104,14 +103,14 @@ def build_details_pane s:AppState -> El
         ui.Label "v${pat.version} by ${pat.author} · ${pat.target_rom}" size=11 height=16 fg=ui_theme.c_muted
       ])
   elif s.details_tab == "cheats"
-    tab_body.push (ui.Label "GameModsPane · Active Cheats & Widescreen Mods" size=11 bold=true height=18 fg=ui_theme.c_amber)
-    tab_body.push (ui.Card pad=10 spacing=8 radius=8 bg=ui_theme.c_raised border=ui_theme.c_line children=[
-      ui.Checkbox "Infinite Lives / HP (RetroArch .cht)" checked=true action="cheat:toggle:1",
-      ui.Checkbox "60 FPS / FastROM Enhancement" checked=true action="cheat:toggle:2",
-      ui.Checkbox "16:9 Widescreen Hack (No Stretch)" checked=false action="cheat:toggle:3"
-    ])
+    tab_body.push (ui.Label "Cheats & Enhancements · RetroArch .cht" size=11 bold=true height=18 fg=ui_theme.c_amber)
+    mut cheat_els: Array[El] = []
+    for ch in s.cheats
+      cheat_els.push (ui.Checkbox ch.name checked=ch.enabled action="cheat:toggle:${ch.id}")
+      cheat_els.push (ui.Label "   Code: ${ch.code_desc}" size=10 mono=true height=14 fg=ui_theme.c_muted)
+    tab_body.push (ui.Card pad=10 spacing=6 radius=8 bg=ui_theme.c_raised border=ui_theme.c_line children=cheat_els)
   elif s.details_tab == "ra"
-    tab_body.push (ui.Label "RetroAchievementsPane · Hardcore Mode Ready" size=11 bold=true height=18 fg=ui_theme.c_amber)
+    tab_body.push (ui.Label "RetroAchievements · Hardcore Mode Ready" size=11 bold=true height=18 fg=ui_theme.c_amber)
     for ra in s.achievements
       ra_title = ui_theme.sel_str ra.unlocked "🏆 ${ra.title}" "○ ${ra.title}"
       ra_col = ui_theme.sel_col ra.unlocked ui_theme.c_amber ui_theme.c_ink
@@ -124,16 +123,19 @@ def build_details_pane s:AppState -> El
       ])
   else
     tab_body.push (ui.Card pad=12 spacing=6 radius=10 bg=ui_theme.c_raised border=ui_theme.c_line children=[
-      ui.Label "GameFilesCard · Verification & Launch" size=11 bold=true height=18 fg=ui_theme.c_amber,
+      ui.Label "Files & Verification" size=11 bold=true height=18 fg=ui_theme.c_amber,
       ui.Label "ROM: $rom_lbl" size=11 mono=true height=16 fg=ui_theme.c_ink,
       ui.Label "CRC32: ${g.crc32} · SHA1: ${g.sha1}" size=10 mono=true height=16 fg=ui_theme.c_muted,
-      ui.Label "Shader: ${s.selected_shader} · Bezel: ${s.selected_bezel}" size=11 height=16 fg=ui_theme.c_teal
+      ui.Label "Shader: ${s.selected_shader}" size=11 height=16 fg=ui_theme.c_teal,
+      ui.Label "Bezel: ${s.selected_bezel}" size=11 height=16 fg=ui_theme.c_teal,
+      ui_theme.lp_btn "Display & Bezel Settings" action="settings_open:bezels" height=28 size=11
     ])
 
-  ui.Card pad=12 spacing=10 width=368 radius=0 bg=ui_theme.c_panel border=ui_theme.c_line children=[
-    ui.Row spacing=6 height=24 children=[
-      ui.Label "GamePlayHero" size=11 bold=true flex=1 height=18 fg=ui_theme.c_muted,
-      ui_theme.lp_pill "✕" action="toggle:details" width=24 height=22 pad=0
+  ui.Card pad=12 spacing=10 width=360 radius=0 bg=ui_theme.c_panel border=ui_theme.c_line children=[
+    ui.Row spacing=6 height=26 children=[
+      ui.Label "Game Details" size=12 bold=true flex=1 height=18 fg=ui_theme.c_muted,
+      ui_theme.lp_btn "+ List" action="popup:add_to_collection" width=52 height=24 pad=4 size=10 active=(s.active_popup == "add_to_collection"),
+      ui_theme.lp_btn "×" action="toggle:details" width=28 height=24 pad=2 size=14
     ],
     hero_art,
     ui.Row spacing=8 height=34 children=[
@@ -150,10 +152,9 @@ def build_couch_mode_view s:AppState -> El
   if games.length == 0
     cur_idx = 0
   else
-    if cur_idx < 0
-      cur_idx = 0
-    if cur_idx >= games.length
-      cur_idx = games.length - 1
+    while cur_idx < 0
+      cur_idx = cur_idx + games.length
+    cur_idx = cur_idx % games.length
 
   mut cur_game = db_catalog.find_selected_game s
   if games.length > 0
@@ -188,7 +189,7 @@ def build_couch_mode_view s:AppState -> El
       ccol = ui.rgb ccols[0] ccols[1] ccols[2]
       is_center = offset == 0
       cw = ui_theme.sel_i64 is_center 240 165
-      ch = ui_theme.sel_i64 is_center 290 220
+      ch = ui_theme.sel_i64 is_center 280 212
       tsize = ui_theme.sel_i64 is_center 16 12
       cbg = ui_theme.sel_col is_center (ui.rgb 24 34 52) ui_theme.c_card
       cbd = ui_theme.sel_col is_center ui_theme.c_amber ui_theme.c_line
@@ -204,20 +205,28 @@ def build_couch_mode_view s:AppState -> El
     offset += 1
   carousel_cards.push (ui.Spacer 1)
 
-  mut style_lbl = "CouchCoverFlowPath · 3D Perspective Flow"
+  mut style_lbl = "Cover Flow · 3D Perspective Wall"
   if s.couch_style == "wheel"
-    style_lbl = "CouchWheelLogo · Arcade Marquee Wheel"
+    style_lbl = "Logo Wheel · Arcade Marquee Carousel"
   elif s.couch_style == "shelf"
-    style_lbl = "CouchGameShelf · Classic Box Shelf"
+    style_lbl = "Game Shelf · Classic Box Collection"
 
-  center_stage = ui.Column spacing=14 pad=20 flex=1 has_bg=true bg=ui_theme.c_bg children=[
+  hint_bar = ui.Row spacing=16 pad=6 height=24 children=[
+    ui.Label "← / →  NAVIGATE" size=10 mono=true fg=ui_theme.c_muted,
+    ui.Label "ENTER  LAUNCH" size=10 mono=true fg=ui_theme.c_green,
+    ui.Label "F  FAVORITE" size=10 mono=true fg=ui_theme.c_amber,
+    ui.Spacer 1,
+    ui.Label "ESC  DESKTOP LIBRARY" size=10 mono=true fg=ui_theme.c_muted
+  ]
+
+  center_stage = ui.Column spacing=12 pad=18 flex=1 has_bg=true bg=ui_theme.c_bg children=[
     ui.Row spacing=8 height=28 children=[
       ui.Label style_lbl size=12 bold=true flex=1 height=20 fg=ui_theme.c_amber,
       ui_theme.lp_btn "◀ Prev" action="couch:prev" height=28,
       ui_theme.lp_btn "Next ▶" action="couch:next" height=28
     ],
-    ui.Row spacing=14 pad=10 height=320 children=carousel_cards,
-    ui.Card pad=16 spacing=8 radius=14 bg=ui_theme.c_panel border=p_col children=[
+    ui.Row spacing=14 pad=8 height=300 children=carousel_cards,
+    ui.Card pad=14 spacing=8 radius=14 bg=ui_theme.c_panel border=p_col children=[
       ui.Row spacing=12 height=32 children=[
         ui.Label cur_game.title size=20 bold=true flex=1 height=26 fg=ui_theme.c_ink,
         ui_theme.lp_btn "▶ Launch in Couch Mode" action="game:launch:${cur_game.id}" height=34 primary=true,
@@ -225,7 +234,8 @@ def build_couch_mode_view s:AppState -> El
       ],
       ui.Label "${cur_game.platform} · ${cur_game.developer} (${cur_game.year}) · ${cur_game.players} Players" size=12 height=18 fg=ui_theme.c_muted,
       ui.WrapLabel cur_game.description size=12 fg=ui_theme.c_ink
-    ]
+    ],
+    hint_bar
   ]
 
   ui.Column spacing=0 pad=0 flex=1 children=[top_bar, center_stage]
@@ -237,7 +247,7 @@ def build_controller_view s:AppState -> El
 
   top = ui.Row spacing=10 pad=12 height=50 has_bg=true bg=ui_theme.c_panel children=[
     ui_theme.lp_btn "← Back to Library" action="nav:library" height=30,
-    ui.Label "ControllerMappingView · Calibration & Emulator Contracts" size=15 bold=true flex=1 height=22 fg=ui_theme.c_ink,
+    ui.Label "Controllers · Mapping, Calibration & Arcade Contracts" size=15 bold=true flex=1 height=22 fg=ui_theme.c_ink,
     ui_theme.lp_pill "Mapping & Diagram" action="ctrl_tab:mapping" height=28 active=(s.controller_tab == "mapping"),
     ui_theme.lp_pill "Calibration Wizard" action="ctrl_tab:wizard" height=28 active=(s.controller_tab == "wizard"),
     ui_theme.lp_pill "MAME / FBNeo" action="ctrl_tab:arcade" height=28 active=(s.controller_tab == "arcade")
@@ -247,19 +257,19 @@ def build_controller_view s:AppState -> El
   for l in layouts
     layout_chips.push (ui_theme.lp_pill l.name action="ctrl:layout:${l.id}" height=26 active=(s.selected_controller_layout == l.id))
 
-  diagram_card = ui.Card pad=14 spacing=8 height=250 radius=12 bg=ui_theme.c_panel border=ui_theme.c_amber children=[
+  diagram_card = ui.Card pad=14 spacing=8 height=240 radius=12 bg=ui_theme.c_panel border=ui_theme.c_amber children=[
     ui.Row spacing=8 height=22 children=[
-      ui.Label "Brawler64Diagram · Interactive Layout Explorer" size=13 bold=true flex=1 height=18 fg=ui_theme.c_amber,
+      ui.Label "Interactive Controller Layout Explorer" size=13 bold=true flex=1 height=18 fg=ui_theme.c_amber,
       ui.Label "${probes.length} physical evdev devices" size=11 mono=true height=18 fg=ui_theme.c_teal
     ],
     ui.Flow spacing=6 pad=0 children=layout_chips,
     ui.Spacer 1,
-    ui.Row spacing=14 height=90 children=[
-      ui.Card pad=10 spacing=4 flex=1 height=86 radius=10 bg=ui_theme.c_raised border=ui_theme.c_teal children=[
+    ui.Row spacing=14 height=86 children=[
+      ui.Card pad=10 spacing=4 flex=1 height=82 radius=10 bg=ui_theme.c_raised border=ui_theme.c_teal children=[
         ui.Label "D-Pad & Analog Stick" size=12 bold=true height=18 fg=ui_theme.c_teal,
         ui.Label "Axis 0/1 calibrated · Deadzone 8% · Gate: Octagonal" size=11 height=16 fg=ui_theme.c_muted
       ],
-      ui.Card pad=10 spacing=4 flex=1 height=86 radius=10 bg=ui_theme.c_raised border=ui_theme.c_amber children=[
+      ui.Card pad=10 spacing=4 flex=1 height=82 radius=10 bg=ui_theme.c_raised border=ui_theme.c_amber children=[
         ui.Label "Face & C-Buttons + Z Triggers" size=12 bold=true height=18 fg=ui_theme.c_amber,
         ui.Label "A / B / C-Up / C-Down / C-Left / C-Right · Z Left & Right" size=11 height=16 fg=ui_theme.c_muted
       ]
@@ -269,8 +279,8 @@ def build_controller_view s:AppState -> El
   mut map_items: Array[El] = []
   if s.controller_tab == "wizard"
     map_items.push (ui.Card pad=14 spacing=10 radius=12 bg=ui_theme.c_panel border=ui_theme.c_line children=[
-      ui.Label "ControllerCalibrationWizard · Step ${s.calib_step} of 4" size=14 bold=true height=20 fg=ui_theme.c_amber,
-      ui.WrapLabel "GuidedControllerSetup: Hold analog sticks at center, then rotate full circle to measure physical axis bounds and trigger saturation." size=12 fg=ui_theme.c_ink,
+      ui.Label "Calibration Wizard · Step ${s.calib_step} of 4" size=14 bold=true height=20 fg=ui_theme.c_amber,
+      ui.WrapLabel "Hold analog sticks at center, then rotate full circle to measure physical axis bounds and trigger saturation." size=12 fg=ui_theme.c_ink,
       ui.Progress value=(s.calib_step * 25) height=8,
       ui.Row spacing=8 height=32 children=[
         ui_theme.lp_btn "Previous Step" action="ctrl:calib_prev" height=30,
@@ -279,7 +289,7 @@ def build_controller_view s:AppState -> El
     ])
   elif s.controller_tab == "arcade"
     map_items.push (ui.Card pad=14 spacing=8 radius=12 bg=ui_theme.c_panel border=ui_theme.c_line children=[
-      ui.Label "ControllerMameSetupDialog & ControllerFbneoSetupDialog" size=13 bold=true height=20 fg=ui_theme.c_amber,
+      ui.Label "Arcade Input Setup (MAME & FBNeo)" size=13 bold=true height=20 fg=ui_theme.c_amber,
       ui.WrapLabel "Automatic per-game arcade input contracts (4-way vs 8-way stick, 6-button CPS-II/III Street Fighter layout, Neo Geo ABCD, spinner/trackball guards)." size=12 fg=ui_theme.c_ink,
       ui_theme.lp_btn "Apply Automatic Arcade Autoconfig" action="ctrl:auto_setup" height=30 primary=true
     ])
@@ -295,38 +305,43 @@ def build_controller_view s:AppState -> El
   ui.Column spacing=12 pad=16 flex=1 children=[
     top,
     diagram_card,
-    ui.Scroll scroll_y=0 pad=0 spacing=6 flex=1 children=map_items
+    ui.Scroll scroll_y=s.ctrl_scroll_y pad=0 spacing=6 flex=1 children=map_items
   ]
 
 def build_downloads_view s:AppState -> El
   top = ui.Row spacing=10 pad=12 height=50 has_bg=true bg=ui_theme.c_panel children=[
     ui_theme.lp_btn "← Back to Library" action="nav:library" height=30,
-    ui.Label "DownloadReviewDialog · Minerva, qBittorrent & Watched Torrent Inbox" size=15 bold=true flex=1 height=22 fg=ui_theme.c_ink,
+    ui.Label "Downloads · Minerva, qBittorrent & Watched Torrent Inbox" size=15 bold=true flex=1 height=22 fg=ui_theme.c_ink,
+    ui_theme.lp_btn "Clear Completed" action="dl:clear_done" height=28 size=11,
     ui_theme.lp_pill "Queue (${s.downloads.length})" action="" height=26 active=true
   ]
 
   mut job_cards: Array[El] = []
   for dl in s.downloads
     is_done = dl.state == "completed"
+    is_paused = dl.state == "paused"
+    act_lbl = ui_theme.sel_str is_done "Remove" (ui_theme.sel_str is_paused "Resume" "Pause")
+    act_cmd = ui_theme.sel_str is_done "dl:remove:${dl.id}" "dl:toggle:${dl.id}"
     job_cards.push (ui.Card pad=12 spacing=6 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
       ui.Row spacing=8 height=24 children=[
         ui.Label dl.title size=13 bold=true flex=1 height=20 fg=ui_theme.c_ink,
         ui_theme.lp_pill dl.source action="" height=22 active=false,
-        ui_theme.lp_pill dl.state action="" height=22 active=is_done accent_col=ui_theme.c_green
+        ui_theme.lp_pill dl.state action="" height=22 active=is_done accent_col=ui_theme.c_green,
+        ui_theme.lp_btn act_lbl action=act_cmd height=22 pad=8 size=10
       ],
       ui.Label "${dl.platform} · Payload: ${dl.payload_file} · ${dl.size_str}" size=11 height=16 fg=ui_theme.c_muted,
       ui.Progress value=dl.progress height=6
     ])
 
   inbox_card = ui.Card pad=12 spacing=6 radius=10 bg=ui_theme.c_raised border=ui_theme.c_line children=[
-    ui.Label "WatchedTorrentInbox · TorrentPayloadPicker · GameTorrentSources" size=12 bold=true height=18 fg=ui_theme.c_amber,
+    ui.Label "Watched Torrent Inbox & Payload Verification" size=12 bold=true height=18 fg=ui_theme.c_amber,
     ui.Label "qBittorrent endpoint: ${s.qbittorrent_host} · Auto-verify CRC32/SHA1 on completion" size=11 height=16 fg=ui_theme.c_muted
   ]
 
   ui.Column spacing=12 pad=16 flex=1 children=[
     top,
     inbox_card,
-    ui.Scroll scroll_y=0 pad=0 spacing=10 flex=1 children=job_cards
+    ui.Scroll scroll_y=s.dl_scroll_y pad=0 spacing=10 flex=1 children=job_cards
   ]
 
 def build_settings_view s:AppState -> El
@@ -338,7 +353,7 @@ def build_settings_view s:AppState -> El
   nav_col = ui.Column spacing=6 pad=12 width=220 has_bg=true bg=ui_theme.c_panel children=[
     ui_theme.lp_sidebar_row "•" "General & Onboarding" "" "settings_tab:general" active=(s.settings_tab == "general"),
     ui_theme.lp_sidebar_row "•" "Emulators & Shaders" "" "settings_tab:emulators" active=(s.settings_tab == "emulators"),
-    ui_theme.lp_sidebar_row "•" "Bezels (BezelPicker)" "" "settings_tab:bezels" active=(s.settings_tab == "bezels"),
+    ui_theme.lp_sidebar_row "•" "Display & Bezels" "" "settings_tab:bezels" active=(s.settings_tab == "bezels"),
     ui_theme.lp_sidebar_row "•" "Firmware Audit" "" "settings_tab:firmware" active=(s.settings_tab == "firmware"),
     ui_theme.lp_sidebar_row "•" "Save Cloud Sync" "" "settings_tab:cloud" active=(s.settings_tab == "cloud"),
     ui_theme.lp_sidebar_row "•" "Local AI & Speech" "" "settings_tab:ai" active=(s.settings_tab == "ai"),
@@ -348,7 +363,7 @@ def build_settings_view s:AppState -> El
 
   mut body: Array[El] = []
   if s.settings_tab == "emulators"
-    body.push (ui.Label "EmulatorManagerRow · Configured Runtimes" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Configured Emulator Runtimes" size=14 bold=true height=22 fg=ui_theme.c_ink)
     for emu in s.emulators
       emu_lbl = ui_theme.sel_str emu.installed "Installed" "Install"
       body.push (ui.Card pad=12 spacing=4 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
@@ -359,7 +374,14 @@ def build_settings_view s:AppState -> El
         ui.Label "${emu.platforms} · Shader: ${emu.shader} · Bezel: ${emu.bezel}" size=11 height=16 fg=ui_theme.c_muted
       ])
   elif s.settings_tab == "bezels"
-    body.push (ui.Label "BezelPickerDialog · Project & Orionsangel Overlays" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Display Shaders & Bezel Overlays" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Row spacing=6 height=28 children=[
+      ui.Label "CRT / LCD Shader:" size=12 width=120 height=20 fg=ui_theme.c_muted,
+      ui_theme.lp_pill "CRT Geom" action="shader:select:crt/crt-geom.glslp" height=24 active=(s.selected_shader == "crt/crt-geom.glslp"),
+      ui_theme.lp_pill "CRT Royale" action="shader:select:crt/crt-royale.glslp" height=24 active=(s.selected_shader == "crt/crt-royale.glslp"),
+      ui_theme.lp_pill "LCD Grid" action="shader:select:handheld/lcd-grid-v2.glslp" height=24 active=(s.selected_shader == "handheld/lcd-grid-v2.glslp"),
+      ui_theme.lp_pill "None" action="shader:select:none" height=24 active=(s.selected_shader == "none")
+    ])
     for bz in ["Orionsangel Arcade", "The Bezel Project (SNES)", "The Bezel Project (NES)", "PS1 Sony Trinitron", "GBA Integer Slate"]
       is_bz = s.selected_bezel == bz
       bz_lbl = ui_theme.sel_str is_bz "Active" "Select"
@@ -371,7 +393,7 @@ def build_settings_view s:AppState -> El
         ]
       ])
   elif s.settings_tab == "firmware"
-    body.push (ui.Label "FirmwareSetupPage & FirmwareAuditView" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Firmware & BIOS Verification" size=14 bold=true height=22 fg=ui_theme.c_ink)
     for fw in s.firmware
       fw_lbl = ui_theme.sel_str fw.present "Verified" "Missing"
       fw_col = ui_theme.sel_col fw.present ui_theme.c_green ui_theme.c_red
@@ -383,37 +405,43 @@ def build_settings_view s:AppState -> El
         ui.Label "SHA-256: ${fw.sha256}" size=10 mono=true height=14 fg=ui_theme.c_muted
       ])
   elif s.settings_tab == "cloud"
-    body.push (ui.Label "SaveCloudSettings & SessionSaveRecovery" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Save Cloud Sync & Session Recovery" size=14 bold=true height=22 fg=ui_theme.c_ink)
     body.push (ui.Card pad=14 spacing=8 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
       ui.Switch "Enable automatic save-state & SRAM cloud sync" checked=s.save_cloud_enabled action="settings:toggle_cloud",
       ui.Label "Backend: ${s.save_cloud_provider} (OpenDAL S3 / WebDAV / Local Vault)" size=12 height=18 fg=ui_theme.c_muted,
       ui_theme.lp_btn "Run Save Recovery & Snapshot Check" action="settings:save_recovery" height=30
     ])
   elif s.settings_tab == "ai"
-    body.push (ui.Label "LocalAiSettings & LocalModelInstall" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Local AI Assistant & Speech" size=14 bold=true height=22 fg=ui_theme.c_ink)
     body.push (ui.Card pad=14 spacing=8 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
       ui.Label "Local LLM: ${s.local_ai_model} (llama.cpp Vulkan/ROCm)" size=13 bold=true height=20 fg=ui_theme.c_ink,
       ui.Label "Speech STT: Whisper small.en · TTS: Piper en_US" size=12 height=18 fg=ui_theme.c_muted,
-      ui.Switch "Live ConversationCaptions in Couch Mode" checked=s.voice_captions_on action="assistant:toggle_captions"
+      ui.Switch "Live Conversation Captions in Couch Mode" checked=s.voice_captions_on action="assistant:toggle_captions"
     ])
   elif s.settings_tab == "ra"
-    body.push (ui.Label "RetroAchievementsSettings" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "RetroAchievements Account" size=14 bold=true height=22 fg=ui_theme.c_ink)
     body.push (ui.Card pad=14 spacing=8 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
       ui.Switch "Enable RetroAchievements Hardcore Tracking" checked=s.ra_enabled action="settings:toggle_ra",
       ui.Label "Account: ${s.ra_username} · Rich Presence enabled" size=12 height=18 fg=ui_theme.c_muted
     ])
   elif s.settings_tab == "audit"
     db_lbl = ui_theme.sel_str s.db_path.is_empty "Built-in curated catalog" s.db_path
-    body.push (ui.Label "LibraryAuditHistory" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "Library Audit History" size=14 bold=true height=22 fg=ui_theme.c_ink)
     body.push (ui.Card pad=14 spacing=8 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
       ui.Label "Catalog DB: $db_lbl" size=12 height=18 fg=ui_theme.c_ink,
       ui.Label "State DB: ${s.state_db_path}" size=11 mono=true height=16 fg=ui_theme.c_muted,
-      ui.Label "Last scan: ${s.games.length} active titles · ${s.platforms.length} platforms · 0 hash mismatches" size=12 height=18 fg=ui_theme.c_green
+      ui.Label "Last scan: ${s.total_catalog_games} catalog titles · ${s.platforms.length} platforms · 0 hash mismatches" size=12 height=18 fg=ui_theme.c_green
     ])
   else
-    body.push (ui.Label "FirstRunSetup & Library Preferences" size=14 bold=true height=22 fg=ui_theme.c_ink)
+    body.push (ui.Label "General & Library Preferences" size=14 bold=true height=22 fg=ui_theme.c_ink)
     body.push (ui.Card pad=14 spacing=8 radius=10 bg=ui_theme.c_panel border=ui_theme.c_line children=[
-      ui.Label "Preferred Region: USA > World > Europe > Japan" size=12 height=18 fg=ui_theme.c_ink,
+      ui.Row spacing=6 height=28 children=[
+        ui.Label "Preferred Region:" size=12 width=120 height=20 fg=ui_theme.c_ink,
+        ui_theme.lp_pill "USA" action="settings:pref_region:USA" height=24 active=(s.preferred_region == "USA"),
+        ui_theme.lp_pill "World" action="settings:pref_region:World" height=24 active=(s.preferred_region == "World"),
+        ui_theme.lp_pill "Europe" action="settings:pref_region:Europe" height=24 active=(s.preferred_region == "Europe"),
+        ui_theme.lp_pill "Japan" action="settings:pref_region:Japan" height=24 active=(s.preferred_region == "Japan")
+      ],
       ui.Switch "Hide adult releases from catalog" checked=s.hide_adult action="filter:toggle_adult",
       ui.Switch "Hide prototypes / betas / hacks" checked=s.hide_non_retail action="filter:toggle_nonretail",
       ui_theme.lp_btn "Launch First-Run Onboarding Wizard" action="modal:onboarding" height=30
@@ -423,7 +451,7 @@ def build_settings_view s:AppState -> El
     top,
     ui.Row spacing=0 flex=1 children=[
       nav_col,
-      ui.Scroll scroll_y=0 pad=18 spacing=10 flex=1 children=body
+      ui.Scroll scroll_y=s.settings_scroll_y pad=18 spacing=10 flex=1 children=body
     ]
   ]
 
@@ -441,12 +469,12 @@ def build_assistant_panel s:AppState -> El
     ])
 
   ui.Card pad=12 spacing=8 width=310 radius=0 bg=ui_theme.c_panel border=ui_theme.c_line children=[
-    ui.Row spacing=6 height=24 children=[
-      ui.Label "DesktopAssistant · Local AI" size=12 bold=true flex=1 height=18 fg=ui_theme.c_teal,
-      ui_theme.lp_pill "✕" action="toggle:assistant" width=24 height=22 pad=0
+    ui.Row spacing=6 height=26 children=[
+      ui.Label "Lunchpail Assistant · Local AI" size=12 bold=true flex=1 height=18 fg=ui_theme.c_teal,
+      ui_theme.lp_btn "×" action="toggle:assistant" width=28 height=24 pad=2 size=14
     ],
     ui.Label "Model: ${s.local_ai_model}" size=10 mono=true height=14 fg=ui_theme.c_muted,
-    ui.Scroll scroll_y=0 pad=0 spacing=8 flex=1 children=msgs,
+    ui.Scroll scroll_y=s.assistant_scroll_y pad=0 spacing=8 flex=1 children=msgs,
     ui.Row spacing=6 height=34 children=[
       ui.TextField text=s.assistant_input placeholder="Ask for SNES RPGs..." focused=(s.focus_field == "assistant") width=210 action="focus:assistant",
       ui_theme.lp_btn "Ask" action="assistant:send" width=64 height=32 primary=true
@@ -456,9 +484,9 @@ def build_assistant_panel s:AppState -> El
 def build_popups_and_modals s:AppState -> Array[El]
   mut overlays: Array[El] = []
   if s.active_popup == "filters"
-    overlays.push (ui.Popup x=(s.win_w - 490) y=102 width=300 dismiss_action="popup:close" children=[
+    overlays.push (ui.Popup x=(s.win_w - 500) y=102 width=300 dismiss_action="popup:close" children=[
       ui.Card pad=14 spacing=10 width=300 radius=12 bg=ui_theme.c_glass_bg border=ui_theme.c_glass_rim children=[
-        ui.Label "ReleaseFilterPanel" size=13 bold=true height=18 fg=ui_theme.c_amber,
+        ui.Label "Release Filters" size=13 bold=true height=18 fg=ui_theme.c_amber,
         ui.Row spacing=6 height=26 children=[
           ui_theme.lp_pill "All" action="filter:region:" height=24 active=(s.filter_region.is_empty),
           ui_theme.lp_pill "USA" action="filter:region:USA" height=24 active=(s.filter_region == "USA"),
@@ -474,6 +502,18 @@ def build_popups_and_modals s:AppState -> Array[El]
         ]
       ]
     ])
+  elif s.active_popup == "sort"
+    overlays.push (ui.Menu x=(s.win_w - 560) y=102 width=210 dismiss_action="popup:close" children=[
+      ui.MenuItem "Featured" checked=(s.sort_by == "featured") action="sort:featured",
+      ui.MenuSeparator,
+      ui.MenuItem "Title (A → Z)" checked=(s.sort_by == "title_asc") action="sort:title_asc",
+      ui.MenuItem "Title (Z → A)" checked=(s.sort_by == "title_desc") action="sort:title_desc",
+      ui.MenuSeparator,
+      ui.MenuItem "Release Year (Newest)" checked=(s.sort_by == "year_desc") action="sort:year_desc",
+      ui.MenuItem "Release Year (Oldest)" checked=(s.sort_by == "year_asc") action="sort:year_asc",
+      ui.MenuSeparator,
+      ui.MenuItem "Highest Rated" checked=(s.sort_by == "rating_desc") action="sort:rating_desc"
+    ])
   elif s.active_popup == "view"
     overlays.push (ui.Menu x=(s.win_w - 360) y=102 width=210 dismiss_action="popup:close" children=[
       ui.MenuItem "Grid Cover Wall" checked=(s.view_mode == "grid") action="view:grid",
@@ -485,19 +525,31 @@ def build_popups_and_modals s:AppState -> Array[El]
       ui.MenuItem "Enter Couch Mode" checked=false action="nav:couch"
     ])
   elif s.active_popup == "notifications"
-    overlays.push (ui.Menu x=(s.win_w - 330) y=48 width=280 dismiss_action="popup:close" children=[
-      ui.MenuItem "✓ Chrono Trigger (USA) verified" action="nav:downloads",
-      ui.MenuItem "✓ Super Metroid (USA) verified" action="nav:downloads",
-      ui.MenuSeparator,
-      ui.MenuItem "Open Download Queue…" action="nav:downloads"
-    ])
+    mut notif_items: Array[El] = []
+    for dl in s.downloads
+      if dl.state == "completed"
+        notif_items.push (ui.MenuItem "✓ ${dl.title} verified" action="nav:downloads")
+    if notif_items.length == 0
+      notif_items.push (ui.MenuItem "No recent notifications" action="popup:close")
+    notif_items.push ui.MenuSeparator
+    notif_items.push (ui.MenuItem "Open Download Queue…" action="nav:downloads")
+    overlays.push (ui.Menu x=(s.win_w - 330) y=48 width=280 dismiss_action="popup:close" children=notif_items)
+  elif s.active_popup == "add_to_collection"
+    g = db_catalog.find_selected_game s
+    mut col_menu_items: Array[El] = []
+    for c in s.collections
+      in_c = db_catalog.is_in_collection s c.id g.id
+      col_menu_items.push (ui.MenuItem c.name checked=in_c action="col:toggle_member:${c.id}")
+    col_menu_items.push ui.MenuSeparator
+    col_menu_items.push (ui.MenuItem "+ New Collection…" action="modal:new_collection")
+    overlays.push (ui.Menu x=(s.win_w - 260) y=82 width=230 dismiss_action="popup:close" children=col_menu_items)
 
   if s.active_modal == "fullscreen_media"
     g = db_catalog.find_selected_game s
     overlays.push (ui.Sheet children=[
       ui.Card pad=20 spacing=12 width=640 height=420 radius=14 bg=ui_theme.c_glass_bg border=ui_theme.c_glass_rim children=[
         ui.Row spacing=8 height=28 children=[
-          ui.Label "FullscreenMediaView · ${g.title}" size=16 bold=true flex=1 height=22 fg=ui_theme.c_ink,
+          ui.Label "Media Preview · ${g.title}" size=16 bold=true flex=1 height=22 fg=ui_theme.c_ink,
           ui_theme.lp_btn "Close" action="modal:close" width=80 height=28
         ],
         ui.Card pad=16 spacing=8 flex=1 radius=12 bg=ui_theme.c_bg border=ui_theme.c_amber children=[
@@ -511,12 +563,26 @@ def build_popups_and_modals s:AppState -> Array[El]
   elif s.active_modal == "onboarding"
     overlays.push (ui.Sheet children=[
       ui.Card pad=20 spacing=12 width=540 height=320 radius=14 bg=ui_theme.c_glass_bg border=ui_theme.c_glass_rim children=[
-        ui.Label "FirstRunSetup · Welcome to Lunchpail" size=17 bold=true height=24 fg=ui_theme.c_amber,
+        ui.Label "Welcome to Lunchpail" size=17 bold=true height=24 fg=ui_theme.c_amber,
         ui.WrapLabel "Configure your ROM directory, preferred RetroArch shaders, controller layout, and save cloud sync." size=12 fg=ui_theme.c_ink,
         ui.Label "ROM Directory: ~/.local/share/lunchpail/roms" size=12 mono=true height=18 fg=ui_theme.c_teal,
+        ui.Label "Shader: ${s.selected_shader} · Bezel: ${s.selected_bezel}" size=11 height=16 fg=ui_theme.c_muted,
         ui.Spacer 1,
         ui.Row spacing=8 height=34 children=[
-          ui_theme.lp_btn "Finish Setup" action="modal:close" flex=1 height=32 primary=true
+          ui_theme.lp_btn "Finish Setup" action="modal:finish_onboarding" flex=1 height=32 primary=true
+        ]
+      ]
+    ])
+  elif s.active_modal == "new_collection"
+    overlays.push (ui.Sheet children=[
+      ui.Card pad=20 spacing=12 width=420 height=220 radius=14 bg=ui_theme.c_glass_bg border=ui_theme.c_glass_rim children=[
+        ui.Label "New Collection" size=16 bold=true height=22 fg=ui_theme.c_amber,
+        ui.Label "Create a custom collection to organize your games." size=12 height=18 fg=ui_theme.c_muted,
+        ui.TextField text=s.new_collection_name placeholder="Collection name (e.g. Weekend RPGs)" focused=(s.focus_field == "new_collection") width=376 action="focus:new_collection",
+        ui.Spacer 1,
+        ui.Row spacing=8 height=34 children=[
+          ui_theme.lp_btn "Cancel" action="modal:close" width=96 height=32,
+          ui_theme.lp_btn "Create Collection" action="col:create" flex=1 height=32 primary=true
         ]
       ]
     ])
