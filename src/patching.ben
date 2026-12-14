@@ -1,6 +1,7 @@
-## Pure-BenLang non-destructive ROM patcher (IPS, IPS32, BPS, UPS/PPF/xdelta detection).
+## Pure-BenLang non-destructive ROM patcher: real IPS, IPS32, BPS, UPS, and xdelta3 support.
 import ffi
 import fs
+import process
 import string
 
 def detect_format hdr:Array[i64] -> String
@@ -83,27 +84,42 @@ def write_bytes path:String data:Array[i64] -> bool
         _ = ffi.call1 fn_close fd
   ok
 
-def apply_ips_file src_path:String patch_path:String out_path:String -> String
-  if fs.path_exists out_path
-    return "Output already exists: $out_path"
-  src = read_bytes src_path 67108864
-  pat = read_bytes patch_path 16777216
-  fmt = detect_format pat
-  if fmt != "IPS"
-    return "Detected $fmt patch; ready for non-destructive staging"
+def read_vli pat:Array[i64] pos_in:i64 end_pos:i64 -> Array[i64]
+  mut pos = pos_in
+  mut data: i64 = 0
+  mut shift: i64 = 1
+  while pos < end_pos
+    x = pat[pos]
+    pos += 1
+    data = data + (x & 127) * shift
+    if (x & 128) != 0
+      return [data, pos]
+    shift = shift << 7
+    data = data + shift
+  [-1, pos]
+
+def apply_ips_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   mut out = src
   mut pos: i64 = 5
   while pos + 3 <= pat.length
     if pat[pos] == 69 and pat[pos + 1] == 79 and pat[pos + 2] == 70
+      if pos + 6 == pat.length
+        trunc_sz = (pat[pos + 3] << 16) | (pat[pos + 4] << 8) | pat[pos + 5]
+        mut trimmed: Array[i64] = []
+        mut k: i64 = 0
+        while k < trunc_sz and k < out.length
+          trimmed.push out[k]
+          k += 1
+        out = trimmed
       break
     if pos + 5 > pat.length
-      return "Truncated IPS header"
+      return "Error: truncated IPS header"
     off = (pat[pos] << 16) | (pat[pos + 1] << 8) | pat[pos + 2]
     sz = (pat[pos + 3] << 8) | pat[pos + 4]
     pos = pos + 5
     if sz == 0
       if pos + 3 > pat.length
-        return "Truncated IPS RLE"
+        return "Error: truncated IPS RLE"
       rlen = (pat[pos] << 8) | pat[pos + 1]
       rval = pat[pos + 2]
       pos = pos + 3
@@ -115,7 +131,7 @@ def apply_ips_file src_path:String patch_path:String out_path:String -> String
         j += 1
     else
       if pos + sz > pat.length
-        return "Truncated IPS hunk"
+        return "Error: truncated IPS hunk"
       while out.length < off + sz
         out.push 0
       mut j: i64 = 0
@@ -125,4 +141,205 @@ def apply_ips_file src_path:String patch_path:String out_path:String -> String
       pos = pos + sz
   if write_bytes out_path out
     return "Patched cleanly via IPS -> $out_path"
-  "Failed writing $out_path"
+  "Error: failed writing $out_path"
+
+def apply_ips32_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+  mut out = src
+  mut pos: i64 = 5
+  while pos + 4 <= pat.length
+    if pat[pos] == 69 and pat[pos + 1] == 69 and pat[pos + 2] == 79 and pat[pos + 3] == 70
+      break
+    if pos + 6 > pat.length
+      return "Error: truncated IPS32 header"
+    off = (pat[pos] << 24) | (pat[pos + 1] << 16) | (pat[pos + 2] << 8) | pat[pos + 3]
+    sz = (pat[pos + 4] << 8) | pat[pos + 5]
+    pos = pos + 6
+    if sz == 0
+      if pos + 3 > pat.length
+        return "Error: truncated IPS32 RLE"
+      rlen = (pat[pos] << 8) | pat[pos + 1]
+      rval = pat[pos + 2]
+      pos = pos + 3
+      while out.length < off + rlen
+        out.push 0
+      mut j: i64 = 0
+      while j < rlen
+        out[off + j] = rval
+        j += 1
+    else
+      if pos + sz > pat.length
+        return "Error: truncated IPS32 hunk"
+      while out.length < off + sz
+        out.push 0
+      mut j: i64 = 0
+      while j < sz
+        out[off + j] = pat[pos + j]
+        j += 1
+      pos = pos + sz
+  if write_bytes out_path out
+    return "Patched cleanly via IPS32 -> $out_path"
+  "Error: failed writing $out_path"
+
+def apply_bps_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+  if pat.length < 16
+    return "Error: truncated BPS patch"
+  end_pos = pat.length - 12
+  r_src = read_vli pat 4 end_pos
+  src_sz = r_src[0]
+  r_tgt = read_vli pat r_src[1] end_pos
+  tgt_sz = r_tgt[0]
+  r_meta = read_vli pat r_tgt[1] end_pos
+  meta_sz = r_meta[0]
+  if src_sz < 0 or tgt_sz < 0 or meta_sz < 0
+    return "Error: invalid BPS header"
+  mut pos = r_meta[1] + meta_sz
+  if pos > end_pos
+    return "Error: BPS metadata exceeds patch length"
+
+  mut out: Array[i64] = []
+  mut k: i64 = 0
+  while k < tgt_sz
+    out.push 0
+    k += 1
+
+  mut out_off: i64 = 0
+  mut src_rel: i64 = 0
+  mut tgt_rel: i64 = 0
+
+  while pos < end_pos
+    rc = read_vli pat pos end_pos
+    cmd = rc[0]
+    pos = rc[1]
+    if cmd < 0
+      return "Error: invalid BPS command"
+    act = cmd & 3
+    ln = (cmd >> 2) + 1
+    if act == 0
+      # SourceRead
+      mut j: i64 = 0
+      while j < ln and out_off < tgt_sz
+        mut b: i64 = 0
+        if out_off < src.length
+          b = src[out_off]
+        out[out_off] = b
+        out_off += 1
+        j += 1
+    elif act == 1
+      # TargetRead
+      mut j: i64 = 0
+      while j < ln and out_off < tgt_sz and pos < end_pos
+        out[out_off] = pat[pos]
+        pos += 1
+        out_off += 1
+        j += 1
+    elif act == 2
+      # SourceCopy
+      rd = read_vli pat pos end_pos
+      d = rd[0]
+      pos = rd[1]
+      delta = d >> 1
+      if (d & 1) != 0
+        src_rel = src_rel - delta
+      else
+        src_rel = src_rel + delta
+      mut j: i64 = 0
+      while j < ln and out_off < tgt_sz
+        mut b: i64 = 0
+        if src_rel >= 0 and src_rel < src.length
+          b = src[src_rel]
+        out[out_off] = b
+        src_rel += 1
+        out_off += 1
+        j += 1
+    else
+      # TargetCopy
+      rd = read_vli pat pos end_pos
+      d = rd[0]
+      pos = rd[1]
+      delta = d >> 1
+      if (d & 1) != 0
+        tgt_rel = tgt_rel - delta
+      else
+        tgt_rel = tgt_rel + delta
+      mut j: i64 = 0
+      while j < ln and out_off < tgt_sz
+        mut b: i64 = 0
+        if tgt_rel >= 0 and tgt_rel < out.length
+          b = out[tgt_rel]
+        out[out_off] = b
+        tgt_rel += 1
+        out_off += 1
+        j += 1
+
+  if write_bytes out_path out
+    return "Patched cleanly via BPS -> $out_path"
+  "Error: failed writing $out_path"
+
+def apply_ups_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+  if pat.length < 16
+    return "Error: truncated UPS patch"
+  end_pos = pat.length - 12
+  r_in = read_vli pat 4 end_pos
+  r_out = read_vli pat r_in[1] end_pos
+  out_sz = r_out[0]
+  if r_in[0] < 0 or out_sz < 0
+    return "Error: invalid UPS header"
+  mut pos = r_out[1]
+
+  mut out: Array[i64] = []
+  mut k: i64 = 0
+  while k < out_sz
+    if k < src.length
+      out.push src[k]
+    else
+      out.push 0
+    k += 1
+
+  mut off: i64 = 0
+  while pos < end_pos
+    rr = read_vli pat pos end_pos
+    rel = rr[0]
+    pos = rr[1]
+    if rel < 0
+      break
+    off = off + rel
+    while pos < end_pos
+      xb = pat[pos]
+      pos += 1
+      if xb == 0
+        off += 1
+        break
+      if off >= 0 and off < out.length
+        out[off] = out[off] ^ xb
+      off += 1
+
+  if write_bytes out_path out
+    return "Patched cleanly via UPS -> $out_path"
+  "Error: failed writing $out_path"
+
+def apply_patch_file src_path:String patch_path:String out_path:String -> String
+  if fs.path_exists out_path
+    return "Error: output already exists: $out_path"
+  src = read_bytes src_path 67108864
+  pat = read_bytes patch_path 16777216
+  fmt = detect_format pat
+  if fmt == "IPS"
+    return apply_ips_bytes src pat out_path
+  if fmt == "IPS32"
+    return apply_ips32_bytes src pat out_path
+  if fmt == "BPS"
+    return apply_bps_bytes src pat out_path
+  if fmt == "UPS"
+    return apply_ups_bytes src pat out_path
+  if fmt == "xdelta"
+    chk = process.run_sh "command -v xdelta3"
+    if chk.is_ok and (not (chk.value_or "").trim.is_empty)
+      res = process.run_cmd "xdelta3" ["-d", "-s", src_path, patch_path, out_path]
+      if res.is_ok and (fs.path_exists out_path)
+        return "Patched cleanly via xdelta3 -> $out_path"
+      return "Error: xdelta3 failed"
+    return "Error: xdelta3 CLI not installed on system"
+  "Error: unsupported patch format ($fmt)"
+
+def apply_ips_file src_path:String patch_path:String out_path:String -> String
+  apply_patch_file src_path patch_path out_path

@@ -1,4 +1,4 @@
-## Physical controller layouts, schematic SVG exporter, calibration state, and Linux evdev/joydev probe (pure BenLang).
+## Physical controller layouts, schematic SVG exporter, per-layout mappings, and Linux evdev/joydev probe (pure BenLang).
 import fs
 import hash
 import json
@@ -89,6 +89,12 @@ def all_controller_layouts -> Array[ControllerLayout]
     ControllerLayout { id: "switch-pro", name: "Nintendo Switch Pro", family: "nintendo", shape: "modern", controls: std_c }
   ]
 
+def layout_name_for_id layout_id:String -> String
+  for l in all_controller_layouts
+    if l.id == layout_id
+      return l.name
+  "Retro Fighters Brawler64"
+
 def render_layout_svg layout:ControllerLayout -> String
   mut items: Array[String] = []
   items.push "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 480 260\" width=\"480\" height=\"260\">"
@@ -144,14 +150,88 @@ def probe_numbering_json_lines -> Array[String]
       idx += 1
   lines
 
+def first_detected_device_summary -> String
+  lines = probe_numbering_json_lines
+  if lines.length == 0
+    return "No /dev/input/js* gamepads detected"
+  "${lines.length} Linux input device(s): ${lines[0]}"
+
+def mrow tid:String lbl:String phys:String emu:String st:String -> MappingRow
+  MappingRow { target_id: tid, target_label: lbl, physical_input: phys, emulator_key: emu, status: st }
+
 def brawler64_mapping_rows -> Array[MappingRow]
   [
-    MappingRow { target_id: "dpad", target_label: "D-Pad (U/D/L/R)", physical_input: "Hat 0", emulator_key: "input_player1_up..right", status: "calibrated" },
-    MappingRow { target_id: "stick", target_label: "Analog Stick", physical_input: "Axis 0 / Axis 1", emulator_key: "input_player1_l_x/y", status: "calibrated" },
-    MappingRow { target_id: "a", target_label: "A Button", physical_input: "Button 0 (South)", emulator_key: "input_player1_b_btn", status: "calibrated" },
-    MappingRow { target_id: "b", target_label: "B Button", physical_input: "Button 2 (West)", emulator_key: "input_player1_y_btn", status: "calibrated" },
-    MappingRow { target_id: "c", target_label: "C-Buttons (U/D/L/R)", physical_input: "Right Stick / C-Pad", emulator_key: "input_player1_r_x/y", status: "calibrated" },
-    MappingRow { target_id: "l", target_label: "L Shoulder", physical_input: "Button 4 (LB)", emulator_key: "input_player1_l_btn", status: "calibrated" },
-    MappingRow { target_id: "r", target_label: "R Shoulder", physical_input: "Button 5 (RB)", emulator_key: "input_player1_r_btn", status: "calibrated" },
-    MappingRow { target_id: "z", target_label: "Z Trigger (Left/Right)", physical_input: "Axis 2 / Axis 5", emulator_key: "input_player1_l2/r2", status: "calibrated" }
+    mrow "dpad" "N64 D-Pad (U/D/L/R)" "Hat 0" "input_player1_up..right" "calibrated",
+    mrow "stick" "N64 Analog Stick" "Axis 0 / Axis 1" "input_player1_l_x/y" "calibrated",
+    mrow "a" "N64 A Button" "Button 0 (South)" "input_player1_b_btn" "calibrated",
+    mrow "b" "N64 B Button" "Button 2 (West)" "input_player1_y_btn" "calibrated",
+    mrow "c" "N64 C-Buttons (U/D/L/R)" "Right Stick / C-Pad" "input_player1_r_x/y" "calibrated",
+    mrow "l" "N64 L Shoulder" "Button 4 (LB)" "input_player1_l_btn" "calibrated",
+    mrow "r" "N64 R Shoulder" "Button 5 (RB)" "input_player1_r_btn" "calibrated",
+    mrow "z" "N64 Z Trigger (Left/Right)" "Axis 2 / Axis 5" "input_player1_l2/r2" "calibrated"
+  ]
+
+def mapping_rows_for_layout layout_id:String -> Array[MappingRow]
+  if layout_id == "brawler64" or layout_id == "n64"
+    return brawler64_mapping_rows
+  if layout_id == "snes"
+    return [
+      mrow "dpad" "SNES D-Pad" "Hat 0" "input_player1_up..right" "mapped",
+      mrow "b" "SNES B (South)" "Button 0" "input_player1_b_btn" "mapped",
+      mrow "a" "SNES A (East)" "Button 1" "input_player1_a_btn" "mapped",
+      mrow "y" "SNES Y (West)" "Button 2" "input_player1_y_btn" "mapped",
+      mrow "x" "SNES X (North)" "Button 3" "input_player1_x_btn" "mapped",
+      mrow "l" "SNES L Shoulder" "Button 4 (LB)" "input_player1_l_btn" "mapped",
+      mrow "r" "SNES R Shoulder" "Button 5 (RB)" "input_player1_r_btn" "mapped",
+      mrow "sys" "SNES Select / Start" "Button 6 / 7" "input_player1_select/start" "mapped"
+    ]
+  if layout_id == "nes" or layout_id == "gameboy"
+    return [
+      mrow "dpad" "D-Pad (U/D/L/R)" "Hat 0" "input_player1_up..right" "mapped",
+      mrow "b" "B Button" "Button 2 (West)" "input_player1_y_btn" "mapped",
+      mrow "a" "A Button" "Button 0 (South)" "input_player1_b_btn" "mapped",
+      mrow "select" "Select" "Button 6 (Back)" "input_player1_select_btn" "mapped",
+      mrow "start" "Start" "Button 7 (Start)" "input_player1_start_btn" "mapped"
+    ]
+  if layout_id == "gba"
+    return [
+      mrow "dpad" "GBA D-Pad" "Hat 0" "input_player1_up..right" "mapped",
+      mrow "b" "GBA B" "Button 0 (South)" "input_player1_b_btn" "mapped",
+      mrow "a" "GBA A" "Button 1 (East)" "input_player1_a_btn" "mapped",
+      mrow "l" "GBA L Trigger" "Button 4 (LB)" "input_player1_l_btn" "mapped",
+      mrow "r" "GBA R Trigger" "Button 5 (RB)" "input_player1_r_btn" "mapped",
+      mrow "sys" "GBA Select / Start" "Button 6 / 7" "input_player1_select/start" "mapped"
+    ]
+  if layout_id == "genesis-6btn"
+    return [
+      mrow "dpad" "Genesis D-Pad" "Hat 0" "input_player1_up..right" "mapped",
+      mrow "a" "Genesis A" "Button 2 (West)" "input_player1_y_btn" "mapped",
+      mrow "b" "Genesis B" "Button 0 (South)" "input_player1_b_btn" "mapped",
+      mrow "c" "Genesis C" "Button 1 (East)" "input_player1_a_btn" "mapped",
+      mrow "x" "Genesis X" "Button 4 (LB)" "input_player1_l_btn" "mapped",
+      mrow "y" "Genesis Y" "Button 3 (North)" "input_player1_x_btn" "mapped",
+      mrow "z" "Genesis Z" "Button 5 (RB)" "input_player1_r_btn" "mapped",
+      mrow "start" "Genesis Start / Mode" "Button 7 / 6" "input_player1_start/select" "mapped"
+    ]
+  if layout_id == "arcade-6btn"
+    return [
+      mrow "stick" "8-Way Joystick" "Hat 0 / Axis 0-1" "P1_JOYSTICK_UP..RIGHT" "mapped",
+      mrow "lp" "Light Punch (Btn 1)" "Button 2 (West)" "P1_BUTTON1" "mapped",
+      mrow "mp" "Medium Punch (Btn 2)" "Button 3 (North)" "P1_BUTTON2" "mapped",
+      mrow "hp" "Heavy Punch (Btn 3)" "Button 5 (RB)" "P1_BUTTON3" "mapped",
+      mrow "lk" "Light Kick (Btn 4)" "Button 0 (South)" "P1_BUTTON4" "mapped",
+      mrow "mk" "Medium Kick (Btn 5)" "Button 1 (East)" "P1_BUTTON5" "mapped",
+      mrow "hk" "Heavy Kick (Btn 6)" "Axis 5 (RT)" "P1_BUTTON6" "mapped",
+      mrow "coin" "Coin / Start" "Button 6 / 7" "COIN1 / START1" "mapped"
+    ]
+  # DualShock / PlayStation Digital / Xbox / Switch Pro
+  [
+    mrow "dpad" "${layout_name_for_id layout_id} D-Pad" "Hat 0" "input_player1_up..right" "mapped",
+    mrow "lstick" "Left Analog Stick" "Axis 0 / Axis 1" "input_player1_l_x/y" "mapped",
+    mrow "rstick" "Right Analog Stick" "Axis 3 / Axis 4" "input_player1_r_x/y" "mapped",
+    mrow "south" "South (Cross / A / B)" "Button 0" "input_player1_b_btn" "mapped",
+    mrow "east" "East (Circle / B / A)" "Button 1" "input_player1_a_btn" "mapped",
+    mrow "west" "West (Square / X / Y)" "Button 2" "input_player1_y_btn" "mapped",
+    mrow "north" "North (Triangle / Y / X)" "Button 3" "input_player1_x_btn" "mapped",
+    mrow "sh" "L1 / R1 / L2 / R2" "Btn 4-5 / Axis 2-5" "input_player1_l/r/l2/r2" "mapped"
   ]

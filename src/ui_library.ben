@@ -65,8 +65,8 @@ def build_top_bar s:AppState -> El
   ]
 
 def build_sidebar s:AppState -> El
-  fav_cnt = db_catalog.count_favorites s.games
-  rec_cnt = db_catalog.count_recent s.games
+  fav_cnt = s.fav_count
+  rec_cnt = s.recent_count
   active_dl = db_catalog.count_active_downloads s.downloads
 
   lib_active = s.active_screen == "library" and s.selected_platform.is_empty and s.selected_collection.is_empty
@@ -179,13 +179,26 @@ def build_game_list_row g:GameItem selected:bool -> El
 
 def build_alphabet_rail s:AppState -> El
   letters = ["#", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+  # Fit all 27 letters cleanly within viewport height (including 130% HiDPI 1108x692)
+  avail_h = s.win_h - 172
+  mut btn_h: i64 = (avail_h - 32) / 27
+  if btn_h > 20
+    btn_h = 20
+  if btn_h < 14
+    btn_h = 14
+  mut sp: i64 = 1
+  if (btn_h * 27 + 26 + 4) > avail_h
+    sp = 0
+  mut fsz: i64 = 9
+  if btn_h <= 16
+    fsz = 8
   mut pills: Array[El] = []
   for ch in letters
     is_a = s.alpha_filter == ch
     fg = ui_theme.sel_col is_a ui_theme.c_amber ui_theme.c_muted
     bg = ui_theme.sel_col is_a ui_theme.c_amber_tint (ui.rgba 0 0 0 0)
-    pills.push (ui.Button ch width=22 height=19 pad=0 radius=5 size=9 has_bg=true bg=bg has_fg=true fg=fg action="alpha:$ch")
-  ui.Column spacing=1 pad=2 width=26 children=pills
+    pills.push (ui.Button ch width=22 height=btn_h pad=0 radius=4 size=fsz has_bg=true bg=bg has_fg=true fg=fg action="alpha:$ch")
+  ui.Column spacing=sp pad=2 width=26 children=pills
 
 def build_library_center s:AppState -> El
   games = db_catalog.filtered_games s
@@ -214,10 +227,16 @@ def build_library_center s:AppState -> El
   if not s.alpha_filter.is_empty
     filter_cnt += 1
 
+  mut range_lbl = "${games.length} shown · ${s.total_catalog_games} total"
+  if s.total_filtered_games > 0
+    start_i = s.page_offset + 1
+    end_i = s.page_offset + games.length
+    range_lbl = "$start_i–$end_i of ${s.total_filtered_games} · ${s.total_catalog_games} catalog"
+
   hdr_row = ui.Row spacing=6 height=42 children=[
     ui.Column spacing=2 pad=0 flex=1 children=[
       ui.Label heading size=20 bold=true height=24 fg=ui_theme.c_ink,
-      ui.Label "${games.length} shown · ${s.total_catalog_games} total" size=11 height=14 fg=ui_theme.c_muted
+      ui.Label range_lbl size=11 height=14 fg=ui_theme.c_muted
     ],
     ui_theme.lp_btn "Random" action="game:random" height=30 pad=8 size=11,
     ui_theme.lp_btn (sort_label s.sort_by) action="popup:sort" height=30 active=(s.active_popup == "sort") pad=8 size=11,
@@ -246,6 +265,19 @@ def build_library_center s:AppState -> El
     for g in games
       cards.push (build_game_card g (g.id == s.selected_game_id))
     view_content.push (ui.Flow spacing=10 pad=2 children=cards)
+
+  if s.total_filtered_games > s.page_size
+    has_prev = s.page_offset > 0
+    has_next = (s.page_offset + s.page_size) < s.total_filtered_games
+    cur_pg = (s.page_offset / s.page_size) + 1
+    tot_pg = ((s.total_filtered_games + s.page_size - 1) / s.page_size)
+    view_content.push (ui.Row spacing=8 pad=6 height=36 children=[
+      ui.Spacer 1,
+      ui_theme.lp_btn "◀ Prev Page" action="page:prev" height=28 enabled=has_prev size=11,
+      ui.Label "Page $cur_pg / $tot_pg" size=11 mono=true height=20 fg=ui_theme.c_muted,
+      ui_theme.lp_btn "Next Page ▶" action="page:next" height=28 enabled=has_next size=11,
+      ui.Spacer 1
+    ])
 
   body_row = ui.Row spacing=4 flex=1 children=[
     ui.Scroll scroll_y=s.scroll_y pad=4 spacing=8 flex=1 children=view_content,
@@ -289,7 +321,9 @@ def build_app_tree s:AppState -> UiTree
     if s.sidebar_visible
       panes.push (build_sidebar s)
     panes.push (build_library_center s)
-    if s.details_visible
+    # Prevent crushing center pane at <=1380px when both Details & Assistant are open
+    show_both_right = s.win_w >= 1380
+    if s.details_visible and ((not s.assistant_open) or show_both_right)
       panes.push (ui_views_sub.build_details_pane s)
     if s.assistant_open
       panes.push (ui_views_sub.build_assistant_panel s)

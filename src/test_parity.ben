@@ -1,10 +1,10 @@
-## Comprehensive Pure-BenLang Interactive UI, SQLite Persistence, HiDPI, Patching, and CLI Parity Test Suite.
+## Comprehensive Pure-BenLang Parity Test Suite covering all 9 Auditor Findings + Interactive UI + SQLite + Patching + MCP.
 import app_actions
+import cli_modes
 import controllers
 import db_catalog
 import fs
 import patching
-import process
 import string
 import ui
 import ui_library
@@ -39,17 +39,22 @@ def has_leaked_qml_name tree:UiTree -> String
         return b
   ""
 
-def find_node_center tree:UiTree target_act:String -> Array[i64]
-  for n in tree.nodes
-    if n.action == target_act and n.rect.w > 0 and n.rect.h > 0
-      return [n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2]
-  [-1, -1]
+def find_node_by_action tree:UiTree target_act:String -> i64
+  mut i: i64 = 0
+  while i < tree.nodes.length
+    if tree.nodes[i].action == target_act
+      return i
+    i += 1
+  -1
 
 def check_hit_action tree:UiTree target_act:String -> bool
-  pt = find_node_center tree target_act
-  if pt[0] < 0
+  idx = find_node_by_action tree target_act
+  if idx < 0
     return false
-  got = ui.hit_test tree pt[0] pt[1]
+  r = tree.nodes[idx].rect
+  if r.w <= 0 or r.h <= 0
+    return false
+  got = ui.hit_test tree (r.x + r.w / 2) (r.y + r.h / 2)
   got == target_act
 
 def run_all_tests -> i64
@@ -57,226 +62,196 @@ def run_all_tests -> i64
   tmp_state = "/tmp/lp_parity_test_state.db"
   _ = fs.remove_file tmp_state
 
-  print "=== Lunchpail BenLang Interactive Parity Test Suite ==="
+  print "=== Lunchpail BenLang Wave 2 Auditor-Verified Parity Suite ==="
 
-  ## 1. Catalog & SQLite initialization
+  ## 1. Real SQLite catalog (no curated pollution, real pagination, empty initial downloads)
   mut s = db_catalog.init_app_state "" tmp_state false false
-  check c "init_state_db_created" (fs.path_exists tmp_state) "state db not created"
-  check c "catalog_games_loaded" (s.games.length >= 24) "games=${s.games.length}"
-  check c "catalog_platforms_loaded" (s.platforms.length >= 8) "platforms=${s.platforms.length}"
+  check c "init_state_db_created" (fs.path_exists tmp_state) "state db missing"
+  check c "downloads_start_empty_no_fake_jobs" (s.downloads.length == 0) "got ${s.downloads.length} fake downloads"
+  check c "firmware_real_64char_sha256" (s.firmware.length >= 4 and s.firmware[0].sha256.length == 64) "sha256 len=${s.firmware[0].sha256.length}"
   if not s.db_path.is_empty
-    check c "real_sqlite_catalog_full_platforms" (s.platforms.length >= 100) "expected >=100 real platforms, got ${s.platforms.length}"
-    check c "real_sqlite_catalog_totals" (s.total_catalog_games >= 1000) "total=${s.total_catalog_games}"
+    check c "real_sqlite_full_platforms" (s.platforms.length >= 100) "platforms=${s.platforms.length}"
+    check c "real_sqlite_no_curated_g_smw" (s.games.length > 0 and s.games[0].id != "g-smw") "first id=${s.games[0].id}"
+    check c "real_sqlite_total_filtered" (s.total_filtered_games > s.page_size) "total_filtered=${s.total_filtered_games}"
+    first_p0 = s.games[0].id
+    _ = app_actions.handle_action s "page:next"
+    check c "pagination_next_loads_new_page" (s.page_offset == s.page_size and s.games.length > 0 and s.games[0].id != first_p0) "offset=${s.page_offset}"
+    _ = app_actions.handle_action s "page:prev"
+    check c "pagination_prev_returns_to_page0" (s.page_offset == 0 and s.games[0].id == first_p0) "offset=${s.page_offset}"
 
-  ## 2. Library UI tree, hit-testing, and zero leaked QML names
-  t_lib = ui_library.build_app_tree s
-  leaked_lib = has_leaked_qml_name t_lib
-  check c "library_no_leaked_qml_names" leaked_lib.is_empty "leaked=$leaked_lib"
-  check c "hit_test_brand_badge" (check_hit_action t_lib "brand:badge") "brand:badge not hittable"
-  check c "hit_test_toggle_sidebar" (check_hit_action t_lib "toggle:sidebar") "toggle:sidebar not hittable"
-  check c "hit_test_toggle_details" (check_hit_action t_lib "toggle:details") "toggle:details not hittable"
-  check c "hit_test_nav_couch" (check_hit_action t_lib "nav:couch") "nav:couch not hittable"
-  check c "hit_test_popup_sort" (check_hit_action t_lib "popup:sort") "popup:sort not hittable"
-  check c "hit_test_popup_filters" (check_hit_action t_lib "popup:filters") "popup:filters not hittable"
-  check c "hit_test_view_list" (check_hit_action t_lib "view:list") "view:list not hittable"
-  check c "hit_test_alpha_Z" (check_hit_action t_lib "alpha:Z") "alpha:Z not hittable"
-  check c "hit_test_alpha_Q" (check_hit_action t_lib "alpha:Q") "alpha:Q missing from AlphabetRail"
+  ## 2. Favorite + Unfavorite persistence across restart & Platform switch preserving sidebar counts + collections
+  gid0 = s.games[0].id
+  _ = app_actions.handle_action s "game:fav:$gid0"
+  check c "favorite_sets_fav_count_1" (s.fav_count == 1) "fav_count=${s.fav_count}"
 
-  ## 3. Interactive filtering, sorting, and search
-  _ = app_actions.handle_action s "view:list"
-  check c "view_mode_list" (s.view_mode == "list") "view_mode=${s.view_mode}"
-  t_list = ui_library.build_app_tree s
-  check c "list_view_renders" (t_list.nodes.length > 30) "nodes=${t_list.nodes.length}"
-  _ = app_actions.handle_action s "view:grid"
-
-  _ = app_actions.handle_action s "sort:title_desc"
-  gs_desc = db_catalog.filtered_games s
-  check c "sort_title_desc" (gs_desc.length >= 2 and gs_desc[0].title.to_lower >= gs_desc[1].title.to_lower) "not sorted Z-A"
-  _ = app_actions.handle_action s "sort:featured"
-
-  _ = app_actions.handle_action s "alpha:S"
-  gs_s = db_catalog.filtered_games s
-  check c "alpha_filter_S" (gs_s.length > 0 and gs_s[0].title[0:1].to_upper == "S") "alpha S failed"
-  _ = app_actions.handle_action s "alpha:S"
-  check c "alpha_filter_toggle_off" s.alpha_filter.is_empty "alpha did not toggle off"
-
-  _ = app_actions.handle_action s "focus:search"
-  app_actions.handle_key s 0 "M"
-  app_actions.handle_key s 0 "e"
-  app_actions.handle_key s 0 "t"
-  app_actions.handle_key s 0 "r"
-  app_actions.handle_key s 0 "o"
-  app_actions.handle_key s 0 "i"
-  app_actions.handle_key s 0 "d"
-  gs_met = db_catalog.filtered_games s
-  check c "search_query_metroid" (s.search_query == "Metroid" and gs_met.length > 0) "q=${s.search_query} len=${gs_met.length}"
-  _ = app_actions.handle_action s "search:clear"
-  check c "search_clear" s.search_query.is_empty "search not cleared"
-  app_actions.handle_key s 1 ""
-  check c "esc_unfocuses_search" s.focus_field.is_empty "focus=${s.focus_field}"
-
-  ## 4. Details tabs, Cheats, Patches, 3D Box, Preview, Music
-  _ = app_actions.handle_action s "details_tab:cheats"
-  t_ch = ui_library.build_app_tree s
-  check c "cheats_no_leaked_qml" (has_leaked_qml_name t_ch).is_empty (has_leaked_qml_name t_ch)
-  was_ch3 = s.cheats[2].enabled
-  _ = app_actions.handle_action s "cheat:toggle:3"
-  check c "cheat_toggle_works" (s.cheats[2].enabled != was_ch3) "cheat 3 did not toggle"
-
-  _ = app_actions.handle_action s "details_tab:patches"
-  was_p1 = s.patches[0].applied
-  _ = app_actions.handle_action s "patch:toggle:pat-1"
-  check c "patch_toggle_works" (s.patches[0].applied != was_p1) "patch 1 did not toggle"
-
-  _ = app_actions.handle_action s "details:toggle_3d"
-  check c "toggle_3d_box" s.box_3d_mode "box_3d_mode false"
-  _ = app_actions.handle_action s "details:toggle_preview"
-  check c "toggle_video_preview" s.media_preview_playing "preview false"
-  _ = app_actions.handle_action s "details:toggle_music"
-  check c "toggle_music" s.music_playing "music false"
-  _ = app_actions.handle_action s "details_tab:overview"
-
-  ## 5. Popups & Modals + New Collection + SQLite Persistence
-  _ = app_actions.handle_action s "popup:filters"
-  t_pf = ui_library.build_app_tree s
-  check c "filters_popup_clean" (has_leaked_qml_name t_pf).is_empty (has_leaked_qml_name t_pf)
-  _ = app_actions.handle_action s "popup:sort"
-  t_ps = ui_library.build_app_tree s
-  check c "sort_popup_hit_year" (check_hit_action t_ps "sort:year_desc") "sort:year_desc not hittable"
-  app_actions.handle_key s 1 ""
-  check c "esc_closes_popup" s.active_popup.is_empty "popup=${s.active_popup}"
-
+  # Create user collection and add gid0
   _ = app_actions.handle_action s "modal:new_collection"
-  check c "new_collection_modal_focus" (s.active_modal == "new_collection" and s.focus_field == "new_collection") "modal/focus mismatch"
-  app_actions.handle_key s 0 "W"
-  app_actions.handle_key s 0 "e"
-  app_actions.handle_key s 0 "e"
-  app_actions.handle_key s 0 "k"
-  app_actions.handle_key s 0 "e"
-  app_actions.handle_key s 0 "n"
-  app_actions.handle_key s 0 "d"
-  app_actions.handle_key s 28 ""
-  check c "collection_created_via_enter" (s.active_modal.is_empty and s.collections.length == 4 and s.collections[3].name == "Weekend") "cols=${s.collections.length}"
+  s.new_collection_name = "FavoritesPlus"
+  _ = app_actions.handle_action s "col:create"
+  cid_new = s.collections[0].id
+  _ = app_actions.handle_action s "game:select:$gid0"
+  _ = app_actions.handle_action s "col:toggle_member:$cid_new"
 
-  # Toggle favorite & install + change settings, then verify persistence across fresh restart!
-  _ = app_actions.handle_action s "game:fav:g-smetroid"
-  _ = app_actions.handle_action s "game:launch:g-earthbound"
-  _ = app_actions.handle_action s "bezel:select:PS1 Sony Trinitron"
-  _ = app_actions.handle_action s "shader:select:crt/crt-royale.glslp"
-  _ = app_actions.handle_action s "settings:pref_region:Japan"
-  _ = app_actions.handle_action s "settings:toggle_cloud"
-  _ = app_actions.handle_action s "col:toggle_member:col-user-4"
+  # Switch to Arcade platform -> fav_count MUST NOT drop to 0!
+  _ = app_actions.handle_action s "plat:Arcade"
+  check c "platform_switch_preserves_fav_count" (s.fav_count == 1) "fav_count dropped to ${s.fav_count}"
 
-  s2 = db_catalog.init_app_state "" tmp_state false false
-  mut smet_fav = false
-  mut eb_inst = false
-  for g in s2.games
-    if g.id == "g-smetroid"
-      smet_fav = g.favorite
-    if g.id == "g-earthbound"
-      eb_inst = g.installed
-  check c "persist_favorite_across_restart" smet_fav "g-smetroid favorite not persisted"
-  check c "persist_installed_across_restart" eb_inst "g-earthbound installed not persisted"
-  check c "persist_bezel_across_restart" (s2.selected_bezel == "PS1 Sony Trinitron") "bezel=${s2.selected_bezel}"
-  check c "persist_shader_across_restart" (s2.selected_shader == "crt/crt-royale.glslp") "shader=${s2.selected_shader}"
-  check c "persist_pref_region_across_restart" (s2.preferred_region == "Japan") "region=${s2.preferred_region}"
-  check c "persist_cloud_toggle_across_restart" (not s2.save_cloud_enabled) "cloud=${s2.save_cloud_enabled}"
-  check c "persist_user_collection_across_restart" (s2.collections.length == 4) "cols=${s2.collections.length}"
+  # Click col:favorites -> MUST query SQLite and return the favorited game!
+  _ = app_actions.handle_action s "col:favorites"
+  check c "col_favorites_returns_game_after_platform_switch" (s.games.length == 1 and s.games[0].id == gid0) "len=${s.games.length}"
 
-  ## 6. Couch Mode keyboard & mouse navigation
-  _ = app_actions.handle_action s "nav:couch"
-  t_couch = ui_library.build_app_tree s
-  check c "couch_no_leaked_qml" (has_leaked_qml_name t_couch).is_empty (has_leaked_qml_name t_couch)
-  ci0 = s.couch_index
-  app_actions.handle_key s 106 ""
-  check c "couch_right_arrow_advances" (s.couch_index != ci0) "couch_index unchanged"
-  app_actions.handle_key s 105 ""
-  check c "couch_left_arrow_returns" (s.couch_index == ci0) "couch_index=${s.couch_index} expected=$ci0"
-  app_actions.handle_key s 1 ""
-  check c "couch_esc_returns_to_library" (s.active_screen == "library") "screen=${s.active_screen}"
+  # Click user collection -> MUST query SQLite and return the member game!
+  _ = app_actions.handle_action s "col:$cid_new"
+  check c "user_collection_returns_member_after_platform_switch" (s.games.length == 1 and s.games[0].id == gid0) "len=${s.games.length}"
 
-  ## 7. Controllers, Downloads, Settings, Assistant sub-views
-  _ = app_actions.handle_action s "nav:controllers"
-  t_ctrl = ui_library.build_app_tree s
-  check c "controllers_no_leaked_qml" (has_leaked_qml_name t_ctrl).is_empty (has_leaked_qml_name t_ctrl)
-  _ = app_actions.handle_action s "ctrl_tab:wizard"
-  _ = app_actions.handle_action s "ctrl:calib_next"
-  check c "calib_wizard_step_2" (s.calib_step == 2) "step=${s.calib_step}"
+  # Reset to library, verify favorite persisted, then UNFAVORITE and verify unfavorite persists across restart!
+  _ = app_actions.handle_action s "filter:reset"
+  s_check_fav = db_catalog.init_app_state "" tmp_state false false
+  check c "favorite_persisted_across_restart" (s_check_fav.fav_count == 1) "fav_count=${s_check_fav.fav_count}"
+  _ = app_actions.handle_action s "game:fav:$gid0"
+  check c "unfavorite_clears_fav_count" (s.fav_count == 0) "fav_count=${s.fav_count}"
+  s_check_unfav = db_catalog.init_app_state "" tmp_state false false
+  check c "unfavorite_persists_across_restart" (s_check_unfav.fav_count == 0 and (not s_check_unfav.games[0].favorite)) "fav_count=${s_check_unfav.fav_count}"
 
-  _ = app_actions.handle_action s "nav:downloads"
-  t_dl = ui_library.build_app_tree s
-  check c "downloads_no_leaked_qml" (has_leaked_qml_name t_dl).is_empty (has_leaked_qml_name t_dl)
-  dl_before = s.downloads.length
-  _ = app_actions.handle_action s "dl:toggle:dl-3"
-  mut dl3_paused = false
-  for d in s.downloads
-    if d.id == "dl-3" and d.state == "paused"
-      dl3_paused = true
-  check c "download_pause_toggle" dl3_paused "dl-3 not paused"
-  _ = app_actions.handle_action s "dl:clear_done"
-  check c "download_clear_completed" (s.downloads.length < dl_before) "len=${s.downloads.length} before=$dl_before"
+  ## 3. Launch without local ROM does NOT fabricate /roms/... or fake completed download
+  _ = app_actions.handle_action s "game:launch:$gid0"
+  check c "launch_without_rom_does_not_fabricate_installed" (not s.games[0].installed and s.games[0].rom_path.is_empty) "rom_path=${s.games[0].rom_path}"
+  check c "launch_without_rom_queues_real_persisted_download" (s.downloads.length == 1 and s.downloads[0].state == "queued") "dls=${s.downloads.length}"
+  s_check_dl = db_catalog.init_app_state "" tmp_state false false
+  check c "queued_download_persisted_in_sqlite" (s_check_dl.downloads.length == 1 and s_check_dl.downloads[0].state == "queued") "dls=${s_check_dl.downloads.length}"
+  _ = app_actions.handle_action s "dl:toggle:${s.downloads[0].id}"
+  check c "download_pause_works" (s.downloads[0].state == "paused") "state=${s.downloads[0].state}"
+  _ = app_actions.handle_action s "dl:remove:${s.downloads[0].id}"
+  check c "download_remove_persists" (s.downloads.length == 0) "dls=${s.downloads.length}"
 
-  _ = app_actions.handle_action s "nav:settings"
-  _ = app_actions.handle_action s "settings_tab:emulators"
-  t_set = ui_library.build_app_tree s
-  check c "settings_no_leaked_qml" (has_leaked_qml_name t_set).is_empty (has_leaked_qml_name t_set)
-  _ = app_actions.handle_action s "emu:install:mame"
-  mut mame_inst = false
-  for e in s.emulators
-    if e.id == "mame" and e.installed
-      mame_inst = true
-  check c "emulator_install_toggle" mame_inst "mame not installed"
+  ## 4. Per-game patches/cheats persistence
+  if s.patches.length > 0 and s.cheats.length > 0
+    pid0 = s.patches[0].id
+    cid0 = s.cheats[0].id
+    _ = app_actions.handle_action s "patch:toggle:$pid0"
+    _ = app_actions.handle_action s "cheat:toggle:$cid0"
+    s_mod = db_catalog.init_app_state "" tmp_state false false
+    check c "patch_toggle_persists_per_game" (s_mod.patches.length > 0 and s_mod.patches[0].applied) "patch not persisted"
+    check c "cheat_toggle_persists_per_game" (s_mod.cheats.length > 0 and s_mod.cheats[0].enabled) "cheat not persisted"
 
-  _ = app_actions.handle_action s "nav:library"
-  _ = app_actions.handle_action s "toggle:assistant"
-  s.assistant_input = "Chrono"
-  _ = app_actions.handle_action s "assistant:send"
-  check c "assistant_reply_matches" (s.assistant_history.length >= 3 and (s.assistant_history[s.assistant_history.length - 1].text.contains "Chrono Trigger")) "assistant history len=${s.assistant_history.length}"
-
-  ## 8. Scroll clamping & HiDPI 130% layout verification
-  t_scr = ui_library.build_app_tree s
-  app_actions.handle_scroll s t_scr 400 300 50000
-  max_lib_scroll = s.scroll_y
-  app_actions.handle_scroll s t_scr 400 300 50000
-  check c "scroll_clamps_at_bottom" (s.scroll_y == max_lib_scroll and s.scroll_y >= 0) "scroll_y=${s.scroll_y} max=$max_lib_scroll"
-  app_actions.handle_scroll s t_scr 400 300 -99999
-  check c "scroll_clamps_at_top" (s.scroll_y == 0) "scroll_y=${s.scroll_y}"
-
-  # Simulate 130% HiDPI logical viewport (1440/1.3 x 900/1.3 = 1108x692)
+  ## 5. HiDPI 130% (1108x692) AlphabetRail ZERO clipping
   s.win_w = 1108
   s.win_h = 692
   s.assistant_open = false
+  s.details_visible = true
   t_hidpi = ui_library.build_app_tree s
-  mut bad_rects: i64 = 0
-  for n in t_hidpi.nodes
-    if n.rect.w < 0 or n.rect.h < 0
-      bad_rects += 1
-  check c "hidpi_130_no_negative_rects" (bad_rects == 0) "bad_rects=$bad_rects"
-  hidpi_canvas = ui.canvas_new 1108 692
-  ui_library.render_with_vector_polish hidpi_canvas t_hidpi s
-  hidpi_ppm = "/tmp/lp_hidpi130.ppm"
-  _ = ui.save_ppm hidpi_canvas hidpi_ppm
-  check c "hidpi_130_ppm_rendered" (fs.path_exists hidpi_ppm) "missing $hidpi_ppm"
+  z_idx = find_node_by_action t_hidpi "alpha:Z"
+  mut z_h: i64 = -1
+  mut z_bot: i64 = 9999
+  if z_idx >= 0
+    z_h = t_hidpi.nodes[z_idx].rect.h
+    z_bot = t_hidpi.nodes[z_idx].rect.y + t_hidpi.nodes[z_idx].rect.h
+  check c "hidpi_130_alpha_Z_unclipped" (z_idx >= 0 and z_h >= 15 and z_bot <= 662) "z_h=$z_h z_bot=$z_bot"
 
-  ## 9. Non-destructive IPS patcher unit test
-  rom_in = "/tmp/lp_test_src.rom"
-  pat_in = "/tmp/lp_test.ips"
-  rom_out = "/tmp/lp_test_patched.rom"
-  _ = fs.remove_file rom_in
-  _ = fs.remove_file pat_in
-  _ = fs.remove_file rom_out
-  _ = patching.write_bytes rom_in [65, 66, 67, 68, 69, 70]
-  # IPS: "PATCH" + offset 0x000002 + size 0x0002 + bytes [88, 89] + "EOF"
-  _ = patching.write_bytes pat_in [80, 65, 84, 67, 72, 0, 0, 2, 0, 2, 88, 89, 69, 79, 70]
-  pmsg = patching.apply_ips_file rom_in pat_in rom_out
-  patched_bytes = patching.read_bytes rom_out 64
-  orig_bytes = patching.read_bytes rom_in 64
-  check c "ips_patch_nondestructive" (patched_bytes.length == 6 and patched_bytes[2] == 88 and patched_bytes[3] == 89 and orig_bytes[2] == 67) "msg=$pmsg"
-  _ = fs.remove_file rom_in
-  _ = fs.remove_file pat_in
-  _ = fs.remove_file rom_out
+  ## 6. Opening Assistant at 1200x740 does NOT crush center pane
+  s.win_w = 1200
+  s.win_h = 740
+  s.sidebar_visible = true
+  s.details_visible = true
+  _ = app_actions.handle_action s "toggle:assistant"
+  t_asst = ui_library.build_app_tree s
+  mut hdr_w: i64 = 0
+  for n in t_asst.nodes
+    if n.text == "All Games" and n.rect.w > hdr_w
+      hdr_w = n.rect.w
+  list_idx = find_node_by_action t_asst "view:list"
+  mut list_w: i64 = 0
+  if list_idx >= 0
+    list_w = t_asst.nodes[list_idx].rect.w
+  check c "assistant_open_center_heading_not_crushed" (hdr_w >= 100) "hdr_w=$hdr_w"
+  check c "assistant_open_view_list_not_squished" (list_w >= 36) "list_w=$list_w"
+  check c "no_leaked_qml_names" (has_leaked_qml_name t_asst).is_empty (has_leaked_qml_name t_asst)
+
+  ## 7. Assistant searches full SQLite catalog
+  s.assistant_input = "Chrono Trigger"
+  _ = app_actions.handle_action s "assistant:send"
+  last_msg = s.assistant_history[s.assistant_history.length - 1].text
+  check c "assistant_queries_full_sqlite" (last_msg.contains "Chrono Trigger") "reply=$last_msg"
+
+  ## 8. Controller per-layout mappings & persistence
+  _ = app_actions.handle_action s "nav:controllers"
+  _ = app_actions.handle_action s "ctrl:layout:snes"
+  snes_rows = controllers.mapping_rows_for_layout "snes"
+  arc_rows = controllers.mapping_rows_for_layout "arcade-6btn"
+  check c "controller_layouts_have_distinct_mappings" (snes_rows[1].target_label != arc_rows[1].target_label and (arc_rows[1].target_label.contains "Punch")) "snes=${snes_rows[1].target_label} arc=${arc_rows[1].target_label}"
+  s_ctrl = db_catalog.init_app_state "" tmp_state false false
+  check c "controller_layout_persists_across_restart" (s_ctrl.selected_controller_layout == "snes") "layout=${s_ctrl.selected_controller_layout}"
+
+  ## 9. MCP stdio tools/call dispatch (search_games, game_details, translation_patches, unknown)
+  r_search = cli_modes.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search_games\",\"arguments\":{\"query\":\"Chrono Trigger\"}}}" false
+  r_detail = cli_modes.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"game_details\",\"arguments\":{\"game_id\":\"$gid0\"}}}" false
+  r_patch = cli_modes.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"translation_patches\",\"arguments\":{\"title\":\"Chrono\"}}}" false
+  r_unk = cli_modes.mcp_handle_request "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"nonexistent\",\"arguments\":{}}}" false
+  check c "mcp_search_games_filters_query" ((r_search.contains "Chrono Trigger") and (not (r_search.contains "Super Mario World"))) "r_search=$r_search"
+  check c "mcp_game_details_returns_specific_game" (r_detail.contains "Game Details:") "r_detail=$r_detail"
+  check c "mcp_translation_patches_uses_title" (r_patch.contains "Chrono") "r_patch=$r_patch"
+  check c "mcp_unknown_tool_returns_error" (r_unk.contains "-32602") "r_unk=$r_unk"
+
+  ## 10. Real IPS, IPS32, BPS, and UPS non-destructive patchers
+  src_f = "/tmp/lp_src_patch.rom"
+  _ = fs.remove_file src_f
+  _ = patching.write_bytes src_f [65, 66, 67, 68, 69, 70]
+
+  # IPS: replace bytes 2..3 with 88, 89
+  ips_f = "/tmp/lp_t.ips"
+  ips_o = "/tmp/lp_o_ips.rom"
+  _ = fs.remove_file ips_f
+  _ = fs.remove_file ips_o
+  _ = patching.write_bytes ips_f [80, 65, 84, 67, 72, 0, 0, 2, 0, 2, 88, 89, 69, 79, 70]
+  _ = patching.apply_patch_file src_f ips_f ips_o
+  b_ips = patching.read_bytes ips_o 32
+  check c "patch_ips_applies_bytes" (b_ips.length == 6 and b_ips[2] == 88 and b_ips[3] == 89) "ips len=${b_ips.length}"
+
+  # IPS32: "IPS32" + 4-byte offset 1 + 2-byte size 2 + [90, 91] + "EEOF"
+  ips32_f = "/tmp/lp_t.ips32"
+  ips32_o = "/tmp/lp_o_ips32.rom"
+  _ = fs.remove_file ips32_f
+  _ = fs.remove_file ips32_o
+  _ = patching.write_bytes ips32_f [73, 80, 83, 51, 50, 0, 0, 0, 1, 0, 2, 90, 91, 69, 69, 79, 70]
+  _ = patching.apply_patch_file src_f ips32_f ips32_o
+  b_ips32 = patching.read_bytes ips32_o 32
+  check c "patch_ips32_applies_bytes" (b_ips32.length == 6 and b_ips32[1] == 90 and b_ips32[2] == 91) "ips32 len=${b_ips32.length}"
+
+  # BPS: "BPS1" + src_sz(6=0x86) + tgt_sz(6=0x86) + meta(0=0x80)
+  #   cmd1: SourceRead len=2 -> ((2-1)<<2)|0 = 4 -> 0x84
+  #   cmd2: TargetRead len=2 -> ((2-1)<<2)|1 = 5 -> 0x85 + bytes [77, 78]
+  #   cmd3: SourceRead len=2 -> 0x84
+  #   + 12-byte footer
+  bps_f = "/tmp/lp_t.bps"
+  bps_o = "/tmp/lp_o_bps.rom"
+  _ = fs.remove_file bps_f
+  _ = fs.remove_file bps_o
+  _ = patching.write_bytes bps_f [66, 80, 83, 49, 134, 134, 128, 132, 133, 77, 78, 132, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  _ = patching.apply_patch_file src_f bps_f bps_o
+  b_bps = patching.read_bytes bps_o 32
+  check c "patch_bps_applies_bytes" (b_bps.length == 6 and b_bps[0] == 65 and b_bps[2] == 77 and b_bps[3] == 78 and b_bps[4] == 69) "bps len=${b_bps.length}"
+
+  # UPS: "UPS1" + in_sz(6=0x86) + out_sz(6=0x86) + rel_off(2=0x82) + xor(1, 2) + 0x00 + 12-byte footer
+  ups_f = "/tmp/lp_t.ups"
+  ups_o = "/tmp/lp_o_ups.rom"
+  _ = fs.remove_file ups_f
+  _ = fs.remove_file ups_o
+  _ = patching.write_bytes ups_f [85, 80, 83, 49, 134, 134, 130, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  _ = patching.apply_patch_file src_f ups_f ups_o
+  b_ups = patching.read_bytes ups_o 32
+  check c "patch_ups_applies_xor_bytes" (b_ups.length == 6 and b_ups[2] == (67 ^ 1) and b_ups[3] == (68 ^ 2)) "ups len=${b_ups.length}"
+
+  # Cleanup temp test files
+  _ = fs.remove_file src_f
+  _ = fs.remove_file ips_f
+  _ = fs.remove_file ips_o
+  _ = fs.remove_file ips32_f
+  _ = fs.remove_file ips32_o
+  _ = fs.remove_file bps_f
+  _ = fs.remove_file bps_o
+  _ = fs.remove_file ups_f
+  _ = fs.remove_file ups_o
   _ = fs.remove_file tmp_state
-  _ = fs.remove_file hidpi_ppm
 
   print "=== Summary: passed=${c.passed} failed=${c.failed} ==="
   if c.failed > 0

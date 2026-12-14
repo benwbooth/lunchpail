@@ -58,11 +58,15 @@ def handle_action inout s:AppState act:String -> bool
     return false
   if act == "toggle:details"
     s.details_visible = not s.details_visible
+    if s.details_visible and s.win_w < 1380
+      s.assistant_open = false
     return false
   if act == "toggle:assistant"
     s.assistant_open = not s.assistant_open
     if s.assistant_open
       s.focus_field = "assistant"
+      if s.win_w < 1380
+        s.details_visible = false
     elif s.focus_field == "assistant"
       s.focus_field = ""
     return false
@@ -81,13 +85,29 @@ def handle_action inout s:AppState act:String -> bool
     s.view_mode = act[5:]
     s.scroll_y = 0
     return false
+  if act == "page:prev"
+    if s.page_offset >= s.page_size
+      s.page_offset = s.page_offset - s.page_size
+    else
+      s.page_offset = 0
+    s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
+    return false
+  if act == "page:next"
+    if (s.page_offset + s.page_size) < s.total_filtered_games
+      s.page_offset = s.page_offset + s.page_size
+      s.scroll_y = 0
+      db_catalog.refresh_catalog_view s
+    return false
   if act.starts_with "sort:"
     s.sort_by = act[5:]
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
   if act == "search:clear"
     s.search_query = ""
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
@@ -126,27 +146,32 @@ def handle_action inout s:AppState act:String -> bool
     return false
   if act.starts_with "ctrl:layout:"
     s.selected_controller_layout = act[12:]
-    s.toast_msg = "Selected controller layout: ${s.selected_controller_layout}"
+    db_catalog.save_state_settings s
+    db_catalog.persist_controller_profile s.state_db_path "active" s.selected_controller_layout s.selected_controller_layout "{\"layout\":\"${s.selected_controller_layout}\"}"
+    s.toast_msg = "Selected & saved controller layout: ${s.selected_controller_layout}"
     return false
   if act == "ctrl:calib_next"
     if s.calib_step < 4
       s.calib_step = s.calib_step + 1
     else
       s.calib_step = 1
-      s.toast_msg = "Controller calibration profile saved"
+      db_catalog.persist_controller_profile s.state_db_path "calib-${s.selected_controller_layout}" "Calibrated ${s.selected_controller_layout}" s.selected_controller_layout "{\"calibrated\":true,\"deadzone\":0.08}"
+      s.toast_msg = "Saved calibration profile for ${s.selected_controller_layout}"
     return false
   if act == "ctrl:calib_prev"
     if s.calib_step > 1
       s.calib_step = s.calib_step - 1
     return false
   if act == "ctrl:auto_setup"
-    s.toast_msg = "Applied MAME/FBNeo automatic input contract"
+    db_catalog.persist_controller_profile s.state_db_path "arcade-auto" "Arcade Autoconfig" "arcade-6btn" "{\"mame\":true,\"fbneo\":true,\"buttons\":6}"
+    s.toast_msg = "Saved MAME/FBNeo arcade input contract to state DB"
     return false
 
   if act.starts_with "plat:"
     s.active_screen = "library"
     s.selected_collection = ""
     s.selected_platform = act[5:]
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
@@ -183,7 +208,9 @@ def handle_action inout s:AppState act:String -> bool
     s.active_screen = "library"
     s.selected_platform = ""
     s.selected_collection = act[4:]
+    s.page_offset = 0
     s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
     return false
   if act.starts_with "alpha:"
     ch = act[6:]
@@ -191,28 +218,34 @@ def handle_action inout s:AppState act:String -> bool
       s.alpha_filter = ""
     else
       s.alpha_filter = ch
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
 
   if act.starts_with "filter:region:"
     s.filter_region = act[14:]
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
   if act == "filter:toggle_adult"
     s.hide_adult = not s.hide_adult
+    s.page_offset = 0
     db_catalog.save_state_settings s
     db_catalog.refresh_catalog_view s
     return false
   if act == "filter:toggle_nonretail"
     s.hide_non_retail = not s.hide_non_retail
+    s.page_offset = 0
     db_catalog.save_state_settings s
     db_catalog.refresh_catalog_view s
     return false
   if act == "filter:toggle_installed"
     s.installed_only = not s.installed_only
+    s.page_offset = 0
     s.scroll_y = 0
+    db_catalog.refresh_catalog_view s
     return false
   if act == "filter:reset"
     s.search_query = ""
@@ -222,6 +255,7 @@ def handle_action inout s:AppState act:String -> bool
     s.alpha_filter = ""
     s.filter_region = ""
     s.installed_only = false
+    s.page_offset = 0
     s.scroll_y = 0
     db_catalog.refresh_catalog_view s
     return false
@@ -233,13 +267,16 @@ def handle_action inout s:AppState act:String -> bool
   if act.starts_with "game:select:"
     s.selected_game_id = act[12:]
     s.details_visible = true
+    if s.win_w < 1380
+      s.assistant_open = false
     s.details_scroll_y = 0
+    db_catalog.load_game_mods_for_selected s
     return false
   if act.starts_with "game:fav:"
     db_catalog.toggle_favorite s act[9:]
     return false
   if act.starts_with "game:launch:"
-    db_catalog.toggle_installed s act[12:]
+    db_catalog.launch_game s act[12:]
     return false
   if act == "game:random"
     gs = db_catalog.filtered_games s
@@ -247,6 +284,7 @@ def handle_action inout s:AppState act:String -> bool
       idx = (os_monotonic_ms ()) % gs.length
       s.selected_game_id = gs[idx].id
       s.details_visible = true
+      db_catalog.load_game_mods_for_selected s
       s.toast_msg = "Picked random game: ${gs[idx].title}"
     return false
 
@@ -268,6 +306,7 @@ def handle_action inout s:AppState act:String -> bool
       if p.id == pid
         p.applied = not p.applied
         s.patches[i] = p
+        db_catalog.persist_mod_toggle s.state_db_path p.id p.game_id p.name p.kind p.applied
         s.toast_msg = "Updated patch: ${p.name}"
         break
       i += 1
@@ -281,6 +320,7 @@ def handle_action inout s:AppState act:String -> bool
       if c.id == cid
         c.enabled = not c.enabled
         s.cheats[i] = c
+        db_catalog.persist_mod_toggle s.state_db_path c.id c.game_id c.name "cheat" c.enabled
         mut st_txt = "Disabled"
         if c.enabled
           st_txt = "Enabled"
@@ -295,12 +335,16 @@ def handle_action inout s:AppState act:String -> bool
     while i < s.emulators.length
       mut e = s.emulators[i]
       if e.id == eid
-        e.installed = not e.installed
-        s.emulators[i] = e
-        if e.installed
-          s.toast_msg = "Installed emulator runtime: ${e.name}"
+        if not e.installed
+          s.toast_msg = "Cannot enable ${e.name}: '${e.binary_name}' not found on host PATH"
         else
-          s.toast_msg = "Removed emulator runtime: ${e.name}"
+          e.enabled = not e.enabled
+          s.emulators[i] = e
+          db_catalog.persist_emulator_state s.state_db_path e.id e.enabled e.binary_path
+          if e.enabled
+            s.toast_msg = "Enabled emulator runtime: ${e.name} (${e.binary_path})"
+          else
+            s.toast_msg = "Disabled emulator runtime: ${e.name}"
         break
       i += 1
     return false
@@ -312,12 +356,13 @@ def handle_action inout s:AppState act:String -> bool
       mut d = s.downloads[i]
       if d.id == did
         if d.state == "paused"
-          d.state = "downloading"
+          d.state = "queued"
           s.toast_msg = "Resumed download: ${d.title}"
         else
           d.state = "paused"
           s.toast_msg = "Paused download: ${d.title}"
         s.downloads[i] = d
+        db_catalog.persist_download s.state_db_path d
         break
       i += 1
     return false
@@ -328,6 +373,7 @@ def handle_action inout s:AppState act:String -> bool
       if d.id != did
         kept.push d
     s.downloads = kept
+    db_catalog.delete_download_from_state s.state_db_path did
     s.toast_msg = "Removed download from queue"
     return false
   if act == "dl:clear_done"
@@ -336,6 +382,7 @@ def handle_action inout s:AppState act:String -> bool
       if d.state != "completed"
         kept.push d
     s.downloads = kept
+    db_catalog.clear_completed_downloads_in_state s.state_db_path
     s.toast_msg = "Cleared completed downloads"
     return false
 
@@ -364,7 +411,8 @@ def handle_action inout s:AppState act:String -> bool
     db_catalog.save_state_settings s
     return false
   if act == "settings:save_recovery"
-    s.toast_msg = "Verified 4 local save snapshots · 0 conflicts"
+    snap_cnt = db_catalog.scan_save_snapshots
+    s.toast_msg = "Scanned local save directories: found $snap_cnt save/state files"
     return false
   if act == "assistant:toggle_captions"
     s.voice_captions_on = not s.voice_captions_on
@@ -373,15 +421,7 @@ def handle_action inout s:AppState act:String -> bool
     q = s.assistant_input.trim
     if not q.is_empty
       s.assistant_history.push (AssistantMessage { role: "user", text: q })
-      mut hits: Array[String] = []
-      for g in s.games
-        if (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower) or (g.genre.to_lower.contains q.to_lower)
-          hits.push "${g.title} (${g.platform}, ${g.year})"
-          if hits.length >= 3
-            break
-      mut reply = "Checked catalog: try Chrono Trigger, Super Metroid, or Castlevania: SotN."
-      if hits.length > 0
-        reply = "Catalog matches: ${hits.join "; "}."
+      reply = db_catalog.query_assistant_reply s q
       s.assistant_history.push (AssistantMessage { role: "assistant", text: reply })
       s.assistant_input = ""
     return false

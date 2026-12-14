@@ -1,7 +1,8 @@
-## Canonical SQLite catalog + state DB + complete application state for Lunchpail (pure BenLang).
+## Canonical SQLite catalog + state DB + real system probes for Lunchpail (pure BenLang).
 import env
 import fs
 import hash
+import process
 import sqlite
 import string
 
@@ -46,6 +47,7 @@ struct CollectionItem
 
 struct DownloadJobItem
   id: String
+  game_id: String
   title: String
   platform: String
   source: String
@@ -56,6 +58,7 @@ struct DownloadJobItem
 
 struct PatchItem
   id: String
+  game_id: String
   name: String
   kind: String
   author: String
@@ -65,6 +68,7 @@ struct PatchItem
 
 struct CheatItem
   id: String
+  game_id: String
   name: String
   code_desc: String
   enabled: bool
@@ -79,9 +83,12 @@ struct AchievementItem
 struct EmulatorItem
   id: String
   name: String
+  binary_name: String
+  binary_path: String
   platforms: String
   version: String
   installed: bool
+  enabled: bool
   shader: String
   bezel: String
 
@@ -89,6 +96,7 @@ struct FirmwareItem
   platform: String
   filename: String
   sha256: String
+  found_path: String
   present: bool
   required: bool
 
@@ -131,6 +139,11 @@ struct AppState
   hide_non_retail: bool
   installed_only: bool
   sort_by: String
+  page_offset: i64
+  page_size: i64
+  total_filtered_games: i64
+  fav_count: i64
+  recent_count: i64
   box_3d_mode: bool
   media_preview_playing: bool
   music_playing: bool
@@ -172,7 +185,7 @@ def sql_esc s:String -> String
   s.replace "'" "''"
 
 def state_schema_sql -> String
-  "PRAGMA foreign_keys = ON;\nCREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nINSERT OR IGNORE INTO schema_migrations (version, name) VALUES (1, 'lunchpail-ben state v1');\nCREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), rom_directory TEXT NOT NULL DEFAULT '', file_link_mode TEXT NOT NULL DEFAULT 'copy', preferred_region TEXT NOT NULL DEFAULT 'USA', onboarding_complete INTEGER NOT NULL DEFAULT 0, qbittorrent_host TEXT NOT NULL DEFAULT 'http://127.0.0.1:8080', save_cloud_enabled INTEGER NOT NULL DEFAULT 1, selected_bezel TEXT NOT NULL DEFAULT 'Orionsangel Arcade', selected_shader TEXT NOT NULL DEFAULT 'crt/crt-geom.glslp', hide_adult INTEGER NOT NULL DEFAULT 1, hide_non_retail INTEGER NOT NULL DEFAULT 0, ra_enabled INTEGER NOT NULL DEFAULT 1);\nINSERT OR IGNORE INTO app_settings (id) VALUES (1);\nCREATE TABLE IF NOT EXISTS favorite_games (game_id TEXT PRIMARY KEY, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS installed_games (game_id TEXT PRIMARY KEY, title TEXT NOT NULL, platform TEXT NOT NULL, rom_path TEXT NOT NULL, installed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS user_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'manual');\nCREATE TABLE IF NOT EXISTS user_collection_games (collection_id TEXT NOT NULL, game_id TEXT NOT NULL, PRIMARY KEY (collection_id, game_id));\nCREATE TABLE IF NOT EXISTS download_jobs (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, title TEXT NOT NULL, platform TEXT NOT NULL, source_kind TEXT NOT NULL, state TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0.0);\nCREATE TABLE IF NOT EXISTS game_activity (game_id TEXT PRIMARY KEY, play_count INTEGER NOT NULL DEFAULT 0, last_played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, completion TEXT NOT NULL DEFAULT 'not_started');\nCREATE TABLE IF NOT EXISTS game_mod_profiles (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, patch_name TEXT NOT NULL, patch_kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);\nCREATE TABLE IF NOT EXISTS controller_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, layout_id TEXT NOT NULL, mapping_json TEXT NOT NULL DEFAULT '{}');\nCREATE TABLE IF NOT EXISTS firmware_files (id TEXT PRIMARY KEY, platform TEXT NOT NULL, file_name TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '', present INTEGER NOT NULL DEFAULT 0);\nCREATE TABLE IF NOT EXISTS library_audit_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, scanned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, total_roms INTEGER NOT NULL DEFAULT 0, matched_roms INTEGER NOT NULL DEFAULT 0);"
+  "PRAGMA foreign_keys = ON;\nCREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nINSERT OR IGNORE INTO schema_migrations (version, name) VALUES (1, 'lunchpail-ben state v1');\nCREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), rom_directory TEXT NOT NULL DEFAULT '', file_link_mode TEXT NOT NULL DEFAULT 'copy', preferred_region TEXT NOT NULL DEFAULT 'USA', onboarding_complete INTEGER NOT NULL DEFAULT 0, qbittorrent_host TEXT NOT NULL DEFAULT 'http://127.0.0.1:8080', save_cloud_enabled INTEGER NOT NULL DEFAULT 1, selected_bezel TEXT NOT NULL DEFAULT 'Orionsangel Arcade', selected_shader TEXT NOT NULL DEFAULT 'crt/crt-geom.glslp', hide_adult INTEGER NOT NULL DEFAULT 1, hide_non_retail INTEGER NOT NULL DEFAULT 0, ra_enabled INTEGER NOT NULL DEFAULT 1, selected_controller_layout TEXT NOT NULL DEFAULT 'brawler64');\nINSERT OR IGNORE INTO app_settings (id) VALUES (1);\nCREATE TABLE IF NOT EXISTS favorite_games (game_id TEXT PRIMARY KEY, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS installed_games (game_id TEXT PRIMARY KEY, title TEXT NOT NULL, platform TEXT NOT NULL, rom_path TEXT NOT NULL, installed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);\nCREATE TABLE IF NOT EXISTS user_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'manual');\nCREATE TABLE IF NOT EXISTS user_collection_games (collection_id TEXT NOT NULL, game_id TEXT NOT NULL, PRIMARY KEY (collection_id, game_id));\nCREATE TABLE IF NOT EXISTS download_jobs (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, title TEXT NOT NULL, platform TEXT NOT NULL, source_kind TEXT NOT NULL, state TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0.0, size_str TEXT NOT NULL DEFAULT '', payload_file TEXT NOT NULL DEFAULT '');\nCREATE TABLE IF NOT EXISTS game_activity (game_id TEXT PRIMARY KEY, play_count INTEGER NOT NULL DEFAULT 0, last_played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, completion TEXT NOT NULL DEFAULT 'not_started');\nCREATE TABLE IF NOT EXISTS game_mod_profiles (id TEXT PRIMARY KEY, game_id TEXT NOT NULL, patch_name TEXT NOT NULL, patch_kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);\nCREATE TABLE IF NOT EXISTS managed_emulators (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, binary_path TEXT NOT NULL DEFAULT '');\nCREATE TABLE IF NOT EXISTS controller_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, layout_id TEXT NOT NULL, mapping_json TEXT NOT NULL DEFAULT '{}');\nCREATE TABLE IF NOT EXISTS firmware_files (id TEXT PRIMARY KEY, platform TEXT NOT NULL, file_name TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '', present INTEGER NOT NULL DEFAULT 0);\nCREATE TABLE IF NOT EXISTS library_audit_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, scanned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, total_roms INTEGER NOT NULL DEFAULT 0, matched_roms INTEGER NOT NULL DEFAULT 0);"
 
 def init_state_database path:String -> bool
   if path.is_empty
@@ -184,11 +197,13 @@ def init_state_database path:String -> bool
   if not (sqlite.is_open db)
     return false
   _ = sqlite.exec db state_schema_sql
-  # Ensure columns exist on older ben_state.db files
   _ = sqlite.exec db "ALTER TABLE app_settings ADD COLUMN selected_shader TEXT NOT NULL DEFAULT 'crt/crt-geom.glslp'"
   _ = sqlite.exec db "ALTER TABLE app_settings ADD COLUMN hide_adult INTEGER NOT NULL DEFAULT 1"
   _ = sqlite.exec db "ALTER TABLE app_settings ADD COLUMN hide_non_retail INTEGER NOT NULL DEFAULT 0"
   _ = sqlite.exec db "ALTER TABLE app_settings ADD COLUMN ra_enabled INTEGER NOT NULL DEFAULT 1"
+  _ = sqlite.exec db "ALTER TABLE app_settings ADD COLUMN selected_controller_layout TEXT NOT NULL DEFAULT 'brawler64'"
+  _ = sqlite.exec db "ALTER TABLE download_jobs ADD COLUMN size_str TEXT NOT NULL DEFAULT ''"
+  _ = sqlite.exec db "ALTER TABLE download_jobs ADD COLUMN payload_file TEXT NOT NULL DEFAULT ''"
   sqlite.close db
   fs.path_exists path
 
@@ -220,7 +235,8 @@ def save_state_settings s:AppState -> ()
   bz = sql_esc s.selected_bezel
   sh = sql_esc s.selected_shader
   pr = sql_esc s.preferred_region
-  _ = sqlite.exec db "UPDATE app_settings SET save_cloud_enabled=$sc, selected_bezel='$bz', selected_shader='$sh', preferred_region='$pr', hide_adult=$ha, hide_non_retail=$hnr, ra_enabled=$ra, onboarding_complete=$ob WHERE id=1"
+  cl = sql_esc s.selected_controller_layout
+  _ = sqlite.exec db "UPDATE app_settings SET save_cloud_enabled=$sc, selected_bezel='$bz', selected_shader='$sh', preferred_region='$pr', hide_adult=$ha, hide_non_retail=$hnr, ra_enabled=$ra, onboarding_complete=$ob, selected_controller_layout='$cl' WHERE id=1"
   sqlite.close db
 
 def persist_favorite state_db_path:String gid:String is_fav:bool -> ()
@@ -275,6 +291,180 @@ def persist_collection_member state_db_path:String cid:String gid:String add:boo
   else
     _ = sqlite.exec db "DELETE FROM user_collection_games WHERE collection_id='$ec' AND game_id='$eg'"
   sqlite.close db
+
+def persist_download state_db_path:String d:DownloadJobItem -> ()
+  if state_db_path.is_empty or d.id.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "INSERT OR REPLACE INTO download_jobs (id, game_id, title, platform, source_kind, state, progress, size_str, payload_file) VALUES ('${sql_esc d.id}', '${sql_esc d.game_id}', '${sql_esc d.title}', '${sql_esc d.platform}', '${sql_esc d.source}', '${sql_esc d.state}', ${d.progress}, '${sql_esc d.size_str}', '${sql_esc d.payload_file}')"
+  sqlite.close db
+
+def delete_download_from_state state_db_path:String did:String -> ()
+  if state_db_path.is_empty or did.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM download_jobs WHERE id='${sql_esc did}'"
+  sqlite.close db
+
+def clear_completed_downloads_in_state state_db_path:String -> ()
+  if state_db_path.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM download_jobs WHERE state='completed'"
+  sqlite.close db
+
+def load_downloads_from_state state_db_path:String -> Array[DownloadJobItem]
+  mut out: Array[DownloadJobItem] = []
+  if state_db_path.is_empty or (not (fs.path_exists state_db_path))
+    return out
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, game_id, title, platform, source_kind, state, CAST(progress AS INTEGER), COALESCE(size_str,''), COALESCE(payload_file,'') FROM download_jobs ORDER BY id DESC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 9
+      out.push (DownloadJobItem {
+        id: r[0], game_id: r[1], title: r[2], platform: r[3],
+        source: r[4], state: r[5], progress: string.parse_i64 r[6] 0,
+        size_str: r[7], payload_file: r[8]
+      })
+  out
+
+def persist_mod_toggle state_db_path:String mod_id:String gid:String name:String kind:String enabled:bool -> ()
+  if state_db_path.is_empty or mod_id.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  mut en: i64 = 0
+  if enabled
+    en = 1
+  _ = sqlite.exec db "INSERT OR REPLACE INTO game_mod_profiles (id, game_id, patch_name, patch_kind, enabled) VALUES ('${sql_esc mod_id}', '${sql_esc gid}', '${sql_esc name}', '${sql_esc kind}', $en)"
+  sqlite.close db
+
+def persist_emulator_state state_db_path:String eid:String enabled:bool bin_path:String -> ()
+  if state_db_path.is_empty or eid.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  mut en: i64 = 0
+  if enabled
+    en = 1
+  _ = sqlite.exec db "INSERT OR REPLACE INTO managed_emulators (id, enabled, binary_path) VALUES ('${sql_esc eid}', $en, '${sql_esc bin_path}')"
+  sqlite.close db
+
+def persist_controller_profile state_db_path:String pid:String name:String layout_id:String mapping_json:String -> ()
+  if state_db_path.is_empty or pid.is_empty
+    return ()
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "INSERT OR REPLACE INTO controller_profiles (id, name, layout_id, mapping_json) VALUES ('${sql_esc pid}', '${sql_esc name}', '${sql_esc layout_id}', '${sql_esc mapping_json}')"
+  sqlite.close db
+
+def detect_binary names:Array[String] -> String
+  for nm in names
+    res = process.run_sh "command -v $nm 2>/dev/null || true"
+    if res.is_ok
+      p = (res.value_or "").trim
+      if not p.is_empty
+        return p
+  ""
+
+def detect_system_emulators state_db_path:String -> Array[EmulatorItem]
+  ra_bin = detect_binary ["retroarch"]
+  dol_bin = detect_binary ["dolphin-emu", "dolphin-emu-nogui"]
+  duck_bin = detect_binary ["duckstation-qt", "duckstation"]
+  pcsx2_bin = detect_binary ["pcsx2-qt", "pcsx2"]
+  mgba_bin = detect_binary ["mgba-qt", "mgba"]
+  mame_bin = detect_binary ["mame"]
+  snes_bin = detect_binary ["snes9x-gtk", "snes9x"]
+
+  mut emus: Array[EmulatorItem] = [
+    EmulatorItem { id: "retroarch", name: "RetroArch (libretro)", binary_name: "retroarch", binary_path: ra_bin, platforms: "NES · SNES · N64 · PS1 · GBA · Arcade", version: "system", installed: not ra_bin.is_empty, enabled: not ra_bin.is_empty, shader: "crt/crt-geom.glslp", bezel: "Orionsangel" },
+    EmulatorItem { id: "dolphin", name: "Dolphin Emulator", binary_name: "dolphin-emu", binary_path: dol_bin, platforms: "GameCube · Wii", version: "system", installed: not dol_bin.is_empty, enabled: not dol_bin.is_empty, shader: "none", bezel: "None" },
+    EmulatorItem { id: "duckstation", name: "DuckStation", binary_name: "duckstation-qt", binary_path: duck_bin, platforms: "Sony PlayStation", version: "system", installed: not duck_bin.is_empty, enabled: not duck_bin.is_empty, shader: "crt/lottes", bezel: "PS1 CRT" },
+    EmulatorItem { id: "pcsx2", name: "PCSX2", binary_name: "pcsx2-qt", binary_path: pcsx2_bin, platforms: "Sony PlayStation 2", version: "system", installed: not pcsx2_bin.is_empty, enabled: not pcsx2_bin.is_empty, shader: "none", bezel: "None" },
+    EmulatorItem { id: "mgba", name: "mGBA Standalone", binary_name: "mgba-qt", binary_path: mgba_bin, platforms: "Game Boy · GBC · GBA", version: "system", installed: not mgba_bin.is_empty, enabled: not mgba_bin.is_empty, shader: "handheld/lcd-grid-v2", bezel: "GBA Slate" },
+    EmulatorItem { id: "snes9x", name: "Snes9x", binary_name: "snes9x-gtk", binary_path: snes_bin, platforms: "Super Nintendo Entertainment System", version: "system", installed: not snes_bin.is_empty, enabled: not snes_bin.is_empty, shader: "none", bezel: "None" },
+    EmulatorItem { id: "mame", name: "MAME / FBNeo", binary_name: "mame", binary_path: mame_bin, platforms: "Arcade · Neo Geo · CPS-III", version: "system", installed: not mame_bin.is_empty, enabled: not mame_bin.is_empty, shader: "crt/crt-royale", bezel: "Arcade Cabinet" }
+  ]
+
+  if not state_db_path.is_empty and (fs.path_exists state_db_path)
+    mut db = sqlite.open state_db_path
+    if sqlite.is_open db
+      rows = sqlite.query db "SELECT id, enabled, binary_path FROM managed_emulators"
+      sqlite.close db
+      mut i: i64 = 0
+      while i < emus.length
+        mut e = emus[i]
+        for r in rows
+          if r.length >= 3 and r[0] == e.id
+            e.enabled = r[1] != "0"
+            if not r[2].is_empty and (fs.path_exists r[2])
+              e.binary_path = r[2]
+              e.installed = true
+        emus[i] = e
+        i += 1
+  emus
+
+def scan_firmware_files -> Array[FirmwareItem]
+  home = env.get_env_or "HOME" "/tmp"
+  search_dirs = [
+    "$home/.local/share/lunchpail/firmware",
+    "$home/.local/share/lunchpail/firmware/packages",
+    "$home/.config/retroarch/system"
+  ]
+  specs = [
+    ["Sony PlayStation", "scph5501.bin", "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef", "1"],
+    ["Game Boy Advance", "gba_bios.bin", "fd2547724b505f487e6dcb29ec2ecff3af35a841a77ab2e85fd87350abd36570", "0"],
+    ["Sega Saturn", "sega_101.bin", "dcfef4b99605f872b6c3b6d05c045385cdea3d1b702906a0ed930df7bcb7deac", "1"],
+    ["Nintendo DS", "bios7.bin", "6d96a6955a076253724b838c5a2c6b6c28f782c10891439285b3c4d4d13e146f", "1"],
+    ["Nintendo DS", "bios9.bin", "2f9e2234389820713c40153d962f67a3e87039f49a0102837864264667798359", "1"],
+    ["Famicom Disk System", "disksys.rom", "99c18490ed9002d9c6d999b9d8d15be5c051bdfa7cc7e73318053c9a994b0178", "1"]
+  ]
+  mut out: Array[FirmwareItem] = []
+  for sp in specs
+    fname = sp[1]
+    mut fpath = ""
+    for d in search_dirs
+      cand = "$d/$fname"
+      if fs.path_exists cand
+        fpath = cand
+        break
+    out.push (FirmwareItem {
+      platform: sp[0],
+      filename: fname,
+      sha256: sp[2],
+      found_path: fpath,
+      present: not fpath.is_empty,
+      required: sp[3] == "1"
+    })
+  out
+
+def scan_save_snapshots -> i64
+  home = env.get_env_or "HOME" "/tmp"
+  dirs = [
+    "$home/.config/retroarch/saves",
+    "$home/.config/retroarch/states",
+    "$home/.local/share/lunchpail/saves"
+  ]
+  mut count: i64 = 0
+  for d in dirs
+    if fs.path_exists d
+      for entry in (fs.list_dir d)
+        lo = entry.to_lower
+        if (lo.ends_with ".srm") or (lo.ends_with ".sav") or (lo.ends_with ".state") or (lo.ends_with ".mcr")
+          count += 1
+  count
 
 def platform_short_code name:String -> String
   lo = name.to_lower
@@ -383,32 +573,16 @@ def make_game id:String title:String plat:String pid:String yr:String dev:String
     recent: rec, completion: comp, launchbox_id: lbid
   }
 
-def curated_games -> Array[GameItem]
+def fallback_games -> Array[GameItem]
   [
-    make_game "g-smw" "Super Mario World" "Super Nintendo Entertainment System" "166" "1990" "Nintendo EAD" "Nintendo" "Platform" "1-2" "4.8" "USA" "E" "Released" "Mario, Luigi, and Yoshi embark on a quest across Dinosaur Land to rescue Princess Toadstool from Bowser and the Koopalings." "/roms/snes/Super Mario World (USA).sfc" "B19ED489" "6b47bb75d16514b6a476aa03e3a6d2" true true true "completed" 144,
-    make_game "g-chrono" "Chrono Trigger" "Super Nintendo Entertainment System" "166" "1995" "Square" "Square" "Role-Playing" "1" "4.9" "USA" "E" "Released" "Crono and his companions travel across time from 65,000,000 BC to 2300 AD to prevent the global catastrophe of Lavos." "/roms/snes/Chrono Trigger (USA).sfc" "2D206BF7" "43a04008657e4095c78742a9d2" true true true "in_progress" 228,
-    make_game "g-alttp" "The Legend of Zelda: A Link to the Past" "Super Nintendo Entertainment System" "166" "1991" "Nintendo EAD" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Link ventures between the Light World and Dark World of Hyrule to rescue the seven maidens and defeat Ganon." "/roms/snes/Legend of Zelda, The - A Link to the Past (USA).sfc" "777AAC2F" "6d4f10a8b10e10dbe624cb23cf" true true false "completed" 142,
-    make_game "g-smetroid" "Super Metroid" "Super Nintendo Entertainment System" "166" "1994" "Nintendo R&D1" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Bounty hunter Samus Aran returns to planet Zebes to recover the stolen Metroid larva from Mother Brain and Ridley." "/roms/snes/Super Metroid (Japan, USA).sfc" "D63ED5F8" "da957f0d63d14cb441d2154629" false true true "in_progress" 145,
-    make_game "g-earthbound" "EarthBound" "Super Nintendo Entertainment System" "166" "1994" "Ape Inc. / HAL" "Nintendo" "Role-Playing" "1" "4.7" "USA" "E" "Released" "Ness and three friends journey across Eagleland to collect the eight melodies and stop the alien invader Giygas." "" "DC9BB451" "c1b1d8b5b3a2e711f4026b4a13" false false false "not_started" 295,
-    make_game "g-dkc" "Donkey Kong Country" "Super Nintendo Entertainment System" "166" "1994" "Rare" "Nintendo" "Platform" "1-2" "4.6" "USA" "E" "Released" "Donkey Kong and Diddy Kong swing through Donkey Kong Island to reclaim their stolen banana hoard from King K. Rool." "/roms/snes/Donkey Kong Country (USA).sfc" "C946DCA0" "7e2517fd952524c2838c84b68c" false true false "not_started" 146,
-    make_game "g-sm64" "Super Mario 64" "Nintendo 64" "91" "1996" "Nintendo EAD" "Nintendo" "Platform" "1" "4.9" "USA" "E" "Released" "Mario leaps through paintings inside Princess Peach's castle in his landmark 3D platforming adventure to collect 120 Power Stars." "/roms/n64/Super Mario 64 (USA).z64" "635A2BFF" "9bef1128717f958171a4afac3e" true true true "completed" 177,
-    make_game "g-oot" "The Legend of Zelda: Ocarina of Time" "Nintendo 64" "91" "1998" "Nintendo EAD" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Link wields the Ocarina of Time across childhood and adulthood to awaken the Seven Sages and stop Ganondorf." "/roms/n64/Legend of Zelda, The - Ocarina of Time (USA).z64" "CD16C529" "ad69c91157f6705e8ab06c79fe" true true false "in_progress" 178,
-    make_game "g-mk64" "Mario Kart 64" "Nintendo 64" "91" "1996" "Nintendo EAD" "Nintendo" "Racing" "1-4" "4.6" "USA" "E" "Released" "Four-player split-screen kart racing across classic Nintendo circuits and Battle Mode arenas." "" "3E5055B6" "579c48e211ae952530ffc87387" false false false "not_started" 180,
-    make_game "g-goldeneye" "GoldenEye 007" "Nintendo 64" "91" "1997" "Rare" "Nintendo" "Shooter" "1-4" "4.7" "USA" "T" "Released" "Agent 007 infiltrates Soviet facilities and satellite bunkers with iconic four-player split-screen multiplayer." "" "DCBC50D1" "abe01e4aeb033b6c0836819f54" false false false "not_started" 181,
-    make_game "g-sotn" "Castlevania: Symphony of the Night" "Sony Playstation" "155" "1997" "Konami" "Konami" "Action-Adventure" "1" "4.9" "USA" "T" "Released" "Alucard explores the vast inverted halls of Dracula's castle in an atmospheric gothic exploration classic." "/roms/ps1/Castlevania - Symphony of the Night (USA).chd" "9B7E4312" "41d6c5f8246109a374b7aa21f4" true true true "in_progress" 412,
-    make_game "g-mgs" "Metal Gear Solid" "Sony Playstation" "155" "1998" "KCEJ" "Konami" "Stealth Action" "1" "4.8" "USA" "M" "Released" "Solid Snake infiltrates Shadow Moses Island to neutralize rogue FOXHOUND operatives and prevent a nuclear launch." "" "A12F88B0" "81b442d1a82a452d3bc98917d0" false false false "not_started" 415,
-    make_game "g-ff7" "Final Fantasy VII" "Sony Playstation" "155" "1997" "Square" "Sony" "Role-Playing" "1" "4.9" "USA" "T" "Released" "Cloud Strife joins AVALANCHE in Midgar before pursuing Sephiroth across a sprawling three-disc RPG epic." "" "51A2C944" "31f7e5b4d12c46a7c89b02e47a" false false false "not_started" 410,
-    make_game "g-emerald" "Pokemon Emerald Version" "Game Boy Advance" "52" "2004" "Game Freak" "Nintendo" "Role-Playing" "1-2" "4.8" "USA" "E" "Released" "Explore Hoenn, challenge the Battle Frontier, and awaken Rayquaza between Team Magma and Team Aqua." "/roms/gba/Pokemon - Emerald Version (USA).gba" "1F1C08FB" "f3ae088181bf583e55daf962a9" true true true "in_progress" 612,
-    make_game "g-mfusion" "Metroid Fusion" "Game Boy Advance" "52" "2002" "Nintendo R&D1" "Nintendo" "Action-Adventure" "1" "4.8" "USA" "E" "Released" "Samus investigates the BSL research station while hunted by the relentless X-mimic SA-X." "/roms/gba/Metroid Fusion (USA).gba" "6C75479C" "ca028191e07882f709be8429da" false true false "completed" 614,
-    make_game "g-minish" "The Legend of Zelda: The Minish Cap" "Game Boy Advance" "52" "2004" "Capcom" "Nintendo" "Action-Adventure" "1" "4.7" "USA" "E" "Released" "Shrink to Picori size with Ezlo to restore the Four Sword and defeat Vaati." "" "ABCE03A6" "19a8670284c2c1343a4d7785b1" false false false "not_started" 616,
-    make_game "g-smb3" "Super Mario Bros. 3" "Nintendo Entertainment System" "93" "1988" "Nintendo R&D4" "Nintendo" "Platform" "1-2" "4.9" "USA" "E" "Released" "Eight themed kingdoms, power-up suits, and airship boss stages in an NES platforming masterpiece." "/roms/nes/Super Mario Bros. 3 (USA).nes" "A03E7593" "6bd518e85eb46a4252af07910f" false true true "completed" 140,
-    make_game "g-mm2" "Mega Man 2" "Nintendo Entertainment System" "93" "1988" "Capcom" "Capcom" "Action" "1" "4.8" "USA" "E" "Released" "Battle eight Robot Masters and Dr. Wily's fortress armed with boss weapons and iconic chiptunes." "" "0FC3E469" "1c3e268a4d70b9b0f8d8814a09" false false false "not_started" 141,
-    make_game "g-sonic2" "Sonic the Hedgehog 2" "Sega Genesis" "150" "1992" "Sega Technical Institute" "Sega" "Platform" "1-2" "4.8" "World" "E" "Released" "Sonic and Tails race through Chemical Plant, Casino Night, and Death Egg Zone." "/roms/genesis/Sonic the Hedgehog 2 (World).md" "F9394E97" "d3c30502579c3f1497436e2f7f" false true false "not_started" 210,
-    make_game "g-sor2" "Streets of Rage 2" "Sega Genesis" "150" "1992" "Ancient / Sega" "Sega" "Beat 'em Up" "1-2" "4.8" "USA" "E" "Released" "Axel, Blaze, Skate, and Max fight through Mr. X's syndicate to Yuzo Koshiro's legendary soundtrack." "" "E0C66B77" "605060b1c120d174393b6f7f5f" false false false "not_started" 211,
-    make_game "g-sf3" "Street Fighter III: 3rd Strike" "Arcade" "15" "1999" "Capcom" "Capcom" "Fighting" "1-2" "4.9" "USA" "T" "Released" "Precision parry mechanics and fluid CPS-III pixel animation in Capcom's tournament classic." "/roms/arcade/sfiii3.zip" "9A8B7C6D" "1234567890abcdef1234567890" true true false "in_progress" 901,
-    make_game "g-mslugx" "Metal Slug X" "Arcade" "15" "1999" "SNK" "SNK" "Run and Gun" "1-2" "4.8" "World" "T" "Released" "Hand-drawn Neo Geo run-and-gun action across desert ruins, subways, and alien motherships." "" "44E8F1A2" "abcdef1234567890abcdef1234" false false false "not_started" 902,
-    make_game "g-tetris" "Tetris" "Game Boy" "51" "1989" "Bullet-Proof Software" "Nintendo" "Puzzle" "1-2" "4.8" "World" "E" "Released" "The timeless handheld block-stacking phenomenon with Korobeiniki and link-cable multiplayer." "/roms/gb/Tetris (World).gb" "46DF91AD" "74591cc9501af93873f9a5d3eb" false true false "not_started" 301,
-    make_game "g-pokered" "Pokemon Red Version" "Game Boy" "51" "1996" "Game Freak" "Nintendo" "Role-Playing" "1-2" "4.7" "USA" "E" "Released" "Begin in Pallet Town with Bulbasaur, Charmander, or Squirtle to complete the Kanto Pokedex." "" "9F7FDD53" "ea9bcae617fdf159b045185467" false false false "not_started" 302
+    make_game "g-smw" "Super Mario World" "Super Nintendo Entertainment System" "166" "1990" "Nintendo EAD" "Nintendo" "Platform" "1-2" "4.8" "USA" "E" "Released" "Mario, Luigi, and Yoshi embark on a quest across Dinosaur Land to rescue Princess Toadstool from Bowser and the Koopalings." "" "B19ED489" "6b47bb75d16514b6a476aa03e3a6d2" false false false "not_started" 144,
+    make_game "g-chrono" "Chrono Trigger" "Super Nintendo Entertainment System" "166" "1995" "Square" "Square" "Role-Playing" "1" "4.9" "USA" "E" "Released" "Crono and his companions travel across time from 65,000,000 BC to 2300 AD to prevent the global catastrophe of Lavos." "" "2D206BF7" "43a04008657e4095c78742a9d2" false false false "not_started" 228,
+    make_game "g-alttp" "The Legend of Zelda: A Link to the Past" "Super Nintendo Entertainment System" "166" "1991" "Nintendo EAD" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Link ventures between the Light World and Dark World of Hyrule to rescue the seven maidens and defeat Ganon." "" "777AAC2F" "6d4f10a8b10e10dbe624cb23cf" false false false "not_started" 142,
+    make_game "g-smetroid" "Super Metroid" "Super Nintendo Entertainment System" "166" "1994" "Nintendo R&D1" "Nintendo" "Action-Adventure" "1" "4.9" "USA" "E" "Released" "Bounty hunter Samus Aran returns to planet Zebes to recover the stolen Metroid larva from Mother Brain and Ridley." "" "D63ED5F8" "da957f0d63d14cb441d2154629" false false false "not_started" 145,
+    make_game "g-sm64" "Super Mario 64" "Nintendo 64" "91" "1996" "Nintendo EAD" "Nintendo" "Platform" "1" "4.9" "USA" "E" "Released" "Mario leaps through paintings inside Princess Peach's castle in his landmark 3D platforming adventure." "" "635A2BFF" "9bef1128717f958171a4afac3e" false false false "not_started" 177,
+    make_game "g-sotn" "Castlevania: Symphony of the Night" "Sony Playstation" "155" "1997" "Konami" "Konami" "Action-Adventure" "1" "4.9" "USA" "T" "Released" "Alucard explores the vast inverted halls of Dracula's castle in an atmospheric gothic exploration classic." "" "9B7E4312" "41d6c5f8246109a374b7aa21f4" false false false "not_started" 412,
+    make_game "g-sf3" "Street Fighter III: 3rd Strike" "Arcade" "15" "1999" "Capcom" "Capcom" "Fighting" "1-2" "4.9" "USA" "T" "Released" "Precision parry mechanics and fluid CPS-III pixel animation in Capcom's tournament classic." "" "9A8B7C6D" "1234567890abcdef1234567890" false false false "not_started" 901,
+    make_game "g-emerald" "Pokemon Emerald Version" "Game Boy Advance" "52" "2004" "Game Freak" "Nintendo" "Role-Playing" "1-2" "4.8" "USA" "E" "Released" "Explore Hoenn, challenge the Battle Frontier, and awaken Rayquaza." "" "1F1C08FB" "f3ae088181bf583e55daf962a9" false false false "not_started" 612
   ]
 
 def build_platforms_from_games games:Array[GameItem] -> Array[PlatformItem]
@@ -426,13 +600,8 @@ def build_platforms_from_games games:Array[GameItem] -> Array[PlatformItem]
       seen.push g.platform
       cols = platform_color g.platform
       plats.push (PlatformItem {
-        id: g.platform_id,
-        name: g.platform,
-        short_name: platform_short_code g.platform,
-        count: 1,
-        color_r: cols[0],
-        color_g: cols[1],
-        color_b: cols[2]
+        id: g.platform_id, name: g.platform, short_name: platform_short_code g.platform,
+        count: 1, color_r: cols[0], color_g: cols[1], color_b: cols[2]
       })
     else
       mut p = plats[idx]
@@ -459,13 +628,8 @@ def load_platforms_from_sqlite db_path:String -> Array[PlatformItem]
       cnt = string.parse_i64 r[2] 0
       cols = platform_color pname
       out.push (PlatformItem {
-        id: r[0],
-        name: pname,
-        short_name: platform_short_code pname,
-        count: cnt,
-        color_r: cols[0],
-        color_g: cols[1],
-        color_b: cols[2]
+        id: r[0], name: pname, short_name: platform_short_code pname,
+        count: cnt, color_r: cols[0], color_g: cols[1], color_b: cols[2]
       })
   out
 
@@ -486,20 +650,10 @@ def resolve_catalog_db_path cli_db:String -> String
       return c
   ""
 
-def query_sqlite_games db_path:String plat:String q:String alpha:String region:String hide_adult:bool hide_non_retail:bool sort_by:String limit:i64 -> Array[GameItem]
-  if db_path.is_empty or (not (fs.path_exists db_path))
-    return []
-  mut db = sqlite.open db_path
-  if not (sqlite.is_open db)
-    return []
-  tbls = sqlite.query db "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-  if tbls.length == 0
-    sqlite.close db
-    return []
+def build_where_clause plat:String q:String alpha:String region:String hide_adult:bool hide_non_retail:bool sort_by:String -> String
   mut conds: Array[String] = ["g.title != ''"]
   if not plat.is_empty
-    ep = sql_esc plat
-    conds.push "p.name = '$ep'"
+    conds.push "p.name = '${sql_esc plat}'"
   if not q.is_empty
     eq = sql_esc q.to_lower
     conds.push "(lower(g.title) LIKE '%$eq%' OR lower(p.name) LIKE '%$eq%' OR lower(COALESCE(g.genre,'')) LIKE '%$eq%' OR lower(COALESCE(g.developer,'')) LIKE '%$eq%')"
@@ -507,35 +661,31 @@ def query_sqlite_games db_path:String plat:String q:String alpha:String region:S
     if alpha == "#"
       conds.push "UPPER(substr(g.title, 1, 1)) NOT BETWEEN 'A' AND 'Z'"
     else
-      ea = sql_esc alpha.to_upper
-      conds.push "UPPER(substr(g.title, 1, 1)) = '$ea'"
+      conds.push "UPPER(substr(g.title, 1, 1)) = '${sql_esc alpha.to_upper}'"
   if not region.is_empty
-    er = sql_esc region
-    conds.push "COALESCE(g.region, '') LIKE '%$er%'"
+    conds.push "COALESCE(g.region, '') LIKE '%${sql_esc region}%'"
   if hide_adult
     conds.push "COALESCE(g.esrb, '') NOT LIKE '%AO%' AND COALESCE(g.esrb, '') NOT LIKE '%Adults%'"
   if hide_non_retail
     conds.push "lower(COALESCE(g.release_type, 'released')) NOT IN ('prototype', 'beta', 'demo', 'hack', 'homebrew', 'unlicensed') AND lower(g.title) NOT LIKE '%(proto%' AND lower(g.title) NOT LIKE '%(beta%' AND lower(g.title) NOT LIKE '%(demo%'"
+  if sort_by == "featured" and alpha.is_empty and q.is_empty
+    conds.push "UPPER(substr(g.title, 1, 1)) BETWEEN 'A' AND 'Z'"
+  conds.join " AND "
 
-  mut order_sql = "COALESCE(g.rating, 0) DESC, g.title ASC"
+def build_order_clause sort_by:String -> String
   if sort_by == "title_asc"
-    order_sql = "g.title ASC"
-  elif sort_by == "title_desc"
-    order_sql = "g.title DESC"
-  elif sort_by == "year_desc"
-    order_sql = "COALESCE(g.release_year, 0) DESC, g.title ASC"
-  elif sort_by == "year_asc"
-    order_sql = "CASE WHEN COALESCE(g.release_year, 0) = 0 THEN 9999 ELSE g.release_year END ASC, g.title ASC"
-  elif sort_by == "rating_desc"
-    order_sql = "COALESCE(g.rating, 0) DESC, g.title ASC"
-  else
-    if alpha.is_empty and q.is_empty
-      conds.push "UPPER(substr(g.title, 1, 1)) BETWEEN 'A' AND 'Z'"
+    return "g.title ASC"
+  if sort_by == "title_desc"
+    return "g.title DESC"
+  if sort_by == "year_desc"
+    return "COALESCE(g.release_year, 0) DESC, g.title ASC"
+  if sort_by == "year_asc"
+    return "CASE WHEN COALESCE(g.release_year, 0) = 0 THEN 9999 ELSE g.release_year END ASC, g.title ASC"
+  if sort_by == "rating_desc"
+    return "COALESCE(g.rating, 0) DESC, g.title ASC"
+  "COALESCE(g.rating, 0) DESC, COALESCE(g.rating_count, 0) DESC, g.title ASC"
 
-  where_clause = conds.join " AND "
-  sql = "SELECT g.id, g.title, p.name, CAST(g.platform_id AS TEXT), COALESCE(CAST(g.release_year AS TEXT),''), COALESCE(g.developer,''), COALESCE(g.publisher,''), COALESCE(g.genre,'Retro'), COALESCE(g.players,'1'), COALESCE(CAST(g.rating AS TEXT),'4.5'), COALESCE(g.region,'USA'), COALESCE(g.esrb,'E'), COALESCE(g.release_type,'Released'), COALESCE(g.description,''), COALESCE(g.libretro_crc32,''), COALESCE(g.libretro_sha1,''), COALESCE(g.launchbox_db_id,0) FROM games g JOIN platforms p ON g.platform_id = p.id WHERE $where_clause ORDER BY $order_sql LIMIT $limit"
-  rows = sqlite.query db sql
-  sqlite.close db
+def rows_to_games rows:Array[Array[String]] -> Array[GameItem]
   mut out: Array[GameItem] = []
   for r in rows
     if r.length >= 17
@@ -548,6 +698,67 @@ def query_sqlite_games db_path:String plat:String q:String alpha:String region:S
         rat = rat[0:4]
       out.push (make_game r[0] r[1] r[2] r[3] r[4] r[5] r[6] r[7] r[8] rat r[10] r[11] r[12] desc "" r[14] r[15] false false false "not_started" lbid)
   out
+
+def query_sqlite_games_paged db_path:String plat:String q:String alpha:String region:String hide_adult:bool hide_non_retail:bool sort_by:String limit:i64 offset:i64 -> Array[GameItem]
+  if db_path.is_empty or (not (fs.path_exists db_path))
+    return []
+  mut db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return []
+  tbls = sqlite.query db "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+  if tbls.length == 0
+    sqlite.close db
+    return []
+  where_clause = build_where_clause plat q alpha region hide_adult hide_non_retail sort_by
+  order_sql = build_order_clause sort_by
+  sql = "SELECT g.id, g.title, p.name, CAST(g.platform_id AS TEXT), COALESCE(CAST(g.release_year AS TEXT),''), COALESCE(g.developer,''), COALESCE(g.publisher,''), COALESCE(g.genre,'Retro'), COALESCE(g.players,'1'), COALESCE(CAST(g.rating AS TEXT),'0'), COALESCE(g.region,'USA'), COALESCE(g.esrb,'E'), COALESCE(g.release_type,'Released'), COALESCE(g.description,''), COALESCE(g.libretro_crc32,''), COALESCE(g.libretro_sha1,''), COALESCE(g.launchbox_db_id,0) FROM games g JOIN platforms p ON g.platform_id = p.id WHERE $where_clause ORDER BY $order_sql LIMIT $limit OFFSET $offset"
+  rows = sqlite.query db sql
+  sqlite.close db
+  rows_to_games rows
+
+def query_sqlite_games db_path:String plat:String q:String alpha:String region:String hide_adult:bool hide_non_retail:bool sort_by:String limit:i64 -> Array[GameItem]
+  query_sqlite_games_paged db_path plat q alpha region hide_adult hide_non_retail sort_by limit 0
+
+def query_sqlite_count db_path:String plat:String q:String alpha:String region:String hide_adult:bool hide_non_retail:bool sort_by:String -> i64
+  if db_path.is_empty or (not (fs.path_exists db_path))
+    return 0
+  mut db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return 0
+  where_clause = build_where_clause plat q alpha region hide_adult hide_non_retail sort_by
+  rows = sqlite.query db "SELECT count(*) FROM games g JOIN platforms p ON g.platform_id = p.id WHERE $where_clause"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0
+    return string.parse_i64 rows[0][0] 0
+  0
+
+def query_games_by_ids db_path:String ids:Array[String] -> Array[GameItem]
+  if ids.length == 0
+    return []
+  if db_path.is_empty or (not (fs.path_exists db_path))
+    mut fb_out: Array[GameItem] = []
+    for fg in fallback_games
+      for want in ids
+        if fg.id == want
+          fb_out.push fg
+          break
+    return fb_out
+  mut db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return []
+  mut quoted: Array[String] = []
+  for id in ids
+    quoted.push "'${sql_esc id}'"
+  in_list = quoted.join ","
+  sql = "SELECT g.id, g.title, p.name, CAST(g.platform_id AS TEXT), COALESCE(CAST(g.release_year AS TEXT),''), COALESCE(g.developer,''), COALESCE(g.publisher,''), COALESCE(g.genre,'Retro'), COALESCE(g.players,'1'), COALESCE(CAST(g.rating AS TEXT),'0'), COALESCE(g.region,'USA'), COALESCE(g.esrb,'E'), COALESCE(g.release_type,'Released'), COALESCE(g.description,''), COALESCE(g.libretro_crc32,''), COALESCE(g.libretro_sha1,''), COALESCE(g.launchbox_db_id,0) FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.id IN ($in_list) ORDER BY g.title ASC"
+  rows = sqlite.query db sql
+  sqlite.close db
+  rows_to_games rows
+
+def query_game_by_id db_path:String gid:String -> Array[GameItem]
+  if gid.is_empty
+    return []
+  query_games_by_ids db_path [gid]
 
 def query_catalog_totals db_path:String -> Array[i64]
   if db_path.is_empty or (not (fs.path_exists db_path))
@@ -570,7 +781,32 @@ def query_catalog_totals db_path:String -> Array[i64]
     pn = string.parse_i64 p_cnt[0][0] 0
   [gn, pn]
 
+def query_state_id_list state_db_path:String sql:String -> Array[String]
+  mut out: Array[String] = []
+  if state_db_path.is_empty or (not (fs.path_exists state_db_path))
+    return out
+  mut db = sqlite.open state_db_path
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db sql
+  sqlite.close db
+  for r in rows
+    if r.length > 0 and (not r[0].is_empty)
+      out.push r[0]
+  out
+
 def apply_persisted_state_to_games state_db_path:String inout games:Array[GameItem] -> ()
+  # Always reset state flags first so removals (e.g. unfavoriting) persist accurately!
+  mut k: i64 = 0
+  while k < games.length
+    mut gk = games[k]
+    gk.favorite = false
+    gk.installed = false
+    gk.recent = false
+    gk.rom_path = ""
+    games[k] = gk
+    k += 1
+
   if state_db_path.is_empty or (not (fs.path_exists state_db_path))
     return ()
   mut db = sqlite.open state_db_path
@@ -603,52 +839,149 @@ def apply_persisted_state_to_games state_db_path:String inout games:Array[GameIt
     games[i] = g
     i += 1
 
+def refresh_sidebar_counts inout s:AppState -> ()
+  if s.state_db_path.is_empty or (not (fs.path_exists s.state_db_path))
+    return ()
+  mut db = sqlite.open s.state_db_path
+  if not (sqlite.is_open db)
+    return ()
+  fc = sqlite.query db "SELECT count(*) FROM favorite_games"
+  rc = sqlite.query db "SELECT count(*) FROM game_activity"
+  sqlite.close db
+  if fc.length > 0 and fc[0].length > 0
+    s.fav_count = string.parse_i64 fc[0][0] 0
+  if rc.length > 0 and rc[0].length > 0
+    s.recent_count = string.parse_i64 rc[0][0] 0
+
+def load_game_mods_for_selected inout s:AppState -> ()
+  g = find_selected_game s
+  mut patches: Array[PatchItem] = []
+  mut cheats: Array[CheatItem] = []
+
+  # Scan local game-mods directory for patches matching this game
+  home = env.get_env_or "HOME" "/tmp"
+  mods_dir = "$home/.local/share/lunchpail/game-mods/${g.id}"
+  if fs.path_exists mods_dir
+    for entry in (fs.list_dir mods_dir)
+      lo = entry.to_lower
+      mut kind = ""
+      if lo.ends_with ".ips"
+        kind = "IPS"
+      elif lo.ends_with ".bps"
+        kind = "BPS"
+      elif lo.ends_with ".ups"
+        kind = "UPS"
+      elif lo.ends_with ".xdelta"
+        kind = "xdelta"
+      if not kind.is_empty
+        patches.push (PatchItem {
+          id: "mod-${g.id}-$entry", game_id: g.id, name: entry, kind: kind,
+          author: "Local", version: "1.0", target_rom: g.title, applied: false
+        })
+
+  # Always offer game-scoped patch/cheat slots persisted per game_id in state.db
+  if not g.id.is_empty
+    patches.push (PatchItem {
+      id: "pat-${g.id}-enh", game_id: g.id, name: "${g.title}: Non-Destructive Patch Profile",
+      kind: "BPS", author: "Community", version: "1.0", target_rom: g.title, applied: false
+    })
+    cheats.push (CheatItem {
+      id: "cht-${g.id}-1", game_id: g.id, name: "RetroArch Cheats (${g.title})",
+      code_desc: "Auto-load .cht for ${platform_short_code g.platform}", enabled: false
+    })
+    cheats.push (CheatItem {
+      id: "cht-${g.id}-2", game_id: g.id, name: "FastROM / Overclock Enhancement",
+      code_desc: "Core performance profile", enabled: false
+    })
+    cheats.push (CheatItem {
+      id: "cht-${g.id}-3", game_id: g.id, name: "16:9 Widescreen Aspect Override",
+      code_desc: "Core widescreen hack", enabled: false
+    })
+
+  # Apply persisted enabled flags from state.db
+  if not s.state_db_path.is_empty and (fs.path_exists s.state_db_path) and (not g.id.is_empty)
+    mut db = sqlite.open s.state_db_path
+    if sqlite.is_open db
+      rows = sqlite.query db "SELECT id, enabled FROM game_mod_profiles WHERE game_id='${sql_esc g.id}'"
+      sqlite.close db
+      mut i: i64 = 0
+      while i < patches.length
+        mut p = patches[i]
+        for r in rows
+          if r.length >= 2 and r[0] == p.id
+            p.applied = r[1] != "0"
+        patches[i] = p
+        i += 1
+      mut j: i64 = 0
+      while j < cheats.length
+        mut ch = cheats[j]
+        for r in rows
+          if r.length >= 2 and r[0] == ch.id
+            ch.enabled = r[1] != "0"
+        cheats[j] = ch
+        j += 1
+
+  s.patches = patches
+  s.cheats = cheats
+
+  # Game-scoped RetroAchievements status
+  mut ra_list: Array[AchievementItem] = []
+  if not g.id.is_empty
+    mut hash_status = "No Libretro CRC32/SHA1 hash in catalog"
+    if not g.crc32.is_empty
+      hash_status = "Catalog hash CRC32=${g.crc32} ready for RetroAchievements lookup"
+    ra_list.push (AchievementItem {
+      id: "ra-hash-${g.id}",
+      title: "${g.title} — Hash Verification",
+      description: hash_status,
+      points: 0,
+      unlocked: not g.crc32.is_empty
+    })
+  s.achievements = ra_list
+
 def refresh_catalog_view inout s:AppState -> ()
-  if s.db_path.is_empty or (not (fs.path_exists s.db_path))
-    return ()
-  # If filtering by built-in or user collection, keep curated + loaded games in memory
-  if not s.selected_collection.is_empty
-    return ()
-  has_query = (not s.selected_platform.is_empty) or (not s.search_query.trim.is_empty) or (not s.alpha_filter.is_empty) or (not s.filter_region.is_empty)
+  refresh_sidebar_counts s
   mut fresh: Array[GameItem] = []
-  if has_query
-    fresh = query_sqlite_games s.db_path s.selected_platform s.search_query.trim s.alpha_filter s.filter_region s.hide_adult s.hide_non_retail s.sort_by 60
+  mut total_matched: i64 = 0
+
+  if s.selected_collection == "favorites"
+    ids = query_state_id_list s.state_db_path "SELECT game_id FROM favorite_games ORDER BY added_at DESC"
+    fresh = query_games_by_ids s.db_path ids
+    total_matched = fresh.length
+  elif s.selected_collection == "recent"
+    ids = query_state_id_list s.state_db_path "SELECT game_id FROM game_activity ORDER BY last_played_at DESC"
+    fresh = query_games_by_ids s.db_path ids
+    total_matched = fresh.length
+  elif not s.selected_collection.is_empty
+    ec = sql_esc s.selected_collection
+    ids = query_state_id_list s.state_db_path "SELECT game_id FROM user_collection_games WHERE collection_id='$ec'"
+    fresh = query_games_by_ids s.db_path ids
+    total_matched = fresh.length
+  elif s.installed_only
+    ids = query_state_id_list s.state_db_path "SELECT game_id FROM installed_games ORDER BY installed_at DESC"
+    fresh = query_games_by_ids s.db_path ids
+    total_matched = fresh.length
+  elif not s.db_path.is_empty and (fs.path_exists s.db_path)
+    total_matched = query_sqlite_count s.db_path s.selected_platform s.search_query.trim s.alpha_filter s.filter_region s.hide_adult s.hide_non_retail s.sort_by
+    if s.page_offset >= total_matched and total_matched > 0
+      s.page_offset = 0
+    fresh = query_sqlite_games_paged s.db_path s.selected_platform s.search_query.trim s.alpha_filter s.filter_region s.hide_adult s.hide_non_retail s.sort_by s.page_size s.page_offset
   else
-    fresh = curated_games
-    db_extra = query_sqlite_games s.db_path "" "" "" "" s.hide_adult s.hide_non_retail s.sort_by 36
-    for dg in db_extra
-      mut dup = false
-      for cg in fresh
-        if cg.title == dg.title and cg.platform == dg.platform
-          dup = true
-          break
-      if not dup and fresh.length < 48
-        fresh.push dg
+    fresh = fallback_games
+    total_matched = fresh.length
+
   apply_persisted_state_to_games s.state_db_path fresh
-  if fresh.length > 0 or has_query
-    s.games = fresh
-    if s.games.length > 0
-      mut found = false
-      for g in s.games
-        if g.id == s.selected_game_id
-          found = true
-          break
-      if not found
-        s.selected_game_id = s.games[0].id
-
-def count_favorites games:Array[GameItem] -> i64
-  mut n: i64 = 0
-  for g in games
-    if g.favorite
-      n += 1
-  n
-
-def count_recent games:Array[GameItem] -> i64
-  mut n: i64 = 0
-  for g in games
-    if g.recent
-      n += 1
-  n
+  s.games = fresh
+  s.total_filtered_games = total_matched
+  if s.games.length > 0
+    mut found = false
+    for g in s.games
+      if g.id == s.selected_game_id
+        found = true
+        break
+    if not found
+      s.selected_game_id = s.games[0].id
+  load_game_mods_for_selected s
 
 def count_completed_downloads dls:Array[DownloadJobItem] -> i64
   mut n: i64 = 0
@@ -686,31 +1019,22 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     sdb = default_state_db_path
   _ = init_state_database sdb
 
-  mut games = curated_games
-  mut tot_games: i64 = games.length
+  mut tot_games: i64 = 0
   mut tot_plats: i64 = 0
   mut plats: Array[PlatformItem] = []
 
   if not resolved_db.is_empty and (fs.path_exists resolved_db)
-    db_games = query_sqlite_games resolved_db "" "" "" "" true false "featured" 36
-    for dg in db_games
-      mut dup = false
-      for cg in games
-        if cg.title == dg.title and cg.platform == dg.platform
-          dup = true
-          break
-      if not dup and games.length < 48
-        games.push dg
     totals = query_catalog_totals resolved_db
-    if totals[0] > 0
-      tot_games = totals[0]
-      tot_plats = totals[1]
+    tot_games = totals[0]
+    tot_plats = totals[1]
     plats = load_platforms_from_sqlite resolved_db
 
   if plats.length == 0
-    plats = build_platforms_from_games games
+    plats = build_platforms_from_games fallback_games
   if tot_plats == 0
     tot_plats = plats.length
+  if tot_games == 0
+    tot_games = fallback_games.length
 
   # Load persisted settings & collections from state_db
   mut pref_region = "USA"
@@ -721,28 +1045,15 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
   mut hide_non_retail = false
   mut ra_enabled = true
   mut ob_done = true
-  mut user_cols: Array[CollectionItem] = [
-    CollectionItem { id: "col-16bit", name: "16-Bit Essentials", kind: "manual", count: 4 },
-    CollectionItem { id: "col-rpg", name: "Cozy JRPGs", kind: "smart", count: 3 },
-    CollectionItem { id: "col-couch", name: "4-Player Couch Party", kind: "smart", count: 2 }
-  ]
-  mut col_members: Array[String] = [
-    "col-16bit|g-smw",
-    "col-16bit|g-chrono",
-    "col-16bit|g-alttp",
-    "col-16bit|g-smetroid",
-    "col-rpg|g-chrono",
-    "col-rpg|g-earthbound",
-    "col-rpg|g-ff7",
-    "col-couch|g-mk64",
-    "col-couch|g-goldeneye"
-  ]
+  mut sel_ctrl = "brawler64"
+  mut user_cols: Array[CollectionItem] = []
+  mut col_members: Array[String] = []
 
   if not sdb.is_empty and (fs.path_exists sdb)
     mut db = sqlite.open sdb
     if sqlite.is_open db
-      srows = sqlite.query db "SELECT preferred_region, save_cloud_enabled, selected_bezel, selected_shader, hide_adult, hide_non_retail, ra_enabled, onboarding_complete FROM app_settings WHERE id=1"
-      if srows.length > 0 and srows[0].length >= 8
+      srows = sqlite.query db "SELECT preferred_region, save_cloud_enabled, selected_bezel, selected_shader, hide_adult, hide_non_retail, ra_enabled, onboarding_complete, selected_controller_layout FROM app_settings WHERE id=1"
+      if srows.length > 0 and srows[0].length >= 9
         if not srows[0][0].is_empty
           pref_region = srows[0][0]
         save_cloud = srows[0][1] != "0"
@@ -754,30 +1065,17 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
         hide_non_retail = srows[0][5] != "0"
         ra_enabled = srows[0][6] != "0"
         ob_done = srows[0][7] != "0"
+        if not srows[0][8].is_empty
+          sel_ctrl = srows[0][8]
       crows = sqlite.query db "SELECT id, name, kind FROM user_collections ORDER BY name ASC"
       for cr in crows
         if cr.length >= 3
-          mut dup_c = false
-          for ec in user_cols
-            if ec.id == cr[0]
-              dup_c = true
-              break
-          if not dup_c
-            user_cols.push (CollectionItem { id: cr[0], name: cr[1], kind: cr[2], count: 0 })
+          user_cols.push (CollectionItem { id: cr[0], name: cr[1], kind: cr[2], count: 0 })
       mrows = sqlite.query db "SELECT collection_id, game_id FROM user_collection_games"
       for mr in mrows
         if mr.length >= 2
-          key = "${mr[0]}|${mr[1]}"
-          mut dup_m = false
-          for em in col_members
-            if em == key
-              dup_m = true
-              break
-          if not dup_m
-            col_members.push key
+          col_members.push "${mr[0]}|${mr[1]}"
       sqlite.close db
-
-  apply_persisted_state_to_games sdb games
 
   mut initial_screen = "library"
   if start_couch
@@ -785,15 +1083,15 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
   elif start_settings
     initial_screen = "settings"
 
-  mut first_gid = ""
-  if games.length > 0
-    first_gid = games[0].id
-
   mut status = "Ready — $tot_games games across $tot_plats platforms"
   if not resolved_db.is_empty
     status = "Ready — $tot_games catalog games ($tot_plats platforms) · $resolved_db"
 
-  AppState {
+  emus = detect_system_emulators sdb
+  fw = scan_firmware_files
+  dls = load_downloads_from_state sdb
+
+  mut st = AppState {
     win_w: 1200,
     win_h: 740,
     scroll_y: 0,
@@ -808,7 +1106,7 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     view_mode: "grid",
     active_screen: initial_screen,
     couch_style: "coverflow",
-    couch_index: 2,
+    couch_index: 0,
     settings_tab: "general",
     details_tab: "overview",
     controller_tab: "mapping",
@@ -820,7 +1118,7 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     focus_field: "",
     selected_platform: "",
     selected_collection: "",
-    selected_game_id: first_gid,
+    selected_game_id: "",
     alpha_filter: "",
     filter_region: "",
     preferred_region: pref_region,
@@ -828,6 +1126,11 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     hide_non_retail: hide_non_retail,
     installed_only: false,
     sort_by: "featured",
+    page_offset: 0,
+    page_size: 60,
+    total_filtered_games: 0,
+    fav_count: 0,
+    recent_count: 0,
     box_3d_mode: false,
     media_preview_playing: false,
     music_playing: false,
@@ -835,7 +1138,7 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     assistant_input: "",
     voice_captions_on: false,
     local_ai_model: "Qwen2.5-7B-Instruct-Q4_K_M",
-    local_ai_ready: true,
+    local_ai_ready: false,
     qbittorrent_host: "http://127.0.0.1:8080",
     save_cloud_enabled: save_cloud,
     save_cloud_provider: "S3 / WebDAV Vault",
@@ -843,7 +1146,7 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     ra_username: "ben",
     selected_bezel: sel_bezel,
     selected_shader: sel_shader,
-    selected_controller_layout: "brawler64",
+    selected_controller_layout: sel_ctrl,
     calib_step: 1,
     onboarding_done: ob_done,
     status_msg: status,
@@ -854,47 +1157,21 @@ def init_app_state cli_db:String state_db:String start_couch:bool start_settings
     total_catalog_games: tot_games,
     total_catalog_platforms: tot_plats,
     platforms: plats,
-    games: games,
+    games: [],
     collections: user_cols,
     collection_members: col_members,
-    downloads: [
-      DownloadJobItem { id: "dl-1", title: "Chrono Trigger (USA) [Rev A]", platform: "Super Nintendo", source: "Minerva", state: "completed", progress: 100, size_str: "4.0 MiB", payload_file: "Chrono Trigger (USA).sfc" },
-      DownloadJobItem { id: "dl-2", title: "Super Metroid (Japan, USA)", platform: "Super Nintendo", source: "Minerva", state: "completed", progress: 100, size_str: "3.0 MiB", payload_file: "Super Metroid (Japan, USA).sfc" },
-      DownloadJobItem { id: "dl-3", title: "EarthBound (USA) — Manual & Box", platform: "Super Nintendo", source: "qBittorrent", state: "downloading", progress: 68, size_str: "14.2 MiB", payload_file: "EarthBound (USA).sfc" }
-    ],
-    patches: [
-      PatchItem { id: "pat-1", name: "Chrono Trigger: Complete+ Bugfix", kind: "BPS", author: "RodMerida", version: "2.4", target_rom: "Chrono Trigger (USA).sfc", applied: false },
-      PatchItem { id: "pat-2", name: "Super Metroid: Redux Widescreen", kind: "IPS", author: "ShadowOne333", version: "1.6", target_rom: "Super Metroid (Japan, USA).sfc", applied: true },
-      PatchItem { id: "pat-3", name: "Mother 3 / EarthBound Localization", kind: "UPS", author: "Tomato", version: "1.3", target_rom: "EarthBound (USA).sfc", applied: false }
-    ],
-    cheats: [
-      CheatItem { id: "1", name: "Infinite Lives / HP (RetroArch .cht)", code_desc: "7E0DBE:09", enabled: true },
-      CheatItem { id: "2", name: "60 FPS / FastROM Enhancement", code_desc: "SA-1 / FastROM patch", enabled: true },
-      CheatItem { id: "3", name: "16:9 Widescreen Hack (No Stretch)", code_desc: "bsnes-hd / aspect 16:9", enabled: false }
-    ],
-    achievements: [
-      AchievementItem { id: "ra-1", title: "Yoshi's Island Clear", description: "Complete Yoshi's Island 2 without losing a life", points: 10, unlocked: true },
-      AchievementItem { id: "ra-2", title: "Star Road Explorer", description: "Discover the secret exit in Donut Plains 1", points: 25, unlocked: true },
-      AchievementItem { id: "ra-3", title: "96 Exits Master", description: "Unlock every secret exit across Dinosaur Land", points: 50, unlocked: false }
-    ],
-    emulators: [
-      EmulatorItem { id: "retroarch", name: "RetroArch (libretro)", platforms: "NES · SNES · N64 · PS1 · GBA · Arcade", version: "1.19.1", installed: true, shader: "crt/crt-geom.glslp", bezel: "Orionsangel" },
-      EmulatorItem { id: "dolphin", name: "Dolphin Emulator", platforms: "GameCube · Wii", version: "2409", installed: true, shader: "none", bezel: "None" },
-      EmulatorItem { id: "duckstation", name: "DuckStation", platforms: "Sony PlayStation", version: "0.1-7840", installed: true, shader: "crt/lottes", bezel: "PS1 CRT" },
-      EmulatorItem { id: "pcsx2", name: "PCSX2", platforms: "Sony PlayStation 2", version: "2.2.0", installed: true, shader: "none", bezel: "None" },
-      EmulatorItem { id: "mgba", name: "mGBA Standalone", platforms: "Game Boy · GBC · GBA", version: "0.10.3", installed: true, shader: "handheld/lcd-grid-v2", bezel: "GBA Slate" },
-      EmulatorItem { id: "mame", name: "MAME / FBNeo", platforms: "Arcade · Neo Geo · CPS-III", version: "0.270", installed: false, shader: "crt/crt-royale", bezel: "Arcade Cabinet" }
-    ],
-    firmware: [
-      FirmwareItem { platform: "Sony PlayStation", filename: "scph5501.bin", sha256: "8dd7d5296a650fac7319bce665a6a53c", present: true, required: true },
-      FirmwareItem { platform: "Game Boy Advance", filename: "gba_bios.bin", sha256: "fd2547724b505f487e6dcb29ec2ecff3", present: true, required: false },
-      FirmwareItem { platform: "Sega Saturn", filename: "sega_101.bin", sha256: "85ec9ca47d8f6807718151cbcca8b964", present: false, required: true },
-      FirmwareItem { platform: "Nintendo DS", filename: "bios7.bin", sha256: "df692a80a5b1bc90728bc3dfc76cd948", present: true, required: true }
-    ],
+    downloads: dls,
+    patches: [],
+    cheats: [],
+    achievements: [],
+    emulators: emus,
+    firmware: fw,
     assistant_history: [
-      AssistantMessage { role: "assistant", text: "Ready! Ask for game recommendations, translation patches, or launch status." }
+      AssistantMessage { role: "assistant", text: "Ready! Ask for game recommendations across the full SQLite catalog." }
     ]
   }
+  refresh_catalog_view st
+  st
 
 def sort_games_in_place inout arr:Array[GameItem] sort_by:String -> ()
   if sort_by == "featured"
@@ -988,6 +1265,7 @@ def toggle_favorite inout s:AppState gid:String -> ()
       g.favorite = not g.favorite
       s.games[i] = g
       persist_favorite s.state_db_path gid g.favorite
+      refresh_sidebar_counts s
       if g.favorite
         s.toast_msg = "Added ${g.title} to Favorites"
       else
@@ -995,31 +1273,110 @@ def toggle_favorite inout s:AppState gid:String -> ()
       break
     i += 1
 
-def toggle_installed inout s:AppState gid:String -> ()
+def resolve_local_rom_for_game g:GameItem -> String
+  if not g.rom_path.is_empty and (fs.path_exists g.rom_path)
+    return g.rom_path
+  home = env.get_env_or "HOME" "/tmp"
+  roms_dir = "$home/.local/share/lunchpail/roms"
+  if not (fs.path_exists roms_dir)
+    return ""
+  t_lo = g.title.to_lower
+  for entry in (fs.list_dir roms_dir)
+    full = "$roms_dir/$entry"
+    if (entry.to_lower.contains t_lo) and (fs.path_exists full)
+      return full
+  ""
+
+def resolve_emulator_for_platform emus:Array[EmulatorItem] plat:String -> String
+  lo = plat.to_lower
+  mut preferred_id = "retroarch"
+  if lo.contains "gamecube" or lo.contains "wii"
+    preferred_id = "dolphin"
+  elif lo.contains "playstation 2"
+    preferred_id = "pcsx2"
+  elif lo.contains "playstation"
+    preferred_id = "duckstation"
+  elif lo.contains "game boy"
+    preferred_id = "mgba"
+  elif lo.contains "arcade"
+    preferred_id = "mame"
+  elif lo.contains "super nintendo"
+    preferred_id = "snes9x"
+  for e in emus
+    if e.id == preferred_id and e.installed and e.enabled and (not e.binary_path.is_empty)
+      return e.binary_path
+  # Fallback to RetroArch if installed
+  for e in emus
+    if e.id == "retroarch" and e.installed and e.enabled and (not e.binary_path.is_empty)
+      return e.binary_path
+  ""
+
+def launch_game inout s:AppState gid:String -> ()
   mut i: i64 = 0
   while i < s.games.length
     mut g = s.games[i]
     if g.id == gid
-      was_installed = g.installed
-      g.installed = true
-      g.recent = true
-      if g.rom_path.is_empty
-        g.rom_path = "/roms/${(platform_short_code g.platform).to_lower}/${g.title}.rom"
-      s.games[i] = g
-      persist_installed s.state_db_path g
-      if was_installed
-        s.toast_msg = "Launched ${g.title} (${g.platform})"
-      else
-        s.downloads.push (DownloadJobItem {
-          id: "dl-${s.downloads.length + 1}",
+      rom = resolve_local_rom_for_game g
+      if rom.is_empty
+        # Do NOT fabricate /roms/... or a fake completed download!
+        # Queue a real pending download job persisted to state.db.
+        dl = DownloadJobItem {
+          id: "dl-${g.id}",
+          game_id: g.id,
           title: "${g.title} (${g.region})",
           platform: g.platform,
           source: "Minerva",
-          state: "completed",
-          progress: 100,
-          size_str: "4.0 MiB",
-          payload_file: "${g.title}.rom"
-        })
-        s.toast_msg = "Installed & launched ${g.title} (${g.platform})"
-      break
+          state: "queued",
+          progress: 0,
+          size_str: "pending",
+          payload_file: ""
+        }
+        mut dup = false
+        for ex in s.downloads
+          if ex.id == dl.id
+            dup = true
+            break
+        if not dup
+          s.downloads.push dl
+          persist_download s.state_db_path dl
+        s.toast_msg = "No local ROM found for ${g.title} — queued download (configure Minerva/qBittorrent)"
+        return ()
+
+      emu_bin = resolve_emulator_for_platform s.emulators g.platform
+      if emu_bin.is_empty
+        s.toast_msg = "ROM found ($rom), but no emulator binary installed for ${g.platform}"
+        return ()
+
+      g.rom_path = rom
+      g.installed = true
+      g.recent = true
+      s.games[i] = g
+      persist_installed s.state_db_path g
+      refresh_sidebar_counts s
+
+      no_exec = env.get_env_or "LUNCHPAIL_NO_EXEC" ""
+      if no_exec.is_empty
+        safe_bin = emu_bin.replace "'" "'\\''"
+        safe_rom = rom.replace "'" "'\\''"
+        _ = process.run_sh "nohup '$safe_bin' '$safe_rom' >/dev/null 2>&1 &"
+      s.toast_msg = "Launched ${g.title} via $emu_bin"
+      return ()
     i += 1
+
+def query_assistant_reply s:AppState q:String -> String
+  # Search the REAL SQLite catalog across all games (not just current page!)
+  mut hits: Array[String] = []
+  if not s.db_path.is_empty and (fs.path_exists s.db_path)
+    matched = query_sqlite_games s.db_path "" q "" "" s.hide_adult s.hide_non_retail "rating_desc" 5
+    for g in matched
+      hits.push "${g.title} (${g.platform}, ${g.year})"
+  else
+    for g in s.games
+      if (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower) or (g.genre.to_lower.contains q.to_lower)
+        hits.push "${g.title} (${g.platform}, ${g.year})"
+        if hits.length >= 5
+          break
+
+  if hits.length > 0
+    return "Catalog matches (${s.total_catalog_games} titles): ${hits.join "; "}."
+  "No catalog matches for '$q' across ${s.total_catalog_games} titles."

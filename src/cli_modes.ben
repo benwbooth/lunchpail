@@ -7,6 +7,7 @@ import ffi
 import fs
 import hash
 import json
+import sqlite
 import string
 
 def read_stdin_line -> String
@@ -30,11 +31,64 @@ def read_stdin_line -> String
     ffi.free buf
   line
 
+def extract_json_object raw:String key:String -> String
+  needle = "\"$key\""
+  n = raw.length
+  nl = needle.length
+  mut pos: i64 = -1
+  mut i: i64 = 0
+  while i + nl <= n
+    mut ok = true
+    mut k: i64 = 0
+    while k < nl
+      if (str_byte_at raw (i + k)) != (str_byte_at needle k)
+        ok = false
+        break
+      k += 1
+    if ok
+      mut j = i + nl
+      while j < n and ((str_byte_at raw j) == 32 or (str_byte_at raw j) == 9 or (str_byte_at raw j) == 10 or (str_byte_at raw j) == 13)
+        j += 1
+      if j < n and (str_byte_at raw j) == 58
+        pos = j + 1
+        break
+    i += 1
+  if pos < 0
+    return ""
+  while pos < n and ((str_byte_at raw pos) == 32 or (str_byte_at raw pos) == 9 or (str_byte_at raw pos) == 10 or (str_byte_at raw pos) == 13)
+    pos += 1
+  if pos >= n or (str_byte_at raw pos) != 123
+    return ""
+  start = pos
+  mut depth: i64 = 0
+  mut in_str = false
+  mut esc = false
+  while pos < n
+    b = str_byte_at raw pos
+    if in_str
+      if esc
+        esc = false
+      elif b == 92
+        esc = true
+      elif b == 34
+        in_str = false
+    else
+      if b == 34
+        in_str = true
+      elif b == 123
+        depth += 1
+      elif b == 125
+        depth -= 1
+        if depth == 0
+          return raw[start:(pos + 1)]
+    pos += 1
+  ""
+
 def mcp_tools_json -> String
   t1 = json.obj [
     (json.kv "name" "search_games"),
     (json.kv "description" "Search Lunchpail game catalog by title, platform, or genre"),
-    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}"
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"}}}"
   ]
   t2 = json.obj [
     (json.kv "name" "game_details"),
@@ -43,10 +97,85 @@ def mcp_tools_json -> String
   ]
   t3 = json.obj [
     (json.kv "name" "translation_patches"),
-    (json.kv "description" "Lookup candidate fan translation and community patches"),
+    (json.kv "description" "Lookup candidate fan translation and community patches for a title"),
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}}}"
   ]
   json.arr [t1, t2, t3]
+
+def mcp_handle_tool_call id_json:String raw_line:String -> String
+  params_raw = extract_json_object raw_line "params"
+  params = json.parse params_raw
+  tool_name = (params.get "name").as_str ?? ""
+  args_raw = extract_json_object params_raw "arguments"
+  args_obj = json.parse args_raw
+
+  db_path = db_catalog.resolve_catalog_db_path ""
+  sdb_path = db_catalog.default_state_db_path
+
+  if tool_name == "search_games"
+    q = ((args_obj.get "query").as_str ?? "").trim
+    plat = ((args_obj.get "platform").as_str ?? "").trim
+    mut hits: Array[String] = []
+    if not db_path.is_empty and (fs.path_exists db_path)
+      matched = db_catalog.query_sqlite_games db_path plat q "" "" true false "rating_desc" 8
+      for g in matched
+        hits.push "${g.title} [${g.platform}, ${g.year}] (id=${g.id})"
+    else
+      for g in db_catalog.fallback_games
+        if (q.is_empty or (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower)) and (plat.is_empty or g.platform == plat)
+          hits.push "${g.title} [${g.platform}, ${g.year}] (id=${g.id})"
+    mut summary = "No catalog matches found for query='$q'."
+    if hits.length > 0
+      summary = "Found ${hits.length} matches for '$q': ${hits.join "; "}"
+    content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+
+  if tool_name == "game_details"
+    gid = ((args_obj.get "game_id").as_str ?? "").trim
+    if gid.is_empty
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"Missing required argument: game_id\"}}"
+    mut found = db_catalog.query_game_by_id db_path gid
+    if found.length == 0
+      for fg in db_catalog.fallback_games
+        if fg.id == gid
+          found.push fg
+          break
+    if found.length == 0
+      summary = "Game not found for game_id='$gid'."
+      content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+    g = found[0]
+    summary = "Game Details: ${g.title} | Platform: ${g.platform} | Year: ${g.year} | Developer: ${g.developer} | Publisher: ${g.publisher} | Genre: ${g.genre} | Region: ${g.region} | CRC32: ${g.crc32} | SHA1: ${g.sha1} | Description: ${g.description}"
+    content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+
+  if tool_name == "translation_patches"
+    title = ((args_obj.get "title").as_str ?? "").trim
+    if title.is_empty
+      return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"Missing required argument: title\"}}"
+    mut lines: Array[String] = []
+    # Check persisted game_mod_profiles in state.db
+    if not sdb_path.is_empty and (fs.path_exists sdb_path)
+      mut db = sqlite.open sdb_path
+      if sqlite.is_open db
+        et = db_catalog.sql_esc title.to_lower
+        rows = sqlite.query db "SELECT patch_name, patch_kind, game_id, enabled FROM game_mod_profiles WHERE lower(patch_name) LIKE '%$et%' LIMIT 10"
+        sqlite.close db
+        for r in rows
+          if r.length >= 4
+            lines.push "${r[0]} (${r[1]}, game_id=${r[2]}, enabled=${r[3]})"
+    # Also find matching catalog titles to show patch compatibility targets
+    if not db_path.is_empty and (fs.path_exists db_path)
+      matched = db_catalog.query_sqlite_games db_path "" title "" "" true false "rating_desc" 5
+      for g in matched
+        lines.push "Target ROM: ${g.title} [${g.platform}, region=${g.region}, crc32=${g.crc32}] (supports IPS/IPS32/BPS/UPS)"
+    mut summary = "No local or catalog patch targets found for title='$title'."
+    if lines.length > 0
+      summary = "Translation/community patch candidates for '$title': ${lines.join "; "}"
+    content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+
+  "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":${json.quote "Unknown tool: $tool_name"}}}"
 
 def mcp_handle_request raw_line:String is_conv:bool -> String
   req = json.parse raw_line
@@ -83,20 +212,7 @@ def mcp_handle_request raw_line:String is_conv:bool -> String
     return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":$res}"
 
   if method == "tools/call"
-    params = req.get "params"
-    tool_name = (params.get "name").as_str ?? ""
-    args_obj = params.get "arguments"
-    q = (args_obj.get "query").as_str ?? ((args_obj.get "title").as_str ?? "")
-    st = db_catalog.init_app_state "" "" false false
-    mut hits: Array[String] = []
-    for g in st.games
-      if q.is_empty or (g.title.to_lower.contains q.to_lower) or (g.platform.to_lower.contains q.to_lower)
-        hits.push "${g.title} [${g.platform}, ${g.year}] (id=${g.id})"
-        if hits.length >= 8
-          break
-    summary = "Found ${hits.length} catalog matches: ${hits.join "; "}"
-    content = "[{\"type\":\"text\",\"text\":${json.quote summary}}]"
-    return "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"content\":$content}}"
+    return mcp_handle_tool_call id_json raw_line
 
   "{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":${json.quote "Method not found: $method"}}}"
 
