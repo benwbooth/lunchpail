@@ -580,7 +580,8 @@ ApplicationWindow {
                               ? library.session_grid_content_y
                               : library.session_list_content_y
         const maximumPosition = Math.max(0, view.contentHeight - view.height)
-        view.contentY = Math.min(savedPosition, maximumPosition)
+        if (savedPosition > 0)
+            view.contentY = Math.min(savedPosition, maximumPosition)
 
         const gameId = library.session_game_uid
         if (gameId.length > 0) {
@@ -601,8 +602,9 @@ ApplicationWindow {
                 if (gameViewLoader.item !== view)
                     return
                 view.forceLayout()
-                view.contentY = Math.min(savedPosition,
-                                        Math.max(0, view.contentHeight - view.height))
+                if (savedPosition > 0)
+                    view.contentY = Math.min(savedPosition,
+                                            Math.max(0, view.contentHeight - view.height))
             })
         }
         return true

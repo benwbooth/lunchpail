@@ -110,6 +110,7 @@ static mut G_PLAT_REV: i64 = 1
 static mut G_DETAIL_REV: i64 = 1
 static mut G_CTRL_REV: i64 = 1
 static mut G_CTRL_PROBED: bool = false
+static mut G_VIEW_MODE: String = "grid"
 
 def set_launch_paths cli_db:String state_db:String -> ()
   G_CLI_DB = cli_db
@@ -138,6 +139,9 @@ def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
   def_val
 
 def _set_prop obj:i64 name:String val:ui_js.Val -> ()
+  old = ui_core.peek obj name
+  if ui_js.truthy (ui_js.seq old val)
+    return ()
   ui_core.write_raw obj name val
   ui_core.notify obj name
 
@@ -202,7 +206,7 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "session_state_ready" (ui_js.bool true)
   _set_prop obj "hide_non_retail" (ui_js.bool G_STATE.hide_non_retail)
   _set_prop obj "hide_adult" (ui_js.bool G_STATE.hide_adult)
-  _set_prop obj "view_mode" (ui_js.str G_STATE.view_mode)
+  _set_prop obj "view_mode" (ui_js.str G_VIEW_MODE)
   _set_prop obj "sort_field" (ui_js.str G_STATE.sort_by)
   _set_prop obj "game_count" (ui_js.num (G_STATE.total_catalog_games as f64))
   _set_prop obj "filtered_count" (ui_js.num (G_VISIBLE_GAMES.length as f64))
@@ -298,8 +302,10 @@ def _lib_set_presentation r:ui_js.HostReq -> ui_js.Val
 
 def _lib_choose_view_mode r:ui_js.HostReq -> ui_js.Val
   vm = _arg_str r.args 0 "grid"
-  G_STATE.view_mode = if vm == "list" then "list" else "grid"
-  _set_prop r.h "view_mode" (ui_js.str G_STATE.view_mode)
+  next_vm = if vm == "list" then "list" else "grid"
+  G_VIEW_MODE = next_vm
+  G_STATE.view_mode = next_vm
+  _set_prop r.h "view_mode" (ui_js.str next_vm)
   ui_js.Val.Undef
 
 def _lib_set_sort r:ui_js.HostReq -> ui_js.Val

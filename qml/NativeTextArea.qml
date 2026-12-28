@@ -65,6 +65,7 @@ FocusScope {
         }
 
         Text {
+            z: 1
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.rightMargin: editorFlick.verticalScrollBarGutter
