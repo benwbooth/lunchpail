@@ -109,6 +109,7 @@ static mut G_COL_REV: i64 = 1
 static mut G_PLAT_REV: i64 = 1
 static mut G_DETAIL_REV: i64 = 1
 static mut G_CTRL_REV: i64 = 1
+static mut G_CTRL_PROBED: bool = false
 
 def set_launch_paths cli_db:String state_db:String -> ()
   G_CLI_DB = cli_db
@@ -119,7 +120,6 @@ def _ensure_state -> ()
     G_STATE = db_catalog.init_app_state G_CLI_DB G_STATE_DB false false
     G_STATE.page_size = 200
     db_catalog.refresh_catalog_view G_STATE
-    G_LIVE_CONTROLLERS = controllers.probe_evdev_devices ()
     G_INITIALIZED = true
 
 def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
@@ -920,6 +920,9 @@ def pump -> ()
   if G_INITIALIZED and G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
     if not (ui_core.peek_bool G_LIB_OBJ "ready")
       _sync_library_model G_LIB_OBJ
+  if G_INITIALIZED and not G_CTRL_PROBED
+    G_CTRL_PROBED = true
+    G_LIVE_CONTROLLERS = controllers.probe_evdev_devices ()
 
 def shutdown -> ()
   if G_INITIALIZED
