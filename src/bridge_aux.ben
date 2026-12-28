@@ -1,0 +1,1036 @@
+## Retained BenUI QObject bridge registrations for auxiliary Lunchpail models.
+import controllers
+import db_catalog
+import json
+import ui_core
+import ui_js
+
+def _ignore_call r:ui_js.HostReq -> ui_js.Val
+  ui_js.Val.Undef
+
+def _ret_false r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool false
+
+def _ret_zero r:ui_js.HostReq -> ui_js.Val
+  ui_js.num 0.0
+
+def _ret_neg1 r:ui_js.HostReq -> ui_js.Val
+  ui_js.num -1.0
+
+def _ret_empty_str r:ui_js.HostReq -> ui_js.Val
+  ui_js.str ""
+
+def _ret_empty_json_arr r:ui_js.HostReq -> ui_js.Val
+  ui_js.str "[]"
+
+def _ret_empty_json_obj r:ui_js.HostReq -> ui_js.Val
+  ui_js.str "{}"
+
+def _mark_initialized r:ui_js.HostReq -> ui_js.Val
+  ui_core.write_raw r.h "initialized" (ui_js.bool true)
+  ui_core.notify r.h "initialized"
+  ui_core.write_raw r.h "busy" (ui_js.bool false)
+  ui_core.notify r.h "busy"
+  ui_js.Val.Undef
+
+def _init_build_info obj:i64 -> ()
+  ui_core.write_raw obj "build_hash" (ui_js.str "benlang")
+  ui_core.write_raw obj "built_unix" (ui_js.str "2026")
+
+def _init_gamepad obj:i64 -> ()
+  devs = controllers.probe_evdev_devices ()
+  ui_core.write_raw obj "initialized" (ui_js.bool true)
+  ui_core.write_raw obj "ready" (ui_js.bool true)
+  ui_core.write_raw obj "available" (ui_js.bool (devs.length > 0))
+  ui_core.write_raw obj "connected_count" (ui_js.num (devs.length as f64))
+  if devs.length > 0
+    ui_core.write_raw obj "active_device" (ui_js.str devs[0].name)
+  ui_core.write_raw obj "controller_layout" (ui_js.str "xbox")
+  ui_core.write_raw obj "status_message" (ui_js.str "Ready")
+
+def _init_download_queue obj:i64 -> ()
+  st_path = db_catalog.default_state_db_path ()
+  dls = db_catalog.load_downloads_from_state st_path
+  act = db_catalog.count_active_downloads dls
+  fin = db_catalog.count_completed_downloads dls
+  ui_core.write_raw obj "initialized" (ui_js.bool true)
+  ui_core.write_raw obj "job_count" (ui_js.num (dls.length as f64))
+  ui_core.write_raw obj "active_count" (ui_js.num (act as f64))
+  ui_core.write_raw obj "finished_count" (ui_js.num (fin as f64))
+  ui_core.write_raw obj "revision" (ui_js.num 1.0)
+
+def _init_emulator_manager obj:i64 -> ()
+  st_path = db_catalog.default_state_db_path ()
+  emus = db_catalog.detect_system_emulators st_path
+  mut inst: i64 = 0
+  for e in emus
+    if e.installed
+      inst += 1
+  ui_core.write_raw obj "initialized" (ui_js.bool true)
+  ui_core.write_raw obj "row_count" (ui_js.num (emus.length as f64))
+  ui_core.write_raw obj "installed_count" (ui_js.num (inst as f64))
+  ui_core.write_raw obj "available_count" (ui_js.num ((emus.length - inst) as f64))
+  ui_core.write_raw obj "revision" (ui_js.num 1.0)
+
+def _init_assistant obj:i64 -> ()
+  ui_core.write_raw obj "ready" (ui_js.bool true)
+  ui_core.write_raw obj "status" (ui_js.str "Ready")
+  ui_core.write_raw obj "history_json" (ui_js.str "[]")
+  ui_core.write_raw obj "models_json" (ui_js.str "[]")
+  ui_core.write_raw obj "config_json" (ui_js.str "{}")
+
+def _init_local_ai obj:i64 -> ()
+  ui_core.write_raw obj "models_json" (ui_js.str "[]")
+  ui_core.write_raw obj "status" (ui_js.str "Off")
+
+def _init_game_mods obj:i64 -> ()
+  ui_core.write_raw obj "profile_json" (ui_js.str "{}")
+
+def _init_patch_catalog obj:i64 -> ()
+  ui_core.write_raw obj "results_json" (ui_js.str "[]")
+  ui_core.write_raw obj "details_json" (ui_js.str "{}")
+  ui_core.write_raw obj "package_json" (ui_js.str "{}")
+
+def register_aux_models -> ()
+  # BuildInfo
+  ui_core.register_type "BuildInfo" "QtObject" false [
+    ui_core.prop "build_hash" "string" (ui_js.str ""),
+    ui_core.prop "built_unix" "string" (ui_js.str "")
+  ]
+  ui_core.type_init "BuildInfo" _init_build_info
+  # CouchSpeechModel
+  ui_core.register_type "CouchSpeechModel" "QtObject" false [
+    ui_core.prop "ready" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "listening" "bool" (ui_js.bool false),
+    ui_core.prop "input_silent" "bool" (ui_js.bool false),
+    ui_core.prop "speech_active" "bool" (ui_js.bool false),
+    ui_core.prop "hands_free" "bool" (ui_js.bool false),
+    ui_core.prop "awake" "bool" (ui_js.bool false),
+    ui_core.prop "faulted" "bool" (ui_js.bool false),
+    ui_core.prop "status" "string" (ui_js.str ""),
+    ui_core.prop "transcript" "string" (ui_js.str ""),
+    ui_core.prop "vocabulary_json" "string" (ui_js.str "{}")
+  ]
+  ui_core.type_signal "CouchSpeechModel" "completed" []
+  ui_core.type_signal "CouchSpeechModel" "search_requested" []
+  ui_core.type_signal "CouchSpeechModel" "vocabulary_requested" []
+  ui_core.native_method "CouchSpeechModel" "prepare" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "start" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "start_hands_free" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "stop" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "cancel" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "poll" _ignore_call
+  ui_core.native_method "CouchSpeechModel" "refresh" _ignore_call
+  # LocalAiModel
+  ui_core.register_type "LocalAiModel" "QtObject" false [
+    ui_core.prop "models_json" "string" (ui_js.str "[]"),
+    ui_core.prop "assistant_model" "string" (ui_js.str ""),
+    ui_core.prop "speech_model" "string" (ui_js.str ""),
+    ui_core.prop "compute" "string" (ui_js.str ""),
+    ui_core.prop "status" "string" (ui_js.str ""),
+    ui_core.prop "hardware" "string" (ui_js.str ""),
+    ui_core.prop "progress" "real" (ui_js.num 0.0),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "assistant_ready" "bool" (ui_js.bool false),
+    ui_core.prop "speech_ready" "bool" (ui_js.bool false),
+    ui_core.prop "hands_free" "bool" (ui_js.bool false)
+  ]
+  ui_core.type_init "LocalAiModel" _init_local_ai
+  ui_core.type_signal "LocalAiModel" "operation_finished" []
+  ui_core.native_method "LocalAiModel" "select_assistant" _ignore_call
+  ui_core.native_method "LocalAiModel" "select_speech" _ignore_call
+  ui_core.native_method "LocalAiModel" "select_compute" _ignore_call
+  ui_core.native_method "LocalAiModel" "download_selected" _ignore_call
+  ui_core.native_method "LocalAiModel" "install_for" _ignore_call
+  ui_core.native_method "LocalAiModel" "enable_hands_free" _ignore_call
+  ui_core.native_method "LocalAiModel" "detect_hardware" _ignore_call
+  ui_core.native_method "LocalAiModel" "cancel" _ignore_call
+  ui_core.native_method "LocalAiModel" "poll" _ignore_call
+  # AssistantModel
+  ui_core.register_type "AssistantModel" "QtObject" false [
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "ready" "bool" (ui_js.bool false),
+    ui_core.prop "status" "string" (ui_js.str ""),
+    ui_core.prop "result_json" "string" (ui_js.str "{}"),
+    ui_core.prop "history_json" "string" (ui_js.str "[]"),
+    ui_core.prop "config_json" "string" (ui_js.str "{}"),
+    ui_core.prop "models_json" "string" (ui_js.str "[]"),
+    ui_core.prop "setup_status" "string" (ui_js.str ""),
+    ui_core.prop "setup_busy" "bool" (ui_js.bool false),
+    ui_core.prop "key_saved" "bool" (ui_js.bool false),
+    ui_core.prop "turn_number" "int" (ui_js.num 0.0)
+  ]
+  ui_core.type_init "AssistantModel" _init_assistant
+  ui_core.type_signal "AssistantModel" "tool_requested" []
+  ui_core.type_signal "AssistantModel" "replied" []
+  ui_core.native_method "AssistantModel" "ask" _ignore_call
+  ui_core.native_method "AssistantModel" "cancel" _ignore_call
+  ui_core.native_method "AssistantModel" "clear" _ignore_call
+  ui_core.native_method "AssistantModel" "refresh" _ignore_call
+  ui_core.native_method "AssistantModel" "poll" _ignore_call
+  ui_core.native_method "AssistantModel" "configure" _ignore_call
+  ui_core.native_method "AssistantModel" "save_api_key" _ignore_call
+  ui_core.native_method "AssistantModel" "discover_models" _ignore_call
+  ui_core.native_method "AssistantModel" "complete_tool" _ignore_call
+  # CollectionIdentityModel
+  ui_core.register_type "CollectionIdentityModel" "QtObject" false [
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "game_uid" "string" (ui_js.str ""),
+    ui_core.prop "game_title" "string" (ui_js.str ""),
+    ui_core.prop "game_platform" "string" (ui_js.str ""),
+    ui_core.prop "file_count" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_file" "int" (ui_js.num -1.0),
+    ui_core.prop "selected_file_count" "int" (ui_js.num -1.0),
+    ui_core.prop "operation_label" "string" (ui_js.str ""),
+    ui_core.prop "candidate_count" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_candidate" "int" (ui_js.num -1.0),
+    ui_core.prop "history_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "change_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "last_game_uid" "string" (ui_js.str ""),
+    ui_core.prop "last_game_title" "string" (ui_js.str ""),
+    ui_core.prop "last_game_platform" "string" (ui_js.str ""),
+    ui_core.prop "last_launchbox_db_id" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "CollectionIdentityModel" "load_game" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "search_targets" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "select_file" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "toggle_file" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "select_all_files" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "clear_file_selection" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "select_candidate" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "relink_selected" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "undo_at" _ignore_call
+  ui_core.native_method "CollectionIdentityModel" "file_label_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "file_path_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "file_detail_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "file_selected_at" _ret_false
+  ui_core.native_method "CollectionIdentityModel" "candidate_title_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "candidate_platform_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "candidate_match_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "candidate_game_uid_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "history_summary_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "history_detail_at" _ret_empty_str
+  ui_core.native_method "CollectionIdentityModel" "history_occurred_at" _ret_zero
+  ui_core.native_method "CollectionIdentityModel" "history_undoable_at" _ret_false
+  # DownloadQueueModel
+  ui_core.register_type "DownloadQueueModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "refreshing" "bool" (ui_js.bool false),
+    ui_core.prop "job_count" "int" (ui_js.num 0.0),
+    ui_core.prop "active_count" "int" (ui_js.num 0.0),
+    ui_core.prop "finished_count" "int" (ui_js.num 0.0),
+    ui_core.prop "failed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "collection_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "aggregate_speed" "string" (ui_js.str ""),
+    ui_core.prop "history_busy" "bool" (ui_js.bool false),
+    ui_core.prop "history_title" "string" (ui_js.str ""),
+    ui_core.prop "history_message" "string" (ui_js.str ""),
+    ui_core.prop "history_count" "int" (ui_js.num 0.0),
+    ui_core.prop "history_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "history_retryable" "bool" (ui_js.bool false)
+  ]
+  ui_core.type_init "DownloadQueueModel" _init_download_queue
+  ui_core.native_method "DownloadQueueModel" "initialize" _mark_initialized
+  ui_core.native_method "DownloadQueueModel" "refresh" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "pause_job" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "resume_job" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "cancel_job" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "retry_job" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "remove_job" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "clear_finished" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "job_id_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_title_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_platform_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_state_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_detail_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_progress_at" _ret_zero
+  ui_core.native_method "DownloadQueueModel" "job_can_pause" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_can_resume" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_can_cancel" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_can_remove" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_can_retry" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_can_import" _ret_false
+  ui_core.native_method "DownloadQueueModel" "job_import_directory_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "job_index_for_game" _ret_neg1
+  ui_core.native_method "DownloadQueueModel" "job_badge_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "load_history" _ignore_call
+  ui_core.native_method "DownloadQueueModel" "history_kind_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "history_label_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "history_detail_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "history_epoch_at" _ret_empty_str
+  ui_core.native_method "DownloadQueueModel" "report_recovery_ui_probe" _ignore_call
+  # EmuMoviesModel
+  ui_core.register_type "EmuMoviesModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "credentials_saved" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "artwork_type" "string" (ui_js.str ""),
+    ui_core.prop "selected_game_name" "string" (ui_js.str ""),
+    ui_core.prop "last_media_kind" "string" (ui_js.str ""),
+    ui_core.prop "database_id" "int" (ui_js.num 0.0),
+    ui_core.prop "published_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "transfer_progress" "int" (ui_js.num 0.0),
+    ui_core.prop "cancel_requested" "bool" (ui_js.bool false),
+    ui_core.prop "soundtrack_count" "int" (ui_js.num 0.0),
+    ui_core.prop "soundtrack_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "soundtrack_game_id" "string" (ui_js.str "")
+  ]
+  ui_core.native_method "EmuMoviesModel" "initialize" _mark_initialized
+  ui_core.native_method "EmuMoviesModel" "save_and_test_credentials" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "test_connection" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "clear_credentials" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "begin_selection" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "set_search_title" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "choose_artwork_kind" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "download_artwork" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "download_video" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "download_manual" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "download_theme_video" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "download_platform_media" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "discover_soundtrack" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "soundtrack_title_at" _ret_empty_str
+  ui_core.native_method "EmuMoviesModel" "soundtrack_cached_at" _ret_false
+  ui_core.native_method "EmuMoviesModel" "download_soundtrack" _ignore_call
+  ui_core.native_method "EmuMoviesModel" "cancel" _ignore_call
+  # EmulatorManagerModel
+  ui_core.register_type "EmulatorManagerModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "busy_index" "int" (ui_js.num -1.0),
+    ui_core.prop "row_count" "int" (ui_js.num 0.0),
+    ui_core.prop "installed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "available_count" "int" (ui_js.num 0.0),
+    ui_core.prop "recovered_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "recent_activity" "string" (ui_js.str ""),
+    ui_core.prop "recent_activity_detail" "string" (ui_js.str ""),
+    ui_core.prop "recent_activity_attention" "bool" (ui_js.bool false),
+    ui_core.prop "search" "string" (ui_js.str ""),
+    ui_core.prop "status_filter" "string" (ui_js.str ""),
+    ui_core.prop "platform_filter" "string" (ui_js.str ""),
+    ui_core.prop "context_game_uid" "string" (ui_js.str ""),
+    ui_core.prop "context_game_title" "string" (ui_js.str ""),
+    ui_core.prop "operation_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.type_init "EmulatorManagerModel" _init_emulator_manager
+  ui_core.native_method "EmulatorManagerModel" "initialize" _mark_initialized
+  ui_core.native_method "EmulatorManagerModel" "refresh" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "dismiss_completed_activity" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "apply_filter" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "set_platform_scope" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "set_game_scope" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "name_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "emulator_id_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "manager_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "package_id_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "detail_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "source_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "status_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "recommended_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "can_install_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "can_update_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "can_uninstall_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "installed_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "default_at" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "default_summary" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "set_default_at" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "clear_default" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "uninstall_confirmation_at" _ret_empty_str
+  ui_core.native_method "EmulatorManagerModel" "verify_recovery_probe" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "verify_platform_scope_probe" _ret_false
+  ui_core.native_method "EmulatorManagerModel" "install_at" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "update_at" _ignore_call
+  ui_core.native_method "EmulatorManagerModel" "uninstall_at" _ignore_call
+  # EmulatorUpdateModel
+  ui_core.register_type "EmulatorUpdateModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "batch_running" "bool" (ui_js.bool false),
+    ui_core.prop "cancel_requested" "bool" (ui_js.bool false),
+    ui_core.prop "row_count" "int" (ui_js.num 0.0),
+    ui_core.prop "actionable_count" "int" (ui_js.num 0.0),
+    ui_core.prop "pinned_count" "int" (ui_js.num 0.0),
+    ui_core.prop "recovered_count" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_count" "int" (ui_js.num -1.0),
+    ui_core.prop "completed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "check_policy" "string" (ui_js.str ""),
+    ui_core.prop "prompt_pending" "bool" (ui_js.bool false)
+  ]
+  ui_core.native_method "EmulatorUpdateModel" "initialize" _mark_initialized
+  ui_core.native_method "EmulatorUpdateModel" "refresh" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "check_if_due" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "choose_check_policy" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "dismiss_prompt" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "name_at" _ret_empty_str
+  ui_core.native_method "EmulatorUpdateModel" "source_at" _ret_empty_str
+  ui_core.native_method "EmulatorUpdateModel" "version_at" _ret_empty_str
+  ui_core.native_method "EmulatorUpdateModel" "status_at" _ret_empty_str
+  ui_core.native_method "EmulatorUpdateModel" "status_detail_at" _ret_empty_str
+  ui_core.native_method "EmulatorUpdateModel" "selected_at" _ret_false
+  ui_core.native_method "EmulatorUpdateModel" "pinned_at" _ret_false
+  ui_core.native_method "EmulatorUpdateModel" "can_pin_at" _ret_false
+  ui_core.native_method "EmulatorUpdateModel" "set_selected" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "select_all" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "toggle_pin" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "cancel_batch" _ignore_call
+  ui_core.native_method "EmulatorUpdateModel" "update_selected" _ignore_call
+  # ExternalTorrentModel
+  ui_core.register_type "ExternalTorrentModel" "QtObject" false [
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "existing_loading" "bool" (ui_js.bool false),
+    ui_core.prop "existing_filter_busy" "bool" (ui_js.bool false),
+    ui_core.prop "importing_existing" "bool" (ui_js.bool false),
+    ui_core.prop "filter_busy" "bool" (ui_js.bool false),
+    ui_core.prop "ready" "bool" (ui_js.bool false),
+    ui_core.prop "collection_mode" "bool" (ui_js.bool false),
+    ui_core.prop "register_for_platform" "bool" (ui_js.bool false),
+    ui_core.prop "file_count" "int" (ui_js.num 0.0),
+    ui_core.prop "filtered_file_count" "int" (ui_js.num 0.0),
+    ui_core.prop "filtered_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_index" "int" (ui_js.num -1.0),
+    ui_core.prop "selected_file_count" "int" (ui_js.num -1.0),
+    ui_core.prop "suggested_selection" "bool" (ui_js.bool false),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "queued_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "registered_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "existing_count" "int" (ui_js.num 0.0),
+    ui_core.prop "existing_filtered_count" "int" (ui_js.num 0.0),
+    ui_core.prop "existing_filter_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "existing_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "existing_selected_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_source_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_valid_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_error_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "game_title" "string" (ui_js.str ""),
+    ui_core.prop "game_platform" "string" (ui_js.str ""),
+    ui_core.prop "source_file_name" "string" (ui_js.str ""),
+    ui_core.prop "source_kind" "string" (ui_js.str ""),
+    ui_core.prop "torrent_name" "string" (ui_js.str ""),
+    ui_core.prop "info_hash" "string" (ui_js.str ""),
+    ui_core.prop "total_size" "string" (ui_js.str ""),
+    ui_core.prop "download_scope" "string" (ui_js.str ""),
+    ui_core.prop "file_filter" "string" (ui_js.str ""),
+    ui_core.prop "selection_summary" "string" (ui_js.str ""),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "queued_job_id" "string" (ui_js.str ""),
+    ui_core.prop "existing_message" "string" (ui_js.str ""),
+    ui_core.prop "existing_selected_info_hash" "string" (ui_js.str "")
+  ]
+  ui_core.native_method "ExternalTorrentModel" "begin_review" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "begin_collection_review" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "set_collection_platform" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "inspect_file" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "inspect_magnet" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "refresh_existing_torrents" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "inspect_existing_torrent" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "toggle_existing_torrent" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "set_existing_torrent_selected" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "clear_existing_selection" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "inspect_selected_existing_torrents" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "filter_existing_torrents" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "inspect_probe_fixture" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "select_file" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "filter_files" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "set_platform_registration" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "queue_selected" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "register_source" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "clear" _ignore_call
+  ui_core.native_method "ExternalTorrentModel" "file_path_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "file_size_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "filtered_file_index_at" _ret_zero
+  ui_core.native_method "ExternalTorrentModel" "filtered_row_for_file_index" _ret_zero
+  ui_core.native_method "ExternalTorrentModel" "file_selected_at" _ret_false
+  ui_core.native_method "ExternalTorrentModel" "file_match_label_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "existing_name_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "existing_detail_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "existing_info_hash_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "existing_filtered_index_at" _ret_zero
+  ui_core.native_method "ExternalTorrentModel" "existing_filtered_row_for_info_hash" _ret_zero
+  ui_core.native_method "ExternalTorrentModel" "existing_selected_at" _ret_false
+  ui_core.native_method "ExternalTorrentModel" "batch_name_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "batch_detail_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "batch_info_hash_at" _ret_empty_str
+  ui_core.native_method "ExternalTorrentModel" "batch_valid_at" _ret_false
+  # FirmwareAuditModel
+  ui_core.register_type "FirmwareAuditModel" "QtObject" false [
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "current_platform" "string" (ui_js.str ""),
+    ui_core.prop "progress_current" "int" (ui_js.num 0.0),
+    ui_core.prop "progress_total" "int" (ui_js.num 0.0),
+    ui_core.prop "game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "platform_count" "int" (ui_js.num 0.0),
+    ui_core.prop "no_firmware_platform_count" "int" (ui_js.num 0.0),
+    ui_core.prop "missing_count" "int" (ui_js.num 0.0),
+    ui_core.prop "manual_count" "int" (ui_js.num 0.0),
+    ui_core.prop "optional_count" "int" (ui_js.num 0.0),
+    ui_core.prop "ready_count" "int" (ui_js.num 0.0),
+    ui_core.prop "no_runtime_count" "int" (ui_js.num 0.0),
+    ui_core.prop "error_count" "int" (ui_js.num 0.0),
+    ui_core.prop "unavailable_game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "FirmwareAuditModel" "start_audit" _ignore_call
+  ui_core.native_method "FirmwareAuditModel" "cancel" _ignore_call
+  ui_core.native_method "FirmwareAuditModel" "apply_filter" _ignore_call
+  ui_core.native_method "FirmwareAuditModel" "row_game_uid_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_database_id_at" _ret_zero
+  ui_core.native_method "FirmwareAuditModel" "row_title_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_platform_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_emulator_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_package_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_source_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_status_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_status_label_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "row_detail_at" _ret_empty_str
+  ui_core.native_method "FirmwareAuditModel" "report_ui_probe" _ignore_call
+  # GameModsModel
+  ui_core.register_type "GameModsModel" "QtObject" false [
+    ui_core.prop "profile_json" "string" (ui_js.str "{}"),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "busy" "bool" (ui_js.bool false)
+  ]
+  ui_core.type_init "GameModsModel" _init_game_mods
+  ui_core.native_method "GameModsModel" "select_game" _ignore_call
+  ui_core.native_method "GameModsModel" "reload_profile" _ignore_call
+  ui_core.native_method "GameModsModel" "import_patch" _ignore_call
+  ui_core.native_method "GameModsModel" "import_cheats" _ignore_call
+  ui_core.native_method "GameModsModel" "export_cheats" _ignore_call
+  ui_core.native_method "GameModsModel" "change_patch" _ignore_call
+  ui_core.native_method "GameModsModel" "change_cheat" _ignore_call
+  ui_core.native_method "GameModsModel" "save_cheat" _ignore_call
+  ui_core.native_method "GameModsModel" "set_base_hash" _ignore_call
+  ui_core.native_method "GameModsModel" "enable_cheats" _ignore_call
+  # PatchCatalogModel
+  ui_core.register_type "PatchCatalogModel" "QtObject" false [
+    ui_core.prop "results_json" "string" (ui_js.str "[]"),
+    ui_core.prop "details_json" "string" (ui_js.str "{}"),
+    ui_core.prop "package_json" "string" (ui_js.str "{}"),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "applying" "bool" (ui_js.bool false)
+  ]
+  ui_core.type_init "PatchCatalogModel" _init_patch_catalog
+  ui_core.type_signal "PatchCatalogModel" "installed" []
+  ui_core.native_method "PatchCatalogModel" "select_game" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "search" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "show_entry" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "download" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "use_variant" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "save_plaza_key" _ignore_call
+  ui_core.native_method "PatchCatalogModel" "cancel" _ignore_call
+  # RetroAchievementsModel
+  ui_core.register_type "RetroAchievementsModel" "QtObject" false [
+    ui_core.prop "default_mode" "string" (ui_js.str ""),
+    ui_core.prop "game_mode" "string" (ui_js.str ""),
+    ui_core.prop "username" "string" (ui_js.str ""),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "busy" "bool" (ui_js.bool false)
+  ]
+  ui_core.native_method "RetroAchievementsModel" "refresh" _ignore_call
+  ui_core.native_method "RetroAchievementsModel" "select_game" _ignore_call
+  ui_core.native_method "RetroAchievementsModel" "choose_default" _ignore_call
+  ui_core.native_method "RetroAchievementsModel" "choose_game" _ignore_call
+  ui_core.native_method "RetroAchievementsModel" "sign_in" _ignore_call
+  ui_core.native_method "RetroAchievementsModel" "sign_out" _ignore_call
+  # GamepadInput
+  ui_core.register_type "GamepadInput" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "ready" "bool" (ui_js.bool false),
+    ui_core.prop "available" "bool" (ui_js.bool false),
+    ui_core.prop "connected_count" "int" (ui_js.num 0.0),
+    ui_core.prop "active_device" "string" (ui_js.str ""),
+    ui_core.prop "controller_layout" "string" (ui_js.str ""),
+    ui_core.prop "status_message" "string" (ui_js.str ""),
+    ui_core.prop "last_input" "string" (ui_js.str ""),
+    ui_core.prop "last_control" "string" (ui_js.str ""),
+    ui_core.prop "last_device_key" "string" (ui_js.str ""),
+    ui_core.prop "last_binding" "string" (ui_js.str ""),
+    ui_core.prop "last_capture_started" "bool" (ui_js.bool false),
+    ui_core.prop "neutral_device_key" "string" (ui_js.str ""),
+    ui_core.prop "neutral_binding" "string" (ui_js.str ""),
+    ui_core.prop "neutral_error" "string" (ui_js.str ""),
+    ui_core.prop "neutral_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "input_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "sdl3_device_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "navigation_enabled" "bool" (ui_js.bool false),
+    ui_core.prop "navigation_action" "string" (ui_js.str ""),
+    ui_core.prop "navigation_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.type_init "GamepadInput" _init_gamepad
+  ui_core.native_method "GamepadInput" "initialize" _mark_initialized
+  ui_core.native_method "GamepadInput" "sync_navigation_enabled" _ignore_call
+  ui_core.native_method "GamepadInput" "button_label" _ret_empty_str
+  ui_core.native_method "GamepadInput" "keyboard_handled_recently" _ret_false
+  ui_core.native_method "GamepadInput" "probe_navigation_action" _ignore_call
+  # IgdbModel
+  ui_core.register_type "IgdbModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "credentials_saved" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "query" "string" (ui_js.str ""),
+    ui_core.prop "artwork_type" "string" (ui_js.str ""),
+    ui_core.prop "selected_game_name" "string" (ui_js.str ""),
+    ui_core.prop "database_id" "int" (ui_js.num 0.0),
+    ui_core.prop "game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "artwork_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "published_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "IgdbModel" "initialize" _mark_initialized
+  ui_core.native_method "IgdbModel" "save_and_test_credentials" _ignore_call
+  ui_core.native_method "IgdbModel" "test_connection" _ignore_call
+  ui_core.native_method "IgdbModel" "clear_credentials" _ignore_call
+  ui_core.native_method "IgdbModel" "begin_selection" _ignore_call
+  ui_core.native_method "IgdbModel" "search_games" _ignore_call
+  ui_core.native_method "IgdbModel" "choose_game" _ignore_call
+  ui_core.native_method "IgdbModel" "choose_artwork_kind" _ignore_call
+  ui_core.native_method "IgdbModel" "publish_artwork" _ignore_call
+  ui_core.native_method "IgdbModel" "cancel" _ignore_call
+  ui_core.native_method "IgdbModel" "game_name_at" _ret_empty_str
+  ui_core.native_method "IgdbModel" "game_detail_at" _ret_empty_str
+  ui_core.native_method "IgdbModel" "artwork_thumbnail_at" _ret_empty_str
+  ui_core.native_method "IgdbModel" "artwork_detail_at" _ret_empty_str
+  ui_core.native_method "IgdbModel" "selected_metadata_value" _ret_empty_str
+  # LaunchProfileManagerModel
+  ui_core.register_type "LaunchProfileManagerModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "row_count" "int" (ui_js.num 0.0),
+    ui_core.prop "customized_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "search" "string" (ui_js.str ""),
+    ui_core.prop "scope_filter" "string" (ui_js.str ""),
+    ui_core.prop "customization_filter" "string" (ui_js.str ""),
+    ui_core.prop "editor_open" "bool" (ui_js.bool false),
+    ui_core.prop "editor_title" "string" (ui_js.str ""),
+    ui_core.prop "editor_identity" "string" (ui_js.str ""),
+    ui_core.prop "editor_default_template" "string" (ui_js.str ""),
+    ui_core.prop "editor_extra_arguments" "string" (ui_js.str ""),
+    ui_core.prop "editor_command_template" "string" (ui_js.str ""),
+    ui_core.prop "editor_display_fullscreen" "string" (ui_js.str ""),
+    ui_core.prop "editor_display_shader" "string" (ui_js.str ""),
+    ui_core.prop "editor_display_bezel" "string" (ui_js.str ""),
+    ui_core.prop "editor_save_states" "string" (ui_js.str ""),
+    ui_core.prop "editor_effective_summary" "string" (ui_js.str ""),
+    ui_core.prop "editor_status" "string" (ui_js.str ""),
+    ui_core.prop "editor_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "launch_profile_preview_valid" "bool" (ui_js.bool false),
+    ui_core.prop "launch_profile_preview_runtime" "string" (ui_js.str ""),
+    ui_core.prop "launch_profile_preview_message" "string" (ui_js.str ""),
+    ui_core.prop "launch_profile_preview_argument_count" "int" (ui_js.num 0.0),
+    ui_core.prop "launch_profile_preview_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "LaunchProfileManagerModel" "initialize" _mark_initialized
+  ui_core.native_method "LaunchProfileManagerModel" "refresh" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "apply_filter" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "scope_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "emulator_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "runtime_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "default_template_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "customization_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "customized_at" _ret_false
+  ui_core.native_method "LaunchProfileManagerModel" "edit_at" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "close_editor" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "save_editor" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "clear_editor" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "display_fullscreen_supported" _ret_false
+  ui_core.native_method "LaunchProfileManagerModel" "display_shader_preset_supported" _ret_false
+  ui_core.native_method "LaunchProfileManagerModel" "display_shader_preset_count" _ret_zero
+  ui_core.native_method "LaunchProfileManagerModel" "display_shader_preset_id_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "display_shader_preset_label_at" _ret_empty_str
+  ui_core.native_method "LaunchProfileManagerModel" "display_bezel_supported" _ret_false
+  ui_core.native_method "LaunchProfileManagerModel" "display_save_states_supported" _ret_false
+  ui_core.native_method "LaunchProfileManagerModel" "update_launch_profile_preview" _ignore_call
+  ui_core.native_method "LaunchProfileManagerModel" "launch_profile_preview_argument_at" _ret_empty_str
+  # LibraryAuditModel
+  ui_core.register_type "LibraryAuditModel" "QtObject" false [
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "auditing" "bool" (ui_js.bool false),
+    ui_core.prop "removing" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "current_root" "string" (ui_js.str ""),
+    ui_core.prop "current_file" "string" (ui_js.str ""),
+    ui_core.prop "total_roots" "int" (ui_js.num 0.0),
+    ui_core.prop "completed_roots" "int" (ui_js.num 0.0),
+    ui_core.prop "root_total_files" "int" (ui_js.num 0.0),
+    ui_core.prop "root_scanned_files" "int" (ui_js.num 0.0),
+    ui_core.prop "total_entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "healthy_count" "int" (ui_js.num 0.0),
+    ui_core.prop "issue_count" "int" (ui_js.num 0.0),
+    ui_core.prop "missing_count" "int" (ui_js.num 0.0),
+    ui_core.prop "changed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "duplicate_count" "int" (ui_js.num 0.0),
+    ui_core.prop "untracked_count" "int" (ui_js.num 0.0),
+    ui_core.prop "unavailable_count" "int" (ui_js.num 0.0),
+    ui_core.prop "unreadable_count" "int" (ui_js.num 0.0),
+    ui_core.prop "history_count" "int" (ui_js.num 0.0),
+    ui_core.prop "comparison_available" "bool" (ui_js.bool false),
+    ui_core.prop "issue_delta" "int" (ui_js.num 0.0),
+    ui_core.prop "comparison_summary" "string" (ui_js.str ""),
+    ui_core.prop "selected_missing_count" "int" (ui_js.num -1.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "collection_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "LibraryAuditModel" "start_audit" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "cancel_audit" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "apply_filter" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "toggle_missing_selected" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "select_visible_missing" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "remove_selected_missing" _ignore_call
+  ui_core.native_method "LibraryAuditModel" "entry_title_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_file_name_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_archive_member_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_platform_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_path_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_root_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_status_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_status_label_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_detail_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_removable_at" _ret_false
+  ui_core.native_method "LibraryAuditModel" "entry_selected_at" _ret_false
+  ui_core.native_method "LibraryAuditModel" "entry_file_url_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "entry_root_url_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "history_finished_at" _ret_zero
+  ui_core.native_method "LibraryAuditModel" "history_total_count_at" _ret_zero
+  ui_core.native_method "LibraryAuditModel" "history_issue_count_at" _ret_zero
+  ui_core.native_method "LibraryAuditModel" "history_summary_at" _ret_empty_str
+  ui_core.native_method "LibraryAuditModel" "history_comparison_at" _ret_empty_str
+  # MediaAuditModel
+  ui_core.register_type "MediaAuditModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "auditing" "bool" (ui_js.bool false),
+    ui_core.prop "repairing" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "phase" "string" (ui_js.str ""),
+    ui_core.prop "scope" "string" (ui_js.str ""),
+    ui_core.prop "artwork_kind" "string" (ui_js.str ""),
+    ui_core.prop "progress_current" "int" (ui_js.num 0.0),
+    ui_core.prop "progress_total" "int" (ui_js.num 0.0),
+    ui_core.prop "examined_count" "int" (ui_js.num 0.0),
+    ui_core.prop "covered_count" "int" (ui_js.num 0.0),
+    ui_core.prop "missing_count" "int" (ui_js.num 0.0),
+    ui_core.prop "repairable_count" "int" (ui_js.num 0.0),
+    ui_core.prop "manual_review_count" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_count" "int" (ui_js.num -1.0),
+    ui_core.prop "repaired_count" "int" (ui_js.num 0.0),
+    ui_core.prop "unavailable_count" "int" (ui_js.num 0.0),
+    ui_core.prop "failed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "repair_total" "int" (ui_js.num 0.0),
+    ui_core.prop "repair_completed" "int" (ui_js.num 0.0),
+    ui_core.prop "entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "media_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "recovery_available" "bool" (ui_js.bool false),
+    ui_core.prop "recovery_count" "int" (ui_js.num 0.0),
+    ui_core.prop "recovery_summary" "string" (ui_js.str "")
+  ]
+  ui_core.native_method "MediaAuditModel" "initialize" _mark_initialized
+  ui_core.native_method "MediaAuditModel" "start_audit" _ignore_call
+  ui_core.native_method "MediaAuditModel" "cancel" _ignore_call
+  ui_core.native_method "MediaAuditModel" "apply_filter" _ignore_call
+  ui_core.native_method "MediaAuditModel" "toggle_selected" _ignore_call
+  ui_core.native_method "MediaAuditModel" "select_visible" _ignore_call
+  ui_core.native_method "MediaAuditModel" "repair_selected" _ignore_call
+  ui_core.native_method "MediaAuditModel" "resume_repair" _ignore_call
+  ui_core.native_method "MediaAuditModel" "discard_recovery" _ignore_call
+  ui_core.native_method "MediaAuditModel" "row_game_uid_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_database_id_at" _ret_zero
+  ui_core.native_method "MediaAuditModel" "row_title_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_platform_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_local_at" _ret_false
+  ui_core.native_method "MediaAuditModel" "row_downloadable_at" _ret_false
+  ui_core.native_method "MediaAuditModel" "row_kind_label_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_status_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_status_label_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_detail_at" _ret_empty_str
+  ui_core.native_method "MediaAuditModel" "row_repairable_at" _ret_false
+  ui_core.native_method "MediaAuditModel" "row_selected_at" _ret_false
+  ui_core.native_method "MediaAuditModel" "report_ui_probe" _ignore_call
+  ui_core.native_method "MediaAuditModel" "verify_recovery_probe" _ret_false
+  # LocalImportModel
+  ui_core.register_type "LocalImportModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "scanning" "bool" (ui_js.bool false),
+    ui_core.prop "importing" "bool" (ui_js.bool false),
+    ui_core.prop "matching" "bool" (ui_js.bool false),
+    ui_core.prop "profile_busy" "bool" (ui_js.bool false),
+    ui_core.prop "batch_scanning" "bool" (ui_js.bool false),
+    ui_core.prop "schedule_busy" "bool" (ui_js.bool false),
+    ui_core.prop "directory" "string" (ui_js.str ""),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "match_message" "string" (ui_js.str ""),
+    ui_core.prop "match_file_name" "string" (ui_js.str ""),
+    ui_core.prop "match_archive_detail" "string" (ui_js.str ""),
+    ui_core.prop "match_default_query" "string" (ui_js.str ""),
+    ui_core.prop "match_default_platform" "string" (ui_js.str ""),
+    ui_core.prop "current_file" "string" (ui_js.str ""),
+    ui_core.prop "total_files" "int" (ui_js.num 0.0),
+    ui_core.prop "scanned_files" "int" (ui_js.num 0.0),
+    ui_core.prop "cache_reused_files" "int" (ui_js.num 0.0),
+    ui_core.prop "content_read_files" "int" (ui_js.num 0.0),
+    ui_core.prop "matched_count" "int" (ui_js.num 0.0),
+    ui_core.prop "reviewed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "unmatched_count" "int" (ui_js.num 0.0),
+    ui_core.prop "result_count" "int" (ui_js.num 0.0),
+    ui_core.prop "selected_count" "int" (ui_js.num -1.0),
+    ui_core.prop "platform_count" "int" (ui_js.num 0.0),
+    ui_core.prop "profile_count" "int" (ui_js.num 0.0),
+    ui_core.prop "profile_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "active_profile_index" "int" (ui_js.num -1.0),
+    ui_core.prop "batch_profile_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_completed_count" "int" (ui_js.num 0.0),
+    ui_core.prop "batch_profile_name" "string" (ui_js.str ""),
+    ui_core.prop "history_count" "int" (ui_js.num 0.0),
+    ui_core.prop "history_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "schedule_cadence" "string" (ui_js.str ""),
+    ui_core.prop "schedule_status" "string" (ui_js.str ""),
+    ui_core.prop "schedule_last_run" "string" (ui_js.str ""),
+    ui_core.prop "schedule_next_run" "string" (ui_js.str ""),
+    ui_core.prop "schedule_review_profile_count" "int" (ui_js.num 0.0),
+    ui_core.prop "scheduled_review_empty" "bool" (ui_js.bool false),
+    ui_core.prop "schedule_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "match_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "match_candidate_count" "int" (ui_js.num 0.0),
+    ui_core.prop "collection_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "LocalImportModel" "initialize" _mark_initialized
+  ui_core.native_method "LocalImportModel" "choose_directory" _ignore_call
+  ui_core.native_method "LocalImportModel" "choose_directory_path" _ignore_call
+  ui_core.native_method "LocalImportModel" "choose_native_directory" _ignore_call
+  ui_core.native_method "LocalImportModel" "apply_profile" _ret_false
+  ui_core.native_method "LocalImportModel" "clear_active_profile" _ignore_call
+  ui_core.native_method "LocalImportModel" "save_profile" _ignore_call
+  ui_core.native_method "LocalImportModel" "delete_profile" _ignore_call
+  ui_core.native_method "LocalImportModel" "start_profile_scan_batch" _ignore_call
+  ui_core.native_method "LocalImportModel" "set_scan_schedule" _ignore_call
+  ui_core.native_method "LocalImportModel" "run_scheduled_scan_now" _ignore_call
+  ui_core.native_method "LocalImportModel" "start_scheduled_review" _ret_zero
+  ui_core.native_method "LocalImportModel" "scheduled_review_profile_name_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "start_scan" _ignore_call
+  ui_core.native_method "LocalImportModel" "cancel_scan" _ignore_call
+  ui_core.native_method "LocalImportModel" "apply_result_filter" _ignore_call
+  ui_core.native_method "LocalImportModel" "toggle_selected" _ignore_call
+  ui_core.native_method "LocalImportModel" "select_visible" _ignore_call
+  ui_core.native_method "LocalImportModel" "import_selected" _ignore_call
+  ui_core.native_method "LocalImportModel" "begin_manual_match" _ignore_call
+  ui_core.native_method "LocalImportModel" "search_manual_matches" _ignore_call
+  ui_core.native_method "LocalImportModel" "apply_manual_match" _ret_false
+  ui_core.native_method "LocalImportModel" "cancel_manual_match" _ignore_call
+  ui_core.native_method "LocalImportModel" "match_candidate_title_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "match_candidate_platform_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "match_candidate_detail_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "platform_name_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "profile_name_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "profile_directory_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "profile_platform_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "profile_extensions_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "profile_checksums_at" _ret_false
+  ui_core.native_method "LocalImportModel" "profile_detail_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_profile_name_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_directory_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_scope_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_outcome_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_summary_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_batch_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_finished_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_error_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "history_profile_index_at" _ret_zero
+  ui_core.native_method "LocalImportModel" "result_file_name_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_archive_detail_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_path_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_title_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_platform_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_status_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_detail_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_size_at" _ret_empty_str
+  ui_core.native_method "LocalImportModel" "result_selected_at" _ret_false
+  # LocalProviderManifestModel
+  ui_core.register_type "LocalProviderManifestModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "catalog_revision" "int" (ui_js.num 0.0),
+    ui_core.prop "message" "string" (ui_js.str "")
+  ]
+  ui_core.native_method "LocalProviderManifestModel" "initialize" _mark_initialized
+  ui_core.native_method "LocalProviderManifestModel" "refresh" _ignore_call
+  ui_core.native_method "LocalProviderManifestModel" "choose_and_import" _ignore_call
+  ui_core.native_method "LocalProviderManifestModel" "import_path" _ignore_call
+  ui_core.native_method "LocalProviderManifestModel" "resync_at" _ignore_call
+  ui_core.native_method "LocalProviderManifestModel" "remove_at" _ignore_call
+  ui_core.native_method "LocalProviderManifestModel" "provider_id_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "name_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "version_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "terms_url_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "path_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "path_url_at" _ret_empty_str
+  ui_core.native_method "LocalProviderManifestModel" "offer_count_at" _ret_zero
+  ui_core.native_method "LocalProviderManifestModel" "file_available_at" _ret_false
+  # NativeFileDialog
+  ui_core.register_type "NativeFileDialog" "QtObject" false []
+  ui_core.native_method "NativeFileDialog" "pick_open_file" _ret_empty_str
+  ui_core.native_method "NativeFileDialog" "pick_save_file" _ret_empty_str
+  # ScreenScraperModel
+  ui_core.register_type "ScreenScraperModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "credentials_saved" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "query" "string" (ui_js.str ""),
+    ui_core.prop "artwork_type" "string" (ui_js.str ""),
+    ui_core.prop "selected_game_name" "string" (ui_js.str ""),
+    ui_core.prop "database_id" "int" (ui_js.num 0.0),
+    ui_core.prop "game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "artwork_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "published_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "ScreenScraperModel" "initialize" _mark_initialized
+  ui_core.native_method "ScreenScraperModel" "save_and_test_credentials" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "test_connection" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "clear_credentials" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "begin_selection" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "search_games" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "choose_game" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "choose_artwork_kind" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "publish_artwork" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "cancel" _ignore_call
+  ui_core.native_method "ScreenScraperModel" "game_name_at" _ret_empty_str
+  ui_core.native_method "ScreenScraperModel" "game_detail_at" _ret_empty_str
+  ui_core.native_method "ScreenScraperModel" "artwork_thumbnail_at" _ret_empty_str
+  ui_core.native_method "ScreenScraperModel" "artwork_detail_at" _ret_empty_str
+  ui_core.native_method "ScreenScraperModel" "selected_metadata_value" _ret_empty_str
+  # SaveSyncModel
+  ui_core.register_type "SaveSyncModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "credentials_saved" "bool" (ui_js.bool false),
+    ui_core.prop "automatic_enabled" "bool" (ui_js.bool false),
+    ui_core.prop "provider" "string" (ui_js.str ""),
+    ui_core.prop "local_folder_root" "string" (ui_js.str ""),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "status" "string" (ui_js.str ""),
+    ui_core.prop "operation" "string" (ui_js.str ""),
+    ui_core.prop "conflict_count" "int" (ui_js.num 0.0),
+    ui_core.prop "choice_count" "int" (ui_js.num 0.0),
+    ui_core.prop "remote_device_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "SaveSyncModel" "initialize" _mark_initialized
+  ui_core.native_method "SaveSyncModel" "save_and_test_credentials" _ignore_call
+  ui_core.native_method "SaveSyncModel" "choose_local_folder" _ignore_call
+  ui_core.native_method "SaveSyncModel" "test_saved_connection" _ignore_call
+  ui_core.native_method "SaveSyncModel" "clear_credentials" _ignore_call
+  ui_core.native_method "SaveSyncModel" "set_automatic" _ignore_call
+  ui_core.native_method "SaveSyncModel" "begin_sync" _ignore_call
+  ui_core.native_method "SaveSyncModel" "conflict_json" _ret_empty_json_obj
+  ui_core.native_method "SaveSyncModel" "choose_conflict" _ignore_call
+  ui_core.native_method "SaveSyncModel" "apply_choices" _ignore_call
+  ui_core.native_method "SaveSyncModel" "cancel_conflicts" _ignore_call
+  ui_core.native_method "SaveSyncModel" "remote_device_json" _ret_empty_json_obj
+  ui_core.native_method "SaveSyncModel" "backup_location_json" _ret_empty_json_obj
+  ui_core.native_method "SaveSyncModel" "choose_remote_device" _ignore_call
+  ui_core.native_method "SaveSyncModel" "cancel_remote_device_selection" _ignore_call
+  # SingleInstance
+  ui_core.register_type "SingleInstance" "QtObject" false []
+  ui_core.native_method "SingleInstance" "take_raise_request" _ret_false
+  ui_core.native_method "SingleInstance" "take_restart_request" _ret_false
+  # SteamGridDbModel
+  ui_core.register_type "SteamGridDbModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "api_key_saved" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "query" "string" (ui_js.str ""),
+    ui_core.prop "artwork_type" "string" (ui_js.str ""),
+    ui_core.prop "selected_game_name" "string" (ui_js.str ""),
+    ui_core.prop "database_id" "int" (ui_js.num 0.0),
+    ui_core.prop "game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "artwork_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "published_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "SteamGridDbModel" "initialize" _mark_initialized
+  ui_core.native_method "SteamGridDbModel" "save_and_test_api_key" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "test_connection" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "clear_api_key" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "begin_selection" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "search_games" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "choose_game" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "choose_artwork_kind" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "publish_artwork" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "cancel" _ignore_call
+  ui_core.native_method "SteamGridDbModel" "game_name_at" _ret_empty_str
+  ui_core.native_method "SteamGridDbModel" "game_detail_at" _ret_empty_str
+  ui_core.native_method "SteamGridDbModel" "artwork_thumbnail_at" _ret_empty_str
+  ui_core.native_method "SteamGridDbModel" "artwork_detail_at" _ret_empty_str
+  # WebArtworkModel
+  ui_core.register_type "WebArtworkModel" "QtObject" false [
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "candidate_ready" "bool" (ui_js.bool false),
+    ui_core.prop "message" "string" (ui_js.str ""),
+    ui_core.prop "query" "string" (ui_js.str ""),
+    ui_core.prop "artwork_type" "string" (ui_js.str ""),
+    ui_core.prop "selected_game_name" "string" (ui_js.str ""),
+    ui_core.prop "candidate_url" "string" (ui_js.str ""),
+    ui_core.prop "database_id" "int" (ui_js.num 0.0),
+    ui_core.prop "game_count" "int" (ui_js.num 0.0),
+    ui_core.prop "artwork_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "published_revision" "int" (ui_js.num 0.0)
+  ]
+  ui_core.native_method "WebArtworkModel" "begin_selection" _ignore_call
+  ui_core.native_method "WebArtworkModel" "search_games" _ignore_call
+  ui_core.native_method "WebArtworkModel" "choose_game" _ignore_call
+  ui_core.native_method "WebArtworkModel" "choose_artwork_kind" _ignore_call
+  ui_core.native_method "WebArtworkModel" "review_url" _ignore_call
+  ui_core.native_method "WebArtworkModel" "import_local_file" _ignore_call
+  ui_core.native_method "WebArtworkModel" "publish_artwork" _ignore_call
+  ui_core.native_method "WebArtworkModel" "cancel" _ignore_call
+  ui_core.native_method "WebArtworkModel" "game_name_at" _ret_empty_str
+  ui_core.native_method "WebArtworkModel" "game_detail_at" _ret_empty_str
+  ui_core.native_method "WebArtworkModel" "artwork_thumbnail_at" _ret_empty_str
+  ui_core.native_method "WebArtworkModel" "artwork_detail_at" _ret_empty_str
+  # WatchedTorrentModel
+  ui_core.register_type "WatchedTorrentModel" "QtObject" false [
+    ui_core.prop "initialized" "bool" (ui_js.bool false),
+    ui_core.prop "busy" "bool" (ui_js.bool false),
+    ui_core.prop "entry_count" "int" (ui_js.num 0.0),
+    ui_core.prop "pending_count" "int" (ui_js.num 0.0),
+    ui_core.prop "registered_count" "int" (ui_js.num 0.0),
+    ui_core.prop "invalid_count" "int" (ui_js.num 0.0),
+    ui_core.prop "revision" "int" (ui_js.num 0.0),
+    ui_core.prop "directory" "string" (ui_js.str ""),
+    ui_core.prop "message" "string" (ui_js.str "")
+  ]
+  ui_core.native_method "WatchedTorrentModel" "initialize" _mark_initialized
+  ui_core.native_method "WatchedTorrentModel" "refresh" _ignore_call
+  ui_core.native_method "WatchedTorrentModel" "archive_registered_file" _ignore_call
+  ui_core.native_method "WatchedTorrentModel" "file_name_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "file_path_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "file_url_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "torrent_name_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "info_hash_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "detail_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "status_at" _ret_empty_str
+  ui_core.native_method "WatchedTorrentModel" "can_review_at" _ret_false

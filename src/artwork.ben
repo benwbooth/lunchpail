@@ -152,7 +152,7 @@ def decode_and_blit_png canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 ->
             stride = ffi.call1 fn_stride surf
             data_ptr = ffi.call1 fn_data surf
             if iw > 0 and ih > 0 and data_ptr != 0
-              if canvas_id > 0 and lw > 0 and lh > 0
+              if canvas_id >= 0 and lw > 0 and lh > 0
                 _ = blit_bgra_fit canvas_id data_ptr iw ih stride true lx ly lw lh
               res = DecodedImage { ok: true, width: iw, height: ih, format: "png", byte_len: stride * ih }
           _ = ffi.call1 fn_dest surf
@@ -216,7 +216,7 @@ def decode_and_blit_jpeg canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -
                   # TJPF_BGRA = 8
                   rc_d = ffi.call6 fn_dec handle jpeg_buf jpeg_len out_buf stride 8
                   if rc_d == 0
-                    if canvas_id > 0 and lw > 0 and lh > 0
+                    if canvas_id >= 0 and lw > 0 and lh > 0
                       _ = blit_bgra_fit canvas_id out_buf iw ih stride false lx ly lw lh
                     res = DecodedImage { ok: true, width: iw, height: ih, format: "jpeg", byte_len: out_sz }
                   ffi.free out_buf
@@ -235,7 +235,7 @@ def draw_artwork_file canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> D
   DecodedImage { ok: false, width: 0, height: 0, format: "unknown", byte_len: 0 }
 
 ## Resolves local box-art (media cache) or platform artwork PNG for a game.
-def resolve_game_artwork_path game_id:String platform:String -> String
+def resolve_game_artwork_path_lb game_id:String launchbox_id:i64 platform:String -> String
   home = env.get_env_or "HOME" "/tmp"
   if not game_id.is_empty
     base = "$home/.local/share/lunchpail/media/game-$game_id"
@@ -250,6 +250,28 @@ def resolve_game_artwork_path game_id:String platform:String -> String
     for c in cands
       if fs.path_exists c
         return c
+  if launchbox_id > 0
+    lb_base = "$home/.local/share/lunchpail/media/lb-$launchbox_id"
+    lb_cands = [
+      "$lb_base/launchbox/box-front.png",
+      "$lb_base/launchbox/box-front.jpg",
+      "$lb_base/steamgriddb/box-front.png",
+      "$lb_base/steamgriddb/box-front.jpg",
+      "$lb_base/igdb/box-front.png",
+      "$lb_base/igdb/box-front.jpg",
+      "$lb_base/libretro/box-front.png",
+      "$lb_base/libretro/box-front.jpg",
+      "$lb_base/launchbox/screenshot-game-title.png",
+      "$lb_base/launchbox/screenshot-game-title.jpg",
+      "$lb_base/launchbox/screenshot-gameplay.png",
+      "$lb_base/launchbox/screenshot-gameplay.jpg",
+      "$lb_base/libretro/screenshot-gameplay.png",
+      "$lb_base/libretro/clear-logo.png",
+      "$lb_base/launchbox/clear-logo.png"
+    ]
+    for lc in lb_cands
+      if fs.path_exists lc
+        return lc
   if not platform.is_empty
     pname = (platform.replace " " "_").replace "/" "-"
     pcands = [
@@ -260,3 +282,6 @@ def resolve_game_artwork_path game_id:String platform:String -> String
       if fs.path_exists pc
         return pc
   ""
+
+def resolve_game_artwork_path game_id:String platform:String -> String
+  resolve_game_artwork_path_lb game_id 0 platform
