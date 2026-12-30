@@ -417,16 +417,17 @@ def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:S
     kind: ck,
     force: force
   }
-  G_INFLIGHT[k] = true
-  G_PENDING_COUNT += 1
-  if not title.is_empty
-    G_ACTIVE_TITLE = title
-    G_ACTIVE_KIND = ck
-  if priority
-    _ = (G_PRIO_CH.unwrap).send req
-  else
-    _ = (G_NORM_CH.unwrap).send req
-  true
+  sent = if priority then (G_PRIO_CH.unwrap).try_send req else (G_NORM_CH.unwrap).try_send req
+  match sent
+    Ok _ ->
+      G_INFLIGHT[k] = true
+      G_PENDING_COUNT += 1
+      if not title.is_empty
+        G_ACTIVE_TITLE = title
+        G_ACTIVE_KIND = ck
+      true
+    Err _ ->
+      false
 
 ## Drain completed fetches on the UI thread (non-blocking).
 ## Returns number of newly downloaded artworks that should bump media_revision.
@@ -469,7 +470,7 @@ def shutdown -> ()
     p_ch = G_PRIO_CH.unwrap
     mut i: i64 = 0
     while i < G_WORKERS.length
-      _ = p_ch.send (ArtworkFetchReq { media_id: -1, launchbox_id: 0, game_id: "", title: "", platform: "", kind: "", force: false })
+      _ = p_ch.try_send (ArtworkFetchReq { media_id: -1, launchbox_id: 0, game_id: "", title: "", platform: "", kind: "", force: false })
       i += 1
   G_STARTED = false
 
