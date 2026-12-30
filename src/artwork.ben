@@ -1,5 +1,6 @@
-## Real Box-Art & Platform Artwork Decoder (PNG via libcairo.so.2 FFI + JPEG via libturbojpeg.so.0 FFI).
-## Zero external CLI shell-outs; blits directly onto BenUI canvas pixels with aspect-fit alpha blending.
+## Real Box-Art & Platform Artwork Decoder (PNG via libcairo.so.2 FFI + JPEG via libturbojpeg.so.0 FFI),
+## Stable Media IDs (FNV-1a matching original Rust catalog.rs), Magic-Byte Sniffing,
+## Multi-Provider Artwork Path Resolver & Lookup Cache.
 import env
 import ffi
 import fs
@@ -12,6 +13,40 @@ struct DecodedImage
   height: i64
   format: String
   byte_len: i64
+
+struct ArtworkCandidate
+  path: String
+  provider: String
+  kind: String
+
+struct CachedArtworkLookup
+  exact_cands: Array[ArtworkCandidate]
+  fallback_cands: Array[ArtworkCandidate]
+
+static mut G_ARTWORK_CACHE: Dict[String, CachedArtworkLookup] = Dict.new ()
+static mut G_ASSETS_PLATFORMS_DIR: String = ""
+static mut G_ASSETS_PLATFORMS_RESOLVED: bool = false
+
+## Stable media ID matching original Rust crates/lunchpail-app/src/catalog.rs:34-46.
+## Real LaunchBox IDs (> 0) pass through unchanged; rows without a LaunchBox ID get
+## a deterministic 52-bit synthetic ID in [1 << 51, 1 << 52) using 64-bit FNV-1a over game_uid UTF-8 bytes.
+def stable_media_id launchbox_db_id:i64 game_uid:String -> i64
+  if launchbox_db_id > 0
+    return launchbox_db_id
+  # 0xcbf2_9ce4_8422_2325 as signed two's-complement i64 = -3750763034362895579
+  mut h: i64 = -3750763034362895579
+  # 0x0000_0100_0000_01b3
+  prime: i64 = 1099511628211
+  # 1 << 51
+  synth_marker: i64 = 2251799813685248
+  synth_mask: i64 = 2251799813685247
+  mut i: i64 = 0
+  n = game_uid.length
+  while i < n
+    b = (str_byte_at game_uid i) & 255
+    h = (h ^ b) * prime
+    i += 1
+  synth_marker | (h & synth_mask)
 
 def open_cairo -> i64
   mut h: i64 = 0
@@ -28,6 +63,50 @@ def open_turbojpeg -> i64
     if h == 0
       h = ffi.dlopen "libturbojpeg.so"
   h
+
+## Sniffs real image format by reading file header magic bytes (PNG, JPEG, WebP).
+## Returns "png", "jpeg", "webp", or "" if unrecognized / empty / HTML error page.
+def sniff_image_format path:String -> String
+  if path.is_empty or (not (fs.path_exists path))
+    return ""
+  mut fmt = ""
+  unsafe
+    self_h = ffi.dlopen ""
+    fn_open = ffi.dlsym self_h "open"
+    fn_read = ffi.dlsym self_h "read"
+    fn_close = ffi.dlsym self_h "close"
+    if fn_open != 0 and fn_read != 0 and fn_close != 0
+      fd = (ffi.call2 fn_open (ffi.cstr path) 0) & 4294967295
+      if fd < 2147483648
+        buf = ffi.alloc 16
+        if buf != 0
+          n = ffi.call3 fn_read fd buf 16
+          if n >= 8
+            b0 = ffi.read_u8 buf 0
+            b1 = ffi.read_u8 buf 1
+            b2 = ffi.read_u8 buf 2
+            b3 = ffi.read_u8 buf 3
+            b4 = ffi.read_u8 buf 4
+            b5 = ffi.read_u8 buf 5
+            b6 = ffi.read_u8 buf 6
+            b7 = ffi.read_u8 buf 7
+            # PNG: 89 50 4E 47 0D 0A 1A 0A
+            if b0 == 137 and b1 == 80 and b2 == 78 and b3 == 71 and b4 == 13 and b5 == 10 and b6 == 26 and b7 == 10
+              fmt = "png"
+            # JPEG: FF D8 FF
+            elif b0 == 255 and b1 == 216 and b2 == 255
+              fmt = "jpeg"
+            # WebP: RIFF....WEBP
+            elif n >= 12 and b0 == 82 and b1 == 73 and b2 == 70 and b3 == 70
+              b8 = ffi.read_u8 buf 8
+              b9 = ffi.read_u8 buf 9
+              b10 = ffi.read_u8 buf 10
+              b11 = ffi.read_u8 buf 11
+              if b8 == 87 and b9 == 69 and b10 == 66 and b11 == 80
+                fmt = "webp"
+          ffi.free buf
+        _ = ffi.call1 fn_close fd
+  fmt
 
 def alpha_blend_bgra dst_px:i64 dst_off:i64 sb:i64 sg:i64 sr:i64 sa:i64 -> ()
   if sa <= 0
@@ -225,63 +304,399 @@ def decode_and_blit_jpeg canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -
       ffi.free jpeg_buf
   res
 
-## Unified artwork decoder: dispatches PNG -> libcairo.so.2, JPEG -> libturbojpeg.so.0.
+## Unified artwork decoder: sniffs magic bytes first (handles misnamed .png/.jpg files cleanly),
+## then dispatches PNG -> libcairo.so.2, JPEG -> libturbojpeg.so.0.
 def draw_artwork_file canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
+  fmt = sniff_image_format path
+  if fmt == "png"
+    return decode_and_blit_png canvas_id path lx ly lw lh
+  if fmt == "jpeg"
+    return decode_and_blit_jpeg canvas_id path lx ly lw lh
   lo = path.to_lower
   if lo.ends_with ".png"
     return decode_and_blit_png canvas_id path lx ly lw lh
   if lo.ends_with ".jpg" or lo.ends_with ".jpeg"
     return decode_and_blit_jpeg canvas_id path lx ly lw lh
-  DecodedImage { ok: false, width: 0, height: 0, format: "unknown", byte_len: 0 }
+  DecodedImage { ok: false, width: 0, height: 0, format: if fmt.is_empty then "unknown" else fmt, byte_len: 0 }
 
-## Resolves local box-art (media cache) or platform artwork PNG for a game.
-def resolve_game_artwork_path_lb game_id:String launchbox_id:i64 platform:String -> String
-  home = env.get_env_or "HOME" "/tmp"
-  if not game_id.is_empty
-    base = "$home/.local/share/lunchpail/media/game-$game_id"
-    cands = [
-      "$base/boxfront.jpg",
-      "$base/boxfront.png",
-      "$base/cover.jpg",
-      "$base/cover.png",
-      "$base/emumovies/box.jpg",
-      "$base/emumovies/box.png"
-    ]
-    for c in cands
-      if fs.path_exists c
-        return c
-  if launchbox_id > 0
-    lb_base = "$home/.local/share/lunchpail/media/lb-$launchbox_id"
-    lb_cands = [
-      "$lb_base/launchbox/box-front.png",
-      "$lb_base/launchbox/box-front.jpg",
-      "$lb_base/steamgriddb/box-front.png",
-      "$lb_base/steamgriddb/box-front.jpg",
-      "$lb_base/igdb/box-front.png",
-      "$lb_base/igdb/box-front.jpg",
-      "$lb_base/libretro/box-front.png",
-      "$lb_base/libretro/box-front.jpg",
-      "$lb_base/launchbox/screenshot-game-title.png",
-      "$lb_base/launchbox/screenshot-game-title.jpg",
-      "$lb_base/launchbox/screenshot-gameplay.png",
-      "$lb_base/launchbox/screenshot-gameplay.jpg",
-      "$lb_base/libretro/screenshot-gameplay.png",
-      "$lb_base/libretro/clear-logo.png",
-      "$lb_base/launchbox/clear-logo.png"
-    ]
-    for lc in lb_cands
-      if fs.path_exists lc
-        return lc
-  if not platform.is_empty
-    pname = (platform.replace " " "_").replace "/" "-"
-    pcands = [
-      "assets/platforms/$pname.png",
-      "/home/ben/src/lunchpail/assets/platforms/$pname.png"
-    ]
-    for pc in pcands
-      if fs.path_exists pc
-        return pc
+## ── Artwork Kind & Provider Semantics (matching original Rust media.rs) ──────
+
+def canonical_artwork_kind raw:String -> String
+  k = raw.trim.to_lower.replace "_" "-"
+  if k.is_empty or k == "box-front" or k == "boxfront" or k == "cover"
+    return "box-front"
+  if k == "box-back" or k == "boxback"
+    return "box-back"
+  if k == "box-3d" or k == "box3d"
+    return "box-3d"
+  if k == "screenshot" or k == "screenshot-gameplay" or k == "gameplay"
+    return "screenshot"
+  if k == "title-screen" or k == "screenshot-game-title" or k == "title"
+    return "title-screen"
+  if k == "fanart" or k == "fanart-background"
+    return "fanart"
+  if k == "clear-logo" or k == "clearlogo" or k == "logo"
+    return "clear-logo"
+  if k == "cart-front" or k == "cartfront"
+    return "cart-front"
+  if k == "cart-back" or k == "cartback"
+    return "cart-back"
+  if k == "cart-3d" or k == "cart3d"
+    return "cart-3d"
+  if k == "disc"
+    return "disc"
+  if k == "marquee"
+    return "marquee"
+  if k == "banner"
+    return "banner"
+  if k == "flyer" or k == "advertisement-flyer"
+    return "flyer"
+  if k == "game-over-screen" or k == "screenshot-game-over"
+    return "game-over-screen"
+  "box-front"
+
+def artwork_cache_stem kind:String -> String
+  ck = canonical_artwork_kind kind
+  if ck == "box-front"
+    return "box-front"
+  if ck == "box-back"
+    return "box-back"
+  if ck == "box-3d"
+    return "box-3d"
+  if ck == "screenshot"
+    return "screenshot-gameplay"
+  if ck == "title-screen"
+    return "screenshot-game-title"
+  if ck == "fanart"
+    return "fanart-background"
+  if ck == "clear-logo"
+    return "clear-logo"
+  if ck == "cart-front"
+    return "cart-front"
+  if ck == "cart-back"
+    return "cart-back"
+  if ck == "cart-3d"
+    return "cart-3d"
+  if ck == "disc"
+    return "disc"
+  if ck == "marquee"
+    return "marquee"
+  if ck == "banner"
+    return "banner"
+  if ck == "flyer"
+    return "advertisement-flyer"
+  if ck == "game-over-screen"
+    return "screenshot-game-over"
+  "box-front"
+
+def artwork_fallback_kinds kind:String -> Array[String]
+  ck = canonical_artwork_kind kind
+  if ck == "box-front"
+    return ["box-front", "box-3d", "flyer", "screenshot", "title-screen", "clear-logo"]
+  if ck == "box-back"
+    return ["box-back", "box-front", "box-3d"]
+  if ck == "box-3d"
+    return ["box-3d", "box-front", "screenshot"]
+  if ck == "screenshot"
+    return ["screenshot", "title-screen", "box-front", "box-3d"]
+  if ck == "title-screen"
+    return ["title-screen", "screenshot", "box-front", "box-3d"]
+  if ck == "fanart"
+    return ["fanart", "screenshot", "title-screen", "box-front"]
+  if ck == "clear-logo"
+    return ["clear-logo", "box-front", "box-3d"]
+  if ck == "cart-front"
+    return ["cart-front", "cart-back", "box-front"]
+  if ck == "cart-back"
+    return ["cart-back", "cart-front", "box-back"]
+  if ck == "cart-3d"
+    return ["cart-3d", "cart-front", "cart-back"]
+  if ck == "disc"
+    return ["disc", "box-front", "box-3d"]
+  if ck == "marquee"
+    return ["marquee", "banner", "clear-logo"]
+  if ck == "banner"
+    return ["banner", "marquee", "clear-logo"]
+  if ck == "flyer"
+    return ["flyer", "box-front", "screenshot"]
+  if ck == "game-over-screen"
+    return ["game-over-screen", "title-screen", "screenshot"]
+  ["box-front", "box-3d", "flyer", "screenshot", "title-screen", "clear-logo"]
+
+def provider_priority -> Array[String]
+  ["local", "launchbox", "libretro", "steamgriddb", "igdb", "minerva", "emumovies", "screenscraper", "websearch"]
+
+def provider_display_name provider:String -> String
+  if provider == "selected"
+    return "Your selection"
+  if provider == "local"
+    return "Local files"
+  if provider == "launchbox"
+    return "LaunchBox cache"
+  if provider == "libretro"
+    return "LibRetro Thumbnails"
+  if provider == "steamgriddb"
+    return "SteamGridDB"
+  if provider == "igdb"
+    return "IGDB"
+  if provider == "minerva"
+    return "Minerva"
+  if provider == "emumovies"
+    return "EmuMovies"
+  if provider == "screenscraper"
+    return "ScreenScraper"
+  if provider == "websearch"
+    return "Web search cache"
+  if provider == "platform"
+    return "Platform icon"
   ""
+
+def media_root_dir -> String
+  override = env.get_env_or "LUNCHPAIL_MEDIA_DIRECTORY" ""
+  if not override.is_empty
+    return override
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/media"
+
+def assets_platforms_dir -> String
+  if G_ASSETS_PLATFORMS_RESOLVED
+    return G_ASSETS_PLATFORMS_DIR
+  G_ASSETS_PLATFORMS_RESOLVED = true
+  env_dir = env.get_env_or "LUNCHPAIL_ASSETS_DIR" ""
+  if not env_dir.is_empty
+    cand = "$env_dir/platforms"
+    if fs.path_exists cand
+      G_ASSETS_PLATFORMS_DIR = cand
+      return G_ASSETS_PLATFORMS_DIR
+    if fs.path_exists env_dir
+      G_ASSETS_PLATFORMS_DIR = env_dir
+      return G_ASSETS_PLATFORMS_DIR
+  cwd = env.current_dir ?? ""
+  if not cwd.is_empty
+    c1 = "$cwd/assets/platforms"
+    if fs.path_exists c1
+      G_ASSETS_PLATFORMS_DIR = c1
+      return G_ASSETS_PLATFORMS_DIR
+  fallback = "/home/ben/src/lunchpail/assets/platforms"
+  if fs.path_exists fallback
+    G_ASSETS_PLATFORMS_DIR = fallback
+    return G_ASSETS_PLATFORMS_DIR
+  ""
+
+def platform_png_alias platform:String -> String
+  if platform == "Arduboy Inc - Arduboy"
+    return "Arduboy.png"
+  if platform == "Atari - 8-bit Family"
+    return "Atari_800.png"
+  if platform == "Commodore - CD32"
+    return "Commodore_Amiga_CD32.png"
+  if platform == "Commodore - CDTV"
+    return "Commodore_CDTV.png"
+  if platform == "Commodore - Plus-4"
+    return "Commodore_Plus_4.png"
+  if platform == "Funtech - Super Acan"
+    return "Funtech_Super_Acan.png"
+  if platform == "Magnavox - Odyssey2"
+    return "Magnavox_Odyssey_2.png"
+  if platform == "NEC - PC Engine SuperGrafx"
+    return "PC_Engine_SuperGrafx.png"
+  if platform == "NEC - PC-98"
+    return "NEC_PC-9801.png"
+  if platform == "Nintendo - Family Computer Disk System"
+    return "Nintendo_Famicom_Disk_System.png"
+  if platform == "Nintendo - Nintendo 64DD"
+    return "Nintendo_64DD.png"
+  if platform == "Nintendo - Satellaview"
+    return "Nintendo_Satellaview.png"
+  if platform == "Nintendo Game & Watch"
+    return "Nintendo_Game_and_Watch.png"
+  if platform == "Philips - Videopac+"
+    return "Philips_Videopac+.png"
+  if platform == "Sega - Mega-CD - Sega CD"
+    return "Sega_CD.png"
+  if platform == "Sega - Naomi"
+    return "Sega_Naomi.png"
+  if platform == "Sega - Naomi 2"
+    return "Sega_Naomi_2.png"
+  if platform == "Sega - PICO"
+    return "Sega_Pico.png"
+  if platform == "The 3DO Company - 3DO"
+    return "3DO_Interactive_Multiplayer.png"
+  if platform == "VTech - V.Smile"
+    return "VTech_V.Smile.png"
+  ""
+
+## Always returns an absolute path to a platform PNG or "" if none exists.
+def resolve_platform_artwork_path platform:String -> String
+  if platform.is_empty
+    return ""
+  pdir = assets_platforms_dir ()
+  if pdir.is_empty
+    return ""
+  alias_file = platform_png_alias platform
+  if not alias_file.is_empty
+    ap = "$pdir/$alias_file"
+    if fs.path_exists ap
+      return ap
+  pname = (platform.replace " " "_").replace "/" "-"
+  direct = "$pdir/$pname.png"
+  if fs.path_exists direct
+    return direct
+  # Also try stripping " - " -> "_" for LibRetro-style names
+  alt = ((platform.replace " - " "_").replace " " "_").replace "/" "-"
+  alt_p = "$pdir/$alt.png"
+  if fs.path_exists alt_p
+    return alt_p
+  ""
+
+def _push_unique_cand inout out:Array[ArtworkCandidate] path:String provider:String kind:String -> ()
+  for ex in out
+    if ex.path == path
+      return ()
+  out.push (ArtworkCandidate { path: path, provider: provider, kind: kind })
+
+def _scan_dir_for_kind base_dir:String ck:String inout out:Array[ArtworkCandidate] -> ()
+  if base_dir.is_empty or (not (fs.path_exists base_dir))
+    return ()
+  stem = artwork_cache_stem ck
+  exts = [".png", ".jpg", ".jpeg", ".webp"]
+  for prov in provider_priority ()
+    pdir = "$base_dir/$prov"
+    if fs.path_exists pdir
+      for ext in exts
+        cand = "$pdir/$stem$ext"
+        if fs.path_exists cand
+          _push_unique_cand out cand prov ck
+          break
+  # Direct stem file under base_dir (if present)
+  for ext in exts
+    dc = "$base_dir/$stem$ext"
+    if fs.path_exists dc
+      _push_unique_cand out dc "local" ck
+      break
+
+def _scan_exact_uncached game_id:String media_id:i64 ck:String -> Array[ArtworkCandidate]
+  mut out: Array[ArtworkCandidate] = []
+  root = media_root_dir ()
+  if media_id > 0
+    _scan_dir_for_kind "$root/lb-$media_id" ck out
+    nested = "$root/media/lb-$media_id"
+    if fs.path_exists nested
+      _scan_dir_for_kind nested ck out
+  if not game_id.is_empty
+    gdir = "$root/game-$game_id"
+    if fs.path_exists gdir
+      _scan_dir_for_kind gdir ck out
+      if ck == "box-front"
+        legacy = [
+          "$gdir/boxfront.png",
+          "$gdir/boxfront.jpg",
+          "$gdir/boxfront.jpeg",
+          "$gdir/boxfront.webp",
+          "$gdir/cover.png",
+          "$gdir/cover.jpg",
+          "$gdir/cover.jpeg",
+          "$gdir/cover.webp",
+          "$gdir/emumovies/box.png",
+          "$gdir/emumovies/box.jpg",
+          "$gdir/emumovies/box.jpeg",
+          "$gdir/emumovies/box.webp"
+        ]
+        for lc in legacy
+          if fs.path_exists lc
+            prov = if lc.contains "/emumovies/" then "emumovies" else "local"
+            _push_unique_cand out lc prov ck
+  out
+
+def _cache_key media_id:i64 game_id:String ck:String -> String
+  if media_id > 0
+    return "$media_id|$ck"
+  "g:$game_id|$ck"
+
+def invalidate_media_cache media_id:i64 -> ()
+  if media_id <= 0
+    G_ARTWORK_CACHE = Dict.new ()
+    return ()
+  prefix = "$media_id|"
+  mut drop: Array[String] = []
+  for k in G_ARTWORK_CACHE.keys
+    if k.starts_with prefix
+      drop.push k
+  for dk in drop
+    G_ARTWORK_CACHE.delete dk
+
+def clear_media_cache -> ()
+  G_ARTWORK_CACHE = Dict.new ()
+
+def _get_cached_lookup game_id:String media_id:i64 kind:String -> CachedArtworkLookup
+  ck = canonical_artwork_kind kind
+  key = _cache_key media_id game_id ck
+  if G_ARTWORK_CACHE.contains key
+    return G_ARTWORK_CACHE[key]
+  exact = _scan_exact_uncached game_id media_id ck
+  mut fb: Array[ArtworkCandidate] = []
+  for ec in exact
+    fb.push ec
+  for fkind in artwork_fallback_kinds ck
+    if fkind == ck
+      continue
+    more = _scan_exact_uncached game_id media_id fkind
+    for mc in more
+      _push_unique_cand fb mc.path mc.provider mc.kind
+  entry = CachedArtworkLookup { exact_cands: exact, fallback_cands: fb }
+  G_ARTWORK_CACHE[key] = entry
+  entry
+
+def exact_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
+  (_get_cached_lookup game_id media_id kind).exact_cands
+
+def fallback_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
+  (_get_cached_lookup game_id media_id kind).fallback_cands
+
+## Thread-safe uncached exact artwork lookup (safe to call from background worker threads).
+def resolve_exact_artwork_path_uncached game_id:String media_id:i64 kind:String -> String
+  ck = canonical_artwork_kind kind
+  cands = _scan_exact_uncached game_id media_id ck
+  if cands.length > 0
+    return cands[0].path
+  ""
+
+## Returns exact game artwork path for (game_id, media_id, kind) or "" (never falls back to other kinds or platform PNG).
+def resolve_exact_artwork_path game_id:String media_id:i64 kind:String -> String
+  cands = exact_artwork_candidates game_id media_id kind
+  if cands.length > 0
+    return cands[0].path
+  ""
+
+## Returns best game artwork path (requested kind -> fallback kinds -> platform PNG fallback).
+def resolve_artwork_path game_id:String media_id:i64 platform:String kind:String -> String
+  cands = fallback_artwork_candidates game_id media_id kind
+  if cands.length > 0
+    return cands[0].path
+  resolve_platform_artwork_path platform
+
+def resolve_artwork_source game_id:String media_id:i64 kind:String -> String
+  cands = fallback_artwork_candidates game_id media_id kind
+  if cands.length > 0
+    return provider_display_name cands[0].provider
+  ""
+
+def path_to_file_url path:String -> String
+  if path.is_empty
+    return ""
+  if path.starts_with "file://"
+    return path
+  if path.starts_with "/"
+    return "file://$path"
+  cwd = env.current_dir ?? ""
+  if not cwd.is_empty
+    return "file://$cwd/$path"
+  "file://$path"
+
+## Backward-compatible wrappers (always return absolute paths).
+def resolve_game_artwork_path_lb game_id:String launchbox_id:i64 platform:String -> String
+  mid = stable_media_id launchbox_id game_id
+  resolve_artwork_path game_id mid platform "box-front"
 
 def resolve_game_artwork_path game_id:String platform:String -> String
   resolve_game_artwork_path_lb game_id 0 platform

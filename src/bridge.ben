@@ -1,7 +1,8 @@
 ## Retained BenUI QObject bridge for Lunchpail.
 ## Wires QML LibraryModel, GameDetailsModel, SettingsModel, and auxiliary models
-## to Lunchpail's BenLang SQLite catalog, state DB, artwork resolver, and controller backend.
+## to Lunchpail's BenLang SQLite catalog, state DB, artwork resolver, background fetcher, and controller backend.
 import artwork
+import artwork_fetcher
 import bridge_aux
 import bridge_core_props
 import bridge_qt_shims
@@ -9,6 +10,7 @@ import controllers
 import db_catalog
 import env
 import fs
+import json
 import string
 import ui_canvas
 import ui_core
@@ -97,6 +99,13 @@ static mut G_STATE: db_catalog.AppState = db_catalog.AppState {
 }
 static mut G_FILTERED_PLATFORMS: Array[db_catalog.PlatformItem] = []
 static mut G_VISIBLE_GAMES: Array[db_catalog.GameItem] = []
+static mut G_GAME_IDX_BY_UID: Dict[String, i64] = Dict.new ()
+static mut G_GAME_IDX_BY_MEDIA_ID: Dict[i64, i64] = Dict.new ()
+static mut G_EXTRA_GAME_BY_UID: Dict[String, db_catalog.GameItem] = Dict.new ()
+static mut G_EXTRA_GAME_BY_MEDIA_ID: Dict[i64, db_catalog.GameItem] = Dict.new ()
+static mut G_EXTRA_UID_MISS: Dict[String, bool] = Dict.new ()
+static mut G_LAST_ROWS_SIG: String = ""
+static mut G_LAST_FILTER_SIG: String = ""
 static mut G_LIVE_CONTROLLERS: Array[controllers.EvdevDeviceInfo] = []
 static mut G_REGIONS: Array[String] = ["North America", "Europe", "Japan", "World", "Korea", "Asia", "Brazil", "Australia"]
 static mut G_MEDIA_PROVIDERS: Array[String] = ["LaunchBox", "ScreenScraper", "SteamGridDB", "IGDB", "EmuMovies"]
@@ -109,19 +118,90 @@ static mut G_COL_REV: i64 = 1
 static mut G_PLAT_REV: i64 = 1
 static mut G_DETAIL_REV: i64 = 1
 static mut G_CTRL_REV: i64 = 1
+static mut G_MEDIA_REV: i64 = 0
 static mut G_CTRL_PROBED: bool = false
 static mut G_VIEW_MODE: String = "grid"
+static mut G_SESSION_PLATFORM: String = ""
+static mut G_SESSION_GAME_UID: String = ""
+static mut G_SESSION_GRID_Y: i64 = 0
+static mut G_SESSION_LIST_Y: i64 = 0
+static mut G_SESSION_LOADED: bool = false
 
 def set_launch_paths cli_db:String state_db:String -> ()
   G_CLI_DB = cli_db
   G_STATE_DB = state_db
 
+def _session_file_path -> String
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/library_session.json"
+
+def _should_restore_session -> bool
+  if (env.get_env_or "BEN_TEST_RESTORE" "") == "1"
+    return true
+  if not (env.get_env_or "BENUI_SCREENSHOT" "").is_empty
+    return false
+  if not (env.get_env_or "UIPROBE_SCRIPT" "").is_empty
+    return false
+  if (env.get_env_or "BEN_NO_SESSION_RESTORE" "") == "1"
+    return false
+  true
+
+def _load_library_session -> ()
+  if G_SESSION_LOADED
+    return ()
+  G_SESSION_LOADED = true
+  if not (_should_restore_session ())
+    return ()
+  sp = _session_file_path ()
+  if not (fs.path_exists sp)
+    return ()
+  raw = match fs.read_to_string sp
+    Ok s -> s
+    Err _ -> ""
+  if raw.is_empty
+    return ()
+  G_SESSION_PLATFORM = (json.get raw "platform") ?? ""
+  G_SESSION_GAME_UID = (json.get raw "game_uid") ?? ""
+  vm = (json.get raw "view_mode") ?? ""
+  if vm == "list" or vm == "grid"
+    G_VIEW_MODE = vm
+  G_SESSION_GRID_Y = string.parse_i64 ((json.get raw "grid_y") ?? "0") 0
+  G_SESSION_LIST_Y = string.parse_i64 ((json.get raw "list_y") ?? "0") 0
+
+def _save_library_session_file -> ()
+  sp = _session_file_path ()
+  pdir = fs.parent_dir sp
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  txt = json.obj [
+    json.kv "platform" G_SESSION_PLATFORM,
+    json.kv "game_uid" G_SESSION_GAME_UID,
+    json.kv "view_mode" G_VIEW_MODE,
+    json.kv_int "grid_y" G_SESSION_GRID_Y,
+    json.kv_int "list_y" G_SESSION_LIST_Y
+  ]
+  tmp = "$sp.new"
+  match fs.write tmp txt
+    Ok _ ->
+      _ = fs.rename tmp sp
+    Err _ -> ()
+
 def _ensure_state -> ()
   if not G_INITIALIZED
+    _load_library_session ()
     G_STATE = db_catalog.init_app_state G_CLI_DB G_STATE_DB false false
     G_STATE.page_size = 200
+    G_STATE.view_mode = G_VIEW_MODE
+    if not G_SESSION_PLATFORM.is_empty
+      G_STATE.selected_platform = G_SESSION_PLATFORM
+    if not G_SESSION_GAME_UID.is_empty
+      G_STATE.selected_game_id = G_SESSION_GAME_UID
     db_catalog.refresh_catalog_view G_STATE
     G_INITIALIZED = true
+
+## Pre-initializes catalog + saved session before QML window construction so frame 0 has real data.
+def prewarm_catalog -> ()
+  _ensure_state ()
 
 def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
   if idx >= 0 and idx < args.length
@@ -153,8 +233,32 @@ def _rebuild_filtered_platforms -> ()
       out.push p
   G_FILTERED_PLATFORMS = out
 
+def _rebuild_game_indexes -> ()
+  G_GAME_IDX_BY_UID = Dict.new ()
+  G_GAME_IDX_BY_MEDIA_ID = Dict.new ()
+  mut i: i64 = 0
+  while i < G_VISIBLE_GAMES.length
+    g = G_VISIBLE_GAMES[i]
+    G_GAME_IDX_BY_UID[g.id] = i
+    mid = artwork.stable_media_id g.launchbox_id g.id
+    G_GAME_IDX_BY_MEDIA_ID[mid] = i
+    i += 1
+
+def _is_pure_numeric s:String -> bool
+  if s.is_empty
+    return false
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b < 48 or b > 57
+      return false
+    i += 1
+  true
+
 def _game_to_row g:db_catalog.GameItem -> ui_js.Val
   status_s = if g.installed then "Installed" else "Catalog"
+  mid = artwork.stable_media_id g.launchbox_id g.id
   o = ui_js.new_obj ()
   ui_js.obj_put o "gameId" (ui_js.str g.id)
   ui_js.obj_put o "gameTitle" (ui_js.str g.title)
@@ -181,20 +285,35 @@ def _game_to_row g:db_catalog.GameItem -> ui_js.Val
   ui_js.obj_put o "gamePlayMode" (ui_js.str g.players)
   ui_js.obj_put o "gameVersion" (ui_js.str "")
   ui_js.obj_put o "gameReleaseStatus" (ui_js.str "Released")
-  ui_js.obj_put o "gameMediaId" (ui_js.num (g.launchbox_id as f64))
+  ui_js.obj_put o "gameMediaId" (ui_js.num (mid as f64))
   ui_js.Val.Obj o
+
+def _visible_rows_sig games:Array[db_catalog.GameItem] -> String
+  n = games.length
+  if n == 0
+    return "0"
+  first = games[0].id
+  last = games[n - 1].id
+  mid_g = games[n / 2].id
+  "$n|$first|$mid_g|$last|${G_STATE.selected_platform}|${G_STATE.search_query}|${G_STATE.selected_collection}|${G_STATE.sort_by}"
 
 def _sync_library_model obj:i64 -> ()
   if obj < 0 or not (ui_core.alive obj)
     return ()
   _rebuild_filtered_platforms ()
-  G_VISIBLE_GAMES = db_catalog.filtered_games G_STATE
-  mut rows: Array[ui_js.Val] = []
-  for g in G_VISIBLE_GAMES
-    rows.push (_game_to_row g)
-  ui_core.write_raw obj "@rows" (ui_js.arr rows)
-  ui_core.notify obj "@rows"
-  _set_prop obj "count" (ui_js.num (rows.length as f64))
+  next_games = db_catalog.filtered_games G_STATE
+  next_sig = _visible_rows_sig next_games
+  rows_changed = (next_sig != G_LAST_ROWS_SIG) or (G_VISIBLE_GAMES.length != next_games.length)
+  if rows_changed
+    G_VISIBLE_GAMES = next_games
+    G_LAST_ROWS_SIG = next_sig
+    _rebuild_game_indexes ()
+    mut rows: Array[ui_js.Val] = []
+    for g in G_VISIBLE_GAMES
+      rows.push (_game_to_row g)
+    ui_core.write_raw obj "@rows" (ui_js.arr rows)
+    ui_core.notify obj "@rows"
+    _set_prop obj "count" (ui_js.num (rows.length as f64))
 
   _set_prop obj "database_path" (ui_js.str G_STATE.db_path)
   _set_prop obj "status_message" (ui_js.str G_STATE.status_msg)
@@ -202,7 +321,13 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "loading" (ui_js.bool false)
   _set_prop obj "filtering" (ui_js.bool false)
   _set_prop obj "media_loading" (ui_js.bool false)
+  _set_prop obj "media_directory" (ui_js.str (artwork.media_root_dir ()))
+  _set_prop obj "media_retrieval_enabled" (ui_js.bool (artwork_fetcher.retrieval_enabled ()))
   _set_prop obj "ready" (ui_js.bool true)
+  _set_prop obj "session_platform" (ui_js.str G_SESSION_PLATFORM)
+  _set_prop obj "session_game_uid" (ui_js.str G_SESSION_GAME_UID)
+  _set_prop obj "session_grid_content_y" (ui_js.num (G_SESSION_GRID_Y as f64))
+  _set_prop obj "session_list_content_y" (ui_js.num (G_SESSION_LIST_Y as f64))
   _set_prop obj "session_state_ready" (ui_js.bool true)
   _set_prop obj "hide_non_retail" (ui_js.bool G_STATE.hide_non_retail)
   _set_prop obj "hide_adult" (ui_js.bool G_STATE.hide_adult)
@@ -223,21 +348,75 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop obj "emulator_count" (ui_js.num (G_STATE.emulators.length as f64))
   _set_prop obj "release_region_count" (ui_js.num (G_REGIONS.length as f64))
-  G_PLAT_REV += 1
-  _set_prop obj "platform_revision" (ui_js.num (G_PLAT_REV as f64))
+  if rows_changed
+    G_PLAT_REV += 1
+    _set_prop obj "platform_revision" (ui_js.num (G_PLAT_REV as f64))
+
+def _empty_game -> db_catalog.GameItem
+  db_catalog.make_game "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" false false false "" 0
+
+def _find_game_by_media_id mid:i64 -> (bool, db_catalog.GameItem)
+  if mid <= 0
+    return (false, _empty_game ())
+  if G_GAME_IDX_BY_MEDIA_ID.contains mid
+    idx = G_GAME_IDX_BY_MEDIA_ID[mid]
+    if idx >= 0 and idx < G_VISIBLE_GAMES.length
+      return (true, G_VISIBLE_GAMES[idx])
+  if G_EXTRA_GAME_BY_MEDIA_ID.contains mid
+    return (true, G_EXTRA_GAME_BY_MEDIA_ID[mid])
+  (false, _empty_game ())
 
 def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
-  for g in G_VISIBLE_GAMES
-    if g.id == gid
-      return (true, g)
+  if gid.is_empty
+    return (false, _empty_game ())
+  if G_GAME_IDX_BY_UID.contains gid
+    idx = G_GAME_IDX_BY_UID[gid]
+    if idx >= 0 and idx < G_VISIBLE_GAMES.length
+      return (true, G_VISIBLE_GAMES[idx])
   for g in G_STATE.games
     if g.id == gid
       return (true, g)
-  if (not G_STATE.db_path.is_empty) and (not gid.is_empty)
+  if G_EXTRA_GAME_BY_UID.contains gid
+    return (true, G_EXTRA_GAME_BY_UID[gid])
+  if _is_pure_numeric gid
+    # Never run a failing SQLite WHERE g.id IN ('136') query for numeric media IDs!
+    return (false, _empty_game ())
+  if G_EXTRA_UID_MISS.contains gid
+    return (false, _empty_game ())
+  if not G_STATE.db_path.is_empty
     found = db_catalog.query_game_by_id G_STATE.db_path gid
     if found.length > 0
-      return (true, found[0])
-  (false, db_catalog.make_game "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" false false false "" 0)
+      g = found[0]
+      mid = artwork.stable_media_id g.launchbox_id g.id
+      G_EXTRA_GAME_BY_UID[gid] = g
+      G_EXTRA_GAME_BY_MEDIA_ID[mid] = g
+      return (true, g)
+    G_EXTRA_UID_MISS[gid] = true
+  (false, _empty_game ())
+
+## Fast O(1) resolver for artwork methods receiving either numeric mediaId or string gameId.
+## Returns (media_id, game_id, title, platform, launchbox_id) with ZERO SQLite queries for numeric IDs.
+def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, String, i64)
+  mid_arg = _arg_i64 args 0 0
+  if mid_arg > 0
+    found_m = _find_game_by_media_id mid_arg
+    if found_m.0
+      g = found_m.1
+      return (mid_arg, g.id, g.title, g.platform, g.launchbox_id)
+    # Even if game is not in current visible page, lb-<mid_arg> still resolves directly on disk!
+    lb_guess = if mid_arg < 2251799813685248 then mid_arg else 0
+    return (mid_arg, "", "", "", lb_guess)
+  gid = _arg_str args 0 ""
+  if not gid.is_empty
+    found_g = _find_game_by_id gid
+    if found_g.0
+      g = found_g.1
+      mid = artwork.stable_media_id g.launchbox_id g.id
+      return (mid, g.id, g.title, g.platform, g.launchbox_id)
+    if not (_is_pure_numeric gid)
+      mid = artwork.stable_media_id 0 gid
+      return (mid, gid, "", "", 0)
+  (0, "", "", "", 0)
 
 # ── LibraryModel methods ──────────────────────────────────────────────────────
 
@@ -253,6 +432,8 @@ def _lib_initialize r:ui_js.HostReq -> ui_js.Val
 
 def _lib_reload r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
+  G_LAST_ROWS_SIG = ""
+  G_LAST_FILTER_SIG = ""
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
@@ -262,6 +443,12 @@ def _lib_apply_filter r:ui_js.HostReq -> ui_js.Val
   q = _arg_str r.args 0 ""
   plat = _arg_str r.args 1 ""
   avail = _arg_str r.args 2 ""
+  fsig = "$q|$plat|$avail|${G_STATE.hide_adult}|${G_STATE.hide_non_retail}|${G_STATE.filter_region}|${G_STATE.sort_by}"
+  if fsig == G_LAST_FILTER_SIG and G_VISIBLE_GAMES.length > 0
+    _set_prop r.h "availability_filter" (ui_js.str avail)
+    _set_prop r.h "current_platform" (ui_js.str G_STATE.selected_platform)
+    return ui_js.Val.Undef
+  G_LAST_FILTER_SIG = fsig
   G_STATE.search_query = q
   G_STATE.selected_platform = plat
   if avail == "local" or avail == "installed"
@@ -289,12 +476,13 @@ def _lib_set_content_filters r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
   G_STATE.hide_non_retail = _arg_bool r.args 0 true
   G_STATE.hide_adult = _arg_bool r.args 1 true
+  G_LAST_FILTER_SIG = ""
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_set_presentation r:ui_js.HostReq -> ui_js.Val
-  art = _arg_str r.args 0 "box_front"
+  art = artwork.canonical_artwork_kind (_arg_str r.args 0 "box-front")
   zoom = _arg_i64 r.args 1 160
   _set_prop r.h "artwork_type" (ui_js.str art)
   _set_prop r.h "grid_zoom" (ui_js.num (zoom as f64))
@@ -312,6 +500,7 @@ def _lib_set_sort r:ui_js.HostReq -> ui_js.Val
   sf = _arg_str r.args 0 "title"
   desc = _arg_bool r.args 1 false
   G_STATE.sort_by = sf
+  G_LAST_FILTER_SIG = ""
   _set_prop r.h "sort_field" (ui_js.str sf)
   _set_prop r.h "sort_descending" (ui_js.bool desc)
   db_catalog.refresh_catalog_view G_STATE
@@ -352,22 +541,154 @@ def _lib_filtered_platform_game_count_at r:ui_js.HostReq -> ui_js.Val
   ui_js.num 0.0
 
 def _lib_artwork_url r:ui_js.HostReq -> ui_js.Val
-  gid = _arg_str r.args 0 ""
-  mid = _arg_i64 r.args 0 0
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  if tgt.0 > 0 or (not tgt.1.is_empty) or (not tgt.3.is_empty)
+    p = artwork.resolve_artwork_path tgt.1 tgt.0 tgt.3 kind
+    if not p.is_empty
+      return ui_js.str (artwork.path_to_file_url p)
+  ui_js.str ""
+
+def _lib_exact_artwork_url r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  if tgt.0 > 0 or (not tgt.1.is_empty)
+    p = artwork.resolve_exact_artwork_path tgt.1 tgt.0 kind
+    if not p.is_empty
+      return ui_js.str (artwork.path_to_file_url p)
+  ui_js.str ""
+
+def _lib_artwork_source r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  if tgt.0 > 0 or (not tgt.1.is_empty)
+    return ui_js.str (artwork.resolve_artwork_source tgt.1 tgt.0 kind)
+  ui_js.str ""
+
+def _lib_artwork_candidate_count r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  if tgt.0 > 0 or (not tgt.1.is_empty)
+    cands = artwork.fallback_artwork_candidates tgt.1 tgt.0 kind
+    return ui_js.num (cands.length as f64)
+  ui_js.num 0.0
+
+def _lib_artwork_candidate_url r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  idx = _arg_i64 r.args 2 0
+  if idx >= 0 and (tgt.0 > 0 or (not tgt.1.is_empty))
+    cands = artwork.fallback_artwork_candidates tgt.1 tgt.0 kind
+    if idx < cands.length
+      return ui_js.str (artwork.path_to_file_url cands[idx].path)
+  ui_js.str ""
+
+def _lib_artwork_candidate_source r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  idx = _arg_i64 r.args 2 0
+  if idx >= 0 and (tgt.0 > 0 or (not tgt.1.is_empty))
+    cands = artwork.fallback_artwork_candidates tgt.1 tgt.0 kind
+    if idx < cands.length
+      return ui_js.str (artwork.provider_display_name cands[idx].provider)
+  ui_js.str ""
+
+def _lib_exact_artwork_candidates_json r:ui_js.HostReq -> ui_js.Val
+  tgt = _resolve_artwork_target r.args
+  kind = _arg_str r.args 1 "box-front"
+  mut arr: Array[String] = []
+  if tgt.0 > 0 or (not tgt.1.is_empty)
+    cands = artwork.exact_artwork_candidates tgt.1 tgt.0 kind
+    for c in cands
+      arr.push (json.obj [
+        json.kv "url" (artwork.path_to_file_url c.path),
+        json.kv "source" (artwork.provider_display_name c.provider)
+      ])
+  ui_js.str (json.arr arr)
+
+def _lib_platform_media_url r:ui_js.HostReq -> ui_js.Val
+  plat = _arg_str r.args 0 ""
+  if not plat.is_empty
+    p = artwork.resolve_platform_artwork_path plat
+    if not p.is_empty
+      return ui_js.str (artwork.path_to_file_url p)
+  ui_js.str ""
+
+def _lib_refresh_media r:ui_js.HostReq -> ui_js.Val
+  artwork.clear_media_cache ()
+  G_MEDIA_REV += 1
+  _set_prop r.h "media_revision" (ui_js.num (G_MEDIA_REV as f64))
+  ui_js.Val.Undef
+
+def _enqueue_for_game_id gid:String kind:String priority:bool force:bool -> ()
+  if gid.is_empty
+    return ()
   res = _find_game_by_id gid
   if res.0
     g = res.1
-    p = artwork.resolve_game_artwork_path_lb g.id g.launchbox_id g.platform
-    if not p.is_empty
-      return ui_js.str "file://$p"
+    mid = artwork.stable_media_id g.launchbox_id g.id
+    _ = artwork_fetcher.enqueue mid g.launchbox_id g.id g.title g.platform kind priority force
+
+def _enqueue_for_media_args args:Array[ui_js.Val] priority:bool force:bool -> ()
+  mid = _arg_i64 args 0 0
+  if mid <= 0
+    return ()
+  mut title = _arg_str args 1 ""
+  mut plat = _arg_str args 2 ""
+  kind = _arg_str args 3 "box-front"
+  mut gid = ""
+  mut lbid = if mid < 2251799813685248 then mid else 0
+  found = _find_game_by_media_id mid
+  if found.0
+    g = found.1
+    gid = g.id
+    lbid = g.launchbox_id
+    if title.is_empty
+      title = g.title
+    if plat.is_empty
+      plat = g.platform
+  _ = artwork_fetcher.enqueue mid lbid gid title plat kind priority force
+
+def _lib_request_artwork r:ui_js.HostReq -> ui_js.Val
+  _enqueue_for_media_args r.args false false
+  ui_js.Val.Undef
+
+def _lib_request_priority_artwork r:ui_js.HostReq -> ui_js.Val
+  _enqueue_for_media_args r.args true false
+  ui_js.Val.Undef
+
+def _lib_request_artwork_for_game r:ui_js.HostReq -> ui_js.Val
+  gid = _arg_str r.args 0 ""
+  kind = _arg_str r.args 1 "box-front"
+  _enqueue_for_game_id gid kind false false
+  ui_js.Val.Undef
+
+def _lib_request_priority_artwork_for_game r:ui_js.HostReq -> ui_js.Val
+  gid = _arg_str r.args 0 ""
+  kind = _arg_str r.args 1 "box-front"
+  _enqueue_for_game_id gid kind true false
+  ui_js.Val.Undef
+
+def _lib_set_visible_artwork_games r:ui_js.HostReq -> ui_js.Val
+  ids_json = _arg_str r.args 1 "[]"
+  kind = _arg_str r.args 2 "box-front"
+  arr = json.array_items ids_json
+  mut count: i64 = 0
+  for item in arr
+    if count >= 24
+      break
+    gid = item.to_str
+    if not gid.is_empty
+      _enqueue_for_game_id gid kind true false
+      count += 1
+  ui_js.Val.Undef
+
+def _lib_redownload_artwork r:ui_js.HostReq -> ui_js.Val
+  mid = _arg_i64 r.args 0 0
   if mid > 0
-    for g in G_VISIBLE_GAMES
-      if g.launchbox_id == mid
-        p = artwork.resolve_game_artwork_path_lb g.id g.launchbox_id g.platform
-        if not p.is_empty
-          return ui_js.str "file://$p"
-        break
-  ui_js.str ""
+    artwork.invalidate_media_cache mid
+  _enqueue_for_media_args r.args true true
+  ui_js.Val.Undef
 
 def _lib_is_favorite r:ui_js.HostReq -> ui_js.Val
   gid = _arg_str r.args 0 ""
@@ -385,6 +706,11 @@ def _lib_set_favorite r:ui_js.HostReq -> ui_js.Val
     if G_STATE.games[i].id == gid
       G_STATE.games[i].favorite = fav
     i += 1
+  mut j: i64 = 0
+  while j < G_VISIBLE_GAMES.length
+    if G_VISIBLE_GAMES[j].id == gid
+      G_VISIBLE_GAMES[j].favorite = fav
+    j += 1
   db_catalog.refresh_sidebar_counts G_STATE
   G_FAV_REV += 1
   _set_prop r.h "favorite_count" (ui_js.num (G_STATE.fav_count as f64))
@@ -393,11 +719,8 @@ def _lib_set_favorite r:ui_js.HostReq -> ui_js.Val
 
 def _lib_row_for_game r:ui_js.HostReq -> ui_js.Val
   gid = _arg_str r.args 0 ""
-  mut i: i64 = 0
-  while i < G_VISIBLE_GAMES.length
-    if G_VISIBLE_GAMES[i].id == gid
-      return ui_js.num (i as f64)
-    i += 1
+  if G_GAME_IDX_BY_UID.contains gid
+    return ui_js.num (G_GAME_IDX_BY_UID[gid] as f64)
   ui_js.num -1.0
 
 def _lib_game_id_for_row r:ui_js.HostReq -> ui_js.Val
@@ -412,6 +735,15 @@ def _lib_database_id_for_game r:ui_js.HostReq -> ui_js.Val
   if res.0
     return ui_js.num (res.1.launchbox_id as f64)
   ui_js.num 0.0
+
+def _lib_media_id_for_game r:ui_js.HostReq -> ui_js.Val
+  gid = _arg_str r.args 0 ""
+  if gid.is_empty
+    return ui_js.num 0.0
+  res = _find_game_by_id gid
+  if res.0
+    return ui_js.num ((artwork.stable_media_id res.1.launchbox_id res.1.id) as f64)
+  ui_js.num ((artwork.stable_media_id 0 gid) as f64)
 
 def _lib_display_title_for_game r:ui_js.HostReq -> ui_js.Val
   gid = _arg_str r.args 0 ""
@@ -512,6 +844,19 @@ def _lib_set_collection_membership r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def _lib_save_session r:ui_js.HostReq -> ui_js.Val
+  plat = _arg_str r.args 0 G_STATE.selected_platform
+  guid = _arg_str r.args 1 G_STATE.selected_game_id
+  vm = _arg_str r.args 2 G_VIEW_MODE
+  pos = _arg_i64 r.args 3 0
+  G_SESSION_PLATFORM = plat
+  G_SESSION_GAME_UID = guid
+  if vm == "list" or vm == "grid"
+    G_VIEW_MODE = vm
+  if G_VIEW_MODE == "list"
+    G_SESSION_LIST_Y = pos
+  else
+    G_SESSION_GRID_Y = pos
+  _save_library_session_file ()
   db_catalog.save_state_settings G_STATE
   ui_js.bool true
 
@@ -553,12 +898,14 @@ def _lib_toggle_region r:ui_js.HostReq -> ui_js.Val
     G_STATE.filter_region = ""
   else
     G_STATE.filter_region = reg
+  G_LAST_FILTER_SIG = ""
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_clear_regions r:ui_js.HostReq -> ui_js.Val
   G_STATE.filter_region = ""
+  G_LAST_FILTER_SIG = ""
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
@@ -802,13 +1149,24 @@ def _register_icon_aliases -> ()
     "window-minimize.svg",
     "window-restore.svg"
   ]
+  cwd = env.current_dir ?? ""
   for name in icons
     rel = "qml/icons/$name"
+    abs_cwd = if not cwd.is_empty then "$cwd/qml/icons/$name" else ""
     abs = "/home/ben/src/lunchpail/qml/icons/$name"
-    target = if fs.path_exists rel then rel else abs
+    target = if (not abs_cwd.is_empty) and (fs.path_exists abs_cwd) then abs_cwd else (if fs.path_exists abs then abs else rel)
     if fs.path_exists target
       ui_canvas.register_image_alias "qrc:/qt/qml/Lunchpail/qml/icons/$name" target
       ui_canvas.register_image_alias "qt/qml/Lunchpail/qml/icons/$name" target
+      ui_canvas.register_image_alias "icons/$name" target
+      ui_canvas.register_image_alias "qml/icons/$name" target
+  pdir = artwork.assets_platforms_dir ()
+  if not pdir.is_empty and (fs.path_exists pdir)
+    for entry in (fs.list_dir pdir)
+      if entry.ends_with ".png"
+        full = "$pdir/$entry"
+        ui_canvas.register_image_alias "qrc:/platforms/$entry" full
+        ui_canvas.register_image_alias "platforms/$entry" full
 
 def register_lunchpail -> ()
   if G_REGISTERED
@@ -835,13 +1193,26 @@ def register_lunchpail -> ()
   ui_core.native_method "LibraryModel" "filtered_platform_name_at" _lib_filtered_platform_name_at
   ui_core.native_method "LibraryModel" "filtered_platform_game_count_at" _lib_filtered_platform_game_count_at
   ui_core.native_method "LibraryModel" "artwork_url" _lib_artwork_url
-  ui_core.native_method "LibraryModel" "exact_artwork_url" _lib_artwork_url
+  ui_core.native_method "LibraryModel" "exact_artwork_url" _lib_exact_artwork_url
+  ui_core.native_method "LibraryModel" "artwork_source" _lib_artwork_source
+  ui_core.native_method "LibraryModel" "artwork_candidate_count" _lib_artwork_candidate_count
+  ui_core.native_method "LibraryModel" "artwork_candidate_url" _lib_artwork_candidate_url
+  ui_core.native_method "LibraryModel" "artwork_candidate_source" _lib_artwork_candidate_source
+  ui_core.native_method "LibraryModel" "exact_artwork_candidates_json" _lib_exact_artwork_candidates_json
+  ui_core.native_method "LibraryModel" "platform_media_url" _lib_platform_media_url
+  ui_core.native_method "LibraryModel" "refresh_media" _lib_refresh_media
+  ui_core.native_method "LibraryModel" "request_artwork" _lib_request_artwork
+  ui_core.native_method "LibraryModel" "request_priority_artwork" _lib_request_priority_artwork
+  ui_core.native_method "LibraryModel" "request_artwork_for_game" _lib_request_artwork_for_game
+  ui_core.native_method "LibraryModel" "request_priority_artwork_for_game" _lib_request_priority_artwork_for_game
+  ui_core.native_method "LibraryModel" "set_visible_artwork_games" _lib_set_visible_artwork_games
+  ui_core.native_method "LibraryModel" "redownload_artwork" _lib_redownload_artwork
   ui_core.native_method "LibraryModel" "is_favorite" _lib_is_favorite
   ui_core.native_method "LibraryModel" "set_favorite" _lib_set_favorite
   ui_core.native_method "LibraryModel" "row_for_game" _lib_row_for_game
   ui_core.native_method "LibraryModel" "game_id_for_row" _lib_game_id_for_row
   ui_core.native_method "LibraryModel" "database_id_for_game" _lib_database_id_for_game
-  ui_core.native_method "LibraryModel" "media_id_for_game" _lib_database_id_for_game
+  ui_core.native_method "LibraryModel" "media_id_for_game" _lib_media_id_for_game
   ui_core.native_method "LibraryModel" "display_title_for_game" _lib_display_title_for_game
   ui_core.native_method "LibraryModel" "canonical_title_for_game" _lib_display_title_for_game
   ui_core.native_method "LibraryModel" "platform_for_game" _lib_platform_for_game
@@ -926,10 +1297,24 @@ def pump -> ()
   if G_INITIALIZED and G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
     if not (ui_core.peek_bool G_LIB_OBJ "ready")
       _sync_library_model G_LIB_OBJ
+    newly = artwork_fetcher.drain_completed ()
+    _set_prop G_LIB_OBJ "media_pending_count" (ui_js.num ((artwork_fetcher.pending_count ()) as f64))
+    _set_prop G_LIB_OBJ "media_downloaded_count" (ui_js.num ((artwork_fetcher.downloaded_count ()) as f64))
+    _set_prop G_LIB_OBJ "media_error_count" (ui_js.num ((artwork_fetcher.error_count ()) as f64))
+    _set_prop G_LIB_OBJ "media_active_title" (ui_js.str (artwork_fetcher.active_title ()))
+    _set_prop G_LIB_OBJ "media_active_kind" (ui_js.str (artwork_fetcher.active_kind ()))
+    _set_prop G_LIB_OBJ "media_fetch_message" (ui_js.str (artwork_fetcher.last_message ()))
+    if newly > 0
+      G_MEDIA_REV += 1
+      _set_prop G_LIB_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
+      if G_DETAILS_OBJ >= 0 and ui_core.alive G_DETAILS_OBJ
+        _set_prop G_DETAILS_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
   if G_INITIALIZED and not G_CTRL_PROBED
     G_CTRL_PROBED = true
     G_LIVE_CONTROLLERS = controllers.probe_evdev_devices ()
 
 def shutdown -> ()
+  artwork_fetcher.shutdown ()
   if G_INITIALIZED
+    _save_library_session_file ()
     db_catalog.save_state_settings G_STATE

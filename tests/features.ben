@@ -611,6 +611,12 @@ def main_run -> i64
     "click 1348 111",
     "wait 200",
     "dump grid_mode",
+    ## Game Details artwork visibility check (click first card, wait for 150ms fade, close)
+    "click 370 340",
+    "wait 350",
+    "dump details_open",
+    "key Escape",
+    "wait 150",
     ## Scroll 5-column box-art GridView
     "wheel 800 450 -360",
     "dump grid_scrolled",
@@ -651,6 +657,7 @@ def main_run -> i64
   d_view = load_dump out_dir "view_open"
   d_list = load_dump out_dir "list_mode"
   d_grid = load_dump out_dir "grid_mode"
+  d_details = load_dump out_dir "details_open"
   d_scrolled = load_dump out_dir "grid_scrolled"
   d_drag = load_dump out_dir "after_drag"
 
@@ -662,6 +669,44 @@ def main_run -> i64
   shot_init_chk = is_valid_png "$out_dir/init.png"
   ok_init = init_grid.is_some and init_title == "All Games" and init_cols == 5 and init_cards.length >= 5 and shot_init_chk.0
   record tr "GUI Initial 5-column Box-Art Grid" ok_init "heading='$init_title', cols=$init_cols, visible_cards=${init_cards.length}, init_png=${shot_init_chk.1}B"
+
+  ## 2.1b Feature: Sidebar Platform Wrapping & Count Alignment
+  mut plat_rows_checked: i64 = 0
+  mut plat_overlaps: i64 = 0
+  mut wrapped_3do_h = 0.0
+  mut all_games_cnt_r = -1.0
+  mut max_cnt_r_diff = 0.0
+  for n in (all_nodes d_init)
+    if (n.s "t") == "SidebarNavButton" and (n.f "x") < 240.0 and (n.f "y") >= 330.0 and (n.f "h") > 10.0 and ((n.g "vis").as_bool ?? true)
+      mut lbl_x = -1.0
+      mut lbl_w = 0.0
+      mut lbl_txt = ""
+      mut cnt_x = -1.0
+      mut cnt_w = 0.0
+      for ch in (n.arr "c")
+        cid = ch.s "id"
+        if cid == "labelText"
+          lbl_x = ch.f "x"
+          lbl_w = ch.f "w"
+          lbl_txt = ch.s "text"
+        elif cid == "countText"
+          cnt_x = ch.f "x"
+          cnt_w = ch.f "w"
+      if lbl_x >= 0.0 and cnt_x >= 0.0 and (not lbl_txt.is_empty)
+        plat_rows_checked += 1
+        if (lbl_x + lbl_w) > (cnt_x + 0.5)
+          plat_overlaps += 1
+        if lbl_txt == "3DO Interactive Multiplayer"
+          wrapped_3do_h = n.f "h"
+        cnt_r = cnt_x + cnt_w
+        if lbl_txt == "All Games"
+          all_games_cnt_r = cnt_r
+        elif all_games_cnt_r > 0.0
+          d_r = if cnt_r >= all_games_cnt_r then (cnt_r - all_games_cnt_r) else (all_games_cnt_r - cnt_r)
+          if d_r > max_cnt_r_diff
+            max_cnt_r_diff = d_r
+  ok_plat_wrap = plat_rows_checked >= 5 and plat_overlaps == 0 and wrapped_3do_h > 31.5 and all_games_cnt_r > 0.0 and max_cnt_r_diff <= 1.5
+  record tr "GUI Sidebar Platform Wrapping & Alignment" ok_plat_wrap "rows=$plat_rows_checked, overlaps=$plat_overlaps, 3do_h=$wrapped_3do_h, all_cnt_r=$all_games_cnt_r, max_r_diff=$max_cnt_r_diff"
 
   ## 2.2 Feature: Library menu
   n_init = (all_nodes d_init).length
@@ -743,6 +788,34 @@ def main_run -> i64
   pre_first = if pre_cards.length > 0 then pre_cards[0] else ""
   post_first = if post_cards.length > 0 then post_cards[0] else ""
   record tr "GUI 5-Column GridView Wheel Scroll" ok_scroll "contentY ${pre_cy}->${post_cy}, first_card '$pre_first'->'$post_first', scrolled_png=${shot_sc_chk.1}B"
+
+  ## 2.10b Feature: AlphabetRail stays viewport-fixed on GridView scroll
+  mut rail_pre_y = -9999.0
+  mut rail_post_y = -9999.0
+  for n in (all_nodes d_init)
+    if (n.s "t") == "AlphabetRail" and ((n.g "vis").as_bool ?? true)
+      rail_pre_y = n.f "y"
+      break
+  for n in (all_nodes d_scrolled)
+    if (n.s "t") == "AlphabetRail" and ((n.g "vis").as_bool ?? true)
+      rail_post_y = n.f "y"
+      break
+  rail_dy = if rail_post_y >= rail_pre_y then (rail_post_y - rail_pre_y) else (rail_pre_y - rail_post_y)
+  ok_rail = rail_pre_y > 100.0 and rail_post_y > 100.0 and rail_dy <= 2.0 and post_cy > pre_cy + 100.0
+  record tr "GUI AlphabetRail Viewport-Fixed On Scroll" ok_rail "rail_y ${rail_pre_y}->${rail_post_y}, contentY ${pre_cy}->${post_cy}"
+
+  ## 2.10c Feature: Game Details Artwork Visibility (everReady / opacity)
+  mut det_found = false
+  mut det_op = 0.0
+  mut det_src = ""
+  for n in (all_nodes d_details)
+    if (n.s "id") == "detailImage"
+      det_found = true
+      det_op = if n.has "op" then (n.f "op") else 1.0
+      det_src = n.s "src"
+      break
+  ok_det_art = det_found and (not det_src.is_empty) and det_op >= 0.95
+  record tr "GUI Game Details Artwork Visibility" ok_det_art "found=$det_found, opacity=$det_op, src_len=${det_src.length}"
 
   ## 2.11 Feature: Titlebar drag
   drag_title = find_header_title d_drag

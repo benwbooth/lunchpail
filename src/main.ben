@@ -1,4 +1,6 @@
 ## Pure-BenLang Lunchpail Desktop & CLI Entrypoint (retained BenUI + qmlc-dir QML).
+import artwork
+import artwork_fetcher
 import bridge
 import cli
 import cli_modes
@@ -8,11 +10,45 @@ import patching
 import process
 import qml.qml_registry
 import rom_hash_scan
+import sync
+import ui_canvas
 import ui_controls_basic
 import ui_core
 import ui_items
 import ui_js
 import ui_scene
+import ui_services
+
+def _build_real_screen_obj -> Arc[ui_js.JsObj]
+  screens = ui_services.screens_raw ()
+  mut s_name = "default"
+  mut s_w: i64 = 3840
+  mut s_h: i64 = 2160
+  mut s_dpr: i64 = 1
+  if screens.length > 0
+    s0 = screens[0]
+    if not s0.name.is_empty
+      s_name = s0.name
+    if s0.width > 0
+      s_w = s0.width
+    if s0.height > 0
+      s_h = s0.height
+    if s0.scale > 0
+      s_dpr = s0.scale
+  if s_w < 1920
+    s_w = 1920
+  if s_h < 1080
+    s_h = 1080
+  scr = ui_js.new_obj ()
+  ui_js.obj_put scr "name" (ui_js.str s_name)
+  ui_js.obj_put scr "width" (ui_js.num (s_w as f64))
+  ui_js.obj_put scr "height" (ui_js.num (s_h as f64))
+  ui_js.obj_put scr "virtualX" (ui_js.num 0.0)
+  ui_js.obj_put scr "virtualY" (ui_js.num 0.0)
+  ui_js.obj_put scr "desktopAvailableWidth" (ui_js.num (s_w as f64))
+  ui_js.obj_put scr "desktopAvailableHeight" (ui_js.num (s_h as f64))
+  ui_js.obj_put scr "devicePixelRatio" (ui_js.num (s_dpr as f64))
+  scr
 
 def run_app -> i64
   args = cli_args
@@ -30,19 +66,13 @@ def run_app -> i64
 
   ui_controls_basic.init ()
   bridge.register_lunchpail ()
+  # Pre-load catalog + saved session state BEFORE constructing QML so frame 0 has real data.
+  bridge.prewarm_catalog ()
   qml.qml_registry.register_all ()
 
   win = ui_core.create "Main" (ui_core.root_ctx ()) -1
   bridge.set_window win
-  scr = ui_js.new_obj ()
-  ui_js.obj_put scr "name" (ui_js.str "default")
-  ui_js.obj_put scr "width" (ui_js.num 1440.0)
-  ui_js.obj_put scr "height" (ui_js.num 900.0)
-  ui_js.obj_put scr "virtualX" (ui_js.num 0.0)
-  ui_js.obj_put scr "virtualY" (ui_js.num 0.0)
-  ui_js.obj_put scr "desktopAvailableWidth" (ui_js.num 1440.0)
-  ui_js.obj_put scr "desktopAvailableHeight" (ui_js.num 900.0)
-  ui_js.obj_put scr "devicePixelRatio" (ui_js.num 1.0)
+  scr = _build_real_screen_obj ()
   ui_core.write_raw win "screen" (ui_js.Val.Obj scr)
   ui_core.notify win "screen"
   if (ui_core.peek_num win "width") < 640.0
@@ -51,11 +81,32 @@ def run_app -> i64
   if (ui_core.peek_num win "height") < 420.0
     ui_core.write_raw win "height" (ui_js.num 900.0)
     ui_core.notify win "height"
-  # Ensure window is visible for desktop/offscreen presentation if QML startup
-  # barrier starts with visible: false.
+
+  # Settle startup timers (WindowPlacement.restore, catalogTimer, librarySessionRestoreTimer,
+  # StartupPresentation) while hidden so the very first presented frame has final geometry,
+  # restored session, and laid-out delegates with zero multi-frame flicker.
+  is_headless = (not shot_path.is_empty) or (not (env.get_env_or "UIPROBE_SCRIPT" "").is_empty)
+  mut settle_ticks: i64 = 0
+  max_ticks: i64 = if is_headless then 18 else 35
+  while settle_ticks < max_ticks and not (ui_core.peek_bool win "visible")
+    if ui_core.has_pending ()
+      ui_core.run_deferred ()
+    _ = ui_items.step_timers ()
+    _ = ui_canvas.image_drain_async ()
+    bridge.pump ()
+    ui_items.polish_all ()
+    if ui_core.peek_bool win "visible"
+      break
+    sync.sleep_ms 10
+    settle_ticks += 1
+
+  # Safety net: guarantee presentation if headless or if StartupPresentation stayed gated.
   if not (ui_core.peek_bool win "visible")
     ui_core.write_raw win "visible" (ui_js.bool true)
     ui_core.notify win "visible"
+  if ui_core.has_pending ()
+    ui_core.run_deferred ()
+  ui_items.polish_all ()
   bridge.pump ()
 
   pump_timer = ui_core.create "Timer" (ui_core.root_ctx ()) win
@@ -84,3 +135,40 @@ test "controller_layouts_and_evdev"
 
 test "mcp_dispatch_and_strict_pid"
   cli_modes.test_mcp_dispatch_and_strict_pid
+
+test "stable_media_id_and_artwork_resolver"
+  # Real LaunchBox ID passes through unchanged
+  assert ((artwork.stable_media_id 511 "ignored") == 511)
+  assert ((artwork.stable_media_id 216 "4c0b6e8c-de93-43be-8711-9b8c11a753c6") == 216)
+  # Synthetic FNV-1a IDs match Rust catalog.rs:34-46 bit-for-bit and stay in [1<<51, 1<<52)
+  sid1 = artwork.stable_media_id 0 "stable-game-uid"
+  sid2 = artwork.stable_media_id 0 "another-game-uid"
+  assert (sid1 == (artwork.stable_media_id 0 "stable-game-uid"))
+  assert (sid1 != sid2)
+  assert (sid1 >= 2251799813685248)
+  assert (sid1 < 4503599627370496)
+  # Exact golden values verified against Rust FNV-1a formula
+  assert (sid1 == 4197759250478528)
+  assert (sid2 == 3330266030001126)
+  assert ((artwork.stable_media_id 0 "test-uid-1") == 3621374929054892)
+  assert ((artwork.stable_media_id 0 "0b9c9281-d0c1-4f13-9e55-ff85412e7bad") == 3520452550537268)
+  # Artwork kind canonicalization
+  assert ((artwork.canonical_artwork_kind "box_front") == "box-front")
+  assert ((artwork.canonical_artwork_kind "box-back") == "box-back")
+  assert ((artwork.canonical_artwork_kind "fanart-background") == "fanart")
+  assert ((artwork.canonical_artwork_kind "screenshot-gameplay") == "screenshot")
+  assert ((artwork.canonical_artwork_kind "screenshot-game-title") == "title-screen")
+  # Platform PNG aliases resolve to real absolute paths
+  p_scd = artwork.resolve_platform_artwork_path "Sega - Mega-CD - Sega CD"
+  assert (p_scd.starts_with "/")
+  assert (p_scd.ends_with "/Sega_CD.png")
+  p_3do = artwork.resolve_platform_artwork_path "The 3DO Company - 3DO"
+  assert (p_3do.starts_with "/")
+  assert (p_3do.ends_with "/3DO_Interactive_Multiplayer.png")
+  # Exact vs fallback semantics for a game with only box-back/fanart or box-front
+  p_smw = artwork.resolve_exact_artwork_path "" 136 "box-front"
+  if not p_smw.is_empty
+    assert (p_smw.starts_with "/")
+  # Missing exact kind must never fall back to platform PNG
+  p_missing = artwork.resolve_exact_artwork_path "" 999999999 "box-back"
+  assert p_missing.is_empty
