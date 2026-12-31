@@ -35,7 +35,7 @@ def state_db_path -> String
   ev = env.get_env_or "LUNCHPAIL_STATE_DATABASE" ""
   if not ev.is_empty
     return ev
-  db_catalog.default_state_db_path ()
+  db_catalog.default_state_db_path
 
 def catalog_db_path -> String
   if not G_CATALOG_DB_OVERRIDE.is_empty
@@ -75,7 +75,7 @@ def _aux_schema_sql -> String
   stmts.join "\n"
 
 def ensure_aux_schema -> String
-  sdb = state_db_path ()
+  sdb = state_db_path
   if sdb.is_empty
     return ""
   if G_AUX_SCHEMA_PATH == sdb and (fs.path_exists sdb)
@@ -84,20 +84,20 @@ def ensure_aux_schema -> String
   mut db = sqlite.open sdb
   if sqlite.is_open db
     _ = sqlite.busy_timeout db 3000
-    _ = sqlite.exec db (_aux_schema_sql ())
+    _ = sqlite.exec db _aux_schema_sql
     sqlite.close db
     G_AUX_SCHEMA_PATH = sdb
   sdb
 
 def open_aux_db -> sqlite.SqliteConn
-  sdb = ensure_aux_schema ()
+  sdb = ensure_aux_schema
   mut db = sqlite.open sdb
   if sqlite.is_open db
     _ = sqlite.busy_timeout db 3000
   db
 
 def kv_get key:String def_val:String -> String
-  mut db = open_aux_db ()
+  mut db = open_aux_db
   if not (sqlite.is_open db)
     return def_val
   rows = sqlite.query db "SELECT v FROM app_kv WHERE k='${sql_esc key}' LIMIT 1"
@@ -107,7 +107,7 @@ def kv_get key:String def_val:String -> String
   def_val
 
 def kv_set key:String val:String -> bool
-  mut db = open_aux_db ()
+  mut db = open_aux_db
   if not (sqlite.is_open db)
     return false
   _ = sqlite.exec db "INSERT OR REPLACE INTO app_kv (k, v) VALUES ('${sql_esc key}', '${sql_esc val}')"
@@ -115,7 +115,7 @@ def kv_set key:String val:String -> bool
   true
 
 def kv_del key:String -> bool
-  mut db = open_aux_db ()
+  mut db = open_aux_db
   if not (sqlite.is_open db)
     return false
   _ = sqlite.exec db "DELETE FROM app_kv WHERE k='${sql_esc key}'"
@@ -132,7 +132,7 @@ def kv_set_bool key:String val:bool -> bool
 ## ── Thread-Safe Async UI Dispatch Pump ────────────────────────────────────────
 
 def _wake_pump -> ()
-  _ = pump_aux ()
+  _ = pump_aux
 
 def ensure_ui_pump -> ()
   if G_UI_CH.is_none
@@ -144,14 +144,14 @@ def ensure_ui_pump -> ()
 
 def post_ui f:fn () -> () -> ()
   if G_UI_CH.is_none
-    ensure_ui_pump ()
+    ensure_ui_pump
   if G_UI_CH.is_some
     ch = G_UI_CH.unwrap
     _ = ch.try_send f
-  ui_anim.wake_ui ()
+  ui_anim.wake_ui
 
 def spawn_bg work:fn () -> () -> ()
-  ensure_ui_pump ()
+  ensure_ui_pump
   wf = fn () -> i64
     work ()
     0
@@ -222,10 +222,10 @@ def arg_bool r:ui_js.HostReq idx:i64 def_val:bool -> bool
 ## ── Time, Formatting, URL & JSON Helpers ──────────────────────────────────────
 
 def now_epoch_s -> i64
-  (time.now_secs ()).value
+  time.now_secs.value
 
 def now_epoch_ms -> i64
-  (time.now_millis ()).value
+  time.now_millis.value
 
 def file_url_to_path raw:String -> String
   mut s = raw.trim
@@ -762,9 +762,9 @@ def _resolve_built_unix -> String
   mt = file_mtime_secs "/proc/self/exe"
   if mt > 0
     return "$mt"
-  now = now_epoch_s ()
+  now = now_epoch_s
   "$now"
 
 def init_build_info obj:i64 -> ()
-  ui_core.write_raw obj "build_hash" (ui_js.str (_resolve_git_hash ()))
-  ui_core.write_raw obj "built_unix" (ui_js.str (_resolve_built_unix ()))
+  ui_core.write_raw obj "build_hash" (ui_js.str _resolve_git_hash)
+  ui_core.write_raw obj "built_unix" (ui_js.str _resolve_built_unix)

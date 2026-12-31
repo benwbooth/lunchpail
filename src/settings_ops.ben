@@ -221,10 +221,10 @@ def live_controllers -> Array[controllers.EvdevDeviceInfo] = G_LIVE_CONTROLLERS
 def init_settings_props obj:i64 state_db:String -> ()
   configure state_db obj
   home = env.get_env_or "HOME" "/tmp"
-  G_REGIONS = _load_str_list_kv "region_priority" (_default_regions ())
-  G_MEDIA_PROVIDERS = _load_str_list_kv "media_provider_priority" (_default_media_providers ())
+  G_REGIONS = _load_str_list_kv "region_priority" _default_regions
+  G_MEDIA_PROVIDERS = _load_str_list_kv "media_provider_priority" _default_media_providers
   G_CUSTOM_PROFILES = state_store.list_custom_controller_profiles state_db
-  G_SHADER_TARGETS = _scan_shader_targets ()
+  G_SHADER_TARGETS = _scan_shader_targets
 
   _set_prop obj "initialized" (ui_js.bool true)
   _set_prop obj "onboarding_complete" (ui_js.bool (state_store.kv_get_bool state_db "onboarding_complete" true))
@@ -348,7 +348,7 @@ def set_test_connection r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "busy" (ui_js.bool true)
   _set_prop r.h "connection_ok" (ui_js.bool false)
   _set_prop r.h "message" (ui_js.str "Testing connection to $scheme://$host:$port...")
-  ch = _ensure_async_channel ()
+  ch = _ensure_async_channel
   wf = fn () -> i64 = _qbt_test_worker url scheme host port ch
   _ = spawn wf
   ui_js.Val.Undef
@@ -396,7 +396,7 @@ def set_choose_native_directory r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   if not (env.get_env_or "LUNCHPAIL_NO_EXEC" "").is_empty
     return ui_js.Val.Undef
-  ch = _ensure_async_channel ()
+  ch = _ensure_async_channel
   wf = fn () -> i64 = _choose_dir_worker field ch
   _ = spawn wf
   ui_js.Val.Undef
@@ -522,7 +522,7 @@ def set_move_region r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def set_reset_region_priority r:ui_js.HostReq -> ui_js.Val
-  G_REGIONS = _default_regions ()
+  G_REGIONS = _default_regions
   _save_str_list_kv "region_priority" G_REGIONS
   G_REGION_REV += 1
   _set_prop r.h "preferred_region" (ui_js.str G_REGIONS[0])
@@ -577,7 +577,7 @@ def set_move_media_provider r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def set_reset_media_provider_priority r:ui_js.HostReq -> ui_js.Val
-  G_MEDIA_PROVIDERS = _default_media_providers ()
+  G_MEDIA_PROVIDERS = _default_media_providers
   _save_str_list_kv "media_provider_priority" G_MEDIA_PROVIDERS
   G_MP_REV += 1
   _set_prop r.h "media_provider_revision" (ui_js.num (G_MP_REV as f64))
@@ -586,7 +586,7 @@ def set_reset_media_provider_priority r:ui_js.HostReq -> ui_js.Val
 # ── RetroArch Shaders & Translation Service ───────────────────────────────────
 
 def set_refresh_retroarch_shaders r:ui_js.HostReq -> ui_js.Val
-  G_SHADER_TARGETS = _scan_shader_targets ()
+  G_SHADER_TARGETS = _scan_shader_targets
   G_SHADER_REV += 1
   _set_prop r.h "shader_busy" (ui_js.bool false)
   _set_prop r.h "shader_message" (ui_js.str "Detected ${G_SHADER_TARGETS.length} RetroArch shader location(s)")
@@ -598,7 +598,7 @@ def set_install_retroarch_shaders r:ui_js.HostReq -> ui_js.Val
   home = env.get_env_or "HOME" "/tmp"
   tdir = "$home/.config/retroarch/shaders/shaders_slang"
   _ = fs.mkdir_p tdir
-  G_SHADER_TARGETS = _scan_shader_targets ()
+  G_SHADER_TARGETS = _scan_shader_targets
   G_SHADER_REV += 1
   _set_prop r.h "shader_busy" (ui_js.bool false)
   _set_prop r.h "shader_progress" (ui_js.num 100.0)
@@ -646,7 +646,7 @@ def _translation_check_worker ch:Channel[AsyncResult] -> i64
 def set_check_translation_service r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "translation_busy" (ui_js.bool true)
   _set_prop r.h "translation_status" (ui_js.str "Checking local translation service...")
-  ch = _ensure_async_channel ()
+  ch = _ensure_async_channel
   wf = fn () -> i64 = _translation_check_worker ch
   _ = spawn wf
   ui_js.Val.Undef
@@ -842,7 +842,7 @@ def set_controller_key_for_input r:ui_js.HostReq -> ui_js.Val
   ui_js.str inp
 
 def set_controller_catalog_json r:ui_js.HostReq -> ui_js.Val
-  layouts = controllers.all_controller_layouts ()
+  layouts = controllers.all_controller_layouts
   mut lay_arr: Array[String] = []
   for l in layouts
     mut ctrl_arr: Array[String] = []
@@ -864,7 +864,7 @@ def set_controller_catalog_json r:ui_js.HostReq -> ui_js.Val
     ])
   mut ep_arr: Array[String] = []
   mut id_arr: Array[String] = []
-  for t in (_controller_targets ())
+  for t in _controller_targets
     ep_arr.push (json.obj [json.kv "id" t.id, json.kv "name" t.name])
     id_arr.push (json.obj [json.kv "name" t.name, json.kv "core" t.id])
   ui_js.str (json.obj [
@@ -894,7 +894,7 @@ def set_controller_model_review r:ui_js.HostReq -> ui_js.Val
   q = (_arg_str r.args 1 "").trim.to_lower
   rec = _device_record_for dev -1
   mut matches: Array[String] = []
-  for l in (controllers.all_controller_layouts ())
+  for l in controllers.all_controller_layouts
     if q.is_empty or q == "\u0000" or (l.name.to_lower.contains q) or (l.id.to_lower.contains q) or (l.family.to_lower.contains q)
       matches.push (json.obj [
         json.kv "id" l.id,
@@ -962,8 +962,8 @@ def set_choose_controller_launch_mode r:ui_js.HostReq -> ui_js.Val
 def set_controller_diagram r:ui_js.HostReq -> ui_js.Val
   lay_id = (_arg_str r.args 0 "brawler64").trim
   _active = _arg_str r.args 1 ""
-  mut chosen = controllers.layout_brawler64 ()
-  for l in (controllers.all_controller_layouts ())
+  mut chosen = controllers.layout_brawler64
+  for l in controllers.all_controller_layouts
     if l.id == lay_id
       chosen = l
       break
@@ -1303,11 +1303,11 @@ def set_choose_controller_target r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def set_controller_profile_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num (((controllers.all_controller_layouts ()).length + G_CUSTOM_PROFILES.length) as f64)
+  ui_js.num ((controllers.all_controller_layouts.length + G_CUSTOM_PROFILES.length) as f64)
 
 def set_controller_profile_id_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  lays = controllers.all_controller_layouts ()
+  lays = controllers.all_controller_layouts
   if idx >= 0 and idx < lays.length
     return ui_js.str lays[idx].id
   cidx = idx - lays.length
@@ -1317,7 +1317,7 @@ def set_controller_profile_id_at r:ui_js.HostReq -> ui_js.Val
 
 def set_controller_profile_name_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  lays = controllers.all_controller_layouts ()
+  lays = controllers.all_controller_layouts
   if idx >= 0 and idx < lays.length
     return ui_js.str lays[idx].name
   cidx = idx - lays.length
@@ -1326,18 +1326,18 @@ def set_controller_profile_name_at r:ui_js.HostReq -> ui_js.Val
   ui_js.str ""
 
 def set_controller_target_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num ((_controller_targets ()).length as f64)
+  ui_js.num (_controller_targets.length as f64)
 
 def set_controller_target_id_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  ts = _controller_targets ()
+  ts = _controller_targets
   if idx >= 0 and idx < ts.length
     return ui_js.str ts[idx].id
   ui_js.str ""
 
 def set_controller_target_name_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  ts = _controller_targets ()
+  ts = _controller_targets
   if idx >= 0 and idx < ts.length
     return ui_js.str ts[idx].name
   ui_js.str ""
@@ -1354,10 +1354,10 @@ def _sync_profile_editor_props obj:i64 open_flag:bool -> ()
   _set_prop obj "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
 
 def _editor_controls -> Array[controllers.ControllerControl]
-  for l in (controllers.all_controller_layouts ())
+  for l in controllers.all_controller_layouts
     if l.id == G_EDIT_PROF_LAYOUT
       return l.controls
-  controllers.standard_pad_controls ()
+  controllers.standard_pad_controls
 
 def set_custom_controller_profile_count r:ui_js.HostReq -> ui_js.Val
   ui_js.num (G_CUSTOM_PROFILES.length as f64)
@@ -1471,25 +1471,25 @@ def set_select_controller_profile_target r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def set_controller_profile_button_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num ((_editor_controls ()).length as f64)
+  ui_js.num (_editor_controls.length as f64)
 
 def set_controller_profile_button_id_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  cs = _editor_controls ()
+  cs = _editor_controls
   if idx >= 0 and idx < cs.length
     return ui_js.str cs[idx].id
   ui_js.str ""
 
 def set_controller_profile_button_name_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  cs = _editor_controls ()
+  cs = _editor_controls
   if idx >= 0 and idx < cs.length
     return ui_js.str cs[idx].label
   ui_js.str ""
 
 def set_controller_profile_button_label r:ui_js.HostReq -> ui_js.Val
   btn = (_arg_str r.args 0 "").trim
-  for c in (_editor_controls ())
+  for c in _editor_controls
     if c.id == btn
       return ui_js.str c.label
   ui_js.str btn

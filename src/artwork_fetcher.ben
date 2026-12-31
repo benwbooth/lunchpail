@@ -34,8 +34,8 @@ static mut G_PRIO_CH: Option[Channel[ArtworkFetchReq]] = None
 static mut G_NORM_CH: Option[Channel[ArtworkFetchReq]] = None
 static mut G_DONE_CH: Option[Channel[ArtworkFetchDone]] = None
 static mut G_WORKERS: Array[Task[i64]] = []
-static mut G_INFLIGHT: Dict[String, bool] = Dict.new ()
-static mut G_FAILED_AT_MS: Dict[String, i64] = Dict.new ()
+static mut G_INFLIGHT: Dict[String, bool] = Dict.new
+static mut G_FAILED_AT_MS: Dict[String, i64] = Dict.new
 static mut G_PENDING_COUNT: i64 = 0
 static mut G_DOWNLOADED_COUNT: i64 = 0
 static mut G_ERROR_COUNT: i64 = 0
@@ -289,7 +289,7 @@ def _lookup_launchbox_filenames db:sqlite.SqliteConn lbid:i64 ck:String -> Array
 def _try_fetch_one db:sqlite.SqliteConn req:ArtworkFetchReq wid:i64 seq:i64 -> (bool, String, String)
   ck = artwork.canonical_artwork_kind req.kind
   stem = artwork.artwork_cache_stem ck
-  root = artwork.media_root_dir ()
+  root = artwork.media_root_dir
   base_dir = "$root/lb-${req.media_id}"
 
   # 1. Try LaunchBox game_images.db -> https://images.launchbox-app.com/<filename>
@@ -364,17 +364,17 @@ def _worker_loop wid:i64 prio_ch:Channel[ArtworkFetchReq] norm_ch:Channel[Artwor
   0
 
 def _ensure_workers -> ()
-  if G_STARTED or (not (retrieval_enabled ()))
+  if G_STARTED or (not retrieval_enabled)
     return ()
   G_STARTED = true
-  http_client.init_curl ()
+  http_client.init_curl
   p_ch: Channel[ArtworkFetchReq] = channel 256
   n_ch: Channel[ArtworkFetchReq] = channel 512
   d_ch: Channel[ArtworkFetchDone] = channel 512
   G_PRIO_CH = Some p_ch
   G_NORM_CH = Some n_ch
   G_DONE_CH = Some d_ch
-  dbp = game_images_db_path ()
+  dbp = game_images_db_path
   mut wi: i64 = 0
   while wi < 3
     wid = wi
@@ -387,7 +387,7 @@ def _req_key media_id:i64 ck:String -> String
 
 ## Enqueue a background artwork fetch (non-blocking, deduplicated, cooldown on failures unless force=true).
 def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:String kind:String priority:bool force:bool -> bool
-  if media_id <= 0 or (not (retrieval_enabled ()))
+  if media_id <= 0 or (not retrieval_enabled)
     return false
   ck = artwork.canonical_artwork_kind kind
   if (not force)
@@ -399,13 +399,13 @@ def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:S
   if G_INFLIGHT.contains k
     return false
   if (not force) and (G_FAILED_AT_MS.contains k)
-    now = (time.now_millis ()).value
+    now = time.now_millis.value
     # 5-minute cooldown on failed fetches so we don't hammer the network
     if (now - G_FAILED_AT_MS[k]) < 300000
       return false
   if force and (G_FAILED_AT_MS.contains k)
     G_FAILED_AT_MS.delete k
-  _ensure_workers ()
+  _ensure_workers
   if G_PRIO_CH.is_none or G_NORM_CH.is_none
     return false
   req = ArtworkFetchReq {
@@ -455,7 +455,7 @@ def drain_completed -> i64
       if not res.title.is_empty
         G_LAST_MESSAGE = "Downloaded ${res.kind} for ${res.title}"
     else
-      G_FAILED_AT_MS[k] = (time.now_millis ()).value
+      G_FAILED_AT_MS[k] = time.now_millis.value
       G_ERROR_COUNT += 1
   if G_PENDING_COUNT <= 0
     G_PENDING_COUNT = 0
@@ -476,9 +476,9 @@ def shutdown -> ()
 
 ## Synchronous single-item fetch helper for automated unit tests.
 def test_fetch_sync launchbox_id:i64 game_id:String title:String platform:String kind:String -> (bool, String, String)
-  http_client.init_curl ()
+  http_client.init_curl
   mid = artwork.stable_media_id launchbox_id game_id
-  dbp = game_images_db_path ()
+  dbp = game_images_db_path
   mut db = sqlite.open dbp
   req = ArtworkFetchReq {
     media_id: mid,

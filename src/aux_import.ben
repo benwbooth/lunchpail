@@ -68,19 +68,19 @@ static mut G_IMP_ASC: bool = true
 static mut G_IMP_CANCEL: bool = false
 
 def _imp_load_platforms -> Array[String]
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   plats = db_catalog.load_platforms_from_sqlite cdb
   mut out: Array[String] = []
   for p in plats
     out.push p.name
   if out.length == 0
-    for p in (db_catalog.build_platforms_from_games (db_catalog.fallback_games ()))
+    for p in (db_catalog.build_platforms_from_games db_catalog.fallback_games)
       out.push p.name
   out
 
 def _imp_load_profiles -> Array[ImportProfileRow]
   mut out: Array[ImportProfileRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT name, directory, platform, extensions, checksums_enabled FROM local_import_profiles ORDER BY name ASC"
@@ -95,7 +95,7 @@ def _imp_load_profiles -> Array[ImportProfileRow]
 
 def _imp_load_history -> Array[ImportHistoryRow]
   mut out: Array[ImportHistoryRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT profile_name, directory, scope, outcome, summary, batch, finished_at, error, profile_index FROM local_import_history ORDER BY id DESC LIMIT 50"
@@ -110,10 +110,10 @@ def _imp_load_history -> Array[ImportHistoryRow]
   out
 
 def _imp_record_history prof_name:String dir:String scope:String outcome:String summary:String batch:String err:String pidx:i64 -> ()
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return ()
-  now_s = "${aux_common.now_epoch_s ()}"
+  now_s = "${aux_common.now_epoch_s}"
   sql = "INSERT INTO local_import_history (profile_name, directory, scope, outcome, summary, batch, finished_at, error, profile_index) VALUES ('${aux_common.sql_esc prof_name}', '${aux_common.sql_esc dir}', '${aux_common.sql_esc scope}', '${aux_common.sql_esc outcome}', '${aux_common.sql_esc summary}', '${aux_common.sql_esc batch}', '${aux_common.sql_esc now_s}', '${aux_common.sql_esc err}', $pidx)"
   _ = sqlite.exec db sql
   sqlite.close db
@@ -229,7 +229,7 @@ def _last_dot_idx s:String -> i64
 def _imp_run_scan_sync dir:String plat_hint:String ext_filter:String checksums:bool -> Array[ImportResultRow]
   mut files: Array[String] = []
   _imp_collect_files dir ext_filter files 0
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   mut out: Array[ImportResultRow] = []
   for fpath in files
     if G_IMP_CANCEL
@@ -304,9 +304,9 @@ def _imp_run_scan_sync dir:String plat_hint:String ext_filter:String checksums:b
 
 def local_import_initialize r:ui_js.HostReq -> ui_js.Val
   obj = r.h
-  G_IMP_PLATFORMS = _imp_load_platforms ()
-  G_IMP_PROFILES = _imp_load_profiles ()
-  G_IMP_HISTORY = _imp_load_history ()
+  G_IMP_PLATFORMS = _imp_load_platforms
+  G_IMP_PROFILES = _imp_load_profiles
+  G_IMP_HISTORY = _imp_load_history
   last_dir = aux_common.kv_get "local_import.last_directory" ""
   aux_common.set_bool obj "initialized" true
   aux_common.set_bool obj "busy" false
@@ -378,13 +378,13 @@ def local_import_save_profile r:ui_js.HostReq -> ui_js.Val
     aux_common.set_str r.h "message" "Provide both a profile name and folder before saving."
     return ui_js.Val.Undef
   aux_common.set_bool r.h "profile_busy" true
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     ci: i64 = if csum then 1 else 0
-    now = aux_common.now_epoch_s ()
+    now = aux_common.now_epoch_s
     _ = sqlite.exec db "INSERT OR REPLACE INTO local_import_profiles (name, directory, platform, extensions, checksums_enabled, updated_at) VALUES ('${aux_common.sql_esc name}', '${aux_common.sql_esc dir}', '${aux_common.sql_esc plat}', '${aux_common.sql_esc exts}', $ci, $now)"
     sqlite.close db
-  G_IMP_PROFILES = _imp_load_profiles ()
+  G_IMP_PROFILES = _imp_load_profiles
   aux_common.set_int r.h "profile_count" G_IMP_PROFILES.length
   mut found_idx: i64 = -1
   mut i: i64 = 0
@@ -404,11 +404,11 @@ def local_import_delete_profile r:ui_js.HostReq -> ui_js.Val
   if idx < 0 or idx >= G_IMP_PROFILES.length
     return ui_js.Val.Undef
   nm = G_IMP_PROFILES[idx].name
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM local_import_profiles WHERE name='${aux_common.sql_esc nm}'"
     sqlite.close db
-  G_IMP_PROFILES = _imp_load_profiles ()
+  G_IMP_PROFILES = _imp_load_profiles
   aux_common.set_int r.h "profile_count" G_IMP_PROFILES.length
   aux_common.set_int r.h "active_profile_index" -1
   _ = aux_common.bump_rev r.h "profile_revision"
@@ -440,7 +440,7 @@ def local_import_start_scan r:ui_js.HostReq -> ui_js.Val
     summary = "Found ${rows.length} files ($m_cnt matched)"
     scope = if plat.is_empty then "All platforms" else plat
     _imp_record_history prof_nm dir scope outcome summary "" "" active_idx
-    hist = _imp_load_history ()
+    hist = _imp_load_history
     cb = fn () -> ()
       G_IMP_RESULTS = rows
       G_IMP_HISTORY = hist
@@ -485,8 +485,8 @@ def local_import_start_profile_scan_batch r:ui_js.HostReq -> ui_js.Val
         review_names.push pr.name
       _imp_record_history pr.name pr.directory pr.platform "completed" "Batch: ${rows.length} files ($m_cnt matched)" "batch" "" done
       done += 1
-    _ = aux_common.kv_set "local_import.schedule_last_run" "${aux_common.now_epoch_s ()}"
-    hist = _imp_load_history ()
+    _ = aux_common.kv_set "local_import.schedule_last_run" "${aux_common.now_epoch_s}"
+    hist = _imp_load_history
     cb = fn () -> ()
       G_IMP_RESULTS = all_rows
       G_IMP_HISTORY = hist
@@ -579,7 +579,7 @@ def local_import_import_selected r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "importing" true
   work = fn () -> ()
     mut imported: i64 = 0
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
       for it in chosen
         gid = if not it.game_uid.is_empty then it.game_uid else (rom_hash_scan.stable_id "local" it.path)
@@ -616,9 +616,9 @@ def local_import_search_manual_matches r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   query = (aux_common.arg_str r 0 "").trim
   plat = (aux_common.arg_str r 1 "").trim
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   work = fn () -> ()
-    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else (db_catalog.fallback_games ())
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else db_catalog.fallback_games
     mut cands: Array[ImportMatchCandidate] = []
     for g in games
       if (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower)) and (cdb.is_empty)
@@ -970,7 +970,7 @@ def ext_tor_inspect_magnet r:ui_js.HostReq -> ui_js.Val
 def ext_tor_refresh_existing_torrents r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "existing_loading" true
-  base = _qb_base_url ()
+  base = _qb_base_url
   work = fn () -> ()
     mut items: Array[ExtTorExisting] = []
     mut msg = ""
@@ -993,7 +993,7 @@ def ext_tor_refresh_existing_torrents r:ui_js.HostReq -> ui_js.Val
     else
       msg = "qBittorrent unreachable at $base — showing registered sources."
     # 2. Merge registered local external_torrent_sources from SQLite
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
       rows = sqlite.query db "SELECT info_hash, name, platform, file_count, total_bytes FROM external_torrent_sources ORDER BY registered_at DESC"
       sqlite.close db
@@ -1026,7 +1026,7 @@ def ext_tor_inspect_existing_torrent r:ui_js.HostReq -> ui_js.Val
   if idx < 0 or idx >= G_TOR_EXISTING.length
     return ui_js.Val.Undef
   ex = G_TOR_EXISTING[idx]
-  base = _qb_base_url ()
+  base = _qb_base_url
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
     mut files: Array[aux_common.TorrentFileEntry] = []
@@ -1143,9 +1143,9 @@ def ext_tor_register_source r:ui_js.HostReq -> ui_js.Val
   mut total: i64 = 0
   for f in G_TOR_FILES
     total += f.size_bytes
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
-    now = aux_common.now_epoch_s ()
+    now = aux_common.now_epoch_s
     _ = sqlite.exec db "INSERT OR REPLACE INTO external_torrent_sources (info_hash, name, platform, source_kind, source_uri, file_count, total_bytes, registered_at) VALUES ('${aux_common.sql_esc ih}', '${aux_common.sql_esc nm}', '${aux_common.sql_esc plat}', '${aux_common.sql_esc sk}', '${aux_common.sql_esc G_TOR_SOURCE_URI}', ${G_TOR_FILES.length}, $total, $now)"
     sqlite.close db
   _ = aux_common.bump_rev r.h "registered_revision"
@@ -1168,7 +1168,7 @@ def ext_tor_queue_selected r:ui_js.HostReq -> ui_js.Val
       if payload.is_empty
         payload = f.path
       sel_bytes += f.size_bytes
-  job_id = "tor-${ih[0:(if ih.length > 12 then 12 else ih.length)]}-${aux_common.now_epoch_s ()}"
+  job_id = "tor-${ih[0:(if ih.length > 12 then 12 else ih.length)]}-${aux_common.now_epoch_s}"
   title = if not gtitle.is_empty then gtitle else tname
   gid = if not G_TOR_GAME_UID.is_empty then G_TOR_GAME_UID else "tor-$ih"
   job = db_catalog.DownloadJobItem {
@@ -1176,13 +1176,13 @@ def ext_tor_queue_selected r:ui_js.HostReq -> ui_js.Val
     source: "Torrent ($ih)", state: "queued", progress: 0,
     size_str: aux_common.fmt_bytes sel_bytes, payload_file: payload
   }
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   db_catalog.persist_download sdb job
   if ui_core.peek_bool obj "register_for_platform"
     _ = ext_tor_register_source r
   # Attempt to submit magnet to qBittorrent off UI thread if reachable
   uri = if G_TOR_SOURCE_URI.starts_with "magnet:" then G_TOR_SOURCE_URI else "magnet:?xt=urn:btih:$ih"
-  base = _qb_base_url ()
+  base = _qb_base_url
   work = fn () -> ()
     _ = http_client.post "$base/api/v2/torrents/add" "urls=${aux_common.url_encode uri}" ["Content-Type: application/x-www-form-urlencoded"] 3500
     ()
@@ -1294,15 +1294,15 @@ static mut G_DL_JOBS: Array[db_catalog.DownloadJobItem] = []
 static mut G_DL_HISTORY: Array[DlHistoryRow] = []
 
 def _dl_record_history job_id:String kind:String label:String detail:String -> ()
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return ()
-  ep = "${aux_common.now_epoch_s ()}"
+  ep = "${aux_common.now_epoch_s}"
   _ = sqlite.exec db "INSERT INTO download_job_history (job_id, kind, label, detail, epoch) VALUES ('${aux_common.sql_esc job_id}', '${aux_common.sql_esc kind}', '${aux_common.sql_esc label}', '${aux_common.sql_esc detail}', '$ep')"
   sqlite.close db
 
 def _dl_reload_sync obj:i64 -> ()
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   G_DL_JOBS = db_catalog.load_downloads_from_state sdb
   mut act: i64 = 0
   mut fin: i64 = 0
@@ -1335,7 +1335,7 @@ def dl_initialize r:ui_js.HostReq -> ui_js.Val
 def dl_refresh r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "refreshing" true
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   work = fn () -> ()
     dls = db_catalog.load_downloads_from_state sdb
     cb = fn () -> ()
@@ -1352,7 +1352,7 @@ def _dl_update_state obj:i64 job_idx:i64 new_state:String label:String detail:St
   mut j = G_DL_JOBS[job_idx]
   j.state = new_state
   G_DL_JOBS[job_idx] = j
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   db_catalog.persist_download sdb j
   _dl_record_history j.id new_state label detail
   _dl_reload_sync obj
@@ -1372,10 +1372,10 @@ def dl_resume_job r:ui_js.HostReq -> ui_js.Val
   j = G_DL_JOBS[idx]
   # If payload is a direct HTTP(S) URL, perform real background download off UI thread
   if j.source.starts_with "http://" or j.source.starts_with "https://"
-    dest_dir = "${aux_common.data_root_dir ()}/downloads"
+    dest_dir = "${aux_common.data_root_dir}/downloads"
     fname = if not j.payload_file.is_empty then (fs.basename j.payload_file) else "${j.id}.bin"
     dest_path = "$dest_dir/$fname"
-    sdb = aux_common.ensure_aux_schema ()
+    sdb = aux_common.ensure_aux_schema
     work = fn () -> ()
       _ = fs.mkdir_p dest_dir
       code = http_client.http_download j.source dest_path ["User-Agent: Lunchpail/1.0"] 30000
@@ -1417,7 +1417,7 @@ def dl_retry_job r:ui_js.HostReq -> ui_js.Val
     j.state = "queued"
     j.progress = 0
     G_DL_JOBS[idx] = j
-    db_catalog.persist_download (aux_common.ensure_aux_schema ()) j
+    db_catalog.persist_download aux_common.ensure_aux_schema j
     _dl_record_history j.id "retry" "Retried" "Re-queued download"
     _dl_reload_sync r.h
     aux_common.set_str r.h "message" "Retrying ${j.title}."
@@ -1426,13 +1426,13 @@ def dl_retry_job r:ui_js.HostReq -> ui_js.Val
 def dl_remove_job r:ui_js.HostReq -> ui_js.Val
   jid = (aux_common.arg_str r 0 "").trim
   if not jid.is_empty
-    db_catalog.delete_download_from_state (aux_common.ensure_aux_schema ()) jid
+    db_catalog.delete_download_from_state aux_common.ensure_aux_schema jid
     _dl_reload_sync r.h
     aux_common.set_str r.h "message" "Removed download job $jid."
   ui_js.Val.Undef
 
 def dl_clear_finished r:ui_js.HostReq -> ui_js.Val
-  db_catalog.clear_completed_downloads_in_state (aux_common.ensure_aux_schema ())
+  db_catalog.clear_completed_downloads_in_state aux_common.ensure_aux_schema
   _dl_reload_sync r.h
   aux_common.set_str r.h "message" "Cleared completed downloads."
   ui_js.Val.Undef
@@ -1551,7 +1551,7 @@ def dl_load_history r:ui_js.HostReq -> ui_js.Val
       title = j.title
       retryable = (j.state == "failed" or j.state == "cancelled")
       break
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     rows = sqlite.query db "SELECT kind, label, detail, epoch FROM download_job_history WHERE job_id='${aux_common.sql_esc jid}' ORDER BY id DESC LIMIT 50"
     sqlite.close db
@@ -1583,7 +1583,7 @@ def dl_history_epoch_at r:ui_js.HostReq -> ui_js.Val
   ui_js.str (if i >= 0 and i < G_DL_HISTORY.length then G_DL_HISTORY[i].epoch else "")
 
 def dl_report_recovery_ui_probe r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.kv_set "download_queue.recovery_probe_reported" "${aux_common.now_epoch_s ()}"
+  _ = aux_common.kv_set "download_queue.recovery_probe_reported" "${aux_common.now_epoch_s}"
   aux_common.set_str r.h "message" "Download queue recovery probe verified (${G_DL_JOBS.length} jobs)."
   ui_js.Val.Undef
 
@@ -1603,7 +1603,7 @@ static mut G_PROV_ROWS: Array[ProviderManifestRow] = []
 
 def _prov_load_rows -> Array[ProviderManifestRow]
   mut out: Array[ProviderManifestRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT provider_id, name, version, terms_url, path, offer_count FROM local_provider_manifests ORDER BY name ASC"
@@ -1617,7 +1617,7 @@ def _prov_load_rows -> Array[ProviderManifestRow]
   out
 
 def _prov_sync obj:i64 -> ()
-  G_PROV_ROWS = _prov_load_rows ()
+  G_PROV_ROWS = _prov_load_rows
   aux_common.set_bool obj "initialized" true
   aux_common.set_bool obj "busy" false
   aux_common.set_int obj "entry_count" G_PROV_ROWS.length
@@ -1646,10 +1646,10 @@ def _prov_import_file_sync fpath:String -> (bool, String)
       match json.get txt "games"
         Ok arr_s2 -> offers_n = (json.array_items arr_s2).length
         Err _ -> offers_n = 0
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return (false, "Could not open state database.")
-  now = aux_common.now_epoch_s ()
+  now = aux_common.now_epoch_s
   _ = sqlite.exec db "INSERT OR REPLACE INTO local_provider_manifests (provider_id, name, version, terms_url, path, offer_count, updated_at) VALUES ('${aux_common.sql_esc pid}', '${aux_common.sql_esc name}', '${aux_common.sql_esc ver}', '${aux_common.sql_esc terms}', '${aux_common.sql_esc fpath}', $offers_n, $now)"
   sqlite.close db
   (true, "Imported manifest '$name' ($offers_n offer(s)).")
@@ -1720,7 +1720,7 @@ def prov_remove_at r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   pid = G_PROV_ROWS[idx].provider_id
   nm = G_PROV_ROWS[idx].name
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM local_provider_manifests WHERE provider_id='${aux_common.sql_esc pid}'"
     sqlite.close db
@@ -1794,7 +1794,7 @@ static mut G_CID_HISTORY: Array[ColIdHistoryRow] = []
 
 def _cid_load_history -> Array[ColIdHistoryRow]
   mut out: Array[ColIdHistoryRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT id, source_game_uid, target_game_uid, file_path, summary, detail, occurred_at, undone FROM collection_identity_history ORDER BY id DESC LIMIT 40"
@@ -1831,7 +1831,7 @@ def cid_load_game r:ui_js.HostReq -> ui_js.Val
   title = aux_common.arg_str r 1 ""
   plat = aux_common.arg_str r 2 ""
   mut files: Array[ColIdFileRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     rows = sqlite.query db "SELECT file_path, label FROM game_local_files WHERE game_id='${aux_common.sql_esc gid}' ORDER BY preferred DESC, id ASC"
     for row in rows
@@ -1853,7 +1853,7 @@ def cid_load_game r:ui_js.HostReq -> ui_js.Val
         })
     sqlite.close db
   G_CID_FILES = files
-  G_CID_HISTORY = _cid_load_history ()
+  G_CID_HISTORY = _cid_load_history
   aux_common.set_str r.h "game_uid" gid
   aux_common.set_str r.h "game_title" title
   aux_common.set_str r.h "game_platform" plat
@@ -1866,9 +1866,9 @@ def cid_search_targets r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   query = (aux_common.arg_str r 0 "").trim
   plat = (aux_common.arg_str r 1 "").trim
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   work = fn () -> ()
-    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else (db_catalog.fallback_games ())
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else db_catalog.fallback_games
     mut cands: Array[ColIdCandidateRow] = []
     for g in games
       if cdb.is_empty and (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower))
@@ -1942,9 +1942,9 @@ def cid_relink_selected r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   tgt = G_CID_CANDS[cidx]
   mut moved: i64 = 0
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
-    now = aux_common.now_epoch_s ()
+    now = aux_common.now_epoch_s
     mut remaining: Array[ColIdFileRow] = []
     for f in G_CID_FILES
       if f.selected
@@ -1959,7 +1959,7 @@ def cid_relink_selected r:ui_js.HostReq -> ui_js.Val
         remaining.push f
     G_CID_FILES = remaining
     sqlite.close db
-  G_CID_HISTORY = _cid_load_history ()
+  G_CID_HISTORY = _cid_load_history
   aux_common.set_str obj "last_game_uid" tgt.game_uid
   aux_common.set_str obj "last_game_title" tgt.title
   aux_common.set_str obj "last_game_platform" tgt.platform
@@ -1976,13 +1976,13 @@ def cid_undo_at r:ui_js.HostReq -> ui_js.Val
   h = G_CID_HISTORY[idx]
   if not h.undoable
     return ui_js.Val.Undef
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM game_local_files WHERE game_id='${aux_common.sql_esc h.target_uid}' AND file_path='${aux_common.sql_esc h.file_path}'"
     _ = sqlite.exec db "INSERT OR REPLACE INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('${aux_common.sql_esc h.source_uid}', '${aux_common.sql_esc h.file_path}', '${aux_common.sql_esc (fs.basename h.file_path)}', 1, 0)"
     _ = sqlite.exec db "UPDATE collection_identity_history SET undone=1 WHERE id=${h.id}"
     sqlite.close db
-  G_CID_HISTORY = _cid_load_history ()
+  G_CID_HISTORY = _cid_load_history
   _ = aux_common.bump_rev r.h "change_revision"
   aux_common.set_str r.h "message" "Undid: ${h.summary}"
   _cid_sync_counts r.h
@@ -2055,15 +2055,15 @@ def _wtor_dir -> String
   cfg = aux_common.kv_get "watched_torrents.directory" ""
   if not cfg.is_empty
     return cfg
-  "${aux_common.data_root_dir ()}/watched-torrents"
+  "${aux_common.data_root_dir}/watched-torrents"
 
 def _wtor_scan_sync dir:String -> Array[WatchedTorRow]
   mut out: Array[WatchedTorRow] = []
   if dir.is_empty or (not (fs.path_exists dir))
     return out
   # Load known registered info_hashes
-  mut reg_hashes: Dict[String, bool] = Dict.new ()
-  mut db = aux_common.open_aux_db ()
+  mut reg_hashes: Dict[String, bool] = Dict.new
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     rows = sqlite.query db "SELECT info_hash FROM external_torrent_sources"
     sqlite.close db
@@ -2116,7 +2116,7 @@ def _wtor_apply_rows obj:i64 dir:String rows:Array[WatchedTorRow] -> ()
 
 def wtor_initialize r:ui_js.HostReq -> ui_js.Val
   obj = r.h
-  dir = _wtor_dir ()
+  dir = _wtor_dir
   aux_common.set_str obj "directory" dir
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
@@ -2136,7 +2136,7 @@ def wtor_archive_registered_file r:ui_js.HostReq -> ui_js.Val
   if fpath.is_empty or (not (fs.path_exists fpath))
     aux_common.set_str obj "message" "Watched torrent file not found: $fpath"
     return ui_js.Val.Undef
-  dir = _wtor_dir ()
+  dir = _wtor_dir
   arch_dir = "$dir/archived"
   fname = fs.basename fpath
   dst = "$arch_dir/$fname"
@@ -2144,9 +2144,9 @@ def wtor_archive_registered_file r:ui_js.HostReq -> ui_js.Val
   work = fn () -> ()
     _ = fs.mkdir_p arch_dir
     _ = fs.move_path fpath dst
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
-      now = aux_common.now_epoch_s ()
+      now = aux_common.now_epoch_s
       _ = sqlite.exec db "INSERT OR REPLACE INTO watched_torrent_archive (file_path, info_hash, archived_path, archived_at) VALUES ('${aux_common.sql_esc fpath}', '', '${aux_common.sql_esc dst}', $now)"
       sqlite.close db
     rows = _wtor_scan_sync dir

@@ -60,7 +60,7 @@ def _emu_flatpak_id eid:String -> String
   ""
 
 def _emu_detect_all_sync -> Array[EmuRow]
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   base = db_catalog.detect_system_emulators sdb
   fp_bin = process.which "flatpak"
   mut fp_installed = ""
@@ -98,7 +98,7 @@ def _emu_scope_key scope:String -> String
 
 def _emu_get_default scope:String -> String
   sk = _emu_scope_key scope
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return ""
   rows = sqlite.query db "SELECT emulator_id FROM emulator_preferences WHERE scope_key='${aux_common.sql_esc sk}' LIMIT 1"
@@ -154,7 +154,7 @@ def _emu_rebuild_filter obj:i64 -> ()
   _ = aux_common.bump_rev obj "revision"
 
 def init_emulator_manager obj:i64 -> ()
-  sdb = aux_common.ensure_aux_schema ()
+  sdb = aux_common.ensure_aux_schema
   base = db_catalog.detect_system_emulators sdb
   mut rows: Array[EmuRow] = []
   for e in base
@@ -177,7 +177,7 @@ def emu_mgr_refresh r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
-    rows = _emu_detect_all_sync ()
+    rows = _emu_detect_all_sync
     cb = fn () -> ()
       G_EMU_ALL = rows
       _emu_rebuild_filter obj
@@ -304,7 +304,7 @@ def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at row
     Some e ->
       sk = _emu_scope_key scope
-      mut db = aux_common.open_aux_db ()
+      mut db = aux_common.open_aux_db
       if sqlite.is_open db
         _ = sqlite.exec db "INSERT INTO emulator_preferences (scope_key, emulator_id, extra_args, command_template) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc e.id}', '', '') ON CONFLICT(scope_key) DO UPDATE SET emulator_id='${aux_common.sql_esc e.id}'"
         sqlite.close db
@@ -317,7 +317,7 @@ def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
 def emu_mgr_clear_default r:ui_js.HostReq -> ui_js.Val
   scope = aux_common.arg_str r 0 "platform"
   sk = _emu_scope_key scope
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "UPDATE emulator_preferences SET emulator_id='' WHERE scope_key='${aux_common.sql_esc sk}'"
     sqlite.close db
@@ -368,7 +368,7 @@ def _emu_run_flatpak_op obj:i64 row:i64 verb:String args_prefix:Array[String] ->
           Err err ->
             ok = false
             detail = "$verb failed for $ename."
-        rows = _emu_detect_all_sync ()
+        rows = _emu_detect_all_sync
         cb = fn () -> ()
           G_EMU_ALL = rows
           aux_common.set_int obj "busy_index" -1
@@ -415,8 +415,8 @@ static mut G_UPD_ROWS: Array[EmuUpdRow] = []
 static mut G_UPD_CANCEL: bool = false
 
 def _upd_load_pins -> Dict[String, String]
-  mut m: Dict[String, String] = Dict.new ()
-  mut db = aux_common.open_aux_db ()
+  mut m: Dict[String, String] = Dict.new
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return m
   rows = sqlite.query db "SELECT emulator_id, pinned_version FROM emulator_update_pins"
@@ -441,8 +441,8 @@ def _upd_probe_version bin_path:String -> String
     Err _ -> "installed"
 
 def _upd_scan_sync -> Array[EmuUpdRow]
-  emus = _emu_detect_all_sync ()
-  pins = _upd_load_pins ()
+  emus = _emu_detect_all_sync
+  pins = _upd_load_pins
   fp = process.which "flatpak"
   mut remote_updates = ""
   if not fp.is_empty
@@ -496,8 +496,8 @@ def emu_upd_refresh r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "message" "Checking installed emulators for updates..."
   work = fn () -> ()
-    rows = _upd_scan_sync ()
-    _ = aux_common.kv_set "emulator_updates.last_checked" "${aux_common.now_epoch_s ()}"
+    rows = _upd_scan_sync
+    _ = aux_common.kv_set "emulator_updates.last_checked" "${aux_common.now_epoch_s}"
     cb = fn () -> ()
       G_UPD_ROWS = rows
       _upd_sync_props obj
@@ -512,7 +512,7 @@ def emu_upd_check_if_due r:ui_js.HostReq -> ui_js.Val
     _upd_sync_props r.h
     return ui_js.Val.Undef
   last = string.parse_i64 (aux_common.kv_get "emulator_updates.last_checked" "0") 0
-  now = aux_common.now_epoch_s ()
+  now = aux_common.now_epoch_s
   interval: i64 = if pol == "daily" then 86400 else 604800
   if (now - last) >= interval
     return emu_upd_refresh r
@@ -590,7 +590,7 @@ def emu_upd_toggle_pin r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   mut u = G_UPD_ROWS[i]
   u.pinned = not u.pinned
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     if u.pinned
       _ = sqlite.exec db "INSERT OR REPLACE INTO emulator_update_pins (emulator_id, pinned_version) VALUES ('${aux_common.sql_esc u.id}', '${aux_common.sql_esc u.version}')"
@@ -635,7 +635,7 @@ def emu_upd_update_selected r:ui_js.HostReq -> ui_js.Val
       if t.source == "flatpak" and (not fp.is_empty) and (not t.package_id.is_empty)
         _ = process.run_cmd fp ["update", "-y", "--user", t.package_id]
       done += 1
-    fresh = _upd_scan_sync ()
+    fresh = _upd_scan_sync
     cb = fn () -> ()
       G_UPD_ROWS = fresh
       aux_common.set_int obj "completed_count" done
@@ -676,9 +676,9 @@ static mut G_LP_SHADER_IDS: Array[String] = ["auto", "none", "crt/crt-geom.glslp
 static mut G_LP_SHADER_LABELS: Array[String] = ["Automatic", "Off (Sharp Pixels)", "CRT Geom", "CRT Royale", "CRT Lottes", "Handheld LCD Grid"]
 
 def _lp_load_all -> Array[LaunchProfileRow]
-  mut emu_prefs: Dict[String, Array[String]] = Dict.new ()
-  mut disp_prefs: Dict[String, Array[String]] = Dict.new ()
-  mut db = aux_common.open_aux_db ()
+  mut emu_prefs: Dict[String, Array[String]] = Dict.new
+  mut disp_prefs: Dict[String, Array[String]] = Dict.new
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     erows = sqlite.query db "SELECT scope_key, emulator_id, extra_args, command_template FROM emulator_preferences"
     for r in erows
@@ -792,7 +792,7 @@ def _lp_update_preview_internal obj:i64 extra_args:String cmd_tpl:String def_tpl
   _ = aux_common.bump_rev obj "launch_profile_preview_revision"
 
 def lp_initialize r:ui_js.HostReq -> ui_js.Val
-  G_LP_ALL = _lp_load_all ()
+  G_LP_ALL = _lp_load_all
   _lp_rebuild_filter r.h
   aux_common.set_str r.h "message" "Loaded ${G_LP_ALL.length} launch profile(s)."
   ui_js.Val.Undef
@@ -897,12 +897,12 @@ def lp_save_editor r:ui_js.HostReq -> ui_js.Val
   d_ss = (aux_common.arg_str r 5 "inherit").trim
   p = G_LP_ALL[G_LP_EDIT_IDX]
   sk = p.scope_key
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "INSERT OR REPLACE INTO emulator_preferences (scope_key, emulator_id, extra_args, command_template) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc p.emulator_name}', '${aux_common.sql_esc extra}', '${aux_common.sql_esc tpl}')"
     _ = sqlite.exec db "INSERT OR REPLACE INTO display_settings (scope_key, fullscreen, shader, bezel, save_states) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc d_fs}', '${aux_common.sql_esc d_sh}', '${aux_common.sql_esc d_bz}', '${aux_common.sql_esc d_ss}')"
     sqlite.close db
-  G_LP_ALL = _lp_load_all ()
+  G_LP_ALL = _lp_load_all
   _lp_rebuild_filter r.h
   aux_common.set_str r.h "editor_status" "Saved launch profile for ${p.scope_label}."
   aux_common.set_str r.h "message" "Saved launch profile for ${p.scope_label}."
@@ -915,12 +915,12 @@ def lp_clear_editor r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   p = G_LP_ALL[G_LP_EDIT_IDX]
   sk = p.scope_key
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM emulator_preferences WHERE scope_key='${aux_common.sql_esc sk}'"
     _ = sqlite.exec db "DELETE FROM display_settings WHERE scope_key='${aux_common.sql_esc sk}'"
     sqlite.close db
-  G_LP_ALL = _lp_load_all ()
+  G_LP_ALL = _lp_load_all
   _lp_rebuild_filter r.h
   aux_common.set_str r.h "editor_extra_arguments" ""
   aux_common.set_str r.h "editor_command_template" ""
@@ -1002,7 +1002,7 @@ static mut G_LA_CANCEL: bool = false
 
 def _la_load_history -> Array[LibAuditHistRow]
   mut out: Array[LibAuditHistRow] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT finished_at, total_count, issue_count, summary, comparison FROM library_audit_history ORDER BY id DESC LIMIT 20"
@@ -1077,11 +1077,11 @@ def _la_rebuild_filter obj:i64 -> ()
 
 def _la_scan_sync -> Array[LibAuditEntry]
   mut entries: Array[LibAuditEntry] = []
-  mut seen_paths: Dict[String, bool] = Dict.new ()
-  mut seen_hashes: Dict[String, String] = Dict.new ()
-  mut roots: Dict[String, bool] = Dict.new ()
+  mut seen_paths: Dict[String, bool] = Dict.new
+  mut seen_hashes: Dict[String, String] = Dict.new
+  mut roots: Dict[String, bool] = Dict.new
 
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     irows = sqlite.query db "SELECT game_id, title, platform, rom_path FROM installed_games ORDER BY title ASC"
     for r in irows
@@ -1134,7 +1134,7 @@ def _la_scan_sync -> Array[LibAuditEntry]
     sqlite.close db
 
   # Also check default roms dir for untracked files
-  roms_dir = "${aux_common.data_root_dir ()}/roms"
+  roms_dir = "${aux_common.data_root_dir}/roms"
   if fs.path_exists roms_dir
     for fn_entry in (fs.list_dir roms_dir)
       if fn_entry.starts_with "."
@@ -1156,8 +1156,8 @@ def la_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "auditing" true
   aux_common.set_str obj "message" "Auditing installed ROM files..."
   work = fn () -> ()
-    prev_hist = _la_load_history ()
-    entries = _la_scan_sync ()
+    prev_hist = _la_load_history
+    entries = _la_scan_sync
     mut issues: i64 = 0
     for e in entries
       if e.status != "healthy"
@@ -1170,12 +1170,12 @@ def la_start_audit r:ui_js.HostReq -> ui_js.Val
       cmp_avail = true
       cmp_str = if delta == 0 then "No change since last audit" else (if delta > 0 then "+$delta new issue(s)" else "$delta fewer issue(s)")
     sum = "${entries.length} checked · $issues issue(s)"
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
-      now = aux_common.now_epoch_s ()
+      now = aux_common.now_epoch_s
       _ = sqlite.exec db "INSERT INTO library_audit_history (finished_at, total_count, issue_count, summary, comparison) VALUES ($now, ${entries.length}, $issues, '${aux_common.sql_esc sum}', '${aux_common.sql_esc cmp_str}')"
       sqlite.close db
-    hist = _la_load_history ()
+    hist = _la_load_history
     cb = fn () -> ()
       G_LA_ENTRIES = entries
       G_LA_HISTORY = hist
@@ -1245,7 +1245,7 @@ def la_remove_selected_missing r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "busy" true
   aux_common.set_bool obj "removing" true
   work = fn () -> ()
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
       for rm in to_rm
         _ = sqlite.exec db "DELETE FROM installed_games WHERE game_id='${aux_common.sql_esc rm.game_id}' AND rom_path='${aux_common.sql_esc rm.path}'"
@@ -1385,7 +1385,7 @@ def _ma_sync_recovery obj:i64 -> ()
   mut avail = false
   mut cnt: i64 = 0
   mut sum = ""
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     rows = sqlite.query db "SELECT scope, artwork_kind, pending_json FROM media_audit_recovery WHERE id=1 LIMIT 1"
     sqlite.close db
@@ -1460,8 +1460,8 @@ def ma_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str obj "artwork_kind" ck
   aux_common.set_str obj "phase" "scanning"
   aux_common.set_str obj "message" "Auditing $ck artwork..."
-  cdb = aux_common.catalog_db_path ()
-  sdb = aux_common.ensure_aux_schema ()
+  cdb = aux_common.catalog_db_path
+  sdb = aux_common.ensure_aux_schema
   work = fn () -> ()
     mut games: Array[db_catalog.GameItem] = []
     if scope == "installed" or scope == "local"
@@ -1472,7 +1472,7 @@ def ma_start_audit r:ui_js.HostReq -> ui_js.Val
       if (not cdb.is_empty) and (fs.path_exists cdb)
         games = db_catalog.query_sqlite_games cdb "" "" "" "" true false "featured" 100
       else
-        games = db_catalog.fallback_games ()
+        games = db_catalog.fallback_games
     mut out: Array[MediaAuditRow] = []
     for g in games
       if G_MA_CANCEL
@@ -1592,7 +1592,7 @@ def ma_resume_repair r:ui_js.HostReq -> ui_js.Val
   ma_repair_selected r
 
 def ma_discard_recovery r:ui_js.HostReq -> ui_js.Val
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM media_audit_recovery WHERE id=1"
     sqlite.close db
@@ -1669,7 +1669,7 @@ def ma_row_selected_at r:ui_js.HostReq -> ui_js.Val
     None -> ui_js.bool false
 
 def ma_report_ui_probe r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.kv_set "media_audit.ui_probe_at" "${aux_common.now_epoch_s ()}"
+  _ = aux_common.kv_set "media_audit.ui_probe_at" "${aux_common.now_epoch_s}"
   ui_js.Val.Undef
 
 def ma_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
@@ -1753,7 +1753,7 @@ def fw_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "message" "Scanning BIOS and firmware files..."
   work = fn () -> ()
-    items = db_catalog.scan_firmware_files ()
+    items = db_catalog.scan_firmware_files
     mut out: Array[FirmwareAuditRow] = []
     for f in items
       if G_FW_CANCEL
@@ -1871,5 +1871,5 @@ def fw_row_detail_at r:ui_js.HostReq -> ui_js.Val
     None -> ui_js.str ""
 
 def fw_report_ui_probe r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.kv_set "firmware_audit.ui_probe_at" "${aux_common.now_epoch_s ()}"
+  _ = aux_common.kv_set "firmware_audit.ui_probe_at" "${aux_common.now_epoch_s}"
   ui_js.Val.Undef

@@ -105,11 +105,11 @@ static mut G_STATE: db_catalog.AppState = db_catalog.AppState {
 }
 static mut G_FILTERED_PLATFORMS: Array[db_catalog.PlatformItem] = []
 static mut G_VISIBLE_GAMES: Array[db_catalog.GameItem] = []
-static mut G_GAME_IDX_BY_UID: Dict[String, i64] = Dict.new ()
-static mut G_GAME_IDX_BY_MEDIA_ID: Dict[i64, i64] = Dict.new ()
-static mut G_EXTRA_GAME_BY_UID: Dict[String, db_catalog.GameItem] = Dict.new ()
-static mut G_EXTRA_GAME_BY_MEDIA_ID: Dict[i64, db_catalog.GameItem] = Dict.new ()
-static mut G_EXTRA_UID_MISS: Dict[String, bool] = Dict.new ()
+static mut G_GAME_IDX_BY_UID: Dict[String, i64] = Dict.new
+static mut G_GAME_IDX_BY_MEDIA_ID: Dict[i64, i64] = Dict.new
+static mut G_EXTRA_GAME_BY_UID: Dict[String, db_catalog.GameItem] = Dict.new
+static mut G_EXTRA_GAME_BY_MEDIA_ID: Dict[i64, db_catalog.GameItem] = Dict.new
+static mut G_EXTRA_UID_MISS: Dict[String, bool] = Dict.new
 static mut G_LAST_ROWS_SIG: String = ""
 static mut G_LAST_FILTER_SIG: String = ""
 static mut G_LIB_OBJ: i64 = -1
@@ -151,9 +151,9 @@ def _load_library_session -> ()
   if G_SESSION_LOADED
     return ()
   G_SESSION_LOADED = true
-  if not (_should_restore_session ())
+  if not _should_restore_session
     return ()
-  sp = _session_file_path ()
+  sp = _session_file_path
   if not (fs.path_exists sp)
     return ()
   raw = match fs.read_to_string sp
@@ -170,7 +170,7 @@ def _load_library_session -> ()
   G_SESSION_LIST_Y = string.parse_i64 ((json.get raw "list_y") ?? "0") 0
 
 def _save_library_session_file -> ()
-  sp = _session_file_path ()
+  sp = _session_file_path
   pdir = fs.parent_dir sp
   if not pdir.is_empty and pdir != "."
     _ = fs.mkdir_p pdir
@@ -189,7 +189,7 @@ def _save_library_session_file -> ()
 
 def _ensure_state -> ()
   if not G_INITIALIZED
-    _load_library_session ()
+    _load_library_session
     G_STATE = db_catalog.init_app_state G_CLI_DB G_STATE_DB false false
     _ = state_store.ensure_extended_schema G_STATE.state_db_path
     G_STATE.page_size = 200
@@ -214,7 +214,7 @@ def _ensure_state -> ()
 
 ## Pre-initializes catalog + saved session before QML window construction so frame 0 has real data.
 def prewarm_catalog -> ()
-  _ensure_state ()
+  _ensure_state
 
 def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
   if idx >= 0 and idx < args.length
@@ -247,8 +247,8 @@ def _rebuild_filtered_platforms -> ()
   G_FILTERED_PLATFORMS = out
 
 def _rebuild_game_indexes -> ()
-  G_GAME_IDX_BY_UID = Dict.new ()
-  G_GAME_IDX_BY_MEDIA_ID = Dict.new ()
+  G_GAME_IDX_BY_UID = Dict.new
+  G_GAME_IDX_BY_MEDIA_ID = Dict.new
   mut i: i64 = 0
   while i < G_VISIBLE_GAMES.length
     g = G_VISIBLE_GAMES[i]
@@ -272,7 +272,7 @@ def _is_pure_numeric s:String -> bool
 def _game_to_row g:db_catalog.GameItem -> ui_js.Val
   status_s = if g.installed then "Installed" else "Catalog"
   mid = artwork.stable_media_id g.launchbox_id g.id
-  o = ui_js.new_obj ()
+  o = ui_js.new_obj
   ui_js.obj_put o "gameId" (ui_js.str g.id)
   ui_js.obj_put o "gameTitle" (ui_js.str g.title)
   ui_js.obj_put o "gamePlatform" (ui_js.str g.platform)
@@ -304,17 +304,17 @@ def _game_to_row g:db_catalog.GameItem -> ui_js.Val
 def _visible_rows_sig games:Array[db_catalog.GameItem] -> String
   n = games.length
   if n == 0
-    return "0|${library_ops.active_tag_filter ()}"
+    return "0|${library_ops.active_tag_filter}"
   first = games[0].id
   first_t = games[0].title
   last = games[n - 1].id
   mid_g = games[n / 2].id
-  "$n|$first|$first_t|$mid_g|$last|${G_STATE.selected_platform}|${G_STATE.search_query}|${G_STATE.selected_collection}|${G_STATE.sort_by}|${library_ops.active_tag_filter ()}"
+  "$n|$first|$first_t|$mid_g|$last|${G_STATE.selected_platform}|${G_STATE.search_query}|${G_STATE.selected_collection}|${G_STATE.sort_by}|${library_ops.active_tag_filter}"
 
 def _sync_library_model obj:i64 -> ()
   if obj < 0 or not (ui_core.alive obj)
     return ()
-  _rebuild_filtered_platforms ()
+  _rebuild_filtered_platforms
   state_store.apply_metadata_overrides_to_games G_STATE.state_db_path G_STATE.games
   base_games = db_catalog.filtered_games G_STATE
   next_games = library_ops.filter_games_by_extras base_games
@@ -323,7 +323,7 @@ def _sync_library_model obj:i64 -> ()
   if rows_changed
     G_VISIBLE_GAMES = next_games
     G_LAST_ROWS_SIG = next_sig
-    _rebuild_game_indexes ()
+    _rebuild_game_indexes
     mut rows: Array[ui_js.Val] = []
     for g in G_VISIBLE_GAMES
       rows.push (_game_to_row g)
@@ -339,8 +339,8 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "loading" (ui_js.bool false)
   _set_prop obj "filtering" (ui_js.bool false)
   _set_prop obj "media_loading" (ui_js.bool false)
-  _set_prop obj "media_directory" (ui_js.str (artwork.media_root_dir ()))
-  _set_prop obj "media_retrieval_enabled" (ui_js.bool (artwork_fetcher.retrieval_enabled ()))
+  _set_prop obj "media_directory" (ui_js.str artwork.media_root_dir)
+  _set_prop obj "media_retrieval_enabled" (ui_js.bool artwork_fetcher.retrieval_enabled)
   _set_prop obj "ready" (ui_js.bool true)
   _set_prop obj "session_platform" (ui_js.str G_SESSION_PLATFORM)
   _set_prop obj "session_game_uid" (ui_js.str G_SESSION_GAME_UID)
@@ -365,7 +365,7 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "local_game_count" (ui_js.num (inst_cnt as f64))
   _set_prop obj "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop obj "emulator_count" (ui_js.num (G_STATE.emulators.length as f64))
-  _set_prop obj "release_region_count" (ui_js.num ((library_ops.regions_list ()).length as f64))
+  _set_prop obj "release_region_count" (ui_js.num (library_ops.regions_list.length as f64))
   if rows_changed
     G_PLAT_REV += 1
     _set_prop obj "platform_revision" (ui_js.num (G_PLAT_REV as f64))
@@ -375,18 +375,18 @@ def _empty_game -> db_catalog.GameItem
 
 def _find_game_by_media_id mid:i64 -> (bool, db_catalog.GameItem)
   if mid <= 0
-    return (false, _empty_game ())
+    return (false, _empty_game)
   if G_GAME_IDX_BY_MEDIA_ID.contains mid
     idx = G_GAME_IDX_BY_MEDIA_ID[mid]
     if idx >= 0 and idx < G_VISIBLE_GAMES.length
       return (true, G_VISIBLE_GAMES[idx])
   if G_EXTRA_GAME_BY_MEDIA_ID.contains mid
     return (true, G_EXTRA_GAME_BY_MEDIA_ID[mid])
-  (false, _empty_game ())
+  (false, _empty_game)
 
 def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
   if gid.is_empty
-    return (false, _empty_game ())
+    return (false, _empty_game)
   if G_GAME_IDX_BY_UID.contains gid
     idx = G_GAME_IDX_BY_UID[gid]
     if idx >= 0 and idx < G_VISIBLE_GAMES.length
@@ -397,9 +397,9 @@ def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
   if G_EXTRA_GAME_BY_UID.contains gid
     return (true, G_EXTRA_GAME_BY_UID[gid])
   if _is_pure_numeric gid
-    return (false, _empty_game ())
+    return (false, _empty_game)
   if G_EXTRA_UID_MISS.contains gid
-    return (false, _empty_game ())
+    return (false, _empty_game)
   if not G_STATE.db_path.is_empty
     mut found = db_catalog.query_game_by_id G_STATE.db_path gid
     if found.length > 0
@@ -411,7 +411,7 @@ def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
       G_EXTRA_GAME_BY_MEDIA_ID[mid] = g
       return (true, g)
     G_EXTRA_UID_MISS[gid] = true
-  (false, _empty_game ())
+  (false, _empty_game)
 
 def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, String, i64)
   mid_arg = _arg_i64 args 0 0
@@ -438,34 +438,34 @@ def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, Strin
 
 def _init_library_model obj:i64 -> ()
   G_LIB_OBJ = obj
-  _ensure_state ()
+  _ensure_state
   library_ops.configure G_STATE.state_db_path G_STATE.db_path obj
   library_ops.restore_persisted_library_props obj
   _sync_library_model obj
 
 def _lib_initialize r:ui_js.HostReq -> ui_js.Val
-  _ensure_state ()
+  _ensure_state
   library_ops.configure G_STATE.state_db_path G_STATE.db_path r.h
   library_ops.restore_persisted_library_props r.h
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_reload r:ui_js.HostReq -> ui_js.Val
-  _ensure_state ()
+  _ensure_state
   G_LAST_ROWS_SIG = ""
   G_LAST_FILTER_SIG = ""
-  G_EXTRA_GAME_BY_UID = Dict.new ()
-  G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
+  G_EXTRA_GAME_BY_UID = Dict.new
+  G_EXTRA_GAME_BY_MEDIA_ID = Dict.new
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_apply_filter r:ui_js.HostReq -> ui_js.Val
-  _ensure_state ()
+  _ensure_state
   q = _arg_str r.args 0 ""
   plat = _arg_str r.args 1 ""
   avail = _arg_str r.args 2 ""
-  fsig = "$q|$plat|$avail|${G_STATE.hide_adult}|${G_STATE.hide_non_retail}|${G_STATE.filter_region}|${G_STATE.sort_by}|${library_ops.active_tag_filter ()}"
+  fsig = "$q|$plat|$avail|${G_STATE.hide_adult}|${G_STATE.hide_non_retail}|${G_STATE.filter_region}|${G_STATE.sort_by}|${library_ops.active_tag_filter}"
   if fsig == G_LAST_FILTER_SIG and G_VISIBLE_GAMES.length > 0
     _set_prop r.h "availability_filter" (ui_js.str avail)
     _set_prop r.h "current_platform" (ui_js.str G_STATE.selected_platform)
@@ -495,7 +495,7 @@ def _lib_apply_filter r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def _lib_set_content_filters r:ui_js.HostReq -> ui_js.Val
-  _ensure_state ()
+  _ensure_state
   G_STATE.hide_non_retail = _arg_bool r.args 0 true
   G_STATE.hide_adult = _arg_bool r.args 1 true
   db_catalog.save_state_settings G_STATE
@@ -536,7 +536,7 @@ def _lib_set_sort r:ui_js.HostReq -> ui_js.Val
 
 def _lib_filter_platforms r:ui_js.HostReq -> ui_js.Val
   G_STATE.platform_search = _arg_str r.args 0 ""
-  _rebuild_filtered_platforms ()
+  _rebuild_filtered_platforms
   _set_prop r.h "platform_search" (ui_js.str G_STATE.platform_search)
   _set_prop r.h "filtered_platform_count" (ui_js.num (G_FILTERED_PLATFORMS.length as f64))
   G_PLAT_REV += 1
@@ -642,7 +642,7 @@ def _lib_platform_media_url r:ui_js.HostReq -> ui_js.Val
   ui_js.str ""
 
 def _lib_refresh_media r:ui_js.HostReq -> ui_js.Val
-  artwork.clear_media_cache ()
+  artwork.clear_media_cache
   G_MEDIA_REV += 1
   _set_prop r.h "media_revision" (ui_js.num (G_MEDIA_REV as f64))
   ui_js.Val.Undef
@@ -845,7 +845,7 @@ def _lib_create_collection r:ui_js.HostReq -> ui_js.Val
     collection_id: cid, description: desc, rule_json: "", rule_summary: ""
   })
   G_STATE.collections.push (db_catalog.CollectionItem { id: cid, name: name, kind: "manual", count: 0 })
-  library_ops.invalidate_collection_caches ()
+  library_ops.invalidate_collection_caches
   library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
   _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
@@ -896,7 +896,7 @@ def _lib_delete_collection r:ui_js.HostReq -> ui_js.Val
     if not (m.starts_with prefix)
       next_m.push m
   G_STATE.collection_members = next_m
-  library_ops.invalidate_collection_caches ()
+  library_ops.invalidate_collection_caches
   library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
   _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
@@ -923,7 +923,7 @@ def _lib_set_collection_membership r:ui_js.HostReq -> ui_js.Val
     if G_STATE.collections[ci].id == cid
       G_STATE.collections[ci].count = db_catalog.collection_game_count G_STATE cid
     ci += 1
-  library_ops.invalidate_collection_caches ()
+  library_ops.invalidate_collection_caches
   library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
   _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
@@ -960,7 +960,7 @@ def _lib_save_session r:ui_js.HostReq -> ui_js.Val
     G_SESSION_LIST_Y = pos
   else
     G_SESSION_GRID_Y = pos
-  _save_library_session_file ()
+  _save_library_session_file
   db_catalog.save_state_settings G_STATE
   ui_js.bool true
 
@@ -984,7 +984,7 @@ def _lib_save_sidebar_state r:ui_js.HostReq -> ui_js.Val
     w = _arg_i64 r.args 0 260
     q = G_STATE.platform_search
   G_STATE.platform_search = q
-  _rebuild_filtered_platforms ()
+  _rebuild_filtered_platforms
   _set_prop r.h "filtered_platform_count" (ui_js.num (G_FILTERED_PLATFORMS.length as f64))
   library_ops.save_sidebar_state r.h q w
   ui_js.Val.Undef
@@ -1005,14 +1005,14 @@ def _lib_save_details_width r:ui_js.HostReq -> ui_js.Val
 
 def _lib_region_name_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  regs = library_ops.regions_list ()
+  regs = library_ops.regions_list
   if idx >= 0 and idx < regs.length
     return ui_js.str regs[idx]
   ui_js.str ""
 
 def _lib_region_selected_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  regs = library_ops.regions_list ()
+  regs = library_ops.regions_list
   if idx >= 0 and idx < regs.length
     return ui_js.bool (library_ops.region_selected regs[idx])
   ui_js.bool false
@@ -1047,11 +1047,11 @@ def _lib_set_release_cat_mode r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def _lib_resync_after_ops r:ui_js.HostReq -> ()
-  if library_ops.consume_needs_resync ()
+  if library_ops.consume_needs_resync
     G_LAST_FILTER_SIG = ""
     G_LAST_ROWS_SIG = ""
-    G_EXTRA_GAME_BY_UID = Dict.new ()
-    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
+    G_EXTRA_GAME_BY_UID = Dict.new
+    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new
     db_catalog.refresh_catalog_view G_STATE
     _sync_library_model r.h
 
@@ -1099,24 +1099,24 @@ def _lib_clear_all_list_col_filters r:ui_js.HostReq -> ui_js.Val
 
 def _init_game_details obj:i64 -> ()
   G_DETAILS_OBJ = obj
-  _ensure_state ()
+  _ensure_state
   details_ops.configure G_STATE.state_db_path G_STATE.db_path obj
   _set_prop obj "loading" (ui_js.bool false)
   _set_prop obj "panel_open" (ui_js.bool false)
 
 def _refresh_catalog_if_details_dirty -> ()
-  if details_ops.consume_catalog_dirty ()
+  if details_ops.consume_catalog_dirty
     G_LAST_ROWS_SIG = ""
     G_LAST_FILTER_SIG = ""
-    G_EXTRA_GAME_BY_UID = Dict.new ()
-    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
+    G_EXTRA_GAME_BY_UID = Dict.new
+    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new
     if G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
       db_catalog.refresh_catalog_view G_STATE
       library_ops.reload_tags G_LIB_OBJ
       _sync_library_model G_LIB_OBJ
 
 def _gd_select_game r:ui_js.HostReq -> ui_js.Val
-  _ensure_state ()
+  _ensure_state
   gid = _arg_str r.args 0 ""
   title_arg = _arg_str r.args 1 ""
   plat_arg = _arg_str r.args 2 ""
@@ -1140,7 +1140,7 @@ def _gd_launch_game r:ui_js.HostReq -> ui_js.Val
 
 def _gd_save_completion r:ui_js.HostReq -> ui_js.Val
   res = details_ops.gd_save_completion_state r
-  _refresh_catalog_if_details_dirty ()
+  _refresh_catalog_if_details_dirty
   res
 
 def _gd_close_meta r:ui_js.HostReq -> ui_js.Val
@@ -1149,17 +1149,17 @@ def _gd_close_meta r:ui_js.HostReq -> ui_js.Val
 
 def _gd_save_meta r:ui_js.HostReq -> ui_js.Val
   res = details_ops.gd_save_metadata r
-  _refresh_catalog_if_details_dirty ()
+  _refresh_catalog_if_details_dirty
   res
 
 def _gd_reset_meta r:ui_js.HostReq -> ui_js.Val
   res = details_ops.gd_reset_metadata r
-  _refresh_catalog_if_details_dirty ()
+  _refresh_catalog_if_details_dirty
   res
 
 def _gd_uninstall_managed r:ui_js.HostReq -> ui_js.Val
   res = details_ops.gd_uninstall_managed_installation r
-  _refresh_catalog_if_details_dirty ()
+  _refresh_catalog_if_details_dirty
   res
 
 def _gd_refresh_emulators r:ui_js.HostReq -> ui_js.Val
@@ -1215,7 +1215,7 @@ def _gd_clear_plat_emu_pref r:ui_js.HostReq -> ui_js.Val
 
 def _init_settings obj:i64 -> ()
   G_SETTINGS_OBJ = obj
-  _ensure_state ()
+  _ensure_state
   settings_ops.init_settings_props obj G_STATE.state_db_path
   settings_native_setups.configure G_STATE.state_db_path obj
 
@@ -1228,7 +1228,7 @@ def _set_save r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def _set_refresh_controllers r:ui_js.HostReq -> ui_js.Val
-  devs = controllers.probe_evdev_devices ()
+  devs = controllers.probe_evdev_devices
   settings_ops.sync_live_controllers devs
   rev = (ui_core.peek_num r.h "controller_revision") as i64
   _set_prop r.h "controller_revision" (ui_js.num ((rev + 1) as f64))
@@ -1258,7 +1258,7 @@ def _register_icon_aliases -> ()
       ui_canvas.register_image_alias "qt/qml/Lunchpail/qml/icons/$name" target
       ui_canvas.register_image_alias "icons/$name" target
       ui_canvas.register_image_alias "qml/icons/$name" target
-  pdir = artwork.assets_platforms_dir ()
+  pdir = artwork.assets_platforms_dir
   if not pdir.is_empty and (fs.path_exists pdir)
     for entry in (fs.list_dir pdir)
       if entry.ends_with ".png"
@@ -1271,10 +1271,10 @@ def register_lunchpail -> ()
     return ()
   G_REGISTERED = true
 
-  _register_icon_aliases ()
-  bridge_qt_shims.register_qt_shims ()
-  bridge_core_props.register_core_schemas ()
-  bridge_aux.register_aux_models ()
+  _register_icon_aliases
+  bridge_qt_shims.register_qt_shims
+  bridge_core_props.register_core_schemas
+  bridge_aux.register_aux_models
 
   # ── LibraryModel methods (100% real, zero stubs) ────────────────────────────
   ui_core.type_init "LibraryModel" _init_library_model
@@ -1549,8 +1549,8 @@ def register_lunchpail -> ()
   ui_core.native_method "SettingsModel" "initialize" _set_initialize
   ui_core.native_method "SettingsModel" "save" _set_save
   ui_core.native_method "SettingsModel" "refresh_controllers" _set_refresh_controllers
-  settings_ops.register_settings_methods ()
-  settings_native_setups.register_native_setup_methods ()
+  settings_ops.register_settings_methods
+  settings_native_setups.register_native_setup_methods
 
 def set_window obj:i64 -> ()
   G_WIN_OBJ = obj
@@ -1566,34 +1566,34 @@ def pump -> ()
   if G_INITIALIZED and G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
     if not (ui_core.peek_bool G_LIB_OBJ "ready")
       _sync_library_model G_LIB_OBJ
-    if library_ops.consume_needs_resync () or details_ops.consume_catalog_dirty ()
+    if library_ops.consume_needs_resync or details_ops.consume_catalog_dirty
       G_LAST_ROWS_SIG = ""
       G_LAST_FILTER_SIG = ""
       db_catalog.refresh_catalog_view G_STATE
       _sync_library_model G_LIB_OBJ
-    newly = artwork_fetcher.drain_completed ()
-    _set_prop G_LIB_OBJ "media_pending_count" (ui_js.num ((artwork_fetcher.pending_count ()) as f64))
-    _set_prop G_LIB_OBJ "media_downloaded_count" (ui_js.num ((artwork_fetcher.downloaded_count ()) as f64))
-    _set_prop G_LIB_OBJ "media_error_count" (ui_js.num ((artwork_fetcher.error_count ()) as f64))
-    _set_prop G_LIB_OBJ "media_active_title" (ui_js.str (artwork_fetcher.active_title ()))
-    _set_prop G_LIB_OBJ "media_active_kind" (ui_js.str (artwork_fetcher.active_kind ()))
-    _set_prop G_LIB_OBJ "media_fetch_message" (ui_js.str (artwork_fetcher.last_message ()))
+    newly = artwork_fetcher.drain_completed
+    _set_prop G_LIB_OBJ "media_pending_count" (ui_js.num (artwork_fetcher.pending_count as f64))
+    _set_prop G_LIB_OBJ "media_downloaded_count" (ui_js.num (artwork_fetcher.downloaded_count as f64))
+    _set_prop G_LIB_OBJ "media_error_count" (ui_js.num (artwork_fetcher.error_count as f64))
+    _set_prop G_LIB_OBJ "media_active_title" (ui_js.str artwork_fetcher.active_title)
+    _set_prop G_LIB_OBJ "media_active_kind" (ui_js.str artwork_fetcher.active_kind)
+    _set_prop G_LIB_OBJ "media_fetch_message" (ui_js.str artwork_fetcher.last_message)
     if newly > 0
       G_MEDIA_REV += 1
       _set_prop G_LIB_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
       if G_DETAILS_OBJ >= 0 and ui_core.alive G_DETAILS_OBJ
         _set_prop G_DETAILS_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
-  settings_ops.pump ()
-  _ = bridge_aux.pump_aux ()
-  bridge_qt_shims.poll_qt_shims ()
+  settings_ops.pump
+  _ = bridge_aux.pump_aux
+  bridge_qt_shims.poll_qt_shims
   if G_INITIALIZED and not G_CTRL_PROBED
     G_CTRL_PROBED = true
-    devs = controllers.probe_evdev_devices ()
+    devs = controllers.probe_evdev_devices
     settings_ops.sync_live_controllers devs
 
 def shutdown -> ()
-  artwork_fetcher.shutdown ()
-  bridge_qt_shims.shutdown_qt_shims ()
+  artwork_fetcher.shutdown
+  bridge_qt_shims.shutdown_qt_shims
   if G_INITIALIZED
-    _save_library_session_file ()
+    _save_library_session_file
     db_catalog.save_state_settings G_STATE

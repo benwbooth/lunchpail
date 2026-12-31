@@ -46,7 +46,7 @@ def _publish_local_image database_id:i64 provider:String kind:String src_path:St
     return (false, "Unsupported or corrupted image file (expected PNG, JPEG, or WebP).")
   ck = artwork.canonical_artwork_kind (if kind.is_empty then "box-front" else kind)
   stem = artwork.artwork_cache_stem ck
-  root = artwork.media_root_dir ()
+  root = artwork.media_root_dir
   dest_dir = "$root/lb-$database_id/$provider"
   _ = fs.mkdir_p dest_dir
   dest_path = "$dest_dir/$stem$ext"
@@ -64,9 +64,9 @@ def _publish_local_image database_id:i64 provider:String kind:String src_path:St
 def _download_and_publish url:String headers:Array[String] database_id:i64 provider:String kind:String -> (bool, String)
   if url.trim.is_empty
     return (false, "No artwork URL available.")
-  tmp_dir = "${aux_common.data_root_dir ()}/tmp"
+  tmp_dir = "${aux_common.data_root_dir}/tmp"
   _ = fs.mkdir_p tmp_dir
-  tmp_file = "$tmp_dir/${provider}_${database_id}_${aux_common.now_epoch_ms ()}.img"
+  tmp_file = "$tmp_dir/${provider}_${database_id}_${aux_common.now_epoch_ms}.img"
   mut hdrs = headers
   hdrs.push "User-Agent: Lunchpail/1.0"
   code = http_client.http_download url tmp_file hdrs 15000
@@ -221,7 +221,7 @@ def _em_fetch_media_async obj:i64 db_id:i64 title:String plat:String media_kind:
   aux_common.set_str obj "last_media_kind" media_kind
   aux_common.set_str obj "message" "Searching EmuMovies ($media_kind) for $title..."
   work = fn () -> ()
-    auth = _em_ensure_token_sync ()
+    auth = _em_ensure_token_sync
     mut ok = false
     mut msg = auth.2
     if auth.0 and (not G_EM_CANCEL)
@@ -241,7 +241,7 @@ def _em_fetch_media_async obj:i64 db_id:i64 title:String plat:String media_kind:
               ok = pub_res.0
               msg = pub_res.1
             else
-              dest_dir = "${artwork.media_root_dir ()}/lb-$db_id/$out_subdir"
+              dest_dir = "${artwork.media_root_dir}/lb-$db_id/$out_subdir"
               _ = fs.mkdir_p dest_dir
               dest_path = "$dest_dir/emumovies$out_ext"
               code = http_client.http_download dl_url dest_path ["Authorization: Bearer $tok", "User-Agent: Lunchpail/1.0"] 25000
@@ -310,7 +310,7 @@ def em_discover_soundtrack r:ui_js.HostReq -> ui_js.Val
   plat = aux_common.arg_str r 3 ""
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "soundtrack_game_id" gid
-  cache_dir = "${artwork.media_root_dir ()}/lb-$db_id/music"
+  cache_dir = "${artwork.media_root_dir}/lb-$db_id/music"
   work = fn () -> ()
     mut tracks: Array[SoundtrackItem] = []
     # Check locally cached soundtrack files first
@@ -320,7 +320,7 @@ def em_discover_soundtrack r:ui_js.HostReq -> ui_js.Val
         if (lo.ends_with ".mp3") or (lo.ends_with ".ogg") or (lo.ends_with ".flac") or (lo.ends_with ".wav")
           tracks.push (SoundtrackItem { title: entry, url: "", cache_path: "$cache_dir/$entry" })
     # Query EmuMovies Music if authenticated
-    auth = _em_ensure_token_sync ()
+    auth = _em_ensure_token_sync
     if auth.0
       q = aux_common.url_encode title
       resp = http_client.get "https://api.emumovies.com/api/Media/List?search=$q&system=${aux_common.url_encode plat}&mediaType=Music" ["Authorization: Bearer ${auth.1}", "Accept: application/json"] 10000
@@ -1129,12 +1129,12 @@ def web_art_begin_selection r:ui_js.HostReq -> ui_js.Val
 def web_art_search_games r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   query = (aux_common.arg_str r 0 "").trim
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   G_WEB_CANCEL = false
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "query" query
   work = fn () -> ()
-    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb "" query "" "" false false "rating_desc" 15) else (db_catalog.fallback_games ())
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb "" query "" "" false false "rating_desc" 15) else db_catalog.fallback_games
     mut out: Array[ScraperGameItem] = []
     for g in games
       if cdb.is_empty and (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower))
@@ -1196,9 +1196,9 @@ def web_art_review_url r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "candidate_ready" false
   aux_common.set_str obj "message" "Downloading image for preview..."
   work = fn () -> ()
-    tmp_dir = "${aux_common.data_root_dir ()}/tmp"
+    tmp_dir = "${aux_common.data_root_dir}/tmp"
     _ = fs.mkdir_p tmp_dir
-    tmp_path = "$tmp_dir/web_review_${aux_common.now_epoch_ms ()}.img"
+    tmp_path = "$tmp_dir/web_review_${aux_common.now_epoch_ms}.img"
     code = http_client.http_download url tmp_path ["User-Agent: Lunchpail/1.0"] 15000
     mut ok = false
     mut msg = "Failed to fetch image (HTTP $code)."

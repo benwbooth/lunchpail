@@ -27,7 +27,7 @@ import ui_scene
 import ui_services
 
 def _build_real_screen_obj -> Arc[ui_js.JsObj]
-  screens = ui_services.screens_raw ()
+  screens = ui_services.screens_raw
   mut s_name = "default"
   mut s_w: i64 = 3840
   mut s_h: i64 = 2160
@@ -46,7 +46,7 @@ def _build_real_screen_obj -> Arc[ui_js.JsObj]
     s_w = 1920
   if s_h < 1080
     s_h = 1080
-  scr = ui_js.new_obj ()
+  scr = ui_js.new_obj
   ui_js.obj_put scr "name" (ui_js.str s_name)
   ui_js.obj_put scr "width" (ui_js.num (s_w as f64))
   ui_js.obj_put scr "height" (ui_js.num (s_h as f64))
@@ -71,15 +71,15 @@ def run_app -> i64
   if not shot_path.is_empty
     env.set_var "BENUI_SCREENSHOT" shot_path
 
-  ui_controls_basic.init ()
-  bridge.register_lunchpail ()
+  ui_controls_basic.init
+  bridge.register_lunchpail
   # Pre-load catalog + saved session state BEFORE constructing QML so frame 0 has real data.
-  bridge.prewarm_catalog ()
-  ui.qml_registry.register_all ()
+  bridge.prewarm_catalog
+  ui.qml_registry.register_all
 
-  win = ui_core.create "Main" (ui_core.root_ctx ()) -1
+  win = ui_core.create "Main" ui_core.root_ctx -1
   bridge.set_window win
-  scr = _build_real_screen_obj ()
+  scr = _build_real_screen_obj
   ui_core.write_raw win "screen" (ui_js.Val.Obj scr)
   ui_core.notify win "screen"
   if (ui_core.peek_num win "width") < 640.0
@@ -96,12 +96,12 @@ def run_app -> i64
   mut settle_ticks: i64 = 0
   max_ticks: i64 = if is_headless then 18 else 35
   while settle_ticks < max_ticks and not (ui_core.peek_bool win "visible")
-    if ui_core.has_pending ()
-      ui_core.run_deferred ()
-    _ = ui_items.step_timers ()
-    _ = ui_canvas.image_drain_async ()
-    bridge.pump ()
-    ui_items.polish_all ()
+    if ui_core.has_pending
+      ui_core.run_deferred
+    _ = ui_items.step_timers
+    _ = ui_canvas.image_drain_async
+    bridge.pump
+    ui_items.polish_all
     if ui_core.peek_bool win "visible"
       break
     sync.sleep_ms 10
@@ -111,22 +111,22 @@ def run_app -> i64
   if not (ui_core.peek_bool win "visible")
     ui_core.write_raw win "visible" (ui_js.bool true)
     ui_core.notify win "visible"
-  if ui_core.has_pending ()
-    ui_core.run_deferred ()
-  ui_items.polish_all ()
-  bridge.pump ()
+  if ui_core.has_pending
+    ui_core.run_deferred
+  ui_items.polish_all
+  bridge.pump
 
-  pump_timer = ui_core.create "Timer" (ui_core.root_ctx ()) win
+  pump_timer = ui_core.create "Timer" ui_core.root_ctx win
   ui_core.write_raw pump_timer "interval" (ui_js.num 50.0)
   ui_core.write_raw pump_timer "repeat" (ui_js.bool true)
   ui_core.write_raw pump_timer "running" (ui_js.bool true)
   _ = ui_core.connect pump_timer "triggered" (fn (_a:Array[ui_js.Val]) -> ui_js.Val
-    bridge.pump ()
+    bridge.pump
     ui_js.Val.Undef
   ) false
 
   code = ui_scene.run win
-  bridge.shutdown ()
+  bridge.shutdown
   code as i64
 
 exit run_app
@@ -181,7 +181,7 @@ test "stable_media_id_and_artwork_resolver"
   assert p_missing.is_empty
 
 test "state_store_sqlite_persistence_full"
-  tmp_db = "/tmp/lunchpail_test_state_store_${process.id ()}.db"
+  tmp_db = "/tmp/lunchpail_test_state_store_${process.id}.db"
   if fs.path_exists tmp_db
     _ = fs.remove_file tmp_db
   assert (state_store.ensure_extended_schema tmp_db)
@@ -223,7 +223,7 @@ test "state_store_sqlite_persistence_full"
   assert (loaded_ovr.1.developer == "Nintendo EAD Tokyo")
   assert (loaded_ovr.1.notes == "100% Star Road clear")
 
-  mut sample_games = db_catalog.fallback_games ()
+  mut sample_games = db_catalog.fallback_games
   state_store.apply_metadata_overrides_to_games tmp_db sample_games
   assert (sample_games[0].title == "Super Mario World (Edited)")
   assert (sample_games[0].developer == "Nintendo EAD Tokyo")
@@ -303,9 +303,9 @@ test "state_store_sqlite_persistence_full"
   assert ((state_store.get_arcade_setup tmp_db "mame" "sf2").contains "sf2")
 
   # 8. Bridge QObject live verification (couch themes, controller layout, metadata, completion, display)
-  ui_controls_basic.init ()
-  bridge.register_lunchpail ()
-  lib = ui_core.create "LibraryModel" (ui_core.root_ctx ()) -1
+  ui_controls_basic.init
+  bridge.register_lunchpail
+  lib = ui_core.create "LibraryModel" ui_core.root_ctx -1
   library_ops.configure tmp_db "" lib
   library_ops.restore_persisted_library_props lib
   assert ((ui_core.peek_str lib "couch_theme_id") == "arcade-afterglow")
@@ -317,7 +317,7 @@ test "state_store_sqlite_persistence_full"
   assert ((ui_core.peek_str lib "couch_theme_id") == "midnight-blue")
   assert ((state_store.kv_get tmp_db "couch_theme_id" "") == "midnight-blue")
 
-  set_obj = ui_core.create "SettingsModel" (ui_core.root_ctx ()) -1
+  set_obj = ui_core.create "SettingsModel" ui_core.root_ctx -1
   settings_ops.init_settings_props set_obj tmp_db
   settings_native_setups.configure tmp_db set_obj
   settings_ops.sync_live_controllers [
@@ -336,7 +336,7 @@ test "state_store_sqlite_persistence_full"
   got_ds = ui_core.call_method set_obj "duckstation_setups_json" []
   assert ((ui_js.to_str got_ds).contains "duckstation")
 
-  gd = ui_core.create "GameDetailsModel" (ui_core.root_ctx ()) -1
+  gd = ui_core.create "GameDetailsModel" ui_core.root_ctx -1
   details_ops.configure tmp_db "" gd
   ui_core.write_raw gd "game_id" (ui_js.str "g-smw")
   _ = ui_core.call_method gd "save_completion_state" [ui_js.str "beaten"]

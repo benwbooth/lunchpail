@@ -186,7 +186,7 @@ def ensure_extended_schema state_db:String -> bool
   if not (sqlite.is_open db)
     return false
   _ = sqlite.busy_timeout db 3000
-  _ = sqlite.exec db (_extended_schema_sql ())
+  _ = sqlite.exec db _extended_schema_sql
   _ = sqlite.exec db "ALTER TABLE game_activity ADD COLUMN play_seconds INTEGER NOT NULL DEFAULT 0"
   sqlite.close db
   G_SCHEMA_READY_PATH = state_db
@@ -382,7 +382,7 @@ def apply_metadata_overrides_to_games state_db:String inout games:Array[db_catal
   sqlite.close db
   if rows.length == 0
     return ()
-  mut by_id: Dict[String, Array[String]] = Dict.new ()
+  mut by_id: Dict[String, Array[String]] = Dict.new
   for r in rows
     if r.length >= 12
       by_id[r[0]] = r
@@ -447,7 +447,7 @@ def apply_bulk_metadata_field state_db:String gids:Array[String] field:String va
 
 def parse_tag_list raw:String -> Array[String]
   mut out: Array[String] = []
-  mut seen: Dict[String, bool] = Dict.new ()
+  mut seen: Dict[String, bool] = Dict.new
   norm = raw.replace ";" ","
   for part in (norm.split ",")
     t = part.trim
@@ -1100,10 +1100,10 @@ def empty_catalog_detail -> GameCatalogDetailRow
 
 def query_game_full_row catalog_db:String gid:String -> GameCatalogDetailRow
   if catalog_db.is_empty or gid.is_empty or (not (fs.path_exists catalog_db))
-    return empty_catalog_detail ()
+    return empty_catalog_detail
   mut db = sqlite.open catalog_db
   if not (sqlite.is_open db)
-    return empty_catalog_detail ()
+    return empty_catalog_detail
   parts = [
     "SELECT g.id, COALESCE(g.title,''), COALESCE(p.name,''), COALESCE(g.description,''), ",
     "COALESCE(g.release_date, COALESCE(CAST(g.release_year AS TEXT),'')), COALESCE(g.developer,''), ",
@@ -1120,7 +1120,7 @@ def query_game_full_row catalog_db:String gid:String -> GameCatalogDetailRow
   rows = sqlite.query db sql
   sqlite.close db
   if rows.length == 0 or rows[0].length < 29
-    return empty_catalog_detail ()
+    return empty_catalog_detail
   r = rows[0]
   coop_s = if r[19] == "1" then "Yes" else (if r[19] == "0" then "No" else r[19])
   GameCatalogDetailRow {

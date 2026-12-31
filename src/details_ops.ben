@@ -192,7 +192,7 @@ def _rebuild_bezel_choices obj:i64 -> ()
     BezelChoiceItem { id: "none", label: "None", path: "" },
     BezelChoiceItem { id: "orionsangel-arcade", label: "Orionsangel Arcade", path: "" }
   ]
-  bdir = _bezels_dir ()
+  bdir = _bezels_dir
   if fs.path_exists bdir
     for entry in (fs.list_dir bdir)
       lo = entry.to_lower
@@ -297,12 +297,12 @@ def _sync_firmware_props obj:i64 fw:Array[db_catalog.FirmwareItem] -> ()
   _set_prop obj "firmware_optional_count" (ui_js.num (optional as f64))
   _set_prop obj "firmware_needs_import" (ui_js.bool (missing > 0))
   _set_prop obj "firmware_can_sync" (ui_js.bool (total > 0 and missing == 0))
-  _set_prop obj "firmware_runtime_path" (ui_js.str (_firmware_dir ()))
+  _set_prop obj "firmware_runtime_path" (ui_js.str _firmware_dir)
   _set_prop obj "firmware_next_package" (ui_js.str next_pkg)
   _set_prop obj "firmware_summary" (ui_js.str (if total == 0 then "No firmware required for $G_CUR_PLATFORM" else (if missing == 0 then "All required firmware present ($total files)" else "$missing required firmware file(s) missing")))
 
 def _scan_supplemental_media obj:i64 -> ()
-  mroot = artwork.media_root_dir ()
+  mroot = artwork.media_root_dir
   mid = artwork.stable_media_id G_CUR_LB_ID G_CUR_GID
   mut vpath = ""
   mut mpath = ""
@@ -835,7 +835,7 @@ def gd_report_session_history_probe r:ui_js.HostReq -> ui_js.Val
 
 def note_launched_session obj:i64 pid:i64 emu_name:String -> ()
   G_RUNNING_PID = pid
-  G_RUNNING_START_EPOCH = time_unix_secs ()
+  G_RUNNING_START_EPOCH = time_unix_secs
   G_RUNNING_EMU = emu_name
   _set_prop obj "game_running" (ui_js.bool (pid > 0))
   _set_prop obj "session_title" (ui_js.str G_CUR_TITLE)
@@ -847,7 +847,7 @@ def gd_poll_emulator_session r:ui_js.HostReq -> ui_js.Val
     return ui_js.Val.Undef
   alive = fs.path_exists "/proc/$G_RUNNING_PID"
   if not alive
-    now_s = time_unix_secs ()
+    now_s = time_unix_secs
     dur = if now_s > G_RUNNING_START_EPOCH then (now_s - G_RUNNING_START_EPOCH) else 1
     _ = state_store.record_game_session G_STATE_DB G_CUR_GID "$G_RUNNING_START_EPOCH" G_RUNNING_EMU dur "exited" "Exited"
     G_RUNNING_PID = 0
@@ -863,7 +863,7 @@ def gd_stop_emulator r:ui_js.HostReq -> ui_js.Val
   if G_RUNNING_PID > 0
     _set_prop r.h "session_stopping" (ui_js.bool true)
     _ = process.kill_pid G_RUNNING_PID 15
-    now_s = time_unix_secs ()
+    now_s = time_unix_secs
     dur = if now_s > G_RUNNING_START_EPOCH then (now_s - G_RUNNING_START_EPOCH) else 1
     _ = state_store.record_game_session G_STATE_DB G_CUR_GID "$G_RUNNING_START_EPOCH" G_RUNNING_EMU dur "stopped" "Stopped"
     G_RUNNING_PID = 0
@@ -886,13 +886,13 @@ def gd_cancel_launch r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def gd_begin_launch_timing r:ui_js.HostReq -> ui_js.Val
-  G_LAUNCH_START_MS = time_unix_millis ()
+  G_LAUNCH_START_MS = time_unix_millis
   ui_js.Val.Undef
 
 def gd_note_launch_timing r:ui_js.HostReq -> ui_js.Val
   stage = _arg_str r.args 0 ""
   if G_LAUNCH_START_MS > 0 and (not stage.is_empty)
-    elapsed = (time_unix_millis ()) - G_LAUNCH_START_MS
+    elapsed = time_unix_millis - G_LAUNCH_START_MS
     _set_prop r.h "launch_status" (ui_js.str "$stage (${elapsed} ms)")
   ui_js.Val.Undef
 
@@ -1093,18 +1093,18 @@ def gd_save_arcade_blood r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def gd_display_shader_preset_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num ((shader_presets ()).length as f64)
+  ui_js.num (shader_presets.length as f64)
 
 def gd_display_shader_preset_id_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  ps = shader_presets ()
+  ps = shader_presets
   if idx >= 0 and idx < ps.length
     return ui_js.str ps[idx].id
   ui_js.str ""
 
 def gd_display_shader_preset_label_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  ps = shader_presets ()
+  ps = shader_presets
   if idx >= 0 and idx < ps.length
     return ui_js.str ps[idx].label
   ui_js.str ""
@@ -1155,7 +1155,7 @@ def gd_import_bezel r:ui_js.HostReq -> ui_js.Val
   if src.is_empty or (not (fs.path_exists src))
     _set_prop r.h "bezel_status" (ui_js.str "Bezel file not found")
     return ui_js.Val.Undef
-  bdir = _bezels_dir ()
+  bdir = _bezels_dir
   _ = fs.mkdir_p bdir
   bn = fs.basename src
   dst = "$bdir/$bn"
@@ -1169,7 +1169,7 @@ def gd_import_bezel r:ui_js.HostReq -> ui_js.Val
 # ── Firmware, Media, Video Progress, Soundtrack, Manual ───────────────────────
 
 def gd_open_firmware_directory r:ui_js.HostReq -> ui_js.Val
-  fdir = _firmware_dir ()
+  fdir = _firmware_dir
   _ = fs.mkdir_p fdir
   if (env.get_env_or "LUNCHPAIL_NO_EXEC" "").is_empty
     _ = process.spawn_detached "xdg-open" [fdir]
@@ -1181,24 +1181,24 @@ def gd_import_firmware_package r:ui_js.HostReq -> ui_js.Val
   if src.is_empty or (not (fs.path_exists src))
     _set_prop r.h "firmware_package_summary" (ui_js.str "Firmware file not found")
     return ui_js.Val.Undef
-  fdir = _firmware_dir ()
+  fdir = _firmware_dir
   _ = fs.mkdir_p fdir
   bn = fs.basename src
   dst = "$fdir/$bn"
   _ = fs.copy_file src dst
-  fw = db_catalog.scan_firmware_files ()
+  fw = db_catalog.scan_firmware_files
   _sync_firmware_props r.h fw
   _set_prop r.h "firmware_package_summary" (ui_js.str "Imported $bn to $fdir")
   ui_js.Val.Undef
 
 def gd_download_firmware r:ui_js.HostReq -> ui_js.Val
-  fw = db_catalog.scan_firmware_files ()
+  fw = db_catalog.scan_firmware_files
   _sync_firmware_props r.h fw
-  _set_prop r.h "firmware_setup_label" (ui_js.str "Import BIOS/firmware files into ${_firmware_dir ()}")
+  _set_prop r.h "firmware_setup_label" (ui_js.str "Import BIOS/firmware files into ${_firmware_dir}")
   ui_js.Val.Undef
 
 def gd_sync_firmware r:ui_js.HostReq -> ui_js.Val
-  fdir = _firmware_dir ()
+  fdir = _firmware_dir
   home = env.get_env_or "HOME" "/tmp"
   ra_sys = "$home/.config/retroarch/system"
   _ = fs.mkdir_p ra_sys
@@ -1210,7 +1210,7 @@ def gd_sync_firmware r:ui_js.HostReq -> ui_js.Val
       if fs.path_exists src and (not (fs.path_exists dst))
         _ = fs.copy_file src dst
         synced += 1
-  fw = db_catalog.scan_firmware_files ()
+  fw = db_catalog.scan_firmware_files
   _sync_firmware_props r.h fw
   _set_prop r.h "firmware_package_summary" (ui_js.str "Synced $synced firmware file(s) to RetroArch system directory")
   ui_js.Val.Undef

@@ -33,7 +33,7 @@ def _ast_default_config -> String
 
 def _ast_load_history -> Array[ChatTurn]
   mut out: Array[ChatTurn] = []
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
     return out
   rows = sqlite.query db "SELECT role, content FROM assistant_chat_history ORDER BY id ASC LIMIT 60"
@@ -50,19 +50,19 @@ def _ast_history_to_json hist:Array[ChatTurn] -> String
   "[${items.join ","}]"
 
 def _ast_append_history role:String content:String -> ()
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
-    now = aux_common.now_epoch_s ()
+    now = aux_common.now_epoch_s
     _ = sqlite.exec db "INSERT INTO assistant_chat_history (role, content, created_at) VALUES ('${aux_common.sql_esc role}', '${aux_common.sql_esc content}', $now)"
     sqlite.close db
 
 def _ast_catalog_reply question:String -> (String, String)
-  cdb = aux_common.catalog_db_path ()
+  cdb = aux_common.catalog_db_path
   mut games: Array[db_catalog.GameItem] = []
   if (not cdb.is_empty) and (fs.path_exists cdb)
     games = db_catalog.query_sqlite_games cdb "" question "" "" true false "rating_desc" 5
   if games.length == 0
-    for g in (db_catalog.fallback_games ())
+    for g in db_catalog.fallback_games
       if (g.title.to_lower.contains question.to_lower) or (g.platform.to_lower.contains question.to_lower) or (g.genre.to_lower.contains question.to_lower)
         games.push g
   mut game_objs: Array[String] = []
@@ -79,9 +79,9 @@ def _ast_catalog_reply question:String -> (String, String)
   (msg, res_json)
 
 def init_assistant obj:i64 -> ()
-  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  cfg = aux_common.kv_get "assistant.config_json" _ast_default_config
   key = aux_common.kv_get "assistant.api_key" ""
-  G_AST_HISTORY = _ast_load_history ()
+  G_AST_HISTORY = _ast_load_history
   ui_core.write_raw obj "ready" (ui_js.bool true)
   ui_core.write_raw obj "busy" (ui_js.bool false)
   ui_core.write_raw obj "status" (ui_js.str "Ask me to search, play, browse or help with setup.")
@@ -102,7 +102,7 @@ def ast_ask r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "busy" true
   aux_common.set_int obj "turn_number" turn
   aux_common.set_str obj "status" "Thinking..."
-  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  cfg = aux_common.kv_get "assistant.config_json" _ast_default_config
   api_key = aux_common.kv_get "assistant.api_key" ""
   prov = aux_common.json_get_str cfg "provider" "builtin"
   model = aux_common.json_get_str cfg "model" "llama3.2"
@@ -148,7 +148,7 @@ def ast_ask r:ui_js.HostReq -> ui_js.Val
       res_json = "{\"message\":${aux_common.json_str reply_txt},\"error\":${aux_common.json_str err_txt},\"games\":[],\"patches\":[]}"
     if not G_AST_CANCEL
       _ast_append_history "assistant" reply_txt
-    hist = _ast_load_history ()
+    hist = _ast_load_history
     hist_json = _ast_history_to_json hist
     cb = fn () -> ()
       G_AST_HISTORY = hist
@@ -169,7 +169,7 @@ def ast_cancel r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def ast_clear r:ui_js.HostReq -> ui_js.Val
-  mut db = aux_common.open_aux_db ()
+  mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM assistant_chat_history"
     sqlite.close db
@@ -187,7 +187,7 @@ def ast_refresh r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def ast_poll r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.pump_aux ()
+  _ = aux_common.pump_aux
   ui_js.Val.Undef
 
 def ast_configure r:ui_js.HostReq -> ui_js.Val
@@ -216,7 +216,7 @@ def ast_discover_models r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "setup_busy" true
   aux_common.set_str obj "setup_status" "Discovering models..."
-  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  cfg = aux_common.kv_get "assistant.config_json" _ast_default_config
   api_key = aux_common.kv_get "assistant.api_key" ""
   prov = aux_common.json_get_str cfg "provider" "ollama"
   ep = aux_common.json_get_str cfg "endpoint" "http://127.0.0.1:11434"
@@ -269,7 +269,7 @@ def ast_complete_tool r:ui_js.HostReq -> ui_js.Val
   res = aux_common.arg_str r 1 ""
   summary = "Tool $tid completed: $res"
   _ast_append_history "tool" summary
-  G_AST_HISTORY = _ast_load_history ()
+  G_AST_HISTORY = _ast_load_history
   aux_common.set_str r.h "history_json" (_ast_history_to_json G_AST_HISTORY)
   aux_common.set_str r.h "result_json" "{\"message\":${aux_common.json_str summary},\"error\":\"\",\"games\":[],\"patches\":[]}"
   aux_common.set_bool r.h "busy" false
@@ -292,12 +292,12 @@ def _lai_catalog_json -> String
   "[${items.join ","}]"
 
 def _lai_models_dir -> String
-  "${aux_common.data_root_dir ()}/local-ai/models"
+  "${aux_common.data_root_dir}/local-ai/models"
 
 def _lai_model_installed id:String -> bool
   if id.is_empty
     return false
-  p = "${_lai_models_dir ()}/$id"
+  p = "${_lai_models_dir}/$id"
   (fs.path_exists p) or (fs.path_exists "$p.gguf") or (fs.path_exists "$p.bin")
 
 def _lai_sync_ready obj:i64 -> ()
@@ -313,7 +313,7 @@ def _lai_sync_ready obj:i64 -> ()
   aux_common.set_bool obj "speech_ready" (_lai_model_installed sm)
 
 def init_local_ai obj:i64 -> ()
-  ui_core.write_raw obj "models_json" (ui_js.str (_lai_catalog_json ()))
+  ui_core.write_raw obj "models_json" (ui_js.str _lai_catalog_json)
   ui_core.write_raw obj "hardware" (ui_js.str "CPU available. Run hardware detection to inspect GPUs and Ollama.")
   ui_core.write_raw obj "status" (ui_js.str "Ready")
   _lai_sync_ready obj
@@ -415,7 +415,7 @@ def _lai_install_worker obj:i64 target_id:String is_assistant:bool -> ()
       else
         msg = "Ollama server not reachable on :11434 to pull '$target_id' (HTTP ${resp.status})."
     else
-      mdir = _lai_models_dir ()
+      mdir = _lai_models_dir
       _ = fs.mkdir_p mdir
       dest = "$mdir/$target_id.bin"
       url = if target_id == "whisper-base-en" then "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" else "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
@@ -454,7 +454,7 @@ def lai_cancel r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def lai_poll r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.pump_aux ()
+  _ = aux_common.pump_aux
   ui_js.Val.Undef
 
 ## ============================================================================
@@ -476,7 +476,7 @@ def _speech_detect_tools -> (String, String)
   (rec, stt)
 
 def _speech_refresh_state obj:i64 -> ()
-  tools = _speech_detect_tools ()
+  tools = _speech_detect_tools
   has_rec = not tools.0.is_empty
   has_stt = not tools.1.is_empty
   ready = has_rec and has_stt
@@ -499,7 +499,7 @@ def speech_prepare r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def _speech_start_capture obj:i64 hands_free:bool -> ()
-  tools = _speech_detect_tools ()
+  tools = _speech_detect_tools
   if tools.0.is_empty or tools.1.is_empty
     _speech_refresh_state obj
     aux_common.set_bool obj "listening" false
@@ -515,7 +515,7 @@ def _speech_start_capture obj:i64 hands_free:bool -> ()
   aux_common.set_str obj "status" (if hands_free then "Listening (hands-free)..." else "Listening...")
   rec_bin = tools.0
   stt_bin = tools.1
-  wav_path = "${aux_common.data_root_dir ()}/tmp/couch_speech_${aux_common.now_epoch_ms ()}.wav"
+  wav_path = "${aux_common.data_root_dir}/tmp/couch_speech_${aux_common.now_epoch_ms}.wav"
   work = fn () -> ()
     _ = fs.mkdir_p (fs.parent_dir wav_path)
     mut cap_ok = false
@@ -588,7 +588,7 @@ def speech_cancel r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def speech_poll r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.pump_aux ()
+  _ = aux_common.pump_aux
   ui_js.Val.Undef
 
 def speech_refresh r:ui_js.HostReq -> ui_js.Val
@@ -720,7 +720,7 @@ def _gp_start_evdev_poller obj:i64 -> ()
     while G_GP_OBJ >= 0
       # Re-probe devices every ~2s (100 ticks * 20ms) or on first tick
       if ticks % 100 == 0
-        all_devs = controllers.probe_evdev_devices ()
+        all_devs = controllers.probe_evdev_devices
         mut pads: Array[controllers.EvdevDeviceInfo] = []
         for d in all_devs
           if _gp_is_gamepad d
@@ -912,7 +912,7 @@ def _si_start_listener -> ()
   if G_SI_STARTED
     return ()
   G_SI_STARTED = true
-  spath = single_instance_socket_path ()
+  spath = single_instance_socket_path
   work = fn () -> ()
     pdir = fs.parent_dir spath
     if not pdir.is_empty and pdir != "."
@@ -969,16 +969,16 @@ def _si_start_listener -> ()
   aux_common.spawn_bg work
 
 def init_single_instance obj:i64 -> ()
-  _si_start_listener ()
+  _si_start_listener
 
 def si_take_raise_request r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.pump_aux ()
+  _ = aux_common.pump_aux
   v = G_SI_RAISE_REQ
   G_SI_RAISE_REQ = false
   ui_js.bool v
 
 def si_take_restart_request r:ui_js.HostReq -> ui_js.Val
-  _ = aux_common.pump_aux ()
+  _ = aux_common.pump_aux
   v = G_SI_RESTART_REQ
   G_SI_RESTART_REQ = false
   ui_js.bool v

@@ -69,7 +69,7 @@ static mut G_META_REV: i64 = 1
 static mut G_ACT_REV: i64 = 1
 
 # Release region multi-select & category modes
-static mut G_SELECTED_REGIONS: Dict[String, bool] = Dict.new ()
+static mut G_SELECTED_REGIONS: Dict[String, bool] = Dict.new
 static mut G_REGION_REV: i64 = 1
 static mut G_ADULT_ONLY: bool = false
 static mut G_NON_RETAIL_ONLY: bool = false
@@ -79,7 +79,7 @@ static mut G_LIST_FILTER_COL: String = ""
 static mut G_LIST_FILTER_SEARCH: String = ""
 static mut G_LIST_FILTER_ALL_ROWS: Array[ColumnFilterDraftRow] = []
 static mut G_LIST_FILTER_SHOWN_ROWS: Array[ColumnFilterDraftRow] = []
-static mut G_ACTIVE_COL_FILTERS: Dict[String, Array[String]] = Dict.new ()
+static mut G_ACTIVE_COL_FILTERS: Dict[String, Array[String]] = Dict.new
 static mut G_LIST_FILTER_REV: i64 = 1
 
 # Couch themes & settings
@@ -89,8 +89,8 @@ static mut G_COUCH_THEME_REV: i64 = 1
 static mut G_EMUMOVIES_CONFIGURED: bool = false
 
 # Video & preview state
-static mut G_VIDEO_STATE: Dict[String, String] = Dict.new ()
-static mut G_VIDEO_MSG: Dict[String, String] = Dict.new ()
+static mut G_VIDEO_STATE: Dict[String, String] = Dict.new
+static mut G_VIDEO_MSG: Dict[String, String] = Dict.new
 static mut G_COUCH_THEME_KEY: String = ""
 
 # Smart collection draft & cached collection members
@@ -98,8 +98,8 @@ static mut G_SMART_DRAFT: SmartRuleDraft = SmartRuleDraft {
   title_contains: "", platform: "", tag: "", availability: "",
   favorite: "", completion_state: "", content: "", cooperative: ""
 }
-static mut G_COL_MEMBERS_CACHE: Dict[String, Array[CollectionMemberCacheEntry]] = Dict.new ()
-static mut G_COL_META_CACHE: Dict[String, state_store.CollectionMetaItem] = Dict.new ()
+static mut G_COL_MEMBERS_CACHE: Dict[String, Array[CollectionMemberCacheEntry]] = Dict.new
+static mut G_COL_META_CACHE: Dict[String, state_store.CollectionMetaItem] = Dict.new
 
 # Visible games mirror synced from bridge.ben for O(1) alphabet/filter/conversation ops
 static mut G_VISIBLE_GAMES: Array[db_catalog.GameItem] = []
@@ -178,7 +178,7 @@ def selected_region_count -> i64
 
 def game_matches_extra_filters g:db_catalog.GameItem -> bool
   # Multi-region filter
-  if (selected_region_count ()) > 0
+  if selected_region_count > 0
     mut reg_ok = false
     for rkey in G_SELECTED_REGIONS.keys
       if g.region.to_lower.contains rkey.to_lower
@@ -213,13 +213,13 @@ def game_matches_extra_filters g:db_catalog.GameItem -> bool
   true
 
 def filter_games_by_extras games:Array[db_catalog.GameItem] -> Array[db_catalog.GameItem]
-  mut tag_allowed: Dict[String, bool] = Dict.new ()
+  mut tag_allowed: Dict[String, bool] = Dict.new
   has_tag = not G_ACTIVE_TAG_FILTER.is_empty
   if has_tag
     ids = state_store.game_ids_with_tag G_STATE_DB G_ACTIVE_TAG_FILTER
     for id in ids
       tag_allowed[id] = true
-  has_regions = (selected_region_count ()) > 0
+  has_regions = selected_region_count > 0
   has_col = G_ACTIVE_COL_FILTERS.keys.length > 0
   if (not has_tag) and (not has_regions) and (not has_col) and (not G_ADULT_ONLY) and (not G_NON_RETAIL_ONLY)
     return games
@@ -303,7 +303,7 @@ def _themes_root_dir -> String
   "$home/.local/share/lunchpail/themes"
 
 def _load_theme_from_dir dpath:String -> (bool, CouchThemeEntry)
-  empty = _builtin_couch_themes ()[0]
+  empty = _builtin_couch_themes[0]
   manifest_path = "$dpath/theme.json"
   if not (fs.path_exists manifest_path)
     return (false, empty)
@@ -342,8 +342,8 @@ def _load_theme_from_dir dpath:String -> (bool, CouchThemeEntry)
   })
 
 def reload_couch_themes obj:i64 -> ()
-  mut list = _builtin_couch_themes ()
-  root = _themes_root_dir ()
+  mut list = _builtin_couch_themes
+  root = _themes_root_dir
   if fs.path_exists root
     for entry in (fs.list_dir root)
       if not (entry.starts_with ".")
@@ -370,7 +370,7 @@ def reload_couch_themes obj:i64 -> ()
 
 def _apply_couch_theme_props obj:i64 idx:i64 -> ()
   if G_COUCH_THEMES.length == 0
-    G_COUCH_THEMES = _builtin_couch_themes ()
+    G_COUCH_THEMES = _builtin_couch_themes
   safe_idx = if idx >= 0 and idx < G_COUCH_THEMES.length then idx else 0
   t = G_COUCH_THEMES[safe_idx]
   G_ACTIVE_THEME_ID = t.id
@@ -507,13 +507,13 @@ def toggle_release_region obj:i64 r:ui_js.HostReq -> ()
     G_SELECTED_REGIONS.remove reg
   else
     G_SELECTED_REGIONS[reg] = true
-  cnt = selected_region_count ()
+  cnt = selected_region_count
   G_REGION_REV += 1
   _set_prop obj "selected_release_region_count" (ui_js.num ((if cnt == 0 then -1 else cnt) as f64))
   _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
 
 def clear_release_regions obj:i64 -> ()
-  G_SELECTED_REGIONS = Dict.new ()
+  G_SELECTED_REGIONS = Dict.new
   G_REGION_REV += 1
   _set_prop obj "selected_release_region_count" (ui_js.num -1.0)
   _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
@@ -602,7 +602,7 @@ def lib_install_couch_theme r:ui_js.HostReq -> ui_js.Val
   if tid.is_empty
     _set_prop r.h "couch_theme_message" (ui_js.str "Theme manifest is missing id")
     return ui_js.Val.Undef
-  dest_dir = "${_themes_root_dir ()}/$tid"
+  dest_dir = "${_themes_root_dir}/$tid"
   _ = fs.mkdir_p dest_dir
   _ = fs.write_text "$dest_dir/theme.json" manifest_text
   reload_couch_themes r.h
@@ -792,7 +792,7 @@ def lib_begin_list_column_filter r:ui_js.HostReq -> ui_js.Val
   G_LIST_FILTER_COL = col
   G_LIST_FILTER_SEARCH = ""
   _set_prop r.h "list_filter_column" (ui_js.str col)
-  mut counts: Dict[String, i64] = Dict.new ()
+  mut counts: Dict[String, i64] = Dict.new
   src = if G_BASE_GAMES.length > 0 then G_BASE_GAMES else G_VISIBLE_GAMES
   for g in src
     v = _game_column_value g col
@@ -802,7 +802,7 @@ def lib_begin_list_column_filter r:ui_js.HostReq -> ui_js.Val
     else
       counts[lbl] = 1
   has_existing = G_ACTIVE_COL_FILTERS.contains col
-  mut existing_set: Dict[String, bool] = Dict.new ()
+  mut existing_set: Dict[String, bool] = Dict.new
   if has_existing
     for ev in G_ACTIVE_COL_FILTERS[col]
       existing_set[ev] = true
@@ -886,7 +886,7 @@ def lib_apply_exact_list_column_filter r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def lib_clear_all_list_column_filters r:ui_js.HostReq -> ui_js.Val
-  G_ACTIVE_COL_FILTERS = Dict.new ()
+  G_ACTIVE_COL_FILTERS = Dict.new
   _set_prop r.h "list_filter_active_count" (ui_js.num 0.0)
   G_LIST_FILTER_REV += 1
   _set_prop r.h "list_filter_revision" (ui_js.num (G_LIST_FILTER_REV as f64))
@@ -1000,7 +1000,7 @@ def _find_game gid:String -> (bool, db_catalog.GameItem)
   (false, db_catalog.make_game "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" false false false "" 0)
 
 def _find_local_video_path gid:String mid:i64 -> String
-  mroot = artwork.media_root_dir ()
+  mroot = artwork.media_root_dir
   if mroot.is_empty
     return ""
   cands = [
@@ -1123,7 +1123,7 @@ def lib_cancel_couch_theme r:ui_js.HostReq -> ui_js.Val
   ui_js.Val.Undef
 
 def lib_request_platform_logos r:ui_js.HostReq -> ui_js.Val
-  artwork.clear_media_cache ()
+  artwork.clear_media_cache
   rev = (ui_core.peek_num r.h "media_revision") as i64
   _set_prop r.h "media_revision" (ui_js.num ((rev + 1) as f64))
   ui_js.Val.Undef
@@ -1308,7 +1308,7 @@ def lib_conversation_speech_hints_json r:ui_js.HostReq -> ui_js.Val
   _hist = _arg_str r.args 0 "[]"
   sel_id = (_arg_str r.args 1 "").trim
   mut hints: Array[String] = []
-  mut seen: Dict[String, bool] = Dict.new ()
+  mut seen: Dict[String, bool] = Dict.new
   if not sel_id.is_empty
     f = _find_game sel_id
     if f.0 and (not f.1.title.is_empty)
@@ -1340,8 +1340,8 @@ def _get_col_meta cid:String -> state_store.CollectionMetaItem
   m
 
 def invalidate_collection_caches -> ()
-  G_COL_MEMBERS_CACHE = Dict.new ()
-  G_COL_META_CACHE = Dict.new ()
+  G_COL_MEMBERS_CACHE = Dict.new
+  G_COL_META_CACHE = Dict.new
 
 def _get_col_members cid:String -> Array[CollectionMemberCacheEntry]
   if cid.is_empty
@@ -1517,7 +1517,7 @@ def create_smart_collection_in_state obj:i64 inout st:db_catalog.AppState name:S
       st.collection_members.push "$cid|${g.id}"
       matched += 1
   st.collections.push (db_catalog.CollectionItem { id: cid, name: name, kind: "smart", count: matched })
-  invalidate_collection_caches ()
+  invalidate_collection_caches
   _set_prop obj "collection_message" (ui_js.str "Created smart collection $name ($matched games)")
 
 def update_collection_in_state obj:i64 inout st:db_catalog.AppState cid:String name:String desc:String is_smart:bool -> ()
@@ -1533,7 +1533,7 @@ def update_collection_in_state obj:i64 inout st:db_catalog.AppState cid:String n
       _ = state_store.save_collection_meta st.state_db_path (state_store.CollectionMetaItem {
         collection_id: cid, description: desc, rule_json: rj, rule_summary: rs
       })
-      invalidate_collection_caches ()
+      invalidate_collection_caches
       _set_prop obj "collection_message" (ui_js.str "Updated collection $name")
       break
     i += 1
@@ -1545,7 +1545,7 @@ def lib_set_collection_member_presentation r:ui_js.HostReq -> ui_js.Val
   nt = (_arg_str r.args 3 "").trim
   if not cid.is_empty and (not gid.is_empty)
     _ = state_store.save_collection_member_presentation G_STATE_DB cid gid dt nt
-    invalidate_collection_caches ()
+    invalidate_collection_caches
     rev = (ui_core.peek_num r.h "collection_revision") as i64
     _set_prop r.h "collection_revision" (ui_js.num ((rev + 1) as f64))
     _set_prop r.h "collection_message" (ui_js.str "Saved playlist presentation")
@@ -1578,7 +1578,7 @@ def lib_move_collection_game r:ui_js.HostReq -> ui_js.Val
   if to_i >= reordered.length
     final_ids.push moved
   _ = state_store.save_collection_member_order G_STATE_DB cid final_ids
-  invalidate_collection_caches ()
+  invalidate_collection_caches
   rev = (ui_core.peek_num r.h "collection_revision") as i64
   _set_prop r.h "collection_revision" (ui_js.num ((rev + 1) as f64))
   ui_js.Val.Undef
@@ -1607,7 +1607,7 @@ def bulk_set_visible_membership obj:i64 inout st:db_catalog.AppState cid:String 
     if st.collections[i].id == cid
       st.collections[i].count = db_catalog.collection_game_count st cid
     i += 1
-  invalidate_collection_caches ()
+  invalidate_collection_caches
   _set_prop obj "collection_message" (ui_js.str (if member then "Added $changed visible game(s) to collection" else "Removed $changed visible game(s) from collection"))
 
 def lib_export_collection r:ui_js.HostReq -> ui_js.Val
@@ -1687,5 +1687,5 @@ def import_collection_in_state obj:i64 inout st:db_catalog.AppState src_url:Stri
         _ = state_store.save_collection_member_presentation st.state_db_path cid gid pt nt
       count += 1
   st.collections.push (db_catalog.CollectionItem { id: cid, name: cname, kind: ckind, count: count })
-  invalidate_collection_caches ()
+  invalidate_collection_caches
   _set_prop obj "collection_message" (ui_js.str "Imported collection $cname ($count games)")

@@ -51,14 +51,14 @@ struct PendingReap
   deadline_ms: i64 = 0
 
 static mut SHIMS_REGISTERED: bool = false
-static mut PV_ITEMS: Dict[i64, Dict[i64, i64]] = Dict.new ()
-static mut PV_LIST: Dict[i64, Array[i64]] = Dict.new ()
-static mut SE_STATE: Dict[i64, SoundState] = Dict.new ()
-static mut MP_STATE: Dict[i64, MediaState] = Dict.new ()
-static mut MP_PROBED_SRC: Dict[i64, String] = Dict.new ()
-static mut MEDIA_PROBE_CACHE: Dict[String, MediaProbe] = Dict.new ()
-static mut TTS_STATE: Dict[i64, TtsState] = Dict.new ()
-static mut TTS_VOICE_CACHE: Dict[String, Array[TtsVoice]] = Dict.new ()
+static mut PV_ITEMS: Dict[i64, Dict[i64, i64]] = Dict.new
+static mut PV_LIST: Dict[i64, Array[i64]] = Dict.new
+static mut SE_STATE: Dict[i64, SoundState] = Dict.new
+static mut MP_STATE: Dict[i64, MediaState] = Dict.new
+static mut MP_PROBED_SRC: Dict[i64, String] = Dict.new
+static mut MEDIA_PROBE_CACHE: Dict[String, MediaProbe] = Dict.new
+static mut TTS_STATE: Dict[i64, TtsState] = Dict.new
+static mut TTS_VOICE_CACHE: Dict[String, Array[TtsVoice]] = Dict.new
 static mut REAP_QUEUE: Array[PendingReap] = []
 static mut SHIM_POLL_TIMER: i64 = -1
 static mut PV_REBUILD_HOOK: i64 = -1
@@ -125,36 +125,36 @@ def _terminate_pid_nonblocking pid:i64 was_paused:bool -> ()
     _ = process.kill_pid pid libc.SIGCONT
   _ = process.kill_pid pid libc.SIGTERM
   if (_try_reap pid) == 0
-    REAP_QUEUE.push (PendingReap { pid, deadline_ms: (_now_ms ()) + 250 })
-    _ensure_poll_timer ()
+    REAP_QUEUE.push (PendingReap { pid, deadline_ms: _now_ms + 250 })
+    _ensure_poll_timer
 
 def _has_active_work -> bool
   SE_STATE.length > 0 or MP_STATE.length > 0 or TTS_STATE.length > 0 or REAP_QUEUE.length > 0
 
 def _ensure_poll_timer -> ()
-  if not (_has_active_work ())
+  if not _has_active_work
     return ()
   if SHIM_POLL_TIMER < 0 or not (ui_core.alive SHIM_POLL_TIMER)
     if ui_core.has_type "Timer"
-      t = ui_core.create "Timer" (ui_core.root_ctx ()) -1
+      t = ui_core.create "Timer" ui_core.root_ctx -1
       if t >= 0
         SHIM_POLL_TIMER = t
         ui_core.write_raw t "interval" (ui_js.num 50.0)
         ui_core.write_raw t "repeat" (ui_js.bool true)
-        ui_core.on t "triggered" (fn (_a:Array[ui_js.Val]) -> ui_js.Val = _poll_timer_cb ())
+        ui_core.on t "triggered" (fn (_a:Array[ui_js.Val]) -> ui_js.Val = _poll_timer_cb)
         ui_core.write_raw t "running" (ui_js.bool true)
   elif not (ui_core.peek_bool SHIM_POLL_TIMER "running")
     ui_core.write_raw SHIM_POLL_TIMER "running" (ui_js.bool true)
 
 def _sync_poll_timer -> ()
   if SHIM_POLL_TIMER >= 0 and ui_core.alive SHIM_POLL_TIMER
-    want = _has_active_work ()
+    want = _has_active_work
     cur = ui_core.peek_bool SHIM_POLL_TIMER "running"
     if cur != want
       ui_core.write_raw SHIM_POLL_TIMER "running" (ui_js.bool want)
 
 def _poll_timer_cb -> ui_js.Val
-  poll_qt_shims ()
+  poll_qt_shims
   ui_js.Val.Undef
 
 def _spawn_bg prog:String args:Array[String] -> Result[i64, String]
@@ -459,7 +459,7 @@ def _pv_set_index pv:i64 raw_idx:i64 wrap:bool -> ()
     ui_core.notify pv "currentIndex"
     ui_core.notify pv "offset"
     ui_core.notify pv "currentItem"
-    ui_core.mark_dirty ()
+    ui_core.mark_dirty
     return ()
   mut nxt = raw_idx
   if wrap
@@ -474,7 +474,7 @@ def _pv_set_index pv:i64 raw_idx:i64 wrap:bool -> ()
   ui_core.notify pv "currentIndex"
   ui_core.notify pv "offset"
   _pv_update_current_item pv nxt c
-  ui_core.mark_dirty ()
+  ui_core.mark_dirty
 
 def _pv_clear_delegates pv:i64 -> ()
   if PV_LIST.contains pv
@@ -498,13 +498,13 @@ def _pv_rebuild pv:i64 -> ()
     ui_core.notify pv "count"
   _pv_clear_delegates pv
   if has_del and mc > 0
-    mut imap: Dict[i64, i64] = Dict.new ()
+    mut imap: Dict[i64, i64] = Dict.new
     mut ilist: Array[i64] = []
     cap = math.min_i64 mc (math.max_i64 32 (ui_js.to_i64 (ui_core.peek pv "pathItemCount") + ui_js.to_i64 (ui_core.peek pv "cacheItemCount") + 4))
     mut i: i64 = 0
     while i < cap
       md = _pv_model_entry m i
-      mobj = ui_js.new_obj ()
+      mobj = ui_js.new_obj
       ui_js.obj_put mobj "index" (ui_js.num (i as f64))
       ui_js.obj_put mobj "modelData" md
       mut en: Array[String] = ["index", "modelData", "model"]
@@ -515,14 +515,14 @@ def _pv_rebuild pv:i64 -> ()
           ui_js.obj_put mobj k kv
           en.push k
           ev.push kv
-      ui_core.begin_create ()
+      ui_core.begin_create
       inst = ui_core.instantiate del pv ui_js.Val.Undef en ev
       if inst >= 0
         pa = ui_core.attached inst "PathView"
         ui_core.write_raw pa "view" (ui_js.ref pv)
         imap[i] = inst
         ilist.push inst
-      ui_core.end_create ()
+      ui_core.end_create
       i += 1
     PV_ITEMS[pv] = imap
     PV_LIST[pv] = ilist
@@ -539,7 +539,7 @@ def _pv_rebuild pv:i64 -> ()
     off = if clamped == 0 then 0.0 else ((c - clamped) % c) as f64
     ui_core.write_raw pv "offset" (ui_js.num off)
     _pv_update_current_item pv clamped c
-  ui_core.mark_dirty ()
+  ui_core.mark_dirty
 
 def _pv_on_index_changed pv:i64 -> ()
   if not (ui_core.alive pv)
@@ -553,7 +553,7 @@ def _pv_on_index_changed pv:i64 -> ()
   off = if clamped == 0 then 0.0 else ((c - clamped) % c) as f64
   ui_core.write_raw pv "offset" (ui_js.num off)
   _pv_update_current_item pv clamped c
-  ui_core.mark_dirty ()
+  ui_core.mark_dirty
 
 def _pv_complete pv:i64 -> ()
   if PV_REBUILD_HOOK >= 0
@@ -606,7 +606,7 @@ def _pv_force_layout r:ui_js.HostReq -> ui_js.Val
     cur = ui_js.to_i64 (ui_core.peek r.h "currentIndex")
     clamped = if c > 0 then _clamp_i64 cur 0 (c - 1) else -1
     _pv_update_current_item r.h clamped c
-    ui_core.mark_dirty ()
+    ui_core.mark_dirty
   ui_js.Val.Undef
 
 ## ── SoundEffect Implementation ───────────────────────────────────────────────
@@ -619,7 +619,7 @@ def _find_sound_backend -> (String, String)
   ("", "")
 
 def _spawn_sound_file path:String vol:f64 -> Result[i64, String]
-  (kind, bin) = _find_sound_backend ()
+  (kind, bin) = _find_sound_backend
   if bin.is_empty
     return Err "no audio playback tool installed (pw-play/paplay/aplay/ffplay)"
   v = _clamp_f64 vol 0.0 1.0
@@ -643,7 +643,7 @@ def _se_stop_obj h:i64 -> ()
   if ui_core.alive h and ui_core.peek_bool h "playing"
     ui_core.write_raw h "playing" (ui_js.bool false)
     ui_core.notify h "playing"
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 def _se_on_source_changed h:i64 -> ()
   if not (ui_core.alive h)
@@ -685,7 +685,7 @@ def _se_play r:ui_js.HostReq -> ui_js.Val
       SE_STATE[r.h] = SoundState { pid, remaining_loops: loops, src: resolved, volume: vol }
       ui_core.write_raw r.h "playing" (ui_js.bool true)
       ui_core.notify r.h "playing"
-      _ensure_poll_timer ()
+      _ensure_poll_timer
     Err(_) ->
       ui_core.write_raw r.h "status" (ui_js.num 3.0)
       ui_core.write_raw r.h "playing" (ui_js.bool false)
@@ -858,7 +858,7 @@ def _mp_stop_obj h:i64 reset_pos:bool -> ()
       ui_core.write_raw h "position" (ui_js.num 0.0)
     ui_core.notify h "playbackState"
     ui_core.notify h "playing"
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 def _mp_load_source h:i64 -> ()
   if not (ui_core.alive h)
@@ -908,7 +908,7 @@ def _mp_play_impl h:i64 -> ui_js.Val
       MP_STATE[h] = MediaState {
         pid: st.pid,
         paused: false,
-        start_ms: _now_ms (),
+        start_ms: _now_ms,
         base_pos_ms: st.base_pos_ms,
         duration_ms: st.duration_ms,
         loops_left: st.loops_left,
@@ -920,7 +920,7 @@ def _mp_play_impl h:i64 -> ui_js.Val
       ui_core.write_raw h "playing" (ui_js.bool true)
       ui_core.notify h "playbackState"
       ui_core.notify h "playing"
-      _ensure_poll_timer ()
+      _ensure_poll_timer
       return ui_js.Val.Undef
   _mp_stop_obj h false
   raw = ui_core.peek_str h "source"
@@ -950,7 +950,7 @@ def _mp_play_impl h:i64 -> ui_js.Val
       MP_STATE[h] = MediaState {
         pid,
         paused: false,
-        start_ms: _now_ms (),
+        start_ms: _now_ms,
         base_pos_ms: pos_ms,
         duration_ms: dur_ms,
         loops_left: loops,
@@ -965,7 +965,7 @@ def _mp_play_impl h:i64 -> ui_js.Val
       ui_core.write_raw h "playing" (ui_js.bool true)
       ui_core.notify h "playbackState"
       ui_core.notify h "playing"
-      _ensure_poll_timer ()
+      _ensure_poll_timer
     Err(err) ->
       _mp_emit_error h 1 err
   ui_js.Val.Undef
@@ -982,14 +982,14 @@ def _mp_pause r:ui_js.HostReq -> ui_js.Val
       _ = process.kill_pid st.pid libc.SIGSTOP
       rate = ui_core.peek_num r.h "playbackRate"
       eff_rate = if rate > 0.0 then rate else 1.0
-      elapsed = _round_i64 (((_now_ms () - st.start_ms) as f64) * eff_rate)
+      elapsed = _round_i64 (((_now_ms - st.start_ms) as f64) * eff_rate)
       mut new_pos = st.base_pos_ms + math.max_i64 0 elapsed
       if st.duration_ms > 0 and new_pos > st.duration_ms
         new_pos = st.duration_ms
       MP_STATE[r.h] = MediaState {
         pid: st.pid,
         paused: true,
-        start_ms: _now_ms (),
+        start_ms: _now_ms,
         base_pos_ms: new_pos,
         duration_ms: st.duration_ms,
         loops_left: st.loops_left,
@@ -1026,7 +1026,7 @@ def _tts_detect_engines -> Array[String]
   out
 
 def _tts_pick_engine h:i64 -> String
-  engines = _tts_detect_engines ()
+  engines = _tts_detect_engines
   if engines.length == 0
     return ""
   req = (ui_core.peek_str h "engine").trim
@@ -1126,7 +1126,7 @@ def _tts_stop_obj h:i64 -> ()
     cur = ui_js.to_i64 (ui_core.peek h "state")
     if cur != 0
       _tts_set_state h 0
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 def _tts_voice_name h:i64 -> String
   v = ui_core.peek h "voice"
@@ -1205,7 +1205,7 @@ def _tts_say r:ui_js.HostReq -> ui_js.Val
       ui_core.write_raw r.h "errorReason" (ui_js.num 0.0)
       ui_core.write_raw r.h "errorString" (ui_js.str "")
       _tts_set_state r.h 1
-      _ensure_poll_timer ()
+      _ensure_poll_timer
     Err(err) ->
       ui_core.write_raw r.h "errorReason" (ui_js.num 1.0)
       ui_core.write_raw r.h "errorString" (ui_js.str err)
@@ -1237,11 +1237,11 @@ def _tts_resume r:ui_js.HostReq -> ui_js.Val
       _ = process.kill_pid st.pid libc.SIGCONT
       TTS_STATE[r.h] = TtsState { pid: st.pid, paused: false, engine: st.engine }
       _tts_set_state r.h 1
-      _ensure_poll_timer ()
+      _ensure_poll_timer
   ui_js.Val.Undef
 
 def _tts_available_engines r:ui_js.HostReq -> ui_js.Val
-  ui_js.strs (_tts_detect_engines ())
+  ui_js.strs _tts_detect_engines
 
 def _tts_available_voices r:ui_js.HostReq -> ui_js.Val
   eng = _tts_pick_engine r.h
@@ -1263,7 +1263,7 @@ def _tts_error_string r:ui_js.HostReq -> ui_js.Val
 ## ── Non-blocking Process Poller & Object Destroy Cleanup ─────────────────────
 
 pub def poll_qt_shims -> ()
-  now = _now_ms ()
+  now = _now_ms
 
   # 1. Reap terminated background processes (send SIGKILL if past grace deadline)
   if REAP_QUEUE.length > 0
@@ -1379,7 +1379,7 @@ pub def poll_qt_shims -> ()
       TTS_STATE.delete h
       _tts_set_state h 0
 
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 pub def shutdown_qt_shims -> ()
   mut se_keys: Array[i64] = []
@@ -1403,7 +1403,7 @@ pub def shutdown_qt_shims -> ()
         _ = process.kill_pid pr.pid libc.SIGKILL
         _ = _try_reap pr.pid
     REAP_QUEUE = []
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 def _on_shim_obj_destroyed h:i64 -> ()
   if SE_STATE.contains h
@@ -1426,7 +1426,7 @@ def _on_shim_obj_destroyed h:i64 -> ()
     PV_LIST.delete h
   if h == SHIM_POLL_TIMER
     SHIM_POLL_TIMER = -1
-  _sync_poll_timer ()
+  _sync_poll_timer
 
 ## ── Type Registration ────────────────────────────────────────────────────────
 

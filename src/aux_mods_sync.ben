@@ -49,7 +49,7 @@ def _ssync_local_save_dir emu:String plat:String -> String
   ra = "$home/.config/retroarch/saves"
   if (emu.to_lower.contains "retroarch") and (fs.path_exists ra)
     return ra
-  lp = "${aux_common.data_root_dir ()}/saves"
+  lp = "${aux_common.data_root_dir}/saves"
   if not emu.is_empty
     sub = "$lp/${rom_hash_scan.normalize_key emu}"
     if fs.path_exists sub
@@ -57,13 +57,13 @@ def _ssync_local_save_dir emu:String plat:String -> String
   lp
 
 def _ssync_remote_backup_dir root:String emu:String plat:String -> String
-  base = if root.trim.is_empty then "${aux_common.data_root_dir ()}/save-backups" else root.trim
+  base = if root.trim.is_empty then "${aux_common.data_root_dir}/save-backups" else root.trim
   e_slug = if emu.trim.is_empty then "default" else (rom_hash_scan.normalize_key emu)
   p_slug = if plat.trim.is_empty then "all" else (rom_hash_scan.normalize_key plat)
   "$base/$e_slug/$p_slug"
 
 def _ssync_scan_dir dir:String -> Dict[String, SaveFileVer]
-  mut m: Dict[String, SaveFileVer] = Dict.new ()
+  mut m: Dict[String, SaveFileVer] = Dict.new
   if dir.is_empty or (not (fs.path_exists dir))
     return m
   for entry in (fs.list_dir dir)
@@ -249,7 +249,7 @@ def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
     mut copied: i64 = 0
     mut conflicts: Array[SaveConflictItem] = []
     # Check every local file against remote
-    for k in (loc.keys ())
+    for k in loc.keys
       lv = loc[k]
       if rem.contains k
         rv = rem[k]
@@ -267,15 +267,15 @@ def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
           _ = fs.copy_file lv.path "$remote_dir/$k"
           copied += 1
     # Check remote-only files
-    for k in (rem.keys ())
+    for k in rem.keys
       if not (loc.contains k)
         rv = rem[k]
         if op != "push" and op != "upload"
           _ = fs.copy_file rv.path "$local_dir/$k"
           copied += 1
     # Record device head
-    host = process.get_hostname ()
-    now_ms = aux_common.now_epoch_ms ()
+    host = process.get_hostname
+    now_ms = aux_common.now_epoch_ms
     devs = [RemoteDeviceHead { device_id: (if host.is_empty then "local-host" else host), updated_unix_ms: now_ms, manifest_id: "m-$now_ms" }]
     cb = fn () -> ()
       G_SSYNC_CONFLICTS = conflicts
@@ -314,7 +314,7 @@ def ssync_apply_choices r:ui_js.HostReq -> ui_js.Val
   items = G_SSYNC_CONFLICTS
   if items.length == 0
     return ui_js.Val.Undef
-  rec_dir = "${aux_common.data_root_dir ()}/save-recovery/${aux_common.now_epoch_s ()}"
+  rec_dir = "${aux_common.data_root_dir}/save-recovery/${aux_common.now_epoch_s}"
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
     mut applied: i64 = 0
@@ -449,11 +449,11 @@ def _mods_parse_profile raw:String -> ()
     Err _ -> ()
 
 def _mods_save_and_publish obj:i64 msg:String -> ()
-  pj = _mods_profile_to_json ()
+  pj = _mods_profile_to_json
   if not G_MOD_GAME_UID.is_empty
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
-      now = aux_common.now_epoch_s ()
+      now = aux_common.now_epoch_s
       _ = sqlite.exec db "INSERT OR REPLACE INTO game_mod_profiles_json (game_uid, profile_json, updated_at) VALUES ('${aux_common.sql_esc G_MOD_GAME_UID}', '${aux_common.sql_esc pj}', $now)"
       sqlite.close db
   aux_common.set_str obj "profile_json" pj
@@ -464,14 +464,14 @@ def _mods_load_for_game obj:i64 gid:String -> ()
   G_MOD_GAME_UID = gid
   mut raw = "{\"patches\":[],\"cheats_enabled\":false,\"cheats\":[],\"base_sha256\":\"\"}"
   if not gid.is_empty
-    mut db = aux_common.open_aux_db ()
+    mut db = aux_common.open_aux_db
     if sqlite.is_open db
       rows = sqlite.query db "SELECT profile_json FROM game_mod_profiles_json WHERE game_uid='${aux_common.sql_esc gid}' LIMIT 1"
       sqlite.close db
       if rows.length > 0 and rows[0].length > 0 and (not rows[0][0].trim.is_empty)
         raw = rows[0][0]
   _mods_parse_profile raw
-  aux_common.set_str obj "profile_json" (_mods_profile_to_json ())
+  aux_common.set_str obj "profile_json" _mods_profile_to_json
   aux_common.set_bool obj "busy" false
 
 def init_game_mods obj:i64 -> ()
@@ -514,7 +514,7 @@ def mods_import_patch r:ui_js.HostReq -> ui_js.Val
         fmt = "xdelta"
     rh = rom_hash_scan.hash_rom_file fpath
     fname = fs.basename fpath
-    dest_dir = "${aux_common.data_root_dir ()}/game-mods/${rom_hash_scan.normalize_key gid}"
+    dest_dir = "${aux_common.data_root_dir}/game-mods/${rom_hash_scan.normalize_key gid}"
     _ = fs.mkdir_p dest_dir
     dest_path = "$dest_dir/$fname"
     _ = fs.copy_file fpath dest_path
@@ -532,9 +532,9 @@ def mods_import_patch r:ui_js.HostReq -> ui_js.Val
 
 def _parse_cht_lines txt:String -> Array[ModCheatEntry]
   mut out: Array[ModCheatEntry] = []
-  mut descs: Dict[String, String] = Dict.new ()
-  mut codes: Dict[String, String] = Dict.new ()
-  mut enableds: Dict[String, bool] = Dict.new ()
+  mut descs: Dict[String, String] = Dict.new
+  mut codes: Dict[String, String] = Dict.new
+  mut enableds: Dict[String, bool] = Dict.new
   mut max_idx: i64 = -1
   for raw_line in (txt.split "\n")
     line = raw_line.trim
@@ -818,7 +818,7 @@ def pcat_search r:ui_js.HostReq -> ui_js.Val
       else
         msg = "GitHub patch search returned HTTP ${resp.status}."
     # Also include any local cached patch files matching the query
-    cache_dir = "${aux_common.data_root_dir ()}/patch-catalog"
+    cache_dir = "${aux_common.data_root_dir}/patch-catalog"
     if fs.path_exists cache_dir
       for entry in (fs.list_dir cache_dir)
         if entry.to_lower.contains query.to_lower
@@ -859,7 +859,7 @@ def pcat_download r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "message" "Downloading patch '${e.title}'..."
   work = fn () -> ()
-    dest_dir = "${aux_common.data_root_dir ()}/patch-catalog/${rom_hash_scan.normalize_key e.id}"
+    dest_dir = "${aux_common.data_root_dir}/patch-catalog/${rom_hash_scan.normalize_key e.id}"
     _ = fs.mkdir_p dest_dir
     mut variants: Array[PatchCatVariant] = []
     mut msg = ""
@@ -905,7 +905,7 @@ def pcat_use_variant r:ui_js.HostReq -> ui_js.Val
     mut msg = ""
     mut ok = false
     if (not rom_path.is_empty) and (fs.path_exists rom_path) and (fs.path_exists v.path)
-      out_dir = "${aux_common.data_root_dir ()}/patched-roms"
+      out_dir = "${aux_common.data_root_dir}/patched-roms"
       _ = fs.mkdir_p out_dir
       out_path = "$out_dir/${fs.basename rom_path}.patched"
       res_str = patching.apply_patch_file rom_path v.path out_path
@@ -971,7 +971,7 @@ def ra_select_game r:ui_js.HostReq -> ui_js.Val
   G_RA_GAME_UID = (aux_common.arg_str r 0 "").trim
   _ra_sync_state r.h
   if not G_RA_GAME_UID.is_empty
-    cdb = aux_common.catalog_db_path ()
+    cdb = aux_common.catalog_db_path
     gs = db_catalog.query_game_by_id cdb G_RA_GAME_UID
     if gs.length > 0
       g = gs[0]
