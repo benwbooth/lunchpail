@@ -1,41 +1,39 @@
 import QtQuick
 import QtQuick.Controls
 
-// Compact header button that shows or hides a side pane. The icon is a
-// window outline whose left or right strip is filled while the pane shows.
+// Compact header button that shows or hides a side pane using the canonical
+// shared left/right sidebar symbolic glyph.
 HeaderButton {
     id: toggle
     property string side: "left"
     property bool shown: true
     property string paneName: ""
+    property string shortcutText: ""
+    readonly property string iconName: side === "left" ? "sidebar-show-symbolic" : "sidebar-right-symbolic"
+    readonly property color iconTint: !enabled ? "#4a5466"
+                                      : shown ? "#ffb454"
+                                      : hovered ? "#f4f7fb" : "#8d99aa"
     active: shown
     implicitWidth: 42
     leftPadding: 0
     rightPadding: 0
     contentItem: Item {
-        implicitWidth: 20
-        implicitHeight: 16
-        Rectangle {
+        implicitWidth: 18
+        implicitHeight: 18
+        Image {
             anchors.centerIn: parent
-            width: 20
-            height: 16
-            radius: 3
-            color: "transparent"
-            border.width: 1.5
-            border.color: toggle.enabled ? (toggle.shown ? "#ffb454" : "#8d99aa") : "#4a5466"
-            Rectangle {
-                width: 6
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.margins: 3
-                x: toggle.side === "left" ? 3 : parent.width - width - 3
-                radius: 1
-                color: parent.border.color
-                opacity: toggle.shown ? 1 : 0.35
-            }
+            width: 18
+            height: 18
+            sourceSize.width: 18
+            sourceSize.height: 18
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            property color tint: toggle.iconTint
+            source: "image://icon/" + toggle.iconName + "?r=d"
         }
     }
     ToolTip.visible: hovered
     ToolTip.text: (shown ? "Hide " : "Show ") + paneName
+                  + (shortcutText.length > 0 ? " · " + shortcutText : "")
     Accessible.name: (shown ? "Hide " : "Show ") + paneName
 }

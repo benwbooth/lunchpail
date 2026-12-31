@@ -550,6 +550,8 @@ def main_run -> i64
   ## ── 2. GUI Interactive Features via UIPROBE_SCRIPT ───────────────────────
   probe_lines: Array[String] = [
     "wait 350",
+    "paint",
+    "wait 16",
     "dump init",
     "clickables init_clickables",
     "shot init",
@@ -611,12 +613,53 @@ def main_run -> i64
     "click 1348 111",
     "wait 200",
     "dump grid_mode",
-    ## Game Details artwork visibility check (click first card, wait for 150ms fade, close)
+    ## Game Details artwork visibility + animated right details toggle & resize
     "click 370 340",
     "wait 350",
     "dump details_open",
+    "press 995 400",
+    "wait 32",
+    "move 900 400",
+    "wait 32",
+    "release 900 400",
+    "wait 64",
+    "dump details_resized",
+    "dblclick 895 400",
+    "wait 64",
+    "dump details_reset",
+    "click 877 31",
+    "wait 64",
+    "dump details_mid_hide",
+    "wait 220",
+    "dump details_hidden",
+    "click 877 31",
+    "wait 64",
+    "dump details_mid_reopen",
+    "wait 220",
+    "dump details_reopened",
     "key Escape",
-    "wait 150",
+    "wait 260",
+    ## Smooth animated left sidebar Ctrl+Alt+S collapse/expand + drag-resize & double-click reset
+    "key S Ctrl+Alt",
+    "wait 64",
+    "dump sidebar_mid_hide",
+    "wait 220",
+    "dump sidebar_hidden",
+    "key S Ctrl+Alt",
+    "wait 64",
+    "dump sidebar_mid_show",
+    "wait 220",
+    "dump sidebar_shown",
+    "press 254 400",
+    "wait 32",
+    "move 340 400",
+    "wait 32",
+    "release 340 400",
+    "wait 64",
+    "dump sidebar_resized",
+    "dblclick 340 400",
+    "wait 64",
+    "dump sidebar_reset",
     ## Scroll 5-column box-art GridView
     "wheel 800 450 -360",
     "dump grid_scrolled",
@@ -658,6 +701,18 @@ def main_run -> i64
   d_list = load_dump out_dir "list_mode"
   d_grid = load_dump out_dir "grid_mode"
   d_details = load_dump out_dir "details_open"
+  d_det_resized = load_dump out_dir "details_resized"
+  d_det_reset = load_dump out_dir "details_reset"
+  d_det_mid_hide = load_dump out_dir "details_mid_hide"
+  d_det_hidden = load_dump out_dir "details_hidden"
+  d_det_mid_reopen = load_dump out_dir "details_mid_reopen"
+  d_det_reopened = load_dump out_dir "details_reopened"
+  d_sb_mid_hide = load_dump out_dir "sidebar_mid_hide"
+  d_sb_hidden = load_dump out_dir "sidebar_hidden"
+  d_sb_mid_show = load_dump out_dir "sidebar_mid_show"
+  d_sb_shown = load_dump out_dir "sidebar_shown"
+  d_sb_resized = load_dump out_dir "sidebar_resized"
+  d_sb_reset = load_dump out_dir "sidebar_reset"
   d_scrolled = load_dump out_dir "grid_scrolled"
   d_drag = load_dump out_dir "after_drag"
 
@@ -816,6 +871,111 @@ def main_run -> i64
       break
   ok_det_art = det_found and (not det_src.is_empty) and det_op >= 0.95
   record tr "GUI Game Details Artwork Visibility" ok_det_art "found=$det_found, opacity=$det_op, src_len=${det_src.length}"
+
+  ## 2.10d Feature: Canonical Themed Header Icons (zero raw Unicode/emoji chrome)
+  mut hdr_icons: Array[String] = []
+  mut raw_hdr_unicode = false
+  for n in (all_nodes d_init)
+    if (n.f "y") < 64.0
+      if (n.s "t") == "Image"
+        isrc = n.s "src"
+        if isrc.starts_with "image://icon/"
+          hdr_icons.push isrc
+      if (n.s "t") == "Text"
+        txt = (n.s "text").trim
+        if (txt.contains "↓") or (txt.contains "🔔") or (txt.contains "⚙") or (txt.contains "↻")
+          raw_hdr_unicode = true
+  mut has_sbl = false
+  mut has_sbr = false
+  mut has_dl = false
+  mut has_notif = false
+  mut has_cfg = false
+  mut has_ref = false
+  for isrc in hdr_icons
+    if isrc.contains "sidebar-show-symbolic"
+      has_sbl = true
+    if isrc.contains "sidebar-right-symbolic"
+      has_sbr = true
+    if isrc.contains "download-symbolic"
+      has_dl = true
+    if isrc.contains "notifications-symbolic"
+      has_notif = true
+    if isrc.contains "configure-symbolic"
+      has_cfg = true
+    if isrc.contains "view-refresh-symbolic"
+      has_ref = true
+  ok_hdr_icons = has_sbl and has_sbr and has_dl and has_notif and has_cfg and has_ref and (not raw_hdr_unicode)
+  record tr "GUI Canonical Themed Header Icons" ok_hdr_icons "sbl=$has_sbl sbr=$has_sbr dl=$has_dl notif=$has_notif cfg=$has_cfg ref=$has_ref raw_unicode=$raw_hdr_unicode"
+
+  ## 2.10e Feature: Smooth Animated Left Sidebar (Ctrl+Alt+S) & Resize/Reset
+  mut sb_init_w = 0.0
+  mut sb_mid_hide_w = 0.0
+  mut sb_mid_inner_w = 0.0
+  mut sb_hidden_vis = false
+  mut sb_mid_show_w = 0.0
+  mut sb_shown_w = 0.0
+  mut sb_resized_w = 0.0
+  mut sb_reset_w = 0.0
+  for n in (all_nodes d_init)
+    if (n.s "id") == "sidebar"
+      sb_init_w = n.f "w"
+  for n in (all_nodes d_sb_mid_hide)
+    if (n.s "id") == "sidebar"
+      sb_mid_hide_w = n.f "w"
+    elif (n.s "id") == "sidebarInner"
+      sb_mid_inner_w = n.f "w"
+  for n in (all_nodes d_sb_hidden)
+    if (n.s "id") == "sidebar"
+      sb_hidden_vis = true
+  for n in (all_nodes d_sb_mid_show)
+    if (n.s "id") == "sidebar"
+      sb_mid_show_w = n.f "w"
+  for n in (all_nodes d_sb_shown)
+    if (n.s "id") == "sidebar"
+      sb_shown_w = n.f "w"
+  for n in (all_nodes d_sb_resized)
+    if (n.s "id") == "sidebar"
+      sb_resized_w = n.f "w"
+  for n in (all_nodes d_sb_reset)
+    if (n.s "id") == "sidebar"
+      sb_reset_w = n.f "w"
+  ok_sb_anim = sb_init_w >= 250.0 and sb_mid_hide_w > 10.0 and sb_mid_hide_w < sb_init_w - 10.0 and sb_mid_inner_w == sb_init_w and (not sb_hidden_vis) and sb_mid_show_w > 10.0 and sb_mid_show_w < sb_init_w - 10.0 and sb_shown_w == sb_init_w and sb_resized_w >= 330.0 and sb_reset_w == 254.0
+  record tr "GUI Smooth Left Sidebar Toggle, Resize & Reset" ok_sb_anim "init=$sb_init_w mid_hide=$sb_mid_hide_w(inner=$sb_mid_inner_w) hidden_vis=$sb_hidden_vis mid_show=$sb_mid_show_w shown=$sb_shown_w resized=$sb_resized_w reset=$sb_reset_w"
+
+  ## 2.10f Feature: Smooth Animated Right Details Pane Toggle & Resize/Reset
+  mut dp_open_w = 0.0
+  mut dp_resized_w = 0.0
+  mut dp_reset_w = 0.0
+  mut dp_mid_hide_w = 0.0
+  mut dp_mid_inner_w = 0.0
+  mut dp_hidden_vis = false
+  mut dp_mid_reopen_w = 0.0
+  mut dp_reopened_w = 0.0
+  for n in (all_nodes d_details)
+    if (n.s "id") == "detailsPane"
+      dp_open_w = n.f "w"
+  for n in (all_nodes d_det_resized)
+    if (n.s "id") == "detailsPane"
+      dp_resized_w = n.f "w"
+  for n in (all_nodes d_det_reset)
+    if (n.s "id") == "detailsPane"
+      dp_reset_w = n.f "w"
+  for n in (all_nodes d_det_mid_hide)
+    if (n.s "id") == "detailsPane"
+      dp_mid_hide_w = n.f "w"
+    elif (n.s "id") == "detailsPaneInner"
+      dp_mid_inner_w = n.f "w"
+  for n in (all_nodes d_det_hidden)
+    if (n.s "id") == "detailsPane"
+      dp_hidden_vis = true
+  for n in (all_nodes d_det_mid_reopen)
+    if (n.s "id") == "detailsPane"
+      dp_mid_reopen_w = n.f "w"
+  for n in (all_nodes d_det_reopened)
+    if (n.s "id") == "detailsPane"
+      dp_reopened_w = n.f "w"
+  ok_dp_anim = dp_open_w >= 400.0 and dp_resized_w >= 520.0 and dp_reset_w == 440.0 and dp_mid_hide_w > 10.0 and dp_mid_hide_w < dp_reset_w - 10.0 and dp_mid_inner_w == dp_reset_w and (not dp_hidden_vis) and dp_mid_reopen_w > 10.0 and dp_mid_reopen_w < dp_reset_w - 10.0 and dp_reopened_w == 440.0
+  record tr "GUI Smooth Right Details Toggle, Resize & Reset" ok_dp_anim "open=$dp_open_w resized=$dp_resized_w reset=$dp_reset_w mid_hide=$dp_mid_hide_w(inner=$dp_mid_inner_w) hidden_vis=$dp_hidden_vis mid_reopen=$dp_mid_reopen_w reopened=$dp_reopened_w"
 
   ## 2.11 Feature: Titlebar drag
   drag_title = find_header_title d_drag

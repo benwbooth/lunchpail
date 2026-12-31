@@ -72,6 +72,20 @@ ApplicationWindow {
     property bool librarySessionFullRestored: false
     property bool startupInitializationRequested: false
     property bool startupFirstFrameReported: false
+    property bool _animReady: false
+    property bool sidebarDragging: false
+    property bool detailsDragging: false
+    property real sidebarReveal: paneSettings.sidebarHidden ? 0.0 : 1.0
+    Behavior on sidebarReveal {
+        enabled: root._animReady && !root.sidebarDragging
+        NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+    }
+    readonly property bool detailsShown: gameDetails.panel_open && !paneSettings.detailsHidden
+    property real detailsReveal: root.detailsShown ? 1.0 : 0.0
+    Behavior on detailsReveal {
+        enabled: root._animReady && !root.detailsDragging
+        NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+    }
     /// Set when a later launch asked this instance to raise before the window
     /// was presented; the presentation hook then brings it to the front.
     property bool pendingRaise: false
@@ -172,8 +186,9 @@ ApplicationWindow {
     }
 
     function detailsPaneMaximumWidth() {
+        const effectiveSidebar = paneSettings.sidebarHidden ? 0 : library.sidebar_width
         return Math.max(detailsPaneMinimumWidth,
-                        Math.min(900, root.width - library.sidebar_width
+                        Math.min(900, root.width - effectiveSidebar
                                       - detailsPaneContentReserve))
     }
 
@@ -573,7 +588,8 @@ ApplicationWindow {
         if (!view)
             return false
 
-        contentLayout.ensurePolished()
+        if (typeof contentLayout.ensurePolished === "function")
+            contentLayout.ensurePolished()
         view.forceLayout()
 
         const savedPosition = root.gridMode
@@ -624,8 +640,10 @@ ApplicationWindow {
         // slots; its custom chrome belongs inside this full-window content.
         root.contentItem.width = root.width
         root.contentItem.height = root.height
-        root.contentItem.ensurePolished()
-        contentLayout.ensurePolished()
+        if (typeof root.contentItem.ensurePolished === "function")
+            root.contentItem.ensurePolished()
+        if (typeof contentLayout.ensurePolished === "function")
+            contentLayout.ensurePolished()
         if (!library.ready)
             return true // The completed catalog-error screen must be reachable.
         const view = gameViewLoader.item
@@ -671,7 +689,9 @@ ApplicationWindow {
                 && !root.startupFirstFrameReported && root.librarySessionFullRestored) {
             root.contentItem.width = root.width
             root.contentItem.height = root.height
+            if (typeof root.contentItem.ensurePolished === "function")
             root.contentItem.ensurePolished()
+            if (typeof contentLayout.ensurePolished === "function")
             contentLayout.ensurePolished()
             root.restoreLibrarySession()
         }
@@ -713,6 +733,9 @@ ApplicationWindow {
                                  + " detail_image=" + detailImage.status)
     }
     onFrameSwapped: {
+        if ((root.startupPresented || root.visible) && !root._animReady) {
+            root._animReady = true
+        }
         if (root.startupPresented && !root.automatedProbeRun && !root.startupFirstFrameReported) {
             root.startupFirstFrameReported = true
             console.log("LUNCHPAIL_FIRST_FRAME elapsed_ms=" + (Date.now() - root.startupCreatedAt)
@@ -9161,6 +9184,7 @@ ApplicationWindow {
                  && !root.librarySessionFullRestored
                  && !root.automatedProbeRun
         onTriggered: {
+            if (typeof contentLayout.ensurePolished === "function")
             contentLayout.ensurePolished()
             if (!root.librarySessionFilterApplied) {
                 searchField.text = platformSearch.initialize(
@@ -12152,6 +12176,12 @@ ApplicationWindow {
         enabled: !root.couchModeActive && !gameDetails.game_running
         onActivated: desktopAssistant.toggle()
     }
+    Shortcut {
+        sequence: "Ctrl+Alt+S"
+        context: Qt.WindowShortcut
+        enabled: !root.couchModeActive
+        onActivated: paneSettings.sidebarHidden = !paneSettings.sidebarHidden
+    }
     HandsFreeShortcut {
         objectName: "handsFreeShortcut"
         desktopController: desktopAssistant
@@ -12642,6 +12672,7 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     side: "left"
                     paneName: "platforms pane"
+                    shortcutText: "Ctrl+Alt+S"
                     shown: !paneSettings.sidebarHidden
                     onClicked: paneSettings.sidebarHidden = !paneSettings.sidebarHidden
                 }
@@ -12739,7 +12770,7 @@ ApplicationWindow {
                     side: "right"
                     paneName: "game details"
                     enabled: gameDetails.panel_open
-                    shown: gameDetails.panel_open && !paneSettings.detailsHidden
+                    shown: root.detailsShown
                     onClicked: paneSettings.detailsHidden = !paneSettings.detailsHidden
                 }
                 HeaderButton {
@@ -12770,41 +12801,145 @@ ApplicationWindow {
                     ToolTip.text: "Couch mode"
                 }
                 HeaderButton {
-                    text: "↓  " + downloadQueue.active_count
+                    id: downloadsHeaderButton
+                    objectName: "downloadsHeaderButton"
+                    text: ""
+                    implicitWidth: 62
+                    leftPadding: 8
+                    rightPadding: 8
                     active: downloadsDrawer.opened || romDownloadStatus.expanded
                     onClicked: romDownloadStatus.toggle()
+                    readonly property color iconTint: active ? "#ffcb84" : "#f4f7fb"
+                    contentItem: Item {
+                        implicitWidth: downloadsHeaderRow.implicitWidth
+                        implicitHeight: 18
+                        Row {
+                            id: downloadsHeaderRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 16
+                                height: 16
+                                sourceSize.width: 16
+                                sourceSize.height: 16
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                property color tint: downloadsHeaderButton.iconTint
+                                source: "image://icon/download-symbolic?r=d"
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: downloadQueue.active_count.toString()
+                                color: downloadsHeaderButton.iconTint
+                                font.family: Qt.application.font.family
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
                     ToolTip.visible: hovered
                     ToolTip.text: "ROM download queue"
+                    Accessible.name: "ROM download queue, " + downloadQueue.active_count + " active"
                 }
                 HeaderButton {
-                    text: "🔔  " + notificationHistory.count
+                    id: notificationsHeaderButton
+                    objectName: "notificationsHeaderButton"
+                    text: ""
                     implicitWidth: 62
                     leftPadding: 8
                     rightPadding: 8
                     active: notificationHistoryDialog.opened
                     onClicked: notificationHistoryDialog.open()
+                    readonly property color iconTint: active ? "#ffcb84" : "#f4f7fb"
+                    contentItem: Item {
+                        implicitWidth: notificationsHeaderRow.implicitWidth
+                        implicitHeight: 18
+                        Row {
+                            id: notificationsHeaderRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 16
+                                height: 16
+                                sourceSize.width: 16
+                                sourceSize.height: 16
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                property color tint: notificationsHeaderButton.iconTint
+                                source: "image://icon/notifications-symbolic|preferences-desktop-notification-symbolic|notifications?r=d"
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: notificationHistory.count.toString()
+                                color: notificationsHeaderButton.iconTint
+                                font.family: Qt.application.font.family
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
                     ToolTip.visible: hovered
                     ToolTip.text: "Notifications"
                     Accessible.name: "Notifications, " + notificationHistory.count + " saved"
                 }
                 HeaderButton {
-                    text: "⚙"
+                    id: settingsHeaderButton
+                    objectName: "settingsHeaderButton"
+                    text: ""
                     implicitWidth: 42
                     leftPadding: 0
                     rightPadding: 0
                     onClicked: root.openSettingsFor("")
+                    readonly property color iconTint: hovered ? "#ffffff" : "#f4f7fb"
+                    contentItem: Item {
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        Image {
+                            anchors.centerIn: parent
+                            width: 16
+                            height: 16
+                            sourceSize.width: 16
+                            sourceSize.height: 16
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            property color tint: settingsHeaderButton.iconTint
+                            source: "image://icon/configure-symbolic|configure?r=d"
+                        }
+                    }
                     ToolTip.visible: hovered
                     ToolTip.text: "Settings"
+                    Accessible.name: "Settings"
                 }
                 HeaderButton {
-                    text: library.loading ? "…" : "↻"
+                    id: refreshHeaderButton
+                    objectName: "refreshHeaderButton"
+                    text: ""
                     implicitWidth: 42
                     leftPadding: 0
                     rightPadding: 0
                     enabled: !library.loading
                     onClicked: library.reload()
+                    readonly property color iconTint: !enabled ? "#687488" : hovered ? "#ffffff" : "#f4f7fb"
+                    contentItem: Item {
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        Image {
+                            anchors.centerIn: parent
+                            width: 16
+                            height: 16
+                            sourceSize.width: 16
+                            sourceSize.height: 16
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            property color tint: refreshHeaderButton.iconTint
+                            source: "image://icon/view-refresh-symbolic|view-refresh?r=d"
+                        }
+                    }
                     ToolTip.visible: hovered
-                    ToolTip.text: "Refresh library"
+                    ToolTip.text: library.loading ? "Refreshing library…" : "Refresh library"
+                    Accessible.name: "Refresh library"
                 }
             }
 
@@ -12859,17 +12994,24 @@ ApplicationWindow {
         }
     }
 
-    Rectangle {
+    Item {
         id: sidebar
         enabled: root.desktopWorkspaceEnabled
         anchors.left: parent.left
         anchors.top: header.bottom
         anchors.bottom: statusBar.top
-        width: paneSettings.sidebarHidden ? 0 : library.sidebar_width
-        visible: width > 0
+        width: Math.round(library.sidebar_width * root.sidebarReveal)
+        visible: root.sidebarReveal > 0.005
         clip: true
-        color: root.panel
-        border.color: root.line
+
+        Rectangle {
+            id: sidebarInner
+            width: library.sidebar_width
+            height: parent.height
+            x: parent.width - width
+            color: root.panel
+            border.color: root.line
+            opacity: Math.min(1, root.sidebarReveal * 1.35)
 
         LibraryMenu {
             id: libraryNav
@@ -13278,46 +13420,63 @@ ApplicationWindow {
             }
         }
 
-        Item {
-            id: sidebarResizeHandle
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            width: 8
-            z: 20
-
-            Rectangle {
-                anchors.right: parent.right
-                anchors.rightMargin: 1
-                anchors.verticalCenter: parent.verticalCenter
-                width: sidebarResizeMouse.pressed || sidebarResizeHover.hovered ? 3 : 1
-                height: parent.height
-                radius: 2
-                color: sidebarResizeMouse.pressed ? root.accent
-                       : sidebarResizeHover.hovered ? root.accentCool : root.line
-            }
-            HoverHandler { id: sidebarResizeHover }
-            MouseArea {
-                id: sidebarResizeMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.SizeHorCursor
-                onPositionChanged: mouse => {
-                    if (!pressed)
-                        return
-                    const point = mapToItem(root.contentItem, mouse.x, mouse.y)
-                    library.preview_sidebar_width(Math.round(point.x))
-                }
-                onReleased: library.save_sidebar_state(platformSearchField.text,
-                                                        library.sidebar_width)
-                onDoubleClicked: {
-                    library.preview_sidebar_width(254)
-                    library.save_sidebar_state(platformSearchField.text, 254)
-                }
-            }
-            ToolTip.visible: sidebarResizeHover.hovered
-            ToolTip.text: "Drag to resize · double-click to reset"
         }
+    }
+
+    Item {
+        id: sidebarResizeHandle
+        enabled: root.desktopWorkspaceEnabled
+        x: Math.max(0, sidebar.width - 4)
+        anchors.top: header.bottom
+        anchors.bottom: statusBar.top
+        width: 9
+        visible: !paneSettings.sidebarHidden && root.sidebarReveal > 0.95
+        z: 80
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+            width: root.sidebarDragging || sidebarResizeHover.hovered ? 3 : 1
+            height: parent.height
+            radius: 2
+            color: root.sidebarDragging ? root.accent
+                   : sidebarResizeHover.hovered ? root.accentCool : root.line
+        }
+        HoverHandler { id: sidebarResizeHover }
+        MouseArea {
+            id: sidebarResizeMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SplitHCursor
+            onPressed: mouse => {
+                if (mouse.button !== Qt.LeftButton)
+                    return
+                root.sidebarDragging = true
+            }
+            onPositionChanged: mouse => {
+                if (!pressed || !root.sidebarDragging)
+                    return
+                const point = mapToItem(root.contentItem, mouse.x, mouse.y)
+                library.preview_sidebar_width(Math.round(point.x))
+            }
+            onReleased: {
+                if (root.sidebarDragging) {
+                    root.sidebarDragging = false
+                    library.save_sidebar_state(platformSearchField.text,
+                                               library.sidebar_width)
+                }
+            }
+            onCanceled: root.sidebarDragging = false
+            onDoubleClicked: {
+                root.sidebarDragging = false
+                library.preview_sidebar_width(254)
+                library.save_sidebar_state(platformSearchField.text, 254)
+            }
+        }
+        ToolTip.visible: sidebarResizeHover.hovered
+        ToolTip.text: "Drag to resize · double-click to reset"
     }
 
     Item {
@@ -13394,20 +13553,60 @@ ApplicationWindow {
                 Row {
                     spacing: 4
                     HeaderButton {
-                        text: "▦"
+                        id: gridModeButton
+                        text: ""
                         active: root.gridMode
                         implicitWidth: 41
                         leftPadding: 0
                         rightPadding: 0
                         onClicked: library.choose_view_mode("grid")
+                        readonly property color iconTint: active ? "#ffcb84" : "#f4f7fb"
+                        contentItem: Item {
+                            implicitWidth: 16
+                            implicitHeight: 16
+                            Image {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                sourceSize.width: 16
+                                sourceSize.height: 16
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                property color tint: gridModeButton.iconTint
+                                source: "image://icon/view-grid-symbolic|view-grid?r=d"
+                            }
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Grid view"
+                        Accessible.name: "Grid view"
                     }
                     HeaderButton {
-                        text: "☷"
+                        id: listModeButton
+                        text: ""
                         active: !root.gridMode
                         implicitWidth: 41
                         leftPadding: 0
                         rightPadding: 0
                         onClicked: library.choose_view_mode("list")
+                        readonly property color iconTint: active ? "#ffcb84" : "#f4f7fb"
+                        contentItem: Item {
+                            implicitWidth: 16
+                            implicitHeight: 16
+                            Image {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                sourceSize.width: 16
+                                sourceSize.height: 16
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                property color tint: listModeButton.iconTint
+                                source: "image://icon/view-list-symbolic|view-list-details?r=d"
+                            }
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "List view"
+                        Accessible.name: "List view"
                     }
                 }
             }
@@ -13687,7 +13886,7 @@ ApplicationWindow {
         anchors.top: header.bottom
         anchors.bottom: statusBar.top
         width: 10
-        visible: gameDetails.panel_open && !paneSettings.detailsHidden && root.couchWorkspace !== "game"
+        visible: root.detailsShown && root.detailsReveal > 0.95 && root.couchWorkspace !== "game"
         z: 80
         activeFocusOnTab: true
         Accessible.role: Accessible.Separator
@@ -13727,10 +13926,10 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.rightMargin: 1
             anchors.verticalCenter: parent.verticalCenter
-            width: detailsResizeMouse.pressed || detailsResizeHover.hovered ? 3 : 1
+            width: root.detailsDragging || detailsResizeHover.hovered ? 3 : 1
             height: parent.height
             radius: 2
-            color: detailsResizeMouse.pressed ? root.accent
+            color: root.detailsDragging ? root.accent
                    : detailsResizeHover.hovered ? root.accentCool : root.line
         }
         HoverHandler { id: detailsResizeHover }
@@ -13738,18 +13937,31 @@ ApplicationWindow {
             id: detailsResizeMouse
             anchors.fill: parent
             hoverEnabled: true
-            cursorShape: Qt.SizeHorCursor
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SplitHCursor
+            onPressed: mouse => {
+                if (mouse.button !== Qt.LeftButton)
+                    return
+                root.detailsDragging = true
+            }
             onPositionChanged: mouse => {
-                if (!pressed)
+                if (!pressed || !root.detailsDragging)
                     return
                 const point = mapToItem(root.contentItem, mouse.x, mouse.y)
                 library.preview_details_pane_width(
                             Math.round(root.clampDetailsPaneWidth(
                                            root.width - point.x)))
             }
-            onReleased: library.save_details_pane_width(
-                            library.details_pane_width)
+            onReleased: {
+                if (root.detailsDragging) {
+                    root.detailsDragging = false
+                    library.save_details_pane_width(library.details_pane_width)
+                }
+            }
+            onCanceled: root.detailsDragging = false
             onDoubleClicked: {
+                root.detailsDragging = false
                 library.preview_details_pane_width(440)
                 library.save_details_pane_width(440)
             }
@@ -13758,31 +13970,33 @@ ApplicationWindow {
         ToolTip.text: "Drag to resize · double-click to reset"
     }
 
-    Rectangle {
+    Item {
         id: detailsPane
+        readonly property bool couchOverlay: root.couchModeActive && root.couchWorkspace === "game"
+        readonly property int targetWidth: couchOverlay
+                                           ? Math.min(parent.width - 96, 900)
+                                           : root.clampDetailsPaneWidth(library.details_pane_width)
         enabled: root.desktopWorkspaceEnabled || root.couchWorkspace === "game"
-        parent: root.couchModeActive && root.couchWorkspace === "game"
-                ? couchDetailsHost : root.contentItem
-        z: root.couchModeActive && root.couchWorkspace === "game" ? 1002 : 0
+        parent: couchOverlay ? couchDetailsHost : root.contentItem
+        z: couchOverlay ? 1002 : 0
         anchors.right: parent.right
-        anchors.rightMargin: root.couchModeActive && root.couchWorkspace === "game"
-                            ? (parent.width - width) / 2 : 0
+        anchors.rightMargin: couchOverlay ? (parent.width - width) / 2 : 0
         anchors.top: parent.top
-        anchors.topMargin: root.couchModeActive && root.couchWorkspace === "game" ? 28 : header.height
+        anchors.topMargin: couchOverlay ? 28 : header.height
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.couchModeActive && root.couchWorkspace === "game" ? 28 : statusBar.height
-        width: root.couchModeActive && root.couchWorkspace === "game" ? Math.min(parent.width - 96, 900)
-               : gameDetails.panel_open && !paneSettings.detailsHidden
-               ? root.clampDetailsPaneWidth(library.details_pane_width) : 0
-        visible: width > 0
+        anchors.bottomMargin: couchOverlay ? 28 : statusBar.height
+        width: couchOverlay ? targetWidth : Math.round(targetWidth * root.detailsReveal)
+        visible: couchOverlay || root.detailsReveal > 0.005
         clip: true
-        color: "#101620"
-        border.color: root.line
 
-        Behavior on width {
-            enabled: (root.automatedProbeRun || root.startupFirstFrameReported) && !detailsResizeMouse.pressed
-            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
-        }
+        Rectangle {
+            id: detailsPaneInner
+            width: detailsPane.targetWidth
+            height: parent.height
+            x: 0
+            color: "#101620"
+            border.color: root.line
+            opacity: detailsPane.couchOverlay ? 1 : Math.min(1, root.detailsReveal * 1.35)
 
         Rectangle {
             id: detailHeader
@@ -13895,9 +14109,9 @@ ApplicationWindow {
 
         Popup {
             id: collectionMembershipPopup
-            x: Math.max(12, detailsPane.width - width - 14)
+            x: Math.max(12, detailsPaneInner.width - width - 14)
             y: detailHeader.height - 4
-            width: Math.min(320, detailsPane.width - 24)
+            width: Math.min(320, detailsPaneInner.width - 24)
             height: Math.min(390, membershipColumn.implicitHeight + 28)
             padding: 14
             modal: false
@@ -13980,10 +14194,10 @@ ApplicationWindow {
             blockNativeWheel: true
             ScrollBar.vertical: LbScrollBar {
                 id: detailScrollBar
-                parent: detailsPane
-                x: detailsPane.width - width - 5
+                parent: detailsPaneInner
+                x: detailsPaneInner.width - width - 5
                 y: detailHeader.height
-                height: detailsPane.height - detailHeader.height
+                height: detailsPaneInner.height - detailHeader.height
                 width: 10
                 policy: ScrollBar.AlwaysOn
                 visible: detailScroll.contentHeight > detailScroll.height
@@ -16249,6 +16463,7 @@ ApplicationWindow {
                     }
                 }
             }
+        }
         }
     }
 
