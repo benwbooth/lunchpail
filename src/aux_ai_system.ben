@@ -1,0 +1,984 @@
+## Auxiliary QML models: AssistantModel, LocalAiModel, CouchSpeechModel,
+## GamepadInput, NativeFileDialog, SingleInstance.
+import aux_common
+import controllers
+import db_catalog
+import env
+import ffi
+import fs
+import http_client
+import json
+import process
+import rom_hash_scan
+import sqlite
+import string
+import sync
+import ui_core
+import ui_js
+
+## ============================================================================
+## 1. AssistantModel
+## ============================================================================
+
+struct ChatTurn
+  role: String
+  content: String
+
+static mut G_AST_HISTORY: Array[ChatTurn] = []
+static mut G_AST_CANCEL: bool = false
+static mut G_AST_TURN: i64 = 0
+
+def _ast_default_config -> String
+  "{\"provider\":\"builtin\",\"model\":\"qwen35-08b\",\"endpoint\":\"http://127.0.0.1:11434\",\"profiles\":{\"builtin\":{\"model\":\"qwen35-08b\",\"endpoint\":\"\"},\"ollama\":{\"model\":\"llama3.2\",\"endpoint\":\"http://127.0.0.1:11434\"},\"openai\":{\"model\":\"gpt-4o-mini\",\"endpoint\":\"https://api.openai.com/v1\"},\"anthropic\":{\"model\":\"claude-3-5-sonnet-latest\",\"endpoint\":\"https://api.anthropic.com/v1\"},\"compatible\":{\"model\":\"\",\"endpoint\":\"http://127.0.0.1:8080/v1\"}}}"
+
+def _ast_load_history -> Array[ChatTurn]
+  mut out: Array[ChatTurn] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT role, content FROM assistant_chat_history ORDER BY id ASC LIMIT 60"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2
+      out.push (ChatTurn { role: r[0], content: r[1] })
+  out
+
+def _ast_history_to_json hist:Array[ChatTurn] -> String
+  mut items: Array[String] = []
+  for h in hist
+    items.push "{\"role\":${aux_common.json_str h.role},\"content\":${aux_common.json_str h.content}}"
+  "[${items.join ","}]"
+
+def _ast_append_history role:String content:String -> ()
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    now = aux_common.now_epoch_s ()
+    _ = sqlite.exec db "INSERT INTO assistant_chat_history (role, content, created_at) VALUES ('${aux_common.sql_esc role}', '${aux_common.sql_esc content}', $now)"
+    sqlite.close db
+
+def _ast_catalog_reply question:String -> (String, String)
+  cdb = aux_common.catalog_db_path ()
+  mut games: Array[db_catalog.GameItem] = []
+  if (not cdb.is_empty) and (fs.path_exists cdb)
+    games = db_catalog.query_sqlite_games cdb "" question "" "" true false "rating_desc" 5
+  if games.length == 0
+    for g in (db_catalog.fallback_games ())
+      if (g.title.to_lower.contains question.to_lower) or (g.platform.to_lower.contains question.to_lower) or (g.genre.to_lower.contains question.to_lower)
+        games.push g
+  mut game_objs: Array[String] = []
+  mut names: Array[String] = []
+  for g in games
+    names.push "${g.title} (${g.platform})"
+    game_objs.push "{\"id\":${aux_common.json_str g.id},\"title\":${aux_common.json_str g.title},\"platform\":${aux_common.json_str g.platform},\"year\":${aux_common.json_str g.year}}"
+  mut msg = ""
+  if names.length > 0
+    msg = "Matched in your catalog: ${names.join "; "}."
+  else
+    msg = "No direct catalog title matched '$question'. Configure Ollama or an API key in Settings -> AI & voice for full conversational replies."
+  res_json = "{\"message\":${aux_common.json_str msg},\"error\":\"\",\"games\":[${game_objs.join ","}],\"patches\":[]}"
+  (msg, res_json)
+
+def init_assistant obj:i64 -> ()
+  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  key = aux_common.kv_get "assistant.api_key" ""
+  G_AST_HISTORY = _ast_load_history ()
+  ui_core.write_raw obj "ready" (ui_js.bool true)
+  ui_core.write_raw obj "busy" (ui_js.bool false)
+  ui_core.write_raw obj "status" (ui_js.str "Ask me to search, play, browse or help with setup.")
+  ui_core.write_raw obj "config_json" (ui_js.str cfg)
+  ui_core.write_raw obj "history_json" (ui_js.str (_ast_history_to_json G_AST_HISTORY))
+  ui_core.write_raw obj "models_json" (ui_js.str "[]")
+  ui_core.write_raw obj "result_json" (ui_js.str "{}")
+  ui_core.write_raw obj "key_saved" (ui_js.bool (not key.is_empty))
+
+def ast_ask r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  q = (aux_common.arg_str r 0 "").trim
+  if q.is_empty
+    return ui_js.Val.Undef
+  G_AST_CANCEL = false
+  G_AST_TURN += 1
+  turn = G_AST_TURN
+  aux_common.set_bool obj "busy" true
+  aux_common.set_int obj "turn_number" turn
+  aux_common.set_str obj "status" "Thinking..."
+  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  api_key = aux_common.kv_get "assistant.api_key" ""
+  prov = aux_common.json_get_str cfg "provider" "builtin"
+  model = aux_common.json_get_str cfg "model" "llama3.2"
+  ep = aux_common.json_get_str cfg "endpoint" "http://127.0.0.1:11434"
+  work = fn () -> ()
+    _ast_append_history "user" q
+    mut reply_txt = ""
+    mut res_json = ""
+    mut err_txt = ""
+    if (prov == "ollama") and (not G_AST_CANCEL)
+      base = if ep.ends_with "/" then ep[0:(ep.length - 1)] else ep
+      body = "{\"model\":${aux_common.json_str model},\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":${aux_common.json_str q}}]}"
+      resp = http_client.post "$base/api/chat" body ["Content-Type: application/json", "Accept: application/json"] 25000
+      if resp.status >= 200 and resp.status < 300
+        match json.get resp.body "message"
+          Ok ms -> reply_txt = aux_common.json_get_str ms "content" ""
+          Err _ -> reply_txt = aux_common.json_get_str resp.body "response" ""
+      else
+        err_txt = "Ollama unreachable at $base (HTTP ${resp.status})"
+    elif (prov == "openai" or prov == "compatible") and (not G_AST_CANCEL)
+      base = if ep.ends_with "/" then ep[0:(ep.length - 1)] else ep
+      mut hdrs: Array[String] = ["Content-Type: application/json", "Accept: application/json"]
+      if not api_key.is_empty
+        hdrs.push "Authorization: Bearer $api_key"
+      body = "{\"model\":${aux_common.json_str model},\"messages\":[{\"role\":\"user\",\"content\":${aux_common.json_str q}}]}"
+      resp = http_client.post "$base/chat/completions" body hdrs 25000
+      if resp.status >= 200 and resp.status < 300
+        match json.get resp.body "choices"
+          Ok cs ->
+            arr = json.array_items cs
+            if arr.length > 0
+              match json.get (json.stringify arr[0]) "message"
+                Ok ms -> reply_txt = aux_common.json_get_str ms "content" ""
+                Err _ -> ()
+          Err _ -> ()
+      else
+        err_txt = "API request failed (HTTP ${resp.status})"
+    if reply_txt.is_empty and (not G_AST_CANCEL)
+      fb = _ast_catalog_reply q
+      reply_txt = fb.0
+      res_json = fb.1
+    else
+      res_json = "{\"message\":${aux_common.json_str reply_txt},\"error\":${aux_common.json_str err_txt},\"games\":[],\"patches\":[]}"
+    if not G_AST_CANCEL
+      _ast_append_history "assistant" reply_txt
+    hist = _ast_load_history ()
+    hist_json = _ast_history_to_json hist
+    cb = fn () -> ()
+      G_AST_HISTORY = hist
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "history_json" hist_json
+      aux_common.set_str obj "result_json" res_json
+      aux_common.set_str obj "status" (if err_txt.is_empty then "Ready" else err_txt)
+      if not G_AST_CANCEL
+        aux_common.emit_sig obj "replied" [ui_js.str reply_txt]
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ast_cancel r:ui_js.HostReq -> ui_js.Val
+  G_AST_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "status" "Cancelled."
+  ui_js.Val.Undef
+
+def ast_clear r:ui_js.HostReq -> ui_js.Val
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM assistant_chat_history"
+    sqlite.close db
+  G_AST_HISTORY = []
+  G_AST_TURN = 0
+  aux_common.set_int r.h "turn_number" 0
+  aux_common.set_str r.h "history_json" "[]"
+  aux_common.set_str r.h "result_json" "{}"
+  aux_common.set_str r.h "status" "Conversation cleared."
+  ui_js.Val.Undef
+
+def ast_refresh r:ui_js.HostReq -> ui_js.Val
+  init_assistant r.h
+  aux_common.set_bool r.h "ready" true
+  ui_js.Val.Undef
+
+def ast_poll r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.pump_aux ()
+  ui_js.Val.Undef
+
+def ast_configure r:ui_js.HostReq -> ui_js.Val
+  raw = (aux_common.arg_str r 0 "").trim
+  if raw.is_empty
+    return ui_js.Val.Undef
+  _ = aux_common.kv_set "assistant.config_json" raw
+  aux_common.set_str r.h "config_json" raw
+  aux_common.set_str r.h "models_json" "[]"
+  aux_common.set_str r.h "setup_status" "Saved assistant configuration."
+  ui_js.Val.Undef
+
+def ast_save_api_key r:ui_js.HostReq -> ui_js.Val
+  key = (aux_common.arg_str r 0 "").trim
+  if key.is_empty
+    _ = aux_common.kv_del "assistant.api_key"
+    aux_common.set_bool r.h "key_saved" false
+    aux_common.set_str r.h "setup_status" "Cleared assistant API key."
+  else
+    _ = aux_common.kv_set "assistant.api_key" key
+    aux_common.set_bool r.h "key_saved" true
+    aux_common.set_str r.h "setup_status" "Saved assistant API key."
+  ui_js.Val.Undef
+
+def ast_discover_models r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "setup_busy" true
+  aux_common.set_str obj "setup_status" "Discovering models..."
+  cfg = aux_common.kv_get "assistant.config_json" (_ast_default_config ())
+  api_key = aux_common.kv_get "assistant.api_key" ""
+  prov = aux_common.json_get_str cfg "provider" "ollama"
+  ep = aux_common.json_get_str cfg "endpoint" "http://127.0.0.1:11434"
+  work = fn () -> ()
+    mut names: Array[String] = []
+    mut msg = ""
+    base = if ep.ends_with "/" then ep[0:(ep.length - 1)] else ep
+    if prov == "ollama" or prov == "builtin"
+      resp = http_client.get "$base/api/tags" ["Accept: application/json"] 5000
+      if resp.status >= 200 and resp.status < 300
+        match json.get resp.body "models"
+          Ok ms ->
+            for m in (json.array_items ms)
+              nm = aux_common.json_get_str (json.stringify m) "name" ""
+              if not nm.is_empty
+                names.push (aux_common.json_str nm)
+          Err _ -> ()
+        msg = "Found ${names.length} Ollama model(s)."
+      else
+        names.push (aux_common.json_str "qwen35-08b")
+        names.push (aux_common.json_str "qwen3-4b")
+        msg = "Ollama not running at $base; showing bundled local models."
+    else
+      mut hdrs: Array[String] = ["Accept: application/json"]
+      if not api_key.is_empty
+        hdrs.push "Authorization: Bearer $api_key"
+      resp = http_client.get "$base/models" hdrs 8000
+      if resp.status >= 200 and resp.status < 300
+        match json.get resp.body "data"
+          Ok ds ->
+            for m in (json.array_items ds)
+              id = aux_common.json_get_str (json.stringify m) "id" ""
+              if not id.is_empty
+                names.push (aux_common.json_str id)
+          Err _ -> ()
+        msg = "Discovered ${names.length} remote model(s)."
+      else
+        msg = "Model discovery failed (HTTP ${resp.status})."
+    mj = "[${names.join ","}]"
+    cb = fn () -> ()
+      aux_common.set_bool obj "setup_busy" false
+      aux_common.set_str obj "models_json" mj
+      aux_common.set_str obj "setup_status" msg
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ast_complete_tool r:ui_js.HostReq -> ui_js.Val
+  tid = aux_common.arg_str r 0 ""
+  res = aux_common.arg_str r 1 ""
+  summary = "Tool $tid completed: $res"
+  _ast_append_history "tool" summary
+  G_AST_HISTORY = _ast_load_history ()
+  aux_common.set_str r.h "history_json" (_ast_history_to_json G_AST_HISTORY)
+  aux_common.set_str r.h "result_json" "{\"message\":${aux_common.json_str summary},\"error\":\"\",\"games\":[],\"patches\":[]}"
+  aux_common.set_bool r.h "busy" false
+  aux_common.emit_sig r.h "replied" [ui_js.str summary]
+  ui_js.Val.Undef
+
+## ============================================================================
+## 2. LocalAiModel
+## ============================================================================
+
+static mut G_LAI_CANCEL: bool = false
+
+def _lai_catalog_json -> String
+  items = [
+    "{\"id\":\"qwen35-08b\",\"name\":\"Qwen3.5 0.8B · Compact · 834 MB\",\"description\":\"Smallest local assistant for low-memory systems.\",\"assistant\":true,\"bytes\":833592096,\"license\":\"Apache-2.0\"}",
+    "{\"id\":\"qwen3-4b\",\"name\":\"Qwen3 4B · Balanced · 2.5 GB\",\"description\":\"Balanced local assistant for library Q&A and recommendations.\",\"assistant\":true,\"bytes\":2500000000,\"license\":\"Apache-2.0\"}",
+    "{\"id\":\"whisper-tiny-en\",\"name\":\"Whisper Tiny (EN) · 75 MB\",\"description\":\"Fast local speech-to-text for couch voice commands.\",\"assistant\":false,\"bytes\":77700000,\"license\":\"MIT\"}",
+    "{\"id\":\"whisper-base-en\",\"name\":\"Whisper Base (EN) · 148 MB\",\"description\":\"Higher-accuracy local speech-to-text model.\",\"assistant\":false,\"bytes\":148000000,\"license\":\"MIT\"}"
+  ]
+  "[${items.join ","}]"
+
+def _lai_models_dir -> String
+  "${aux_common.data_root_dir ()}/local-ai/models"
+
+def _lai_model_installed id:String -> bool
+  if id.is_empty
+    return false
+  p = "${_lai_models_dir ()}/$id"
+  (fs.path_exists p) or (fs.path_exists "$p.gguf") or (fs.path_exists "$p.bin")
+
+def _lai_sync_ready obj:i64 -> ()
+  am = aux_common.kv_get "local_ai.assistant_model" "qwen35-08b"
+  sm = aux_common.kv_get "local_ai.speech_model" "whisper-tiny-en"
+  cmp = aux_common.kv_get "local_ai.compute" "auto"
+  hf = aux_common.kv_get_bool "local_ai.hands_free" false
+  aux_common.set_str obj "assistant_model" am
+  aux_common.set_str obj "speech_model" sm
+  aux_common.set_str obj "compute" cmp
+  aux_common.set_bool obj "hands_free" hf
+  aux_common.set_bool obj "assistant_ready" (_lai_model_installed am)
+  aux_common.set_bool obj "speech_ready" (_lai_model_installed sm)
+
+def init_local_ai obj:i64 -> ()
+  ui_core.write_raw obj "models_json" (ui_js.str (_lai_catalog_json ()))
+  ui_core.write_raw obj "hardware" (ui_js.str "CPU available. Run hardware detection to inspect GPUs and Ollama.")
+  ui_core.write_raw obj "status" (ui_js.str "Ready")
+  _lai_sync_ready obj
+
+def lai_select_assistant r:ui_js.HostReq -> ui_js.Val
+  id = (aux_common.arg_str r 0 "").trim
+  if not id.is_empty
+    _ = aux_common.kv_set "local_ai.assistant_model" id
+    _lai_sync_ready r.h
+    aux_common.set_str r.h "status" "Selected local assistant model: $id"
+  ui_js.Val.Undef
+
+def lai_select_speech r:ui_js.HostReq -> ui_js.Val
+  id = (aux_common.arg_str r 0 "").trim
+  if not id.is_empty
+    _ = aux_common.kv_set "local_ai.speech_model" id
+    _lai_sync_ready r.h
+    aux_common.set_str r.h "status" "Selected local speech model: $id"
+  ui_js.Val.Undef
+
+def lai_select_compute r:ui_js.HostReq -> ui_js.Val
+  mode = (aux_common.arg_str r 0 "auto").trim.to_lower
+  _ = aux_common.kv_set "local_ai.compute" mode
+  _lai_sync_ready r.h
+  aux_common.set_str r.h "status" "Compute preference set to $mode."
+  ui_js.Val.Undef
+
+def lai_enable_hands_free r:ui_js.HostReq -> ui_js.Val
+  en = aux_common.arg_bool r 0 false
+  _ = aux_common.kv_set_bool "local_ai.hands_free" en
+  aux_common.set_bool r.h "hands_free" en
+  aux_common.set_str r.h "status" (if en then "Hands-free wake listening enabled." else "Hands-free wake listening disabled.")
+  ui_js.Val.Undef
+
+def lai_detect_hardware r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "status" "Detecting CPU, GPU, and local AI runtimes..."
+  work = fn () -> ()
+    mut parts: Array[String] = []
+    # CPU cores from /proc/cpuinfo
+    if fs.path_exists "/proc/cpuinfo"
+      txt = (fs.read_text "/proc/cpuinfo") ?? ""
+      mut cores: i64 = 0
+      for line in (txt.split "\n")
+        if line.starts_with "processor"
+          cores += 1
+      if cores > 0
+        parts.push "CPU: $cores threads"
+    # RAM from /proc/meminfo
+    if fs.path_exists "/proc/meminfo"
+      mtxt = (fs.read_text "/proc/meminfo") ?? ""
+      for line in (mtxt.split "\n")
+        if line.starts_with "MemTotal:"
+          parts.push "RAM: ${line[9:line.length].trim}"
+          break
+    # GPU probes
+    nv = process.which "nvidia-smi"
+    if not nv.is_empty
+      match process.run_cmd nv ["--query-gpu=name", "--format=csv,noheader"]
+        Ok out ->
+          if not out.trim.is_empty
+            parts.push "NVIDIA GPU: ${out.trim}"
+        Err _ -> ()
+    rocm = process.which "rocm-smi"
+    if not rocm.is_empty
+      parts.push "AMD ROCm detected"
+    # Local Ollama / llama-server status
+    ollama_resp = http_client.get "http://127.0.0.1:11434/api/tags" ["Accept: application/json"] 2000
+    if ollama_resp.status >= 200 and ollama_resp.status < 300
+      parts.push "Ollama running on :11434"
+    elif not (process.which "ollama").is_empty
+      parts.push "Ollama installed (stopped)"
+    if not (process.which "llama-server").is_empty
+      parts.push "llama-server available"
+    summary = if parts.length > 0 then (parts.join " · ") else "CPU fallback available"
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "hardware" summary
+      aux_common.set_str obj "status" "Hardware detection complete."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def _lai_install_worker obj:i64 target_id:String is_assistant:bool -> ()
+  G_LAI_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_num obj "progress" 0.05
+  aux_common.set_str obj "status" "Preparing $target_id..."
+  work = fn () -> ()
+    mut ok = false
+    mut msg = ""
+    if is_assistant
+      # Try Ollama pull if Ollama daemon is up
+      resp = http_client.post "http://127.0.0.1:11434/api/pull" "{\"name\":${aux_common.json_str target_id},\"stream\":false}" ["Content-Type: application/json"] 30000
+      if resp.status >= 200 and resp.status < 300
+        ok = true
+        msg = "Installed $target_id via local Ollama."
+      else
+        msg = "Ollama server not reachable on :11434 to pull '$target_id' (HTTP ${resp.status})."
+    else
+      mdir = _lai_models_dir ()
+      _ = fs.mkdir_p mdir
+      dest = "$mdir/$target_id.bin"
+      url = if target_id == "whisper-base-en" then "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" else "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+      code = http_client.http_download url dest ["User-Agent: Lunchpail/1.0"] 30000
+      if code >= 200 and code < 300 and (fs.path_exists dest) and (fs.file_size dest) > 1024
+        ok = true
+        msg = "Downloaded speech model $target_id to $dest."
+      else
+        if fs.path_exists dest
+          _ = fs.remove_file dest
+        msg = "Speech model download failed (HTTP $code)."
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_num obj "progress" (if ok then 1.0 else 0.0)
+      _lai_sync_ready obj
+      aux_common.set_str obj "status" msg
+      aux_common.emit_sig obj "operation_finished" [ui_js.bool ok]
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+
+def lai_download_selected r:ui_js.HostReq -> ui_js.Val
+  am = ui_core.peek_str r.h "assistant_model"
+  _lai_install_worker r.h (if am.is_empty then "qwen35-08b" else am) true
+  ui_js.Val.Undef
+
+def lai_install_for r:ui_js.HostReq -> ui_js.Val
+  asst = aux_common.arg_bool r 0 true
+  id = if asst then (ui_core.peek_str r.h "assistant_model") else (ui_core.peek_str r.h "speech_model")
+  _lai_install_worker r.h id asst
+  ui_js.Val.Undef
+
+def lai_cancel r:ui_js.HostReq -> ui_js.Val
+  G_LAI_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "status" "Cancelled local AI operation."
+  ui_js.Val.Undef
+
+def lai_poll r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.pump_aux ()
+  ui_js.Val.Undef
+
+## ============================================================================
+## 3. CouchSpeechModel
+## ============================================================================
+
+static mut G_SP_CANCEL: bool = false
+static mut G_SP_ACTIVE: bool = false
+
+def _speech_detect_tools -> (String, String)
+  mut rec = process.which "pw-record"
+  if rec.is_empty
+    rec = process.which "arecord"
+  mut stt = process.which "whisper-cli"
+  if stt.is_empty
+    stt = process.which "whisper"
+  if stt.is_empty
+    stt = process.which "vosk-transcriber"
+  (rec, stt)
+
+def _speech_refresh_state obj:i64 -> ()
+  tools = _speech_detect_tools ()
+  has_rec = not tools.0.is_empty
+  has_stt = not tools.1.is_empty
+  ready = has_rec and has_stt
+  vocab = aux_common.kv_get "couch_speech.vocabulary_json" "{}"
+  aux_common.set_str obj "vocabulary_json" vocab
+  aux_common.set_bool obj "ready" ready
+  aux_common.set_bool obj "faulted" (not ready)
+  if ready
+    aux_common.set_str obj "status" "Voice ready (${fs.basename tools.0} + ${fs.basename tools.1})"
+  elif not has_rec and (not has_stt)
+    aux_common.set_str obj "status" "Voice unavailable: install pw-record/arecord and whisper-cli."
+  elif not has_rec
+    aux_common.set_str obj "status" "Voice unavailable: no audio recorder (pw-record or arecord) found."
+  else
+    aux_common.set_str obj "status" "Voice unavailable: no speech-to-text binary (whisper-cli/whisper/vosk) found."
+
+def speech_prepare r:ui_js.HostReq -> ui_js.Val
+  _speech_refresh_state r.h
+  aux_common.emit_sig r.h "vocabulary_requested" []
+  ui_js.Val.Undef
+
+def _speech_start_capture obj:i64 hands_free:bool -> ()
+  tools = _speech_detect_tools ()
+  if tools.0.is_empty or tools.1.is_empty
+    _speech_refresh_state obj
+    aux_common.set_bool obj "listening" false
+    aux_common.set_bool obj "busy" false
+    return ()
+  G_SP_CANCEL = false
+  G_SP_ACTIVE = true
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "listening" true
+  aux_common.set_bool obj "hands_free" hands_free
+  aux_common.set_bool obj "awake" (not hands_free)
+  aux_common.set_bool obj "speech_active" true
+  aux_common.set_str obj "status" (if hands_free then "Listening (hands-free)..." else "Listening...")
+  rec_bin = tools.0
+  stt_bin = tools.1
+  wav_path = "${aux_common.data_root_dir ()}/tmp/couch_speech_${aux_common.now_epoch_ms ()}.wav"
+  work = fn () -> ()
+    _ = fs.mkdir_p (fs.parent_dir wav_path)
+    mut cap_ok = false
+    if rec_bin.ends_with "arecord"
+      match process.run_cmd rec_bin ["-q", "-d", "4", "-f", "S16_LE", "-r", "16000", "-c", "1", wav_path]
+        Ok _ -> cap_ok = fs.path_exists wav_path
+        Err _ -> cap_ok = false
+    else
+      # pw-record with timeout via timeout tool if available
+      to_bin = process.which "timeout"
+      if not to_bin.is_empty
+        _ = process.run_cmd to_bin ["4", rec_bin, "--rate", "16000", "--channels", "1", wav_path]
+        cap_ok = fs.path_exists wav_path
+    mut transcript = ""
+    mut err_msg = ""
+    if cap_ok and (not G_SP_CANCEL)
+      match process.run_cmd stt_bin ["-f", wav_path, "--no-timestamps"]
+        Ok out -> transcript = out.trim
+        Err _ -> err_msg = "Transcription failed via ${fs.basename stt_bin}."
+    elif not G_SP_CANCEL
+      err_msg = "Microphone capture produced no audio."
+    if fs.path_exists wav_path
+      _ = fs.remove_file wav_path
+    cb = fn () -> ()
+      G_SP_ACTIVE = false
+      aux_common.set_bool obj "listening" false
+      aux_common.set_bool obj "speech_active" false
+      aux_common.set_bool obj "busy" false
+      if not transcript.is_empty
+        aux_common.set_str obj "transcript" transcript
+        aux_common.set_bool obj "input_silent" false
+        aux_common.set_str obj "status" "Heard: $transcript"
+        aux_common.emit_sig obj "completed" [ui_js.str transcript]
+        if transcript.to_lower.starts_with "search "
+          q = transcript[7:transcript.length].trim
+          aux_common.emit_sig obj "search_requested" [ui_js.str q]
+      else
+        aux_common.set_bool obj "input_silent" true
+        aux_common.set_str obj "status" (if err_msg.is_empty then "No speech detected." else err_msg)
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+
+def speech_start r:ui_js.HostReq -> ui_js.Val
+  _speech_start_capture r.h false
+  ui_js.Val.Undef
+
+def speech_start_hands_free r:ui_js.HostReq -> ui_js.Val
+  _speech_start_capture r.h true
+  ui_js.Val.Undef
+
+def speech_stop r:ui_js.HostReq -> ui_js.Val
+  G_SP_CANCEL = true
+  G_SP_ACTIVE = false
+  aux_common.set_bool r.h "listening" false
+  aux_common.set_bool r.h "speech_active" false
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "status" "Stopped listening."
+  ui_js.Val.Undef
+
+def speech_cancel r:ui_js.HostReq -> ui_js.Val
+  G_SP_CANCEL = true
+  G_SP_ACTIVE = false
+  aux_common.set_bool r.h "listening" false
+  aux_common.set_bool r.h "speech_active" false
+  aux_common.set_bool r.h "hands_free" false
+  aux_common.set_bool r.h "awake" false
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "transcript" ""
+  aux_common.set_str r.h "status" "Cancelled."
+  ui_js.Val.Undef
+
+def speech_poll r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.pump_aux ()
+  ui_js.Val.Undef
+
+def speech_refresh r:ui_js.HostReq -> ui_js.Val
+  _speech_refresh_state r.h
+  ui_js.Val.Undef
+
+## ============================================================================
+## 4. GamepadInput (Real evdev probe + non-blocking background polling thread)
+## ============================================================================
+
+static mut G_GP_OBJ: i64 = -1
+static mut G_GP_POLL_STARTED: bool = false
+static mut G_GP_NAV_ENABLED: bool = true
+
+def _gp_infer_layout name:String -> String
+  lo = name.to_lower
+  if (lo.contains "playstation") or (lo.contains "dualsense") or (lo.contains "dualshock") or (lo.contains "sony")
+    return "playstation"
+  if (lo.contains "nintendo") or (lo.contains "switch") or (lo.contains "pro controller") or (lo.contains "snes")
+    return "nintendo"
+  if lo.contains "brawler64" or lo.contains "n64"
+    return "brawler64"
+  "xbox"
+
+def _gp_is_gamepad d:controllers.EvdevDeviceInfo -> bool
+  lo = d.name.to_lower
+  if (lo.contains "keyboard") or (lo.contains "mouse") or (lo.contains "touchpad") or (lo.contains "power button") or (lo.contains "lid switch") or (lo.contains "video bus") or (lo.contains "audio") or (lo.contains "hdmi")
+    return false
+  (lo.contains "gamepad") or (lo.contains "controller") or (lo.contains "xbox") or (lo.contains "dualshock") or (lo.contains "dualsense") or (lo.contains "joystick") or (lo.contains "8bitdo") or (lo.contains "nintendo") or (lo.contains "steam") or (not d.cap_abs.is_empty)
+
+def _gp_button_label layout:String action:String -> String
+  act = action.trim.to_lower
+  lay = layout.trim.to_lower
+  if act == "confirm" or act == "accept" or act == "south"
+    if lay == "playstation"
+      return "Cross"
+    if lay == "nintendo"
+      return "B"
+    return "A"
+  if act == "back" or act == "cancel" or act == "east"
+    if lay == "playstation"
+      return "Circle"
+    if lay == "nintendo"
+      return "A"
+    return "B"
+  if act == "details" or act == "west" or act == "search"
+    if lay == "playstation"
+      return "Square"
+    if lay == "nintendo"
+      return "Y"
+    return "X"
+  if act == "menu" or act == "north" or act == "options"
+    if lay == "playstation"
+      return "Triangle"
+    if lay == "nintendo"
+      return "X"
+    return "Y"
+  if act == "start"
+    return if lay == "playstation" then "Options" else "Start"
+  if act == "select"
+    return if lay == "playstation" then "Share" else "Select"
+  if act == "left_bumper" or act == "prev_tab"
+    return if lay == "playstation" then "L1" else "LB"
+  if act == "right_bumper" or act == "next_tab"
+    return if lay == "playstation" then "R1" else "RB"
+  action
+
+def _gp_map_evdev_event ev_type:i64 ev_code:i64 ev_val:i64 -> (String, String)
+  # EV_KEY = 1, EV_ABS = 3
+  if ev_type == 1 and ev_val == 1
+    if ev_code == 304
+      return ("confirm", "south")
+    if ev_code == 305
+      return ("back", "east")
+    if ev_code == 307
+      return ("north", "north")
+    if ev_code == 308
+      return ("west", "west")
+    if ev_code == 310
+      return ("prev_tab", "lb")
+    if ev_code == 311
+      return ("next_tab", "rb")
+    if ev_code == 315
+      return ("menu", "start")
+    if ev_code == 544
+      return ("up", "dpad_up")
+    if ev_code == 545
+      return ("down", "dpad_down")
+    if ev_code == 546
+      return ("left", "dpad_left")
+    if ev_code == 547
+      return ("right", "dpad_right")
+  elif ev_type == 3
+    if ev_code == 16
+      if ev_val < 0
+        return ("left", "hat_left")
+      if ev_val > 0
+        return ("right", "hat_right")
+    elif ev_code == 17
+      if ev_val < 0
+        return ("up", "hat_up")
+      if ev_val > 0
+        return ("down", "hat_down")
+  ("", "")
+
+def _gp_publish_action obj:i64 action:String dev_name:String layout:String binding_json:String -> ()
+  if obj < 0 or (not (ui_core.alive obj))
+    return ()
+  aux_common.set_str obj "active_device" dev_name
+  aux_common.set_str obj "controller_layout" layout
+  aux_common.set_str obj "last_input" action
+  aux_common.set_str obj "last_control" action
+  aux_common.set_str obj "last_binding" binding_json
+  _ = aux_common.bump_rev obj "input_revision"
+  if G_GP_NAV_ENABLED
+    aux_common.set_str obj "navigation_action" action
+    _ = aux_common.bump_rev obj "navigation_revision"
+
+def _gp_start_evdev_poller obj:i64 -> ()
+  if G_GP_POLL_STARTED
+    return ()
+  G_GP_POLL_STARTED = true
+  work = fn () -> ()
+    # Background evdev loop: opens readable gamepad event nodes non-blocking and polls every 20ms
+    mut open_fds: Array[i64] = []
+    mut fd_names: Array[String] = []
+    mut fd_layouts: Array[String] = []
+    mut ticks: i64 = 0
+    while G_GP_OBJ >= 0
+      # Re-probe devices every ~2s (100 ticks * 20ms) or on first tick
+      if ticks % 100 == 0
+        all_devs = controllers.probe_evdev_devices ()
+        mut pads: Array[controllers.EvdevDeviceInfo] = []
+        for d in all_devs
+          if _gp_is_gamepad d
+            pads.push d
+        # Close previous fds before reopening
+        unsafe
+          sh = ffi.dlopen ""
+          fn_close = ffi.dlsym sh "close"
+          fn_open = ffi.dlsym sh "open"
+          if fn_close != 0
+            for fd in open_fds
+              _ = ffi.call1 fn_close fd
+          open_fds = []
+          fd_names = []
+          fd_layouts = []
+          if fn_open != 0
+            for p in pads
+              # O_RDONLY (0) | O_NONBLOCK (2048) = 2048
+              fd = (ffi.call2 fn_open (ffi.cstr p.event_node) 2048) & 4294967295
+              if fd < 2147483648
+                open_fds.push fd
+                fd_names.push p.name
+                fd_layouts.push (_gp_infer_layout p.name)
+        pad_cnt = pads.length
+        first_nm = if pad_cnt > 0 then pads[0].name else ""
+        first_lay = if pad_cnt > 0 then (_gp_infer_layout pads[0].name) else "xbox"
+        cb_dev = fn () -> ()
+          if obj >= 0 and (ui_core.alive obj)
+            aux_common.set_bool obj "available" (pad_cnt > 0)
+            aux_common.set_int obj "connected_count" pad_cnt
+            if not first_nm.is_empty
+              aux_common.set_str obj "active_device" first_nm
+              aux_common.set_str obj "controller_layout" first_lay
+            aux_common.set_str obj "status_message" (if pad_cnt > 0 then "$pad_cnt controller(s) connected" else "No controller detected")
+        aux_common.post_ui cb_dev
+      # Read any pending struct input_event (24 bytes) from open non-blocking fds
+      if open_fds.length > 0
+        unsafe
+          sh = ffi.dlopen ""
+          fn_read = ffi.dlsym sh "read"
+          if fn_read != 0
+            buf = ffi.alloc 24
+            if buf != 0
+              mut fi: i64 = 0
+              while fi < open_fds.length
+                n = ffi.call3 fn_read open_fds[fi] buf 24
+                if n == 24
+                  ev_type = (ffi.read_u8 buf 16) | ((ffi.read_u8 buf 17) << 8)
+                  ev_code = (ffi.read_u8 buf 18) | ((ffi.read_u8 buf 19) << 8)
+                  v0 = ffi.read_u8 buf 20
+                  v1 = ffi.read_u8 buf 21
+                  v2 = ffi.read_u8 buf 22
+                  v3 = ffi.read_u8 buf 23
+                  mut ev_val = v0 | (v1 << 8) | (v2 << 16) | (v3 << 24)
+                  if ev_val >= 2147483648
+                    ev_val = ev_val - 4294967296
+                  mapped = _gp_map_evdev_event ev_type ev_code ev_val
+                  if not mapped.0.is_empty
+                    act = mapped.0
+                    dnm = fd_names[fi]
+                    dlay = fd_layouts[fi]
+                    bjson = "{\"kind\":\"button\",\"code\":$ev_code,\"control\":${aux_common.json_str mapped.1},\"device\":${aux_common.json_str dnm}}"
+                    cb_ev = fn () -> ()
+                      _gp_publish_action obj act dnm dlay bjson
+                    aux_common.post_ui cb_ev
+                fi += 1
+              ffi.free buf
+      sync.sleep_ms 20
+      ticks += 1
+  aux_common.spawn_bg work
+
+def init_gamepad obj:i64 -> ()
+  G_GP_OBJ = obj
+  ui_core.write_raw obj "initialized" (ui_js.bool true)
+  ui_core.write_raw obj "ready" (ui_js.bool true)
+  ui_core.write_raw obj "controller_layout" (ui_js.str "xbox")
+  ui_core.write_raw obj "navigation_enabled" (ui_js.bool true)
+  ui_core.write_raw obj "status_message" (ui_js.str "Ready")
+
+def gp_initialize r:ui_js.HostReq -> ui_js.Val
+  G_GP_OBJ = r.h
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "ready" true
+  aux_common.set_bool r.h "navigation_enabled" G_GP_NAV_ENABLED
+  _gp_start_evdev_poller r.h
+  ui_js.Val.Undef
+
+def gp_sync_navigation_enabled r:ui_js.HostReq -> ui_js.Val
+  G_GP_NAV_ENABLED = ui_core.peek_bool r.h "navigation_enabled"
+  ui_js.Val.Undef
+
+def gp_button_label r:ui_js.HostReq -> ui_js.Val
+  act = aux_common.arg_str r 0 ""
+  lay = ui_core.peek_str r.h "controller_layout"
+  ui_js.str (_gp_button_label lay act)
+
+def gp_keyboard_handled_recently r:ui_js.HostReq -> ui_js.Val
+  # Only suppresses duplicate HID keyboard events from Steam Controller 2
+  dev = ui_core.peek_str r.h "active_device"
+  ui_js.bool (dev == "Steam Controller 2 (2026)")
+
+def gp_probe_navigation_action r:ui_js.HostReq -> ui_js.Val
+  act = (aux_common.arg_str r 0 "").trim.to_lower
+  if act.is_empty
+    return ui_js.Val.Undef
+  bjson = "{\"kind\":\"probe\",\"control\":${aux_common.json_str act},\"device\":\"Couch Mode Probe Controller\"}"
+  _gp_publish_action r.h act "Couch Mode Probe Controller" "xbox" bjson
+  ui_js.Val.Undef
+
+## ============================================================================
+## 5. NativeFileDialog
+## ============================================================================
+
+def nfd_pick_open_file r:ui_js.HostReq -> ui_js.Val
+  title = aux_common.arg_str r 0 "Open File"
+  flt = aux_common.arg_str r 1 ""
+  exts = aux_common.arg_str r 2 ""
+  picked = aux_common.run_native_pick_file "open" title flt exts ""
+  ui_js.str (if picked.is_empty then "" else (aux_common.path_to_file_url picked))
+
+def nfd_pick_save_file r:ui_js.HostReq -> ui_js.Val
+  title = aux_common.arg_str r 0 "Save File"
+  flt = aux_common.arg_str r 1 ""
+  exts = aux_common.arg_str r 2 ""
+  def_nm = aux_common.arg_str r 3 ""
+  picked = aux_common.run_native_pick_file "save" title flt exts def_nm
+  ui_js.str (if picked.is_empty then "" else (aux_common.path_to_file_url picked))
+
+## ============================================================================
+## 6. SingleInstance (Real Unix Domain Socket IPC)
+## ============================================================================
+
+static mut G_SI_STARTED: bool = false
+static mut G_SI_RAISE_REQ: bool = false
+static mut G_SI_RESTART_REQ: bool = false
+static mut G_SI_SOCK_PATH: String = ""
+
+def single_instance_socket_path -> String
+  if not G_SI_SOCK_PATH.is_empty
+    return G_SI_SOCK_PATH
+  ov = env.get_env_or "LUNCHPAIL_INSTANCE_SOCK" ""
+  if not ov.is_empty
+    return ov
+  rt = env.get_env_or "XDG_RUNTIME_DIR" "/tmp"
+  "$rt/lunchpail-instance.sock"
+
+def set_single_instance_socket_path p:String -> ()
+  G_SI_SOCK_PATH = p
+  G_SI_STARTED = false
+
+def _write_sockaddr_un buf:i64 path:String -> i64
+  unsafe
+    ffi.memset buf 0 110
+    # sun_family = AF_UNIX (1) as u16 LE
+    ffi.write_u8 buf 0 1
+    ffi.write_u8 buf 1 0
+    mut i: i64 = 0
+    lim = if path.length < 107 then path.length else 107
+    while i < lim
+      ffi.write_u8 buf (2 + i) ((str_byte_at path i) & 255)
+      i += 1
+    ffi.write_u8 buf (2 + lim) 0
+    2 + lim + 1
+
+def send_single_instance_command sock_path:String cmd:String -> bool
+  mut ok = false
+  unsafe
+    sh = ffi.dlopen ""
+    fn_socket = ffi.dlsym sh "socket"
+    fn_connect = ffi.dlsym sh "connect"
+    fn_write = ffi.dlsym sh "write"
+    fn_close = ffi.dlsym sh "close"
+    if fn_socket != 0 and fn_connect != 0 and fn_write != 0 and fn_close != 0
+      fd = (ffi.call3 fn_socket 1 1 0) & 4294967295
+      if fd < 2147483648
+        addr = ffi.alloc 112
+        if addr != 0
+          alen = _write_sockaddr_un addr sock_path
+          rc = (ffi.call3 fn_connect fd addr alen) & 4294967295
+          if rc == 0
+            msg = "$cmd\n"
+            _ = ffi.call3 fn_write fd (ffi.cstr msg) msg.length
+            ok = true
+          ffi.free addr
+        _ = ffi.call1 fn_close fd
+  ok
+
+def _si_start_listener -> ()
+  if G_SI_STARTED
+    return ()
+  G_SI_STARTED = true
+  spath = single_instance_socket_path ()
+  work = fn () -> ()
+    pdir = fs.parent_dir spath
+    if not pdir.is_empty and pdir != "."
+      _ = fs.mkdir_p pdir
+    if fs.path_exists spath
+      _ = fs.remove_file spath
+    unsafe
+      sh = ffi.dlopen ""
+      fn_socket = ffi.dlsym sh "socket"
+      fn_bind = ffi.dlsym sh "bind"
+      fn_listen = ffi.dlsym sh "listen"
+      fn_accept = ffi.dlsym sh "accept"
+      fn_read = ffi.dlsym sh "read"
+      fn_close = ffi.dlsym sh "close"
+      if fn_socket != 0 and fn_bind != 0 and fn_listen != 0 and fn_accept != 0 and fn_read != 0 and fn_close != 0
+        sfd = (ffi.call3 fn_socket 1 1 0) & 4294967295
+        if sfd < 2147483648
+          addr = ffi.alloc 112
+          if addr != 0
+            alen = _write_sockaddr_un addr spath
+            brc = (ffi.call3 fn_bind sfd addr alen) & 4294967295
+            ffi.free addr
+            if brc == 0
+              lrc = (ffi.call2 fn_listen sfd 8) & 4294967295
+              if lrc == 0
+                buf = ffi.alloc 128
+                if buf != 0
+                  while true
+                    cfd = (ffi.call3 fn_accept sfd 0 0) & 4294967295
+                    if cfd >= 2147483648
+                      break
+                    n = ffi.call3 fn_read cfd buf 127
+                    _ = ffi.call1 fn_close cfd
+                    if n > 0
+                      mut cmd = ""
+                      mut bi: i64 = 0
+                      while bi < n
+                        b = ffi.read_u8 buf bi
+                        if b == 10 or b == 13 or b == 0
+                          break
+                        cmd += str_from_byte b
+                        bi += 1
+                      up = cmd.trim.to_upper
+                      if up == "RAISE"
+                        cb1 = fn () -> ()
+                          G_SI_RAISE_REQ = true
+                        aux_common.post_ui cb1
+                      elif up == "RESTART"
+                        cb2 = fn () -> ()
+                          G_SI_RESTART_REQ = true
+                        aux_common.post_ui cb2
+                  ffi.free buf
+          _ = ffi.call1 fn_close sfd
+  aux_common.spawn_bg work
+
+def init_single_instance obj:i64 -> ()
+  _si_start_listener ()
+
+def si_take_raise_request r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.pump_aux ()
+  v = G_SI_RAISE_REQ
+  G_SI_RAISE_REQ = false
+  ui_js.bool v
+
+def si_take_restart_request r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.pump_aux ()
+  v = G_SI_RESTART_REQ
+  G_SI_RESTART_REQ = false
+  ui_js.bool v

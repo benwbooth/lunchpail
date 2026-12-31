@@ -1,0 +1,1875 @@
+## Auxiliary QML models: EmulatorManagerModel, EmulatorUpdateModel, LaunchProfileManagerModel,
+## LibraryAuditModel, MediaAuditModel, FirmwareAuditModel.
+import artwork
+import artwork_fetcher
+import aux_common
+import db_catalog
+import env
+import fs
+import json
+import process
+import rom_hash_scan
+import sqlite
+import string
+import ui_core
+import ui_js
+
+## ============================================================================
+## 1. EmulatorManagerModel
+## ============================================================================
+
+struct EmuRow
+  id: String
+  name: String
+  manager: String
+  package_id: String
+  detail: String
+  source: String
+  status: String
+  platforms: String
+  binary_path: String
+  recommended: bool
+  installed: bool
+  can_install: bool
+  can_update: bool
+  can_uninstall: bool
+
+static mut G_EMU_ALL: Array[EmuRow] = []
+static mut G_EMU_FILTERED: Array[i64] = []
+static mut G_EMU_SEARCH: String = ""
+static mut G_EMU_STATUS: String = ""
+static mut G_EMU_PLAT_SCOPE: String = ""
+static mut G_EMU_GAME_UID: String = ""
+static mut G_EMU_GAME_TITLE: String = ""
+
+def _emu_flatpak_id eid:String -> String
+  if eid == "retroarch"
+    return "org.libretro.RetroArch"
+  if eid == "dolphin"
+    return "org.DolphinEmu.dolphin-emu"
+  if eid == "duckstation"
+    return "org.duckstation.DuckStation"
+  if eid == "pcsx2"
+    return "net.pcsx2.PCSX2"
+  if eid == "mgba"
+    return "io.mgba.mGBA"
+  if eid == "snes9x"
+    return "com.snes9x.Snes9x"
+  if eid == "mame"
+    return "org.mamedev.MAME"
+  ""
+
+def _emu_detect_all_sync -> Array[EmuRow]
+  sdb = aux_common.ensure_aux_schema ()
+  base = db_catalog.detect_system_emulators sdb
+  fp_bin = process.which "flatpak"
+  mut fp_installed = ""
+  if not fp_bin.is_empty
+    match process.run_cmd fp_bin ["list", "--app", "--columns=application"]
+      Ok out -> fp_installed = out
+      Err _ -> fp_installed = ""
+  mut out: Array[EmuRow] = []
+  for e in base
+    pkg = _emu_flatpak_id e.id
+    mut is_fp = (not pkg.is_empty) and (fp_installed.contains pkg)
+    mut inst = e.installed or is_fp
+    mut mgr = if is_fp then "flatpak" else (if e.installed then "system" else (if not fp_bin.is_empty then "flatpak" else "system"))
+    mut src = if is_fp then "Flathub (Flatpak)" else (if e.installed then e.binary_path else "Flathub")
+    mut st = if inst then "installed" else "available"
+    mut det = "${e.platforms}"
+    if inst and (not e.binary_path.is_empty)
+      det = "${e.platforms} · ${e.binary_path}"
+    out.push (EmuRow {
+      id: e.id, name: e.name, manager: mgr, package_id: pkg,
+      detail: det, source: src, status: st, platforms: e.platforms,
+      binary_path: e.binary_path, recommended: (e.id == "retroarch" or e.id == "dolphin" or e.id == "duckstation"),
+      installed: inst, can_install: (not inst) and (not fp_bin.is_empty) and (not pkg.is_empty),
+      can_update: is_fp, can_uninstall: is_fp
+    })
+  out
+
+def _emu_scope_key scope:String -> String
+  sc = scope.trim.to_lower
+  if sc == "game" and (not G_EMU_GAME_UID.is_empty)
+    return "game:$G_EMU_GAME_UID"
+  if not G_EMU_PLAT_SCOPE.is_empty
+    return "platform:$G_EMU_PLAT_SCOPE"
+  "global"
+
+def _emu_get_default scope:String -> String
+  sk = _emu_scope_key scope
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return ""
+  rows = sqlite.query db "SELECT emulator_id FROM emulator_preferences WHERE scope_key='${aux_common.sql_esc sk}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0
+    return rows[0][0]
+  ""
+
+def _emu_rebuild_filter obj:i64 -> ()
+  q = G_EMU_SEARCH.trim.to_lower
+  st = G_EMU_STATUS.trim.to_lower
+  ps = G_EMU_PLAT_SCOPE.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut inst_n: i64 = 0
+  mut avail_n: i64 = 0
+  mut i: i64 = 0
+  while i < G_EMU_ALL.length
+    e = G_EMU_ALL[i]
+    if e.installed
+      inst_n += 1
+    else
+      avail_n += 1
+    mut ok = true
+    if (not st.is_empty) and st != "all"
+      if st == "installed" and (not e.installed)
+        ok = false
+      elif st == "available" and e.installed
+        ok = false
+    if ok and (not ps.is_empty)
+      # RetroArch supports almost all classic platforms
+      if e.id != "retroarch" and (not (e.platforms.to_lower.contains ps)) and (not (ps.contains e.id))
+        # Check short code match
+        sc = (db_catalog.platform_short_code G_EMU_PLAT_SCOPE).to_lower
+        if not (e.platforms.to_lower.contains sc)
+          ok = false
+    if ok and (not q.is_empty)
+      if (not (e.name.to_lower.contains q)) and (not (e.id.to_lower.contains q)) and (not (e.platforms.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  G_EMU_FILTERED = idxs
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_int obj "row_count" idxs.length
+  aux_common.set_int obj "installed_count" inst_n
+  aux_common.set_int obj "available_count" avail_n
+  aux_common.set_str obj "search" G_EMU_SEARCH
+  aux_common.set_str obj "status_filter" G_EMU_STATUS
+  aux_common.set_str obj "platform_filter" G_EMU_PLAT_SCOPE
+  aux_common.set_str obj "context_game_uid" G_EMU_GAME_UID
+  aux_common.set_str obj "context_game_title" G_EMU_GAME_TITLE
+  _ = aux_common.bump_rev obj "revision"
+
+def init_emulator_manager obj:i64 -> ()
+  sdb = aux_common.ensure_aux_schema ()
+  base = db_catalog.detect_system_emulators sdb
+  mut rows: Array[EmuRow] = []
+  for e in base
+    pkg = _emu_flatpak_id e.id
+    rows.push (EmuRow {
+      id: e.id, name: e.name, manager: "system", package_id: pkg,
+      detail: e.platforms, source: (if e.installed then e.binary_path else "Not installed"),
+      status: (if e.installed then "installed" else "available"),
+      platforms: e.platforms, binary_path: e.binary_path,
+      recommended: (e.id == "retroarch"), installed: e.installed,
+      can_install: (not e.installed) and (not pkg.is_empty), can_update: false, can_uninstall: false
+    })
+  G_EMU_ALL = rows
+  _emu_rebuild_filter obj
+
+def emu_mgr_initialize r:ui_js.HostReq -> ui_js.Val
+  emu_mgr_refresh r
+
+def emu_mgr_refresh r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    rows = _emu_detect_all_sync ()
+    cb = fn () -> ()
+      G_EMU_ALL = rows
+      _emu_rebuild_filter obj
+      aux_common.set_str obj "message" "Detected ${rows.length} emulator runtime(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def emu_mgr_dismiss_completed_activity r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "recent_activity" ""
+  aux_common.set_str r.h "recent_activity_detail" ""
+  aux_common.set_bool r.h "recent_activity_attention" false
+  ui_js.Val.Undef
+
+def emu_mgr_apply_filter r:ui_js.HostReq -> ui_js.Val
+  G_EMU_SEARCH = aux_common.arg_str r 0 ""
+  G_EMU_STATUS = aux_common.arg_str r 1 ""
+  _emu_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def emu_mgr_set_platform_scope r:ui_js.HostReq -> ui_js.Val
+  G_EMU_PLAT_SCOPE = (aux_common.arg_str r 0 "").trim
+  G_EMU_GAME_UID = ""
+  G_EMU_GAME_TITLE = ""
+  _emu_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def emu_mgr_set_game_scope r:ui_js.HostReq -> ui_js.Val
+  G_EMU_PLAT_SCOPE = (aux_common.arg_str r 0 "").trim
+  G_EMU_GAME_UID = (aux_common.arg_str r 1 "").trim
+  G_EMU_GAME_TITLE = (aux_common.arg_str r 2 "").trim
+  _emu_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def _emu_row_at row:i64 -> Option[EmuRow]
+  if row < 0 or row >= G_EMU_FILTERED.length
+    return None
+  ei = G_EMU_FILTERED[row]
+  if ei < 0 or ei >= G_EMU_ALL.length
+    return None
+  Some G_EMU_ALL[ei]
+
+def emu_mgr_name_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.name
+    None -> ui_js.str ""
+
+def emu_mgr_emulator_id_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.id
+    None -> ui_js.str ""
+
+def emu_mgr_manager_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.manager
+    None -> ui_js.str ""
+
+def emu_mgr_package_id_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.package_id
+    None -> ui_js.str ""
+
+def emu_mgr_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.detail
+    None -> ui_js.str ""
+
+def emu_mgr_source_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.source
+    None -> ui_js.str ""
+
+def emu_mgr_status_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.status
+    None -> ui_js.str ""
+
+def emu_mgr_recommended_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.recommended
+    None -> ui_js.bool false
+
+def emu_mgr_can_install_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.can_install
+    None -> ui_js.bool false
+
+def emu_mgr_can_update_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.can_update
+    None -> ui_js.bool false
+
+def emu_mgr_can_uninstall_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.can_uninstall
+    None -> ui_js.bool false
+
+def emu_mgr_installed_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.installed
+    None -> ui_js.bool false
+
+def emu_mgr_default_at r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  scope = aux_common.arg_str r 1 "platform"
+  def_id = _emu_get_default scope
+  match _emu_row_at row
+    Some e -> ui_js.bool ((not def_id.is_empty) and def_id == e.id)
+    None -> ui_js.bool false
+
+def emu_mgr_default_summary r:ui_js.HostReq -> ui_js.Val
+  scope = aux_common.arg_str r 0 "platform"
+  def_id = _emu_get_default scope
+  if def_id.is_empty
+    return ui_js.str "Automatic default"
+  for e in G_EMU_ALL
+    if e.id == def_id
+      return ui_js.str "Default: ${e.name}"
+  ui_js.str "Default: $def_id"
+
+def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  scope = aux_common.arg_str r 1 "platform"
+  match _emu_row_at row
+    Some e ->
+      sk = _emu_scope_key scope
+      mut db = aux_common.open_aux_db ()
+      if sqlite.is_open db
+        _ = sqlite.exec db "INSERT INTO emulator_preferences (scope_key, emulator_id, extra_args, command_template) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc e.id}', '', '') ON CONFLICT(scope_key) DO UPDATE SET emulator_id='${aux_common.sql_esc e.id}'"
+        sqlite.close db
+      _ = aux_common.bump_rev r.h "revision"
+      _ = aux_common.bump_rev r.h "operation_revision"
+      aux_common.set_str r.h "message" "Set ${e.name} as default for $sk."
+    None -> ()
+  ui_js.Val.Undef
+
+def emu_mgr_clear_default r:ui_js.HostReq -> ui_js.Val
+  scope = aux_common.arg_str r 0 "platform"
+  sk = _emu_scope_key scope
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "UPDATE emulator_preferences SET emulator_id='' WHERE scope_key='${aux_common.sql_esc sk}'"
+    sqlite.close db
+  _ = aux_common.bump_rev r.h "revision"
+  _ = aux_common.bump_rev r.h "operation_revision"
+  aux_common.set_str r.h "message" "Cleared default emulator override for $sk."
+  ui_js.Val.Undef
+
+def emu_mgr_uninstall_confirmation_at r:ui_js.HostReq -> ui_js.Val
+  match _emu_row_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str "Uninstall ${e.name} (${e.package_id})? Your ROMs and save files will remain untouched."
+    None -> ui_js.str ""
+
+def emu_mgr_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
+  dlg_vis = aux_common.arg_bool r 0 false
+  ui_js.bool (dlg_vis and (ui_core.peek_bool r.h "initialized"))
+
+def emu_mgr_verify_platform_scope_probe r:ui_js.HostReq -> ui_js.Val
+  expected = (aux_common.arg_str r 0 "").trim.to_lower
+  dlg_vis = aux_common.arg_bool r 1 false
+  cur = G_EMU_PLAT_SCOPE.trim.to_lower
+  ui_js.bool (dlg_vis and cur == expected)
+
+def _emu_run_flatpak_op obj:i64 row:i64 verb:String args_prefix:Array[String] -> ()
+  match _emu_row_at row
+    Some e ->
+      if e.package_id.is_empty
+        aux_common.set_str obj "message" "No Flatpak package configured for ${e.name}."
+        return ()
+      fp = process.which "flatpak"
+      if fp.is_empty
+        aux_common.set_str obj "message" "flatpak is not installed on this system."
+        return ()
+      aux_common.set_bool obj "busy" true
+      aux_common.set_int obj "busy_index" row
+      aux_common.set_str obj "message" "$verb ${e.name}..."
+      pkg = e.package_id
+      ename = e.name
+      work = fn () -> ()
+        mut argv = args_prefix
+        argv.push pkg
+        mut ok = false
+        mut detail = ""
+        match process.run_cmd fp argv
+          Ok out ->
+            ok = true
+            detail = if out.trim.is_empty then "$verb completed for $ename." else out.trim
+          Err err ->
+            ok = false
+            detail = "$verb failed for $ename."
+        rows = _emu_detect_all_sync ()
+        cb = fn () -> ()
+          G_EMU_ALL = rows
+          aux_common.set_int obj "busy_index" -1
+          _emu_rebuild_filter obj
+          aux_common.set_str obj "recent_activity" (if ok then "$verb $ename" else "$verb failed")
+          aux_common.set_str obj "recent_activity_detail" detail
+          aux_common.set_bool obj "recent_activity_attention" (not ok)
+          _ = aux_common.bump_rev obj "operation_revision"
+          aux_common.set_str obj "message" detail
+        aux_common.post_ui cb
+      aux_common.spawn_bg work
+    None -> ()
+
+def emu_mgr_install_at r:ui_js.HostReq -> ui_js.Val
+  _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Install" ["install", "-y", "--user", "flathub"]
+  ui_js.Val.Undef
+
+def emu_mgr_update_at r:ui_js.HostReq -> ui_js.Val
+  _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Update" ["update", "-y", "--user"]
+  ui_js.Val.Undef
+
+def emu_mgr_uninstall_at r:ui_js.HostReq -> ui_js.Val
+  _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Uninstall" ["uninstall", "-y", "--user"]
+  ui_js.Val.Undef
+
+## ============================================================================
+## 2. EmulatorUpdateModel
+## ============================================================================
+
+struct EmuUpdRow
+  id: String
+  name: String
+  source: String
+  package_id: String
+  version: String
+  status: String
+  status_detail: String
+  selected: bool
+  pinned: bool
+  can_pin: bool
+  actionable: bool
+
+static mut G_UPD_ROWS: Array[EmuUpdRow] = []
+static mut G_UPD_CANCEL: bool = false
+
+def _upd_load_pins -> Dict[String, String]
+  mut m: Dict[String, String] = Dict.new ()
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return m
+  rows = sqlite.query db "SELECT emulator_id, pinned_version FROM emulator_update_pins"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2
+      m[r[0]] = r[1]
+  m
+
+def _upd_probe_version bin_path:String -> String
+  if bin_path.is_empty
+    return "unknown"
+  match process.run_cmd bin_path ["--version"]
+    Ok out ->
+      lines = out.trim.split "\n"
+      if lines.length > 0 and (not lines[0].trim.is_empty)
+        mut l = lines[0].trim
+        if l.length > 48
+          l = l[0:48]
+        return l
+      "installed"
+    Err _ -> "installed"
+
+def _upd_scan_sync -> Array[EmuUpdRow]
+  emus = _emu_detect_all_sync ()
+  pins = _upd_load_pins ()
+  fp = process.which "flatpak"
+  mut remote_updates = ""
+  if not fp.is_empty
+    match process.run_cmd fp ["remote-ls", "--updates", "--app", "--columns=application"]
+      Ok out -> remote_updates = out
+      Err _ -> remote_updates = ""
+  mut out: Array[EmuUpdRow] = []
+  for e in emus
+    if not e.installed
+      continue
+    is_pinned = pins.contains e.id
+    has_fp_upd = (e.manager == "flatpak") and (not e.package_id.is_empty) and (remote_updates.contains e.package_id)
+    ver = if e.manager == "system" then (_upd_probe_version e.binary_path) else "flatpak"
+    st = if is_pinned then "pinned" else (if has_fp_upd then "update_available" else "up_to_date")
+    det = if is_pinned then "Pinned at $ver" else (if has_fp_upd then "Flatpak update available" else "Up to date ($ver)")
+    act = has_fp_upd and (not is_pinned)
+    out.push (EmuUpdRow {
+      id: e.id, name: e.name, source: e.manager, package_id: e.package_id,
+      version: ver, status: st, status_detail: det,
+      selected: act, pinned: is_pinned, can_pin: true, actionable: act
+    })
+  out
+
+def _upd_sync_props obj:i64 -> ()
+  mut act_n: i64 = 0
+  mut pin_n: i64 = 0
+  mut sel_n: i64 = 0
+  for u in G_UPD_ROWS
+    if u.actionable
+      act_n += 1
+    if u.pinned
+      pin_n += 1
+    if u.selected
+      sel_n += 1
+  pol = aux_common.kv_get "emulator_updates.policy" "weekly"
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_int obj "row_count" G_UPD_ROWS.length
+  aux_common.set_int obj "actionable_count" act_n
+  aux_common.set_int obj "pinned_count" pin_n
+  aux_common.set_int obj "selected_count" sel_n
+  aux_common.set_str obj "check_policy" pol
+  aux_common.set_bool obj "prompt_pending" (act_n > 0 and pol != "manual")
+  _ = aux_common.bump_rev obj "revision"
+
+def emu_upd_initialize r:ui_js.HostReq -> ui_js.Val
+  emu_upd_refresh r
+
+def emu_upd_refresh r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Checking installed emulators for updates..."
+  work = fn () -> ()
+    rows = _upd_scan_sync ()
+    _ = aux_common.kv_set "emulator_updates.last_checked" "${aux_common.now_epoch_s ()}"
+    cb = fn () -> ()
+      G_UPD_ROWS = rows
+      _upd_sync_props obj
+      aux_common.set_str obj "message" "Checked ${rows.length} installed emulator(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def emu_upd_check_if_due r:ui_js.HostReq -> ui_js.Val
+  pol = aux_common.kv_get "emulator_updates.policy" "weekly"
+  if pol == "manual" or pol == "never"
+    _upd_sync_props r.h
+    return ui_js.Val.Undef
+  last = string.parse_i64 (aux_common.kv_get "emulator_updates.last_checked" "0") 0
+  now = aux_common.now_epoch_s ()
+  interval: i64 = if pol == "daily" then 86400 else 604800
+  if (now - last) >= interval
+    return emu_upd_refresh r
+  _upd_sync_props r.h
+  ui_js.Val.Undef
+
+def emu_upd_choose_check_policy r:ui_js.HostReq -> ui_js.Val
+  pol = (aux_common.arg_str r 0 "weekly").trim.to_lower
+  _ = aux_common.kv_set "emulator_updates.policy" pol
+  aux_common.set_str r.h "check_policy" pol
+  aux_common.set_str r.h "message" "Update check policy set to $pol."
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def emu_upd_dismiss_prompt r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_bool r.h "prompt_pending" false
+  ui_js.Val.Undef
+
+def emu_upd_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].name else "")
+
+def emu_upd_source_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].source else "")
+
+def emu_upd_version_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].version else "")
+
+def emu_upd_status_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].status else "")
+
+def emu_upd_status_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].status_detail else "")
+
+def emu_upd_selected_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].selected else false)
+
+def emu_upd_pinned_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].pinned else false)
+
+def emu_upd_can_pin_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].can_pin else false)
+
+def emu_upd_set_selected r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  sel = aux_common.arg_bool r 1 false
+  if i >= 0 and i < G_UPD_ROWS.length
+    mut u = G_UPD_ROWS[i]
+    u.selected = sel
+    G_UPD_ROWS[i] = u
+    _upd_sync_props r.h
+  ui_js.Val.Undef
+
+def emu_upd_select_all r:ui_js.HostReq -> ui_js.Val
+  sel = aux_common.arg_bool r 0 true
+  mut i: i64 = 0
+  while i < G_UPD_ROWS.length
+    mut u = G_UPD_ROWS[i]
+    u.selected = sel and (not u.pinned)
+    G_UPD_ROWS[i] = u
+    i += 1
+  _upd_sync_props r.h
+  ui_js.Val.Undef
+
+def emu_upd_toggle_pin r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_UPD_ROWS.length
+    return ui_js.Val.Undef
+  mut u = G_UPD_ROWS[i]
+  u.pinned = not u.pinned
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    if u.pinned
+      _ = sqlite.exec db "INSERT OR REPLACE INTO emulator_update_pins (emulator_id, pinned_version) VALUES ('${aux_common.sql_esc u.id}', '${aux_common.sql_esc u.version}')"
+      u.status = "pinned"
+      u.selected = false
+    else
+      _ = sqlite.exec db "DELETE FROM emulator_update_pins WHERE emulator_id='${aux_common.sql_esc u.id}'"
+      u.status = "up_to_date"
+    sqlite.close db
+  G_UPD_ROWS[i] = u
+  _upd_sync_props r.h
+  aux_common.set_str r.h "message" (if u.pinned then "Pinned ${u.name}." else "Unpinned ${u.name}.")
+  ui_js.Val.Undef
+
+def emu_upd_cancel_batch r:ui_js.HostReq -> ui_js.Val
+  G_UPD_CANCEL = true
+  aux_common.set_bool r.h "cancel_requested" true
+  aux_common.set_str r.h "message" "Cancelling update batch..."
+  ui_js.Val.Undef
+
+def emu_upd_update_selected r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut targets: Array[EmuUpdRow] = []
+  for u in G_UPD_ROWS
+    if u.selected and (not u.pinned)
+      targets.push u
+  if targets.length == 0
+    aux_common.set_str obj "message" "Select at least one unpinned emulator to update."
+    return ui_js.Val.Undef
+  G_UPD_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "batch_running" true
+  aux_common.set_bool obj "cancel_requested" false
+  aux_common.set_int obj "batch_count" targets.length
+  aux_common.set_int obj "completed_count" 0
+  work = fn () -> ()
+    fp = process.which "flatpak"
+    mut done: i64 = 0
+    for t in targets
+      if G_UPD_CANCEL
+        break
+      if t.source == "flatpak" and (not fp.is_empty) and (not t.package_id.is_empty)
+        _ = process.run_cmd fp ["update", "-y", "--user", t.package_id]
+      done += 1
+    fresh = _upd_scan_sync ()
+    cb = fn () -> ()
+      G_UPD_ROWS = fresh
+      aux_common.set_int obj "completed_count" done
+      aux_common.set_bool obj "batch_running" false
+      aux_common.set_bool obj "cancel_requested" false
+      _upd_sync_props obj
+      aux_common.set_str obj "message" "Updated $done of ${targets.length} emulator(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+## ============================================================================
+## 3. LaunchProfileManagerModel
+## ============================================================================
+
+struct LaunchProfileRow
+  scope_key: String
+  scope_label: String
+  emulator_name: String
+  runtime_label: String
+  default_template: String
+  extra_arguments: String
+  command_template: String
+  display_fullscreen: String
+  display_shader: String
+  display_bezel: String
+  display_save_states: String
+  customized: bool
+
+static mut G_LP_ALL: Array[LaunchProfileRow] = []
+static mut G_LP_FILTERED: Array[i64] = []
+static mut G_LP_EDIT_IDX: i64 = -1
+static mut G_LP_SEARCH: String = ""
+static mut G_LP_SCOPE_FLT: String = ""
+static mut G_LP_CUST_FLT: String = ""
+static mut G_LP_PREVIEW_ARGS: Array[String] = []
+static mut G_LP_SHADER_IDS: Array[String] = ["auto", "none", "crt/crt-geom.glslp", "crt/crt-royale.glslp", "crt/crt-lottes.glslp", "handheld/lcd-grid-v2.glslp"]
+static mut G_LP_SHADER_LABELS: Array[String] = ["Automatic", "Off (Sharp Pixels)", "CRT Geom", "CRT Royale", "CRT Lottes", "Handheld LCD Grid"]
+
+def _lp_load_all -> Array[LaunchProfileRow]
+  mut emu_prefs: Dict[String, Array[String]] = Dict.new ()
+  mut disp_prefs: Dict[String, Array[String]] = Dict.new ()
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    erows = sqlite.query db "SELECT scope_key, emulator_id, extra_args, command_template FROM emulator_preferences"
+    for r in erows
+      if r.length >= 4
+        emu_prefs[r[0]] = [r[1], r[2], r[3]]
+    drows = sqlite.query db "SELECT scope_key, fullscreen, shader, bezel, save_states FROM display_settings"
+    for r in drows
+      if r.length >= 5
+        disp_prefs[r[0]] = [r[1], r[2], r[3], r[4]]
+    sqlite.close db
+
+  mut out: Array[LaunchProfileRow] = []
+  # Include global + standard platform profiles
+  scopes = [
+    ["global", "Global Default", "RetroArch", "retroarch {rom}"],
+    ["platform:Super Nintendo Entertainment System", "SNES", "RetroArch (bsnes)", "retroarch -L bsnes_libretro.so {rom}"],
+    ["platform:Nintendo Entertainment System", "NES", "RetroArch (Mesen)", "retroarch -L mesen_libretro.so {rom}"],
+    ["platform:Nintendo 64", "N64", "RetroArch (Mupen64Plus-Next)", "retroarch -L mupen64plus_next_libretro.so {rom}"],
+    ["platform:Sony PlayStation", "PlayStation", "DuckStation", "duckstation-qt {rom}"],
+    ["platform:Sony PlayStation 2", "PlayStation 2", "PCSX2", "pcsx2-qt {rom}"],
+    ["platform:Nintendo GameCube", "GameCube", "Dolphin", "dolphin-emu -e {rom}"],
+    ["platform:Game Boy Advance", "GBA", "mGBA", "mgba-qt {rom}"],
+    ["platform:Arcade", "Arcade", "MAME / FBNeo", "mame {rom}"]
+  ]
+  for sc in scopes
+    sk = sc[0]
+    mut emu_nm = sc[2]
+    mut extra = ""
+    mut tpl = ""
+    if emu_prefs.contains sk
+      ep = emu_prefs[sk]
+      if not ep[0].is_empty
+        emu_nm = ep[0]
+      extra = ep[1]
+      tpl = ep[2]
+    mut fs_v = "inherit"
+    mut sh_v = "inherit"
+    mut bz_v = "inherit"
+    mut ss_v = "inherit"
+    if disp_prefs.contains sk
+      dp = disp_prefs[sk]
+      if not dp[0].is_empty
+        fs_v = dp[0]
+      if not dp[1].is_empty
+        sh_v = dp[1]
+      if not dp[2].is_empty
+        bz_v = dp[2]
+      if not dp[3].is_empty
+        ss_v = dp[3]
+    cust = (not extra.is_empty) or (not tpl.is_empty) or (fs_v != "inherit") or (sh_v != "inherit") or (bz_v != "inherit") or (ss_v != "inherit")
+    out.push (LaunchProfileRow {
+      scope_key: sk, scope_label: sc[1], emulator_name: emu_nm, runtime_label: "Native / Libretro",
+      default_template: sc[3], extra_arguments: extra, command_template: tpl,
+      display_fullscreen: fs_v, display_shader: sh_v, display_bezel: bz_v, display_save_states: ss_v,
+      customized: cust
+    })
+  out
+
+def _lp_rebuild_filter obj:i64 -> ()
+  q = G_LP_SEARCH.trim.to_lower
+  sf = G_LP_SCOPE_FLT.trim.to_lower
+  cf = G_LP_CUST_FLT.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut cust_n: i64 = 0
+  mut i: i64 = 0
+  while i < G_LP_ALL.length
+    p = G_LP_ALL[i]
+    if p.customized
+      cust_n += 1
+    mut ok = true
+    if (not sf.is_empty) and sf != "all"
+      if not (p.scope_key.to_lower.starts_with sf)
+        ok = false
+    if ok and (not cf.is_empty) and cf != "all"
+      if cf == "customized" and (not p.customized)
+        ok = false
+      elif cf == "default" and p.customized
+        ok = false
+    if ok and (not q.is_empty)
+      if (not (p.scope_label.to_lower.contains q)) and (not (p.emulator_name.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  G_LP_FILTERED = idxs
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_int obj "row_count" idxs.length
+  aux_common.set_int obj "customized_count" cust_n
+  aux_common.set_str obj "search" G_LP_SEARCH
+  aux_common.set_str obj "scope_filter" G_LP_SCOPE_FLT
+  aux_common.set_str obj "customization_filter" G_LP_CUST_FLT
+  _ = aux_common.bump_rev obj "revision"
+
+def _lp_update_preview_internal obj:i64 extra_args:String cmd_tpl:String def_tpl:String -> ()
+  tpl = if not cmd_tpl.trim.is_empty then cmd_tpl.trim else def_tpl.trim
+  mut full = tpl
+  if not extra_args.trim.is_empty
+    full = "$tpl ${extra_args.trim}"
+  mut parts: Array[String] = []
+  for tok in (full.split " ")
+    t = tok.trim
+    if not t.is_empty
+      parts.push t
+  G_LP_PREVIEW_ARGS = parts
+  valid = parts.length > 0
+  aux_common.set_bool obj "launch_profile_preview_valid" valid
+  aux_common.set_str obj "launch_profile_preview_runtime" (if valid then parts[0] else "")
+  aux_common.set_str obj "launch_profile_preview_message" (if valid then "Command resolves to ${parts.length} token(s)." else "Command template is empty.")
+  aux_common.set_int obj "launch_profile_preview_argument_count" parts.length
+  _ = aux_common.bump_rev obj "launch_profile_preview_revision"
+
+def lp_initialize r:ui_js.HostReq -> ui_js.Val
+  G_LP_ALL = _lp_load_all ()
+  _lp_rebuild_filter r.h
+  aux_common.set_str r.h "message" "Loaded ${G_LP_ALL.length} launch profile(s)."
+  ui_js.Val.Undef
+
+def lp_refresh r:ui_js.HostReq -> ui_js.Val
+  lp_initialize r
+
+def lp_apply_filter r:ui_js.HostReq -> ui_js.Val
+  G_LP_SEARCH = aux_common.arg_str r 0 ""
+  G_LP_SCOPE_FLT = aux_common.arg_str r 1 ""
+  G_LP_CUST_FLT = aux_common.arg_str r 2 ""
+  _lp_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def _lp_row_at row:i64 -> Option[LaunchProfileRow]
+  if row < 0 or row >= G_LP_FILTERED.length
+    return None
+  pi = G_LP_FILTERED[row]
+  if pi < 0 or pi >= G_LP_ALL.length
+    return None
+  Some G_LP_ALL[pi]
+
+def lp_scope_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p -> ui_js.str p.scope_label
+    None -> ui_js.str ""
+
+def lp_emulator_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p -> ui_js.str p.emulator_name
+    None -> ui_js.str ""
+
+def lp_runtime_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p -> ui_js.str p.runtime_label
+    None -> ui_js.str ""
+
+def lp_default_template_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p -> ui_js.str p.default_template
+    None -> ui_js.str ""
+
+def lp_customization_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p ->
+      if not p.customized
+        return ui_js.str "Default"
+      mut bits: Array[String] = []
+      if not p.extra_arguments.is_empty
+        bits.push "Args"
+      if not p.command_template.is_empty
+        bits.push "Template"
+      if p.display_shader != "inherit"
+        bits.push "Shader"
+      if p.display_fullscreen != "inherit"
+        bits.push "Display"
+      ui_js.str (if bits.length > 0 then (bits.join " · ") else "Customized")
+    None -> ui_js.str ""
+
+def lp_customized_at r:ui_js.HostReq -> ui_js.Val
+  match _lp_row_at (aux_common.arg_int r 0 -1)
+    Some p -> ui_js.bool p.customized
+    None -> ui_js.bool false
+
+def lp_edit_at r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  if row < 0 or row >= G_LP_FILTERED.length
+    return ui_js.Val.Undef
+  pi = G_LP_FILTERED[row]
+  G_LP_EDIT_IDX = pi
+  p = G_LP_ALL[pi]
+  aux_common.set_bool r.h "editor_open" true
+  aux_common.set_str r.h "editor_title" "${p.scope_label} · ${p.emulator_name}"
+  aux_common.set_str r.h "editor_identity" p.scope_key
+  aux_common.set_str r.h "editor_default_template" p.default_template
+  aux_common.set_str r.h "editor_extra_arguments" p.extra_arguments
+  aux_common.set_str r.h "editor_command_template" p.command_template
+  aux_common.set_str r.h "editor_display_fullscreen" p.display_fullscreen
+  aux_common.set_str r.h "editor_display_shader" p.display_shader
+  aux_common.set_str r.h "editor_display_bezel" p.display_bezel
+  aux_common.set_str r.h "editor_save_states" p.display_save_states
+  aux_common.set_str r.h "editor_effective_summary" (if p.customized then "Custom profile active" else "Inheriting default launch settings")
+  aux_common.set_str r.h "editor_status" "Editing ${p.scope_label}"
+  _ = aux_common.bump_rev r.h "editor_revision"
+  _lp_update_preview_internal r.h p.extra_arguments p.command_template p.default_template
+  ui_js.Val.Undef
+
+def lp_close_editor r:ui_js.HostReq -> ui_js.Val
+  G_LP_EDIT_IDX = -1
+  aux_common.set_bool r.h "editor_open" false
+  _ = aux_common.bump_rev r.h "editor_revision"
+  ui_js.Val.Undef
+
+def lp_save_editor r:ui_js.HostReq -> ui_js.Val
+  if G_LP_EDIT_IDX < 0 or G_LP_EDIT_IDX >= G_LP_ALL.length
+    return ui_js.Val.Undef
+  extra = (aux_common.arg_str r 0 "").trim
+  tpl = (aux_common.arg_str r 1 "").trim
+  d_fs = (aux_common.arg_str r 2 "inherit").trim
+  d_sh = (aux_common.arg_str r 3 "inherit").trim
+  d_bz = (aux_common.arg_str r 4 "inherit").trim
+  d_ss = (aux_common.arg_str r 5 "inherit").trim
+  p = G_LP_ALL[G_LP_EDIT_IDX]
+  sk = p.scope_key
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "INSERT OR REPLACE INTO emulator_preferences (scope_key, emulator_id, extra_args, command_template) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc p.emulator_name}', '${aux_common.sql_esc extra}', '${aux_common.sql_esc tpl}')"
+    _ = sqlite.exec db "INSERT OR REPLACE INTO display_settings (scope_key, fullscreen, shader, bezel, save_states) VALUES ('${aux_common.sql_esc sk}', '${aux_common.sql_esc d_fs}', '${aux_common.sql_esc d_sh}', '${aux_common.sql_esc d_bz}', '${aux_common.sql_esc d_ss}')"
+    sqlite.close db
+  G_LP_ALL = _lp_load_all ()
+  _lp_rebuild_filter r.h
+  aux_common.set_str r.h "editor_status" "Saved launch profile for ${p.scope_label}."
+  aux_common.set_str r.h "message" "Saved launch profile for ${p.scope_label}."
+  _ = aux_common.bump_rev r.h "editor_revision"
+  _lp_update_preview_internal r.h extra tpl p.default_template
+  ui_js.Val.Undef
+
+def lp_clear_editor r:ui_js.HostReq -> ui_js.Val
+  if G_LP_EDIT_IDX < 0 or G_LP_EDIT_IDX >= G_LP_ALL.length
+    return ui_js.Val.Undef
+  p = G_LP_ALL[G_LP_EDIT_IDX]
+  sk = p.scope_key
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM emulator_preferences WHERE scope_key='${aux_common.sql_esc sk}'"
+    _ = sqlite.exec db "DELETE FROM display_settings WHERE scope_key='${aux_common.sql_esc sk}'"
+    sqlite.close db
+  G_LP_ALL = _lp_load_all ()
+  _lp_rebuild_filter r.h
+  aux_common.set_str r.h "editor_extra_arguments" ""
+  aux_common.set_str r.h "editor_command_template" ""
+  aux_common.set_str r.h "editor_display_fullscreen" "inherit"
+  aux_common.set_str r.h "editor_display_shader" "inherit"
+  aux_common.set_str r.h "editor_display_bezel" "inherit"
+  aux_common.set_str r.h "editor_save_states" "inherit"
+  aux_common.set_str r.h "editor_status" "Reset ${p.scope_label} to defaults."
+  _ = aux_common.bump_rev r.h "editor_revision"
+  _lp_update_preview_internal r.h "" "" p.default_template
+  ui_js.Val.Undef
+
+def lp_display_fullscreen_supported r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool true
+
+def lp_display_shader_preset_supported r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool true
+
+def lp_display_shader_preset_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_LP_SHADER_IDS.length as f64)
+
+def lp_display_shader_preset_id_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_LP_SHADER_IDS.length then G_LP_SHADER_IDS[i] else "")
+
+def lp_display_shader_preset_label_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_LP_SHADER_LABELS.length then G_LP_SHADER_LABELS[i] else "")
+
+def lp_display_bezel_supported r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool true
+
+def lp_display_save_states_supported r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool true
+
+def lp_update_launch_profile_preview r:ui_js.HostReq -> ui_js.Val
+  extra = aux_common.arg_str r 0 ""
+  tpl = aux_common.arg_str r 1 ""
+  def_tpl = ui_core.peek_str r.h "editor_default_template"
+  _lp_update_preview_internal r.h extra tpl def_tpl
+  ui_js.Val.Undef
+
+def lp_launch_profile_preview_argument_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_LP_PREVIEW_ARGS.length then G_LP_PREVIEW_ARGS[i] else "")
+
+## ============================================================================
+## 4. LibraryAuditModel
+## ============================================================================
+
+struct LibAuditEntry
+  game_id: String
+  title: String
+  file_name: String
+  archive_member: String
+  platform: String
+  path: String
+  root: String
+  status: String
+  status_label: String
+  detail: String
+  removable: bool
+  selected: bool
+
+struct LibAuditHistRow
+  finished_at: i64
+  total_count: i64
+  issue_count: i64
+  summary: String
+  comparison: String
+
+static mut G_LA_ENTRIES: Array[LibAuditEntry] = []
+static mut G_LA_FILTERED: Array[i64] = []
+static mut G_LA_HISTORY: Array[LibAuditHistRow] = []
+static mut G_LA_SEARCH: String = ""
+static mut G_LA_STATUS: String = ""
+static mut G_LA_SORT: String = "status"
+static mut G_LA_CANCEL: bool = false
+
+def _la_load_history -> Array[LibAuditHistRow]
+  mut out: Array[LibAuditHistRow] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT finished_at, total_count, issue_count, summary, comparison FROM library_audit_history ORDER BY id DESC LIMIT 20"
+  sqlite.close db
+  for r in rows
+    if r.length >= 5
+      out.push (LibAuditHistRow {
+        finished_at: string.parse_i64 r[0] 0, total_count: string.parse_i64 r[1] 0,
+        issue_count: string.parse_i64 r[2] 0, summary: r[3], comparison: r[4]
+      })
+  out
+
+def _la_rebuild_filter obj:i64 -> ()
+  q = G_LA_SEARCH.trim.to_lower
+  st = G_LA_STATUS.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut healthy: i64 = 0
+  mut missing: i64 = 0
+  mut changed: i64 = 0
+  mut dup: i64 = 0
+  mut untrk: i64 = 0
+  mut unavail: i64 = 0
+  mut unread: i64 = 0
+  mut sel_miss: i64 = 0
+  mut i: i64 = 0
+  while i < G_LA_ENTRIES.length
+    e = G_LA_ENTRIES[i]
+    if e.status == "healthy"
+      healthy += 1
+    elif e.status == "missing"
+      missing += 1
+    elif e.status == "changed"
+      changed += 1
+    elif e.status == "duplicate"
+      dup += 1
+    elif e.status == "untracked"
+      untrk += 1
+    elif e.status == "unavailable"
+      unavail += 1
+    elif e.status == "unreadable"
+      unread += 1
+    if e.selected and e.removable
+      sel_miss += 1
+    mut ok = true
+    if (not st.is_empty) and st != "all"
+      if st == "issues"
+        if e.status == "healthy"
+          ok = false
+      elif e.status != st
+        ok = false
+    if ok and (not q.is_empty)
+      if (not (e.title.to_lower.contains q)) and (not (e.file_name.to_lower.contains q)) and (not (e.platform.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  G_LA_FILTERED = idxs
+  issues = missing + changed + dup + untrk + unavail + unread
+  aux_common.set_int obj "total_entry_count" G_LA_ENTRIES.length
+  aux_common.set_int obj "entry_count" idxs.length
+  aux_common.set_int obj "healthy_count" healthy
+  aux_common.set_int obj "issue_count" issues
+  aux_common.set_int obj "missing_count" missing
+  aux_common.set_int obj "changed_count" changed
+  aux_common.set_int obj "duplicate_count" dup
+  aux_common.set_int obj "untracked_count" untrk
+  aux_common.set_int obj "unavailable_count" unavail
+  aux_common.set_int obj "unreadable_count" unread
+  aux_common.set_int obj "selected_missing_count" sel_miss
+  aux_common.set_int obj "history_count" G_LA_HISTORY.length
+  _ = aux_common.bump_rev obj "revision"
+
+def _la_scan_sync -> Array[LibAuditEntry]
+  mut entries: Array[LibAuditEntry] = []
+  mut seen_paths: Dict[String, bool] = Dict.new ()
+  mut seen_hashes: Dict[String, String] = Dict.new ()
+  mut roots: Dict[String, bool] = Dict.new ()
+
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    irows = sqlite.query db "SELECT game_id, title, platform, rom_path FROM installed_games ORDER BY title ASC"
+    for r in irows
+      if G_LA_CANCEL
+        break
+      if r.length < 4
+        continue
+      gid = r[0]
+      title = r[1]
+      plat = r[2]
+      fp = r[3]
+      if fp.is_empty
+        continue
+      seen_paths[fp] = true
+      root = fs.parent_dir fp
+      if not root.is_empty
+        roots[root] = true
+      fname = fs.basename fp
+      if not (fs.path_exists fp)
+        entries.push (LibAuditEntry {
+          game_id: gid, title: title, file_name: fname, archive_member: "",
+          platform: plat, path: fp, root: root, status: "missing",
+          status_label: "Missing", detail: "File not found on disk",
+          removable: true, selected: false
+        })
+      else
+        sz = fs.file_size fp
+        mut st = "healthy"
+        mut lbl = "Healthy"
+        mut det = aux_common.fmt_bytes sz
+        if sz == 0
+          st = "unreadable"
+          lbl = "Empty / Unreadable"
+          det = "0-byte ROM file"
+        elif sz <= 33554432
+          rh = rom_hash_scan.hash_rom_file fp
+          if not rh.crc32.is_empty
+            if seen_hashes.contains rh.crc32
+              st = "duplicate"
+              lbl = "Duplicate"
+              det = "Matches CRC32 ${rh.crc32} (${seen_hashes[rh.crc32]})"
+            else
+              seen_hashes[rh.crc32] = title
+              det = "${aux_common.fmt_bytes sz} · CRC32 ${rh.crc32}"
+        entries.push (LibAuditEntry {
+          game_id: gid, title: title, file_name: fname, archive_member: "",
+          platform: plat, path: fp, root: root, status: st,
+          status_label: lbl, detail: det, removable: false, selected: false
+        })
+    sqlite.close db
+
+  # Also check default roms dir for untracked files
+  roms_dir = "${aux_common.data_root_dir ()}/roms"
+  if fs.path_exists roms_dir
+    for fn_entry in (fs.list_dir roms_dir)
+      if fn_entry.starts_with "."
+        continue
+      full = "$roms_dir/$fn_entry"
+      if (fs_is_file full) and (not (seen_paths.contains full))
+        entries.push (LibAuditEntry {
+          game_id: "", title: fn_entry, file_name: fn_entry, archive_member: "",
+          platform: "Unassigned", path: full, root: roms_dir, status: "untracked",
+          status_label: "Untracked", detail: "Present in ROM folder but not registered in library",
+          removable: false, selected: false
+        })
+  entries
+
+def la_start_audit r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  G_LA_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "auditing" true
+  aux_common.set_str obj "message" "Auditing installed ROM files..."
+  work = fn () -> ()
+    prev_hist = _la_load_history ()
+    entries = _la_scan_sync ()
+    mut issues: i64 = 0
+    for e in entries
+      if e.status != "healthy"
+        issues += 1
+    mut delta: i64 = 0
+    mut cmp_str = "First audit run"
+    mut cmp_avail = false
+    if prev_hist.length > 0
+      delta = issues - prev_hist[0].issue_count
+      cmp_avail = true
+      cmp_str = if delta == 0 then "No change since last audit" else (if delta > 0 then "+$delta new issue(s)" else "$delta fewer issue(s)")
+    sum = "${entries.length} checked · $issues issue(s)"
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      now = aux_common.now_epoch_s ()
+      _ = sqlite.exec db "INSERT INTO library_audit_history (finished_at, total_count, issue_count, summary, comparison) VALUES ($now, ${entries.length}, $issues, '${aux_common.sql_esc sum}', '${aux_common.sql_esc cmp_str}')"
+      sqlite.close db
+    hist = _la_load_history ()
+    cb = fn () -> ()
+      G_LA_ENTRIES = entries
+      G_LA_HISTORY = hist
+      aux_common.set_bool obj "auditing" false
+      aux_common.set_bool obj "busy" false
+      aux_common.set_bool obj "comparison_available" cmp_avail
+      aux_common.set_int obj "issue_delta" delta
+      aux_common.set_str obj "comparison_summary" cmp_str
+      aux_common.set_int obj "total_roots" 1
+      aux_common.set_int obj "completed_roots" 1
+      aux_common.set_int obj "root_total_files" entries.length
+      aux_common.set_int obj "root_scanned_files" entries.length
+      _la_rebuild_filter obj
+      aux_common.set_str obj "message" "Audit complete: $sum."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def la_cancel_audit r:ui_js.HostReq -> ui_js.Val
+  G_LA_CANCEL = true
+  aux_common.set_bool r.h "auditing" false
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Library audit cancelled."
+  ui_js.Val.Undef
+
+def la_apply_filter r:ui_js.HostReq -> ui_js.Val
+  G_LA_SEARCH = aux_common.arg_str r 0 ""
+  G_LA_STATUS = aux_common.arg_str r 1 ""
+  G_LA_SORT = aux_common.arg_str r 2 "status"
+  _la_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def la_toggle_missing_selected r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  if row < 0 or row >= G_LA_FILTERED.length
+    return ui_js.Val.Undef
+  ei = G_LA_FILTERED[row]
+  mut e = G_LA_ENTRIES[ei]
+  if e.removable
+    e.selected = not e.selected
+    G_LA_ENTRIES[ei] = e
+    _la_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def la_select_visible_missing r:ui_js.HostReq -> ui_js.Val
+  sel = aux_common.arg_bool r 0 true
+  for ei in G_LA_FILTERED
+    mut e = G_LA_ENTRIES[ei]
+    if e.removable
+      e.selected = sel
+      G_LA_ENTRIES[ei] = e
+  _la_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def la_remove_selected_missing r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut to_rm: Array[LibAuditEntry] = []
+  mut keep: Array[LibAuditEntry] = []
+  for e in G_LA_ENTRIES
+    if e.removable and e.selected
+      to_rm.push e
+    else
+      keep.push e
+  if to_rm.length == 0
+    aux_common.set_str obj "message" "No missing entries selected for removal."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "removing" true
+  work = fn () -> ()
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      for rm in to_rm
+        _ = sqlite.exec db "DELETE FROM installed_games WHERE game_id='${aux_common.sql_esc rm.game_id}' AND rom_path='${aux_common.sql_esc rm.path}'"
+        _ = sqlite.exec db "DELETE FROM game_local_files WHERE file_path='${aux_common.sql_esc rm.path}'"
+      sqlite.close db
+    cb = fn () -> ()
+      G_LA_ENTRIES = keep
+      aux_common.set_bool obj "removing" false
+      aux_common.set_bool obj "busy" false
+      _la_rebuild_filter obj
+      _ = aux_common.bump_rev obj "collection_revision"
+      aux_common.set_str obj "message" "Removed ${to_rm.length} missing library record(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def _la_entry_at row:i64 -> Option[LibAuditEntry]
+  if row < 0 or row >= G_LA_FILTERED.length
+    return None
+  ei = G_LA_FILTERED[row]
+  if ei < 0 or ei >= G_LA_ENTRIES.length
+    return None
+  Some G_LA_ENTRIES[ei]
+
+def la_entry_title_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.title
+    None -> ui_js.str ""
+
+def la_entry_file_name_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.file_name
+    None -> ui_js.str ""
+
+def la_entry_archive_member_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.archive_member
+    None -> ui_js.str ""
+
+def la_entry_platform_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.platform
+    None -> ui_js.str ""
+
+def la_entry_path_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.path
+    None -> ui_js.str ""
+
+def la_entry_root_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.root
+    None -> ui_js.str ""
+
+def la_entry_status_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.status
+    None -> ui_js.str ""
+
+def la_entry_status_label_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.status_label
+    None -> ui_js.str ""
+
+def la_entry_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str e.detail
+    None -> ui_js.str ""
+
+def la_entry_removable_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.removable
+    None -> ui_js.bool false
+
+def la_entry_selected_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.bool e.selected
+    None -> ui_js.bool false
+
+def la_entry_file_url_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str (aux_common.path_to_file_url e.path)
+    None -> ui_js.str ""
+
+def la_entry_root_url_at r:ui_js.HostReq -> ui_js.Val
+  match _la_entry_at (aux_common.arg_int r 0 -1)
+    Some e -> ui_js.str (aux_common.path_to_file_url e.root)
+    None -> ui_js.str ""
+
+def la_history_finished_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].finished_at else 0) as f64)
+
+def la_history_total_count_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].total_count else 0) as f64)
+
+def la_history_issue_count_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].issue_count else 0) as f64)
+
+def la_history_summary_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].summary else "")
+
+def la_history_comparison_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].comparison else "")
+
+## ============================================================================
+## 5. MediaAuditModel
+## ============================================================================
+
+struct MediaAuditRow
+  game_uid: String
+  database_id: i64
+  title: String
+  platform: String
+  is_local: bool
+  is_downloadable: bool
+  kind: String
+  kind_label: String
+  status: String
+  status_label: String
+  detail: String
+  repairable: bool
+  selected: bool
+
+static mut G_MA_ROWS: Array[MediaAuditRow] = []
+static mut G_MA_FILTERED: Array[i64] = []
+static mut G_MA_SEARCH: String = ""
+static mut G_MA_STATUS: String = ""
+static mut G_MA_SORT: String = "status"
+static mut G_MA_CANCEL: bool = false
+
+def _ma_sync_recovery obj:i64 -> ()
+  mut avail = false
+  mut cnt: i64 = 0
+  mut sum = ""
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    rows = sqlite.query db "SELECT scope, artwork_kind, pending_json FROM media_audit_recovery WHERE id=1 LIMIT 1"
+    sqlite.close db
+    if rows.length > 0 and rows[0].length >= 3
+      arr = json.array_items rows[0][2]
+      if arr.length > 0
+        avail = true
+        cnt = arr.length
+        sum = "$cnt pending repair(s) (${rows[0][1]})"
+  aux_common.set_bool obj "recovery_available" avail
+  aux_common.set_int obj "recovery_count" cnt
+  aux_common.set_str obj "recovery_summary" sum
+
+def _ma_rebuild_filter obj:i64 -> ()
+  q = G_MA_SEARCH.trim.to_lower
+  st = G_MA_STATUS.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut covered: i64 = 0
+  mut missing: i64 = 0
+  mut rep: i64 = 0
+  mut man: i64 = 0
+  mut sel: i64 = 0
+  mut i: i64 = 0
+  while i < G_MA_ROWS.length
+    r = G_MA_ROWS[i]
+    if r.status == "covered"
+      covered += 1
+    else
+      missing += 1
+      if r.repairable
+        rep += 1
+      else
+        man += 1
+    if r.selected
+      sel += 1
+    mut ok = true
+    if (not st.is_empty) and st != "all"
+      if r.status != st
+        ok = false
+    if ok and (not q.is_empty)
+      if (not (r.title.to_lower.contains q)) and (not (r.platform.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  G_MA_FILTERED = idxs
+  aux_common.set_int obj "examined_count" G_MA_ROWS.length
+  aux_common.set_int obj "covered_count" covered
+  aux_common.set_int obj "missing_count" missing
+  aux_common.set_int obj "repairable_count" rep
+  aux_common.set_int obj "manual_review_count" man
+  aux_common.set_int obj "selected_count" sel
+  aux_common.set_int obj "entry_count" idxs.length
+  _ = aux_common.bump_rev obj "revision"
+
+def ma_initialize r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  _ma_sync_recovery r.h
+  aux_common.set_str r.h "message" "Ready to audit artwork coverage."
+  ui_js.Val.Undef
+
+def ma_start_audit r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  scope = (aux_common.arg_str r 0 "installed").trim.to_lower
+  kind_in = (aux_common.arg_str r 1 "box-front").trim
+  ck = artwork.canonical_artwork_kind (if kind_in.is_empty then "box-front" else kind_in)
+  G_MA_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "auditing" true
+  aux_common.set_str obj "scope" scope
+  aux_common.set_str obj "artwork_kind" ck
+  aux_common.set_str obj "phase" "scanning"
+  aux_common.set_str obj "message" "Auditing $ck artwork..."
+  cdb = aux_common.catalog_db_path ()
+  sdb = aux_common.ensure_aux_schema ()
+  work = fn () -> ()
+    mut games: Array[db_catalog.GameItem] = []
+    if scope == "installed" or scope == "local"
+      ids = db_catalog.query_state_id_list sdb "SELECT game_id FROM installed_games ORDER BY installed_at DESC LIMIT 200"
+      if ids.length > 0
+        games = db_catalog.query_games_by_ids cdb ids
+    if games.length == 0
+      if (not cdb.is_empty) and (fs.path_exists cdb)
+        games = db_catalog.query_sqlite_games cdb "" "" "" "" true false "featured" 100
+      else
+        games = db_catalog.fallback_games ()
+    mut out: Array[MediaAuditRow] = []
+    for g in games
+      if G_MA_CANCEL
+        break
+      mid = artwork.stable_media_id g.launchbox_id g.id
+      found = artwork.resolve_exact_artwork_path_uncached g.id mid ck
+      if not found.is_empty
+        out.push (MediaAuditRow {
+          game_uid: g.id, database_id: g.launchbox_id, title: g.title, platform: g.platform,
+          is_local: g.installed, is_downloadable: true, kind: ck, kind_label: ck,
+          status: "covered", status_label: "Cached", detail: found,
+          repairable: false, selected: false
+        })
+      else
+        rep = g.launchbox_id > 0 or (not g.platform.is_empty)
+        out.push (MediaAuditRow {
+          game_uid: g.id, database_id: g.launchbox_id, title: g.title, platform: g.platform,
+          is_local: g.installed, is_downloadable: true, kind: ck, kind_label: ck,
+          status: (if rep then "repairable" else "manual_review"),
+          status_label: (if rep then "Repairable" else "Needs Manual"),
+          detail: (if rep then "Missing local $ck; LaunchBox/LibRetro fetch available" else "No automatic artwork source"),
+          repairable: rep, selected: rep
+        })
+    cb = fn () -> ()
+      G_MA_ROWS = out
+      aux_common.set_int obj "progress_current" out.length
+      aux_common.set_int obj "progress_total" out.length
+      aux_common.set_bool obj "auditing" false
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "phase" "complete"
+      _ma_rebuild_filter obj
+      aux_common.set_str obj "message" "Examined ${out.length} game(s) for $ck."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ma_cancel r:ui_js.HostReq -> ui_js.Val
+  G_MA_CANCEL = true
+  aux_common.set_bool r.h "auditing" false
+  aux_common.set_bool r.h "repairing" false
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Media audit cancelled."
+  ui_js.Val.Undef
+
+def ma_apply_filter r:ui_js.HostReq -> ui_js.Val
+  G_MA_SEARCH = aux_common.arg_str r 0 ""
+  G_MA_STATUS = aux_common.arg_str r 1 ""
+  G_MA_SORT = aux_common.arg_str r 2 "status"
+  _ma_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def ma_toggle_selected r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  if row >= 0 and row < G_MA_FILTERED.length
+    ri = G_MA_FILTERED[row]
+    mut item = G_MA_ROWS[ri]
+    if item.repairable
+      item.selected = not item.selected
+      G_MA_ROWS[ri] = item
+      _ma_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def ma_select_visible r:ui_js.HostReq -> ui_js.Val
+  sel = aux_common.arg_bool r 0 true
+  for ri in G_MA_FILTERED
+    mut item = G_MA_ROWS[ri]
+    if item.repairable
+      item.selected = sel
+      G_MA_ROWS[ri] = item
+  _ma_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def ma_repair_selected r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut todo: Array[MediaAuditRow] = []
+  for it in G_MA_ROWS
+    if it.selected and it.repairable
+      todo.push it
+  if todo.length == 0
+    aux_common.set_str obj "message" "Select at least one repairable artwork item."
+    return ui_js.Val.Undef
+  G_MA_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "repairing" true
+  aux_common.set_int obj "repair_total" todo.length
+  aux_common.set_int obj "repair_completed" 0
+  work = fn () -> ()
+    mut rep_ok: i64 = 0
+    mut rep_unavail: i64 = 0
+    mut rep_fail: i64 = 0
+    mut done: i64 = 0
+    for item in todo
+      if G_MA_CANCEL
+        break
+      res = artwork_fetcher.test_fetch_sync item.database_id item.game_uid item.title item.platform item.kind
+      if res.0
+        rep_ok += 1
+      else
+        rep_unavail += 1
+      done += 1
+    cb = fn () -> ()
+      aux_common.set_int obj "repair_completed" done
+      aux_common.set_int obj "repaired_count" rep_ok
+      aux_common.set_int obj "unavailable_count" rep_unavail
+      aux_common.set_int obj "failed_count" rep_fail
+      aux_common.set_bool obj "repairing" false
+      aux_common.set_bool obj "busy" false
+      _ = aux_common.bump_rev obj "media_revision"
+      _ = aux_common.bump_rev obj "revision"
+      aux_common.set_str obj "message" "Repaired $rep_ok of $done artwork item(s) ($rep_unavail unavailable)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ma_resume_repair r:ui_js.HostReq -> ui_js.Val
+  _ma_sync_recovery r.h
+  ma_repair_selected r
+
+def ma_discard_recovery r:ui_js.HostReq -> ui_js.Val
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM media_audit_recovery WHERE id=1"
+    sqlite.close db
+  _ma_sync_recovery r.h
+  aux_common.set_str r.h "message" "Discarded saved media repair recovery checkpoint."
+  ui_js.Val.Undef
+
+def _ma_row_at row:i64 -> Option[MediaAuditRow]
+  if row < 0 or row >= G_MA_FILTERED.length
+    return None
+  ri = G_MA_FILTERED[row]
+  if ri < 0 or ri >= G_MA_ROWS.length
+    return None
+  Some G_MA_ROWS[ri]
+
+def ma_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.game_uid
+    None -> ui_js.str ""
+
+def ma_row_database_id_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.num (x.database_id as f64)
+    None -> ui_js.num 0.0
+
+def ma_row_title_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.title
+    None -> ui_js.str ""
+
+def ma_row_platform_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.platform
+    None -> ui_js.str ""
+
+def ma_row_local_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.bool x.is_local
+    None -> ui_js.bool false
+
+def ma_row_downloadable_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.bool x.is_downloadable
+    None -> ui_js.bool false
+
+def ma_row_kind_label_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.kind_label
+    None -> ui_js.str ""
+
+def ma_row_status_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.status
+    None -> ui_js.str ""
+
+def ma_row_status_label_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.status_label
+    None -> ui_js.str ""
+
+def ma_row_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.detail
+    None -> ui_js.str ""
+
+def ma_row_repairable_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.bool x.repairable
+    None -> ui_js.bool false
+
+def ma_row_selected_at r:ui_js.HostReq -> ui_js.Val
+  match _ma_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.bool x.selected
+    None -> ui_js.bool false
+
+def ma_report_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_set "media_audit.ui_probe_at" "${aux_common.now_epoch_s ()}"
+  ui_js.Val.Undef
+
+def ma_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
+  vis = aux_common.arg_bool r 0 false
+  ui_js.bool (vis and (ui_core.peek_bool r.h "initialized"))
+
+## ============================================================================
+## 6. FirmwareAuditModel
+## ============================================================================
+
+struct FirmwareAuditRow
+  game_uid: String
+  database_id: i64
+  title: String
+  platform: String
+  emulator: String
+  package_name: String
+  source: String
+  status: String
+  status_label: String
+  detail: String
+
+static mut G_FW_ROWS: Array[FirmwareAuditRow] = []
+static mut G_FW_FILTERED: Array[i64] = []
+static mut G_FW_SEARCH: String = ""
+static mut G_FW_STATUS: String = ""
+static mut G_FW_SORT: String = "status"
+static mut G_FW_CANCEL: bool = false
+
+def _fw_rebuild_filter obj:i64 -> ()
+  q = G_FW_SEARCH.trim.to_lower
+  st = G_FW_STATUS.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut miss: i64 = 0
+  mut man: i64 = 0
+  mut opt: i64 = 0
+  mut rdy: i64 = 0
+  mut norun: i64 = 0
+  mut errs: i64 = 0
+  mut i: i64 = 0
+  while i < G_FW_ROWS.length
+    r = G_FW_ROWS[i]
+    if r.status == "missing"
+      miss += 1
+    elif r.status == "manual"
+      man += 1
+    elif r.status == "optional"
+      opt += 1
+    elif r.status == "ready"
+      rdy += 1
+    elif r.status == "no_runtime"
+      norun += 1
+    else
+      errs += 1
+    mut ok = true
+    if (not st.is_empty) and st != "all"
+      if r.status != st
+        ok = false
+    if ok and (not q.is_empty)
+      if (not (r.title.to_lower.contains q)) and (not (r.platform.to_lower.contains q)) and (not (r.package_name.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  G_FW_FILTERED = idxs
+  aux_common.set_int obj "platform_count" G_FW_ROWS.length
+  aux_common.set_int obj "game_count" G_FW_ROWS.length
+  aux_common.set_int obj "missing_count" miss
+  aux_common.set_int obj "manual_count" man
+  aux_common.set_int obj "optional_count" opt
+  aux_common.set_int obj "ready_count" rdy
+  aux_common.set_int obj "no_runtime_count" norun
+  aux_common.set_int obj "error_count" errs
+  aux_common.set_int obj "unavailable_game_count" (miss + errs)
+  aux_common.set_int obj "entry_count" idxs.length
+  _ = aux_common.bump_rev obj "revision"
+
+def fw_start_audit r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  G_FW_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Scanning BIOS and firmware files..."
+  work = fn () -> ()
+    items = db_catalog.scan_firmware_files ()
+    mut out: Array[FirmwareAuditRow] = []
+    for f in items
+      if G_FW_CANCEL
+        break
+      mut st = "missing"
+      mut lbl = "Missing"
+      mut det = "Required firmware ${f.filename} not found in firmware/ or RetroArch system/"
+      mut src = "None"
+      if f.present
+        rh = rom_hash_scan.hash_rom_file f.found_path
+        src = f.found_path
+        if (not f.sha256.is_empty) and (not rh.sha256.is_empty)
+          if rh.sha256.to_lower == f.sha256.to_lower
+            st = "ready"
+            lbl = "Verified"
+            det = "SHA-256 verified (${f.found_path})"
+          else
+            st = "error"
+            lbl = "Hash Mismatch"
+            det = "Expected SHA-256 ${f.sha256[0:12]}..., got ${rh.sha256[0:12]}..."
+        else
+          st = "ready"
+          lbl = "Present"
+          det = "Found at ${f.found_path}"
+      elif not f.required
+        st = "optional"
+        lbl = "Optional"
+        det = "Optional BIOS ${f.filename} not installed (HLE available)"
+      out.push (FirmwareAuditRow {
+        game_uid: "fw-${f.filename}", database_id: 0, title: f.filename,
+        platform: f.platform, emulator: "RetroArch / Standalone",
+        package_name: f.filename, source: src, status: st,
+        status_label: lbl, detail: det
+      })
+    cb = fn () -> ()
+      G_FW_ROWS = out
+      aux_common.set_int obj "progress_current" out.length
+      aux_common.set_int obj "progress_total" out.length
+      aux_common.set_bool obj "busy" false
+      _fw_rebuild_filter obj
+      aux_common.set_str obj "message" "Audited ${out.length} firmware package(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def fw_cancel r:ui_js.HostReq -> ui_js.Val
+  G_FW_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Firmware audit cancelled."
+  ui_js.Val.Undef
+
+def fw_apply_filter r:ui_js.HostReq -> ui_js.Val
+  G_FW_SEARCH = aux_common.arg_str r 0 ""
+  G_FW_STATUS = aux_common.arg_str r 1 ""
+  G_FW_SORT = aux_common.arg_str r 2 "status"
+  _fw_rebuild_filter r.h
+  ui_js.Val.Undef
+
+def _fw_row_at row:i64 -> Option[FirmwareAuditRow]
+  if row < 0 or row >= G_FW_FILTERED.length
+    return None
+  fi = G_FW_FILTERED[row]
+  if fi < 0 or fi >= G_FW_ROWS.length
+    return None
+  Some G_FW_ROWS[fi]
+
+def fw_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.game_uid
+    None -> ui_js.str ""
+
+def fw_row_database_id_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.num (x.database_id as f64)
+    None -> ui_js.num 0.0
+
+def fw_row_title_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.title
+    None -> ui_js.str ""
+
+def fw_row_platform_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.platform
+    None -> ui_js.str ""
+
+def fw_row_emulator_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.emulator
+    None -> ui_js.str ""
+
+def fw_row_package_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.package_name
+    None -> ui_js.str ""
+
+def fw_row_source_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.source
+    None -> ui_js.str ""
+
+def fw_row_status_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.status
+    None -> ui_js.str ""
+
+def fw_row_status_label_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.status_label
+    None -> ui_js.str ""
+
+def fw_row_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _fw_row_at (aux_common.arg_int r 0 -1)
+    Some x -> ui_js.str x.detail
+    None -> ui_js.str ""
+
+def fw_report_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_set "firmware_audit.ui_probe_at" "${aux_common.now_epoch_s ()}"
+  ui_js.Val.Undef

@@ -1,0 +1,2190 @@
+## Auxiliary QML models: LocalImportModel, ExternalTorrentModel, DownloadQueueModel,
+## LocalProviderManifestModel, CollectionIdentityModel, WatchedTorrentModel.
+import aux_common
+import db_catalog
+import env
+import fs
+import hash
+import http_client
+import json
+import rom_hash_scan
+import sqlite
+import string
+import ui_core
+import ui_js
+
+## ============================================================================
+## 1. LocalImportModel
+## ============================================================================
+
+struct ImportProfileRow
+  name: String
+  directory: String
+  platform: String
+  extensions: String
+  checksums_enabled: bool
+
+struct ImportHistoryRow
+  profile_name: String
+  directory: String
+  scope: String
+  outcome: String
+  summary: String
+  batch: String
+  finished_at: String
+  error: String
+  profile_index: i64
+
+struct ImportResultRow
+  file_name: String
+  archive_detail: String
+  path: String
+  title: String
+  platform: String
+  game_uid: String
+  status: String
+  detail: String
+  size_bytes: i64
+  selected: bool
+
+struct ImportMatchCandidate
+  game_uid: String
+  title: String
+  platform: String
+  detail: String
+
+static mut G_IMP_PLATFORMS: Array[String] = []
+static mut G_IMP_PROFILES: Array[ImportProfileRow] = []
+static mut G_IMP_HISTORY: Array[ImportHistoryRow] = []
+static mut G_IMP_RESULTS: Array[ImportResultRow] = []
+static mut G_IMP_FILTERED_IDX: Array[i64] = []
+static mut G_IMP_MATCH_ROW: i64 = -1
+static mut G_IMP_MATCH_CANDS: Array[ImportMatchCandidate] = []
+static mut G_IMP_REVIEW_PROFILES: Array[String] = []
+static mut G_IMP_SEARCH: String = ""
+static mut G_IMP_STATUS_FLT: String = ""
+static mut G_IMP_SORT: String = "name"
+static mut G_IMP_ASC: bool = true
+static mut G_IMP_CANCEL: bool = false
+
+def _imp_load_platforms -> Array[String]
+  cdb = aux_common.catalog_db_path ()
+  plats = db_catalog.load_platforms_from_sqlite cdb
+  mut out: Array[String] = []
+  for p in plats
+    out.push p.name
+  if out.length == 0
+    for p in (db_catalog.build_platforms_from_games (db_catalog.fallback_games ()))
+      out.push p.name
+  out
+
+def _imp_load_profiles -> Array[ImportProfileRow]
+  mut out: Array[ImportProfileRow] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT name, directory, platform, extensions, checksums_enabled FROM local_import_profiles ORDER BY name ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 5
+      out.push (ImportProfileRow {
+        name: r[0], directory: r[1], platform: r[2], extensions: r[3],
+        checksums_enabled: r[4] != "0"
+      })
+  out
+
+def _imp_load_history -> Array[ImportHistoryRow]
+  mut out: Array[ImportHistoryRow] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT profile_name, directory, scope, outcome, summary, batch, finished_at, error, profile_index FROM local_import_history ORDER BY id DESC LIMIT 50"
+  sqlite.close db
+  for r in rows
+    if r.length >= 9
+      out.push (ImportHistoryRow {
+        profile_name: r[0], directory: r[1], scope: r[2], outcome: r[3],
+        summary: r[4], batch: r[5], finished_at: r[6], error: r[7],
+        profile_index: string.parse_i64 r[8] -1
+      })
+  out
+
+def _imp_record_history prof_name:String dir:String scope:String outcome:String summary:String batch:String err:String pidx:i64 -> ()
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return ()
+  now_s = "${aux_common.now_epoch_s ()}"
+  sql = "INSERT INTO local_import_history (profile_name, directory, scope, outcome, summary, batch, finished_at, error, profile_index) VALUES ('${aux_common.sql_esc prof_name}', '${aux_common.sql_esc dir}', '${aux_common.sql_esc scope}', '${aux_common.sql_esc outcome}', '${aux_common.sql_esc summary}', '${aux_common.sql_esc batch}', '${aux_common.sql_esc now_s}', '${aux_common.sql_esc err}', $pidx)"
+  _ = sqlite.exec db sql
+  sqlite.close db
+
+def _imp_rebuild_filtered obj:i64 -> ()
+  q = G_IMP_SEARCH.trim.to_lower
+  st = G_IMP_STATUS_FLT.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut matched: i64 = 0
+  mut reviewed: i64 = 0
+  mut unmatched: i64 = 0
+  mut sel_cnt: i64 = 0
+  mut i: i64 = 0
+  while i < G_IMP_RESULTS.length
+    r = G_IMP_RESULTS[i]
+    if r.status == "matched"
+      matched += 1
+    elif r.status == "reviewed"
+      reviewed += 1
+    else
+      unmatched += 1
+    if r.selected
+      sel_cnt += 1
+    mut ok = true
+    if (not st.is_empty) and st != "all"
+      if r.status.to_lower != st
+        ok = false
+    if ok and (not q.is_empty)
+      if (not (r.file_name.to_lower.contains q)) and (not (r.title.to_lower.contains q)) and (not (r.platform.to_lower.contains q))
+        ok = false
+    if ok
+      idxs.push i
+    i += 1
+  # Simple insertion sort by G_IMP_SORT / G_IMP_ASC
+  mut k: i64 = 1
+  while k < idxs.length
+    key = idxs[k]
+    rk = G_IMP_RESULTS[key]
+    mut j = k - 1
+    while j >= 0
+      rj = G_IMP_RESULTS[idxs[j]]
+      mut cmp: i64 = 0
+      if G_IMP_SORT == "size"
+        cmp = if rj.size_bytes < rk.size_bytes then -1 else (if rj.size_bytes > rk.size_bytes then 1 else 0)
+      elif G_IMP_SORT == "title"
+        cmp = if rj.title.to_lower < rk.title.to_lower then -1 else (if rj.title.to_lower > rk.title.to_lower then 1 else 0)
+      elif G_IMP_SORT == "status"
+        cmp = if rj.status < rk.status then -1 else (if rj.status > rk.status then 1 else 0)
+      else
+        cmp = if rj.file_name.to_lower < rk.file_name.to_lower then -1 else (if rj.file_name.to_lower > rk.file_name.to_lower then 1 else 0)
+      swap = if G_IMP_ASC then cmp > 0 else cmp < 0
+      if not swap
+        break
+      idxs[j + 1] = idxs[j]
+      j -= 1
+    idxs[j + 1] = key
+    k += 1
+  G_IMP_FILTERED_IDX = idxs
+  aux_common.set_int obj "matched_count" matched
+  aux_common.set_int obj "reviewed_count" reviewed
+  aux_common.set_int obj "unmatched_count" unmatched
+  aux_common.set_int obj "result_count" idxs.length
+  aux_common.set_int obj "selected_count" sel_cnt
+  _ = aux_common.bump_rev obj "revision"
+
+def _imp_sync_schedule obj:i64 -> ()
+  cad = aux_common.kv_get "local_import.schedule_cadence" "manual"
+  last_run = aux_common.kv_get "local_import.schedule_last_run" ""
+  next_run = if cad == "manual" or cad == "off" then "Manual" else (if cad == "daily" then "Every 24 hours" else "Weekly")
+  aux_common.set_str obj "schedule_cadence" cad
+  aux_common.set_str obj "schedule_status" (if cad == "manual" or cad == "off" then "Manual scanning" else "Scheduled ($cad)")
+  aux_common.set_str obj "schedule_last_run" last_run
+  aux_common.set_str obj "schedule_next_run" next_run
+  aux_common.set_int obj "schedule_review_profile_count" G_IMP_REVIEW_PROFILES.length
+  aux_common.set_bool obj "scheduled_review_empty" (G_IMP_REVIEW_PROFILES.length == 0)
+  _ = aux_common.bump_rev obj "schedule_revision"
+
+def _imp_ext_allowed fname:String ext_filter:String -> bool
+  if ext_filter.trim.is_empty
+    return true
+  lo = fname.to_lower
+  for raw in (ext_filter.split ",")
+    t = raw.trim.to_lower.replace "*" ""
+    if t.is_empty
+      continue
+    want = if t.starts_with "." then t else ".$t"
+    if lo.ends_with want
+      return true
+  false
+
+def _imp_collect_files dir:String ext_filter:String inout out:Array[String] depth:i64 -> ()
+  if depth > 4 or (not (fs.path_exists dir))
+    return ()
+  for entry in (fs.list_dir dir)
+    if entry.starts_with "."
+      continue
+    full = "$dir/$entry"
+    if fs_is_dir full
+      _imp_collect_files full ext_filter out (depth + 1)
+    elif fs_is_file full
+      if _imp_ext_allowed entry ext_filter
+        out.push full
+
+def _last_dot_idx s:String -> i64
+  mut idx: i64 = -1
+  mut i: i64 = 0
+  while i < s.length
+    if (str_byte_at s i) == 46
+      idx = i
+    i += 1
+  idx
+
+def _imp_run_scan_sync dir:String plat_hint:String ext_filter:String checksums:bool -> Array[ImportResultRow]
+  mut files: Array[String] = []
+  _imp_collect_files dir ext_filter files 0
+  cdb = aux_common.catalog_db_path ()
+  mut out: Array[ImportResultRow] = []
+  for fpath in files
+    if G_IMP_CANCEL
+      break
+    fname = fs.basename fpath
+    sz = fs.file_size fpath
+    lo = fname.to_lower
+    arch_det = if (lo.ends_with ".zip") or (lo.ends_with ".7z") or (lo.ends_with ".chd") then "Archive container" else ""
+    mut gid = ""
+    mut title = ""
+    mut plat = plat_hint
+    mut method = ""
+    mut crc = ""
+    mut sha1 = ""
+    if checksums and sz > 0 and sz <= 67108864
+      rh = rom_hash_scan.hash_rom_file fpath
+      crc = rh.crc32
+      sha1 = rh.sha1
+    # Try catalog match by hash first, then cleaned filename
+    if not cdb.is_empty and (fs.path_exists cdb)
+      if not crc.is_empty or (not sha1.is_empty)
+        mut db = sqlite.open cdb
+        if sqlite.is_open db
+          mut qsql = ""
+          if not sha1.is_empty
+            qsql = "SELECT g.id, g.title, p.name FROM games g JOIN platforms p ON g.platform_id=p.id WHERE lower(COALESCE(g.libretro_sha1,''))='${aux_common.sql_esc sha1.to_lower}' LIMIT 1"
+          elif not crc.is_empty
+            qsql = "SELECT g.id, g.title, p.name FROM games g JOIN platforms p ON g.platform_id=p.id WHERE lower(COALESCE(g.libretro_crc32,''))='${aux_common.sql_esc crc.to_lower}' LIMIT 1"
+          if not qsql.is_empty
+            hrows = sqlite.query db qsql
+            if hrows.length > 0 and hrows[0].length >= 3
+              gid = hrows[0][0]
+              title = hrows[0][1]
+              plat = hrows[0][2]
+              method = if not sha1.is_empty then "SHA-1 match" else "CRC32 match"
+          sqlite.close db
+      if gid.is_empty
+        # Strip extension and region tags in parens for title lookup
+        mut stem = fname
+        dot = _last_dot_idx stem
+        if dot > 0
+          stem = stem[0:dot]
+        par = stem.index_of "("
+        if par > 0
+          stem = stem[0:par].trim
+        if not stem.is_empty
+          found = db_catalog.query_sqlite_games cdb plat_hint stem "" "" false false "rating_desc" 3
+          if found.length > 0
+            gid = found[0].id
+            title = found[0].title
+            plat = found[0].platform
+            method = "Title match"
+    if title.is_empty
+      mut stem = fname
+      dot = _last_dot_idx stem
+      if dot > 0
+        stem = stem[0:dot]
+      title = stem
+    mut status = "unmatched"
+    mut detail = "Unmatched local ROM"
+    if not gid.is_empty
+      status = "matched"
+      detail = if not crc.is_empty then "$method · CRC32 $crc" else method
+    elif not crc.is_empty
+      detail = "CRC32 $crc · Needs manual match"
+    out.push (ImportResultRow {
+      file_name: fname, archive_detail: arch_det, path: fpath, title: title,
+      platform: plat, game_uid: gid, status: status, detail: detail,
+      size_bytes: sz, selected: (not gid.is_empty)
+    })
+  out
+
+def local_import_initialize r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  G_IMP_PLATFORMS = _imp_load_platforms ()
+  G_IMP_PROFILES = _imp_load_profiles ()
+  G_IMP_HISTORY = _imp_load_history ()
+  last_dir = aux_common.kv_get "local_import.last_directory" ""
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_str obj "directory" last_dir
+  aux_common.set_int obj "platform_count" G_IMP_PLATFORMS.length
+  aux_common.set_int obj "profile_count" G_IMP_PROFILES.length
+  aux_common.set_int obj "history_count" G_IMP_HISTORY.length
+  _ = aux_common.bump_rev obj "profile_revision"
+  _ = aux_common.bump_rev obj "history_revision"
+  _imp_sync_schedule obj
+  _imp_rebuild_filtered obj
+  aux_common.set_str obj "message" (if last_dir.is_empty then "Choose a folder to scan local ROMs." else "Ready to scan $last_dir.")
+  ui_js.Val.Undef
+
+def local_import_choose_directory r:ui_js.HostReq -> ui_js.Val
+  p = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if not p.is_empty
+    _ = aux_common.kv_set "local_import.last_directory" p
+    aux_common.set_str r.h "directory" p
+    aux_common.set_str r.h "message" "Selected folder: $p"
+  ui_js.Val.Undef
+
+def local_import_choose_directory_path r:ui_js.HostReq -> ui_js.Val
+  p = (aux_common.arg_str r 0 "").trim
+  if not p.is_empty
+    _ = aux_common.kv_set "local_import.last_directory" p
+    aux_common.set_str r.h "directory" p
+    aux_common.set_str r.h "message" "Selected folder: $p"
+  ui_js.Val.Undef
+
+def local_import_choose_native_directory r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    picked = aux_common.run_native_pick_file "dir" "Choose ROM Folder" "" "" ""
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if not picked.is_empty
+        _ = aux_common.kv_set "local_import.last_directory" picked
+        aux_common.set_str obj "directory" picked
+        aux_common.set_str obj "message" "Selected folder: $picked"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def local_import_apply_profile r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_IMP_PROFILES.length
+    return ui_js.bool false
+  p = G_IMP_PROFILES[idx]
+  aux_common.set_int r.h "active_profile_index" idx
+  aux_common.set_str r.h "directory" p.directory
+  _ = aux_common.kv_set "local_import.last_directory" p.directory
+  aux_common.set_str r.h "message" "Loaded profile '${p.name}' (${p.directory})."
+  ui_js.bool true
+
+def local_import_clear_active_profile r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_int r.h "active_profile_index" -1
+  aux_common.set_str r.h "message" "Cleared active scan profile."
+  ui_js.Val.Undef
+
+def local_import_save_profile r:ui_js.HostReq -> ui_js.Val
+  name = (aux_common.arg_str r 0 "").trim
+  plat = (aux_common.arg_str r 1 "").trim
+  exts = (aux_common.arg_str r 2 "").trim
+  csum = aux_common.arg_bool r 3 true
+  dir = (ui_core.peek_str r.h "directory").trim
+  if name.is_empty or dir.is_empty
+    aux_common.set_str r.h "message" "Provide both a profile name and folder before saving."
+    return ui_js.Val.Undef
+  aux_common.set_bool r.h "profile_busy" true
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    ci: i64 = if csum then 1 else 0
+    now = aux_common.now_epoch_s ()
+    _ = sqlite.exec db "INSERT OR REPLACE INTO local_import_profiles (name, directory, platform, extensions, checksums_enabled, updated_at) VALUES ('${aux_common.sql_esc name}', '${aux_common.sql_esc dir}', '${aux_common.sql_esc plat}', '${aux_common.sql_esc exts}', $ci, $now)"
+    sqlite.close db
+  G_IMP_PROFILES = _imp_load_profiles ()
+  aux_common.set_int r.h "profile_count" G_IMP_PROFILES.length
+  mut found_idx: i64 = -1
+  mut i: i64 = 0
+  while i < G_IMP_PROFILES.length
+    if G_IMP_PROFILES[i].name == name
+      found_idx = i
+      break
+    i += 1
+  aux_common.set_int r.h "active_profile_index" found_idx
+  aux_common.set_bool r.h "profile_busy" false
+  _ = aux_common.bump_rev r.h "profile_revision"
+  aux_common.set_str r.h "message" "Saved scan profile '$name'."
+  ui_js.Val.Undef
+
+def local_import_delete_profile r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_IMP_PROFILES.length
+    return ui_js.Val.Undef
+  nm = G_IMP_PROFILES[idx].name
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM local_import_profiles WHERE name='${aux_common.sql_esc nm}'"
+    sqlite.close db
+  G_IMP_PROFILES = _imp_load_profiles ()
+  aux_common.set_int r.h "profile_count" G_IMP_PROFILES.length
+  aux_common.set_int r.h "active_profile_index" -1
+  _ = aux_common.bump_rev r.h "profile_revision"
+  aux_common.set_str r.h "message" "Deleted profile '$nm'."
+  ui_js.Val.Undef
+
+def local_import_start_scan r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  plat = (aux_common.arg_str r 0 "").trim
+  exts = (aux_common.arg_str r 1 "").trim
+  csum = aux_common.arg_bool r 2 true
+  dir = (ui_core.peek_str obj "directory").trim
+  if dir.is_empty or (not (fs.path_exists dir))
+    aux_common.set_str obj "message" "Choose an existing folder to scan."
+    return ui_js.Val.Undef
+  G_IMP_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "scanning" true
+  aux_common.set_str obj "message" "Scanning $dir..."
+  active_idx = (ui_core.peek_num obj "active_profile_index") as i64
+  prof_nm = if active_idx >= 0 and active_idx < G_IMP_PROFILES.length then G_IMP_PROFILES[active_idx].name else "Ad-hoc scan"
+  work = fn () -> ()
+    rows = _imp_run_scan_sync dir plat exts csum
+    mut m_cnt: i64 = 0
+    for rr in rows
+      if rr.status == "matched"
+        m_cnt += 1
+    outcome = if G_IMP_CANCEL then "cancelled" else "completed"
+    summary = "Found ${rows.length} files ($m_cnt matched)"
+    scope = if plat.is_empty then "All platforms" else plat
+    _imp_record_history prof_nm dir scope outcome summary "" "" active_idx
+    hist = _imp_load_history ()
+    cb = fn () -> ()
+      G_IMP_RESULTS = rows
+      G_IMP_HISTORY = hist
+      aux_common.set_int obj "total_files" rows.length
+      aux_common.set_int obj "scanned_files" rows.length
+      aux_common.set_int obj "content_read_files" (if csum then rows.length else 0)
+      aux_common.set_int obj "history_count" hist.length
+      _ = aux_common.bump_rev obj "history_revision"
+      aux_common.set_bool obj "scanning" false
+      aux_common.set_bool obj "busy" false
+      _imp_rebuild_filtered obj
+      aux_common.set_str obj "message" "$summary in $dir."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def local_import_start_profile_scan_batch r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  if G_IMP_PROFILES.length == 0
+    aux_common.set_str obj "message" "Save at least one scan profile before running a batch scan."
+    return ui_js.Val.Undef
+  profs = G_IMP_PROFILES
+  G_IMP_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "batch_scanning" true
+  aux_common.set_int obj "batch_profile_count" profs.length
+  aux_common.set_int obj "batch_completed_count" 0
+  work = fn () -> ()
+    mut all_rows: Array[ImportResultRow] = []
+    mut review_names: Array[String] = []
+    mut done: i64 = 0
+    for pr in profs
+      if G_IMP_CANCEL
+        break
+      rows = _imp_run_scan_sync pr.directory pr.platform pr.extensions pr.checksums_enabled
+      mut m_cnt: i64 = 0
+      for rr in rows
+        all_rows.push rr
+        if rr.status == "matched"
+          m_cnt += 1
+      if rows.length > 0
+        review_names.push pr.name
+      _imp_record_history pr.name pr.directory pr.platform "completed" "Batch: ${rows.length} files ($m_cnt matched)" "batch" "" done
+      done += 1
+    _ = aux_common.kv_set "local_import.schedule_last_run" "${aux_common.now_epoch_s ()}"
+    hist = _imp_load_history ()
+    cb = fn () -> ()
+      G_IMP_RESULTS = all_rows
+      G_IMP_HISTORY = hist
+      G_IMP_REVIEW_PROFILES = review_names
+      aux_common.set_int obj "batch_completed_count" done
+      aux_common.set_int obj "total_files" all_rows.length
+      aux_common.set_int obj "scanned_files" all_rows.length
+      aux_common.set_int obj "history_count" hist.length
+      _ = aux_common.bump_rev obj "history_revision"
+      aux_common.set_bool obj "batch_scanning" false
+      aux_common.set_bool obj "busy" false
+      _imp_sync_schedule obj
+      _imp_rebuild_filtered obj
+      aux_common.set_str obj "message" "Batch scanned $done profile(s): ${all_rows.length} file(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def local_import_set_scan_schedule r:ui_js.HostReq -> ui_js.Val
+  cad = (aux_common.arg_str r 0 "manual").trim.to_lower
+  _ = aux_common.kv_set "local_import.schedule_cadence" cad
+  _imp_sync_schedule r.h
+  aux_common.set_str r.h "message" "Scan schedule updated to $cad."
+  ui_js.Val.Undef
+
+def local_import_run_scheduled_scan_now r:ui_js.HostReq -> ui_js.Val
+  local_import_start_profile_scan_batch r
+
+def local_import_start_scheduled_review r:ui_js.HostReq -> ui_js.Val
+  _imp_sync_schedule r.h
+  ui_js.num (G_IMP_REVIEW_PROFILES.length as f64)
+
+def local_import_scheduled_review_profile_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_IMP_REVIEW_PROFILES.length
+    return ui_js.str ""
+  ui_js.str G_IMP_REVIEW_PROFILES[idx]
+
+def local_import_cancel_scan r:ui_js.HostReq -> ui_js.Val
+  G_IMP_CANCEL = true
+  aux_common.set_bool r.h "scanning" false
+  aux_common.set_bool r.h "batch_scanning" false
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Scan cancelled."
+  ui_js.Val.Undef
+
+def local_import_apply_result_filter r:ui_js.HostReq -> ui_js.Val
+  G_IMP_SEARCH = aux_common.arg_str r 0 ""
+  G_IMP_STATUS_FLT = aux_common.arg_str r 1 ""
+  G_IMP_SORT = aux_common.arg_str r 2 "name"
+  G_IMP_ASC = aux_common.arg_bool r 3 true
+  _imp_rebuild_filtered r.h
+  ui_js.Val.Undef
+
+def local_import_toggle_selected r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  if row < 0 or row >= G_IMP_FILTERED_IDX.length
+    return ui_js.Val.Undef
+  ri = G_IMP_FILTERED_IDX[row]
+  mut item = G_IMP_RESULTS[ri]
+  item.selected = not item.selected
+  G_IMP_RESULTS[ri] = item
+  _imp_rebuild_filtered r.h
+  ui_js.Val.Undef
+
+def local_import_select_visible r:ui_js.HostReq -> ui_js.Val
+  mode = (aux_common.arg_str r 0 "all").trim.to_lower
+  for ri in G_IMP_FILTERED_IDX
+    mut item = G_IMP_RESULTS[ri]
+    if mode == "none" or mode == "clear"
+      item.selected = false
+    elif mode == "matched"
+      item.selected = (item.status == "matched" or item.status == "reviewed")
+    else
+      item.selected = true
+    G_IMP_RESULTS[ri] = item
+  _imp_rebuild_filtered r.h
+  ui_js.Val.Undef
+
+def local_import_import_selected r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut chosen: Array[ImportResultRow] = []
+  for item in G_IMP_RESULTS
+    if item.selected
+      chosen.push item
+  if chosen.length == 0
+    aux_common.set_str obj "message" "Select at least one scanned ROM to import."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "importing" true
+  work = fn () -> ()
+    mut imported: i64 = 0
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      for it in chosen
+        gid = if not it.game_uid.is_empty then it.game_uid else (rom_hash_scan.stable_id "local" it.path)
+        _ = sqlite.exec db "INSERT OR REPLACE INTO installed_games (game_id, title, platform, rom_path) VALUES ('${aux_common.sql_esc gid}', '${aux_common.sql_esc it.title}', '${aux_common.sql_esc it.platform}', '${aux_common.sql_esc it.path}')"
+        _ = sqlite.exec db "INSERT OR REPLACE INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('${aux_common.sql_esc gid}', '${aux_common.sql_esc it.path}', '${aux_common.sql_esc it.file_name}', 1, 0)"
+        imported += 1
+      sqlite.close db
+    cb = fn () -> ()
+      aux_common.set_bool obj "importing" false
+      aux_common.set_bool obj "busy" false
+      _ = aux_common.bump_rev obj "collection_revision"
+      aux_common.set_str obj "message" "Imported $imported ROM(s) into your library."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def local_import_begin_manual_match r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  if row < 0 or row >= G_IMP_FILTERED_IDX.length
+    return ui_js.Val.Undef
+  ri = G_IMP_FILTERED_IDX[row]
+  G_IMP_MATCH_ROW = ri
+  it = G_IMP_RESULTS[ri]
+  aux_common.set_bool r.h "matching" true
+  aux_common.set_str r.h "match_file_name" it.file_name
+  aux_common.set_str r.h "match_archive_detail" it.archive_detail
+  aux_common.set_str r.h "match_default_query" it.title
+  aux_common.set_str r.h "match_default_platform" it.platform
+  aux_common.set_str r.h "match_message" "Search the catalog to link ${it.file_name}."
+  _ = aux_common.bump_rev r.h "match_revision"
+  ui_js.Val.Undef
+
+def local_import_search_manual_matches r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  plat = (aux_common.arg_str r 1 "").trim
+  cdb = aux_common.catalog_db_path ()
+  work = fn () -> ()
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else (db_catalog.fallback_games ())
+    mut cands: Array[ImportMatchCandidate] = []
+    for g in games
+      if (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower)) and (cdb.is_empty)
+        continue
+      cands.push (ImportMatchCandidate {
+        game_uid: g.id, title: g.title, platform: g.platform,
+        detail: "${g.year} · ${g.region} · ${g.developer}"
+      })
+    cb = fn () -> ()
+      G_IMP_MATCH_CANDS = cands
+      aux_common.set_int obj "match_candidate_count" cands.length
+      aux_common.set_str obj "match_message" "Found ${cands.length} catalog candidate(s)."
+      _ = aux_common.bump_rev obj "match_revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def local_import_apply_manual_match r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if G_IMP_MATCH_ROW < 0 or G_IMP_MATCH_ROW >= G_IMP_RESULTS.length or idx < 0 or idx >= G_IMP_MATCH_CANDS.length
+    return ui_js.bool false
+  c = G_IMP_MATCH_CANDS[idx]
+  mut it = G_IMP_RESULTS[G_IMP_MATCH_ROW]
+  it.game_uid = c.game_uid
+  it.title = c.title
+  it.platform = c.platform
+  it.status = "reviewed"
+  it.detail = "Manually matched to ${c.title} (${c.platform})"
+  it.selected = true
+  G_IMP_RESULTS[G_IMP_MATCH_ROW] = it
+  G_IMP_MATCH_ROW = -1
+  aux_common.set_bool r.h "matching" false
+  _imp_rebuild_filtered r.h
+  aux_common.set_str r.h "message" "Matched ${it.file_name} to ${c.title}."
+  ui_js.bool true
+
+def local_import_cancel_manual_match r:ui_js.HostReq -> ui_js.Val
+  G_IMP_MATCH_ROW = -1
+  G_IMP_MATCH_CANDS = []
+  aux_common.set_bool r.h "matching" false
+  aux_common.set_int r.h "match_candidate_count" 0
+  _ = aux_common.bump_rev r.h "match_revision"
+  ui_js.Val.Undef
+
+def local_import_match_candidate_title_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_MATCH_CANDS.length then G_IMP_MATCH_CANDS[idx].title else "")
+
+def local_import_match_candidate_platform_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_MATCH_CANDS.length then G_IMP_MATCH_CANDS[idx].platform else "")
+
+def local_import_match_candidate_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_MATCH_CANDS.length then G_IMP_MATCH_CANDS[idx].detail else "")
+
+def local_import_platform_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_PLATFORMS.length then G_IMP_PLATFORMS[idx] else "")
+
+def local_import_profile_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_PROFILES.length then G_IMP_PROFILES[idx].name else "")
+
+def local_import_profile_directory_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_PROFILES.length then G_IMP_PROFILES[idx].directory else "")
+
+def local_import_profile_platform_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_PROFILES.length then G_IMP_PROFILES[idx].platform else "")
+
+def local_import_profile_extensions_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_PROFILES.length then G_IMP_PROFILES[idx].extensions else "")
+
+def local_import_profile_checksums_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.bool (if idx >= 0 and idx < G_IMP_PROFILES.length then G_IMP_PROFILES[idx].checksums_enabled else false)
+
+def local_import_profile_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_IMP_PROFILES.length
+    return ui_js.str ""
+  p = G_IMP_PROFILES[idx]
+  ps = if p.platform.is_empty then "All platforms" else p.platform
+  cs = if p.checksums_enabled then "Checksums on" else "Fast scan"
+  ui_js.str "${p.directory} · $ps · $cs"
+
+def local_import_history_profile_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].profile_name else "")
+
+def local_import_history_directory_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].directory else "")
+
+def local_import_history_scope_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].scope else "")
+
+def local_import_history_outcome_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].outcome else "")
+
+def local_import_history_summary_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].summary else "")
+
+def local_import_history_batch_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].batch else "")
+
+def local_import_history_finished_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].finished_at else "")
+
+def local_import_history_error_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.str (if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].error else "")
+
+def local_import_history_profile_index_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  ui_js.num ((if idx >= 0 and idx < G_IMP_HISTORY.length then G_IMP_HISTORY[idx].profile_index else -1) as f64)
+
+def _imp_result_at row:i64 -> Option[ImportResultRow]
+  if row < 0 or row >= G_IMP_FILTERED_IDX.length
+    return None
+  ri = G_IMP_FILTERED_IDX[row]
+  if ri < 0 or ri >= G_IMP_RESULTS.length
+    return None
+  Some G_IMP_RESULTS[ri]
+
+def local_import_result_file_name_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.file_name
+    None -> ui_js.str ""
+
+def local_import_result_archive_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.archive_detail
+    None -> ui_js.str ""
+
+def local_import_result_path_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.path
+    None -> ui_js.str ""
+
+def local_import_result_title_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.title
+    None -> ui_js.str ""
+
+def local_import_result_platform_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.platform
+    None -> ui_js.str ""
+
+def local_import_result_status_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.status
+    None -> ui_js.str ""
+
+def local_import_result_detail_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str it.detail
+    None -> ui_js.str ""
+
+def local_import_result_size_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.str (aux_common.fmt_bytes it.size_bytes)
+    None -> ui_js.str ""
+
+def local_import_result_selected_at r:ui_js.HostReq -> ui_js.Val
+  match _imp_result_at (aux_common.arg_int r 0 -1)
+    Some it -> ui_js.bool it.selected
+    None -> ui_js.bool false
+
+## ============================================================================
+## 2. ExternalTorrentModel
+## ============================================================================
+
+struct ExtTorFile
+  path: String
+  size_bytes: i64
+  selected: bool
+  match_label: String
+
+struct ExtTorExisting
+  info_hash: String
+  name: String
+  detail: String
+  total_bytes: i64
+  selected: bool
+
+struct ExtTorBatchItem
+  name: String
+  detail: String
+  info_hash: String
+  valid: bool
+
+static mut G_TOR_GAME_UID: String = ""
+static mut G_TOR_LB_ID: i64 = 0
+static mut G_TOR_SOURCE_URI: String = ""
+static mut G_TOR_FILES: Array[ExtTorFile] = []
+static mut G_TOR_FILTERED_FILES: Array[i64] = []
+static mut G_TOR_EXISTING: Array[ExtTorExisting] = []
+static mut G_TOR_EXISTING_FILTERED: Array[i64] = []
+static mut G_TOR_BATCH: Array[ExtTorBatchItem] = []
+
+def _qb_base_url -> String
+  raw = aux_common.kv_get "qbittorrent.host" "http://127.0.0.1:8080"
+  if raw.ends_with "/"
+    return raw[0:(raw.length - 1)]
+  raw
+
+def _tor_rebuild_file_filter obj:i64 q_in:String -> ()
+  q = q_in.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut sel_cnt: i64 = 0
+  mut sel_idx: i64 = -1
+  mut i: i64 = 0
+  while i < G_TOR_FILES.length
+    f = G_TOR_FILES[i]
+    if f.selected
+      sel_cnt += 1
+      if sel_idx < 0
+        sel_idx = i
+    if q.is_empty or (f.path.to_lower.contains q)
+      idxs.push i
+    i += 1
+  G_TOR_FILTERED_FILES = idxs
+  aux_common.set_str obj "file_filter" q_in
+  aux_common.set_int obj "file_count" G_TOR_FILES.length
+  aux_common.set_int obj "filtered_file_count" idxs.length
+  aux_common.set_int obj "selected_file_count" sel_cnt
+  aux_common.set_int obj "selected_index" sel_idx
+  aux_common.set_str obj "selection_summary" (if sel_cnt > 0 then "$sel_cnt of ${G_TOR_FILES.length} file(s) selected" else "No files selected")
+  _ = aux_common.bump_rev obj "filtered_revision"
+  _ = aux_common.bump_rev obj "revision"
+
+def _tor_rebuild_existing_filter obj:i64 q_in:String -> ()
+  q = q_in.trim.to_lower
+  mut idxs: Array[i64] = []
+  mut sel_cnt: i64 = 0
+  mut sel_ih = ""
+  mut i: i64 = 0
+  while i < G_TOR_EXISTING.length
+    ex = G_TOR_EXISTING[i]
+    if ex.selected
+      sel_cnt += 1
+      sel_ih = ex.info_hash
+    if q.is_empty or (ex.name.to_lower.contains q) or (ex.info_hash.to_lower.contains q)
+      idxs.push i
+    i += 1
+  G_TOR_EXISTING_FILTERED = idxs
+  aux_common.set_int obj "existing_count" G_TOR_EXISTING.length
+  aux_common.set_int obj "existing_filtered_count" idxs.length
+  aux_common.set_int obj "existing_selected_count" sel_cnt
+  aux_common.set_str obj "existing_selected_info_hash" sel_ih
+  _ = aux_common.bump_rev obj "existing_filter_revision"
+  _ = aux_common.bump_rev obj "existing_revision"
+
+def _tor_apply_parsed obj:i64 parsed:aux_common.ParsedTorrent kind:String src_name:String src_uri:String -> ()
+  if not parsed.valid
+    aux_common.set_bool obj "busy" false
+    aux_common.set_bool obj "ready" false
+    aux_common.set_str obj "message" parsed.error
+    return ()
+  G_TOR_SOURCE_URI = src_uri
+  gtitle = (ui_core.peek_str obj "game_title").trim.to_lower
+  mut files: Array[ExtTorFile] = []
+  mut suggested = false
+  for f in parsed.files
+    mut is_match = (not gtitle.is_empty) and (f.path.to_lower.contains gtitle)
+    if is_match
+      suggested = true
+    files.push (ExtTorFile {
+      path: f.path, size_bytes: f.size, selected: (is_match or parsed.files.length == 1),
+      match_label: if is_match then "Suggested match" else ""
+    })
+  G_TOR_FILES = files
+  aux_common.set_str obj "source_kind" kind
+  aux_common.set_str obj "source_file_name" src_name
+  aux_common.set_str obj "torrent_name" parsed.name
+  aux_common.set_str obj "info_hash" parsed.info_hash
+  aux_common.set_str obj "total_size" (aux_common.fmt_bytes parsed.total_bytes)
+  aux_common.set_bool obj "suggested_selection" suggested
+  aux_common.set_bool obj "ready" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_str obj "download_scope" (if ui_core.peek_bool obj "collection_mode" then "collection" else "single_game")
+  aux_common.set_str obj "message" "Inspected ${parsed.name} (${files.length} file(s))."
+  _tor_rebuild_file_filter obj ""
+
+def ext_tor_begin_review r:ui_js.HostReq -> ui_js.Val
+  G_TOR_GAME_UID = aux_common.arg_str r 0 ""
+  G_TOR_LB_ID = aux_common.arg_int r 1 0
+  title = aux_common.arg_str r 2 ""
+  plat = aux_common.arg_str r 3 ""
+  aux_common.set_bool r.h "collection_mode" false
+  aux_common.set_str r.h "game_title" title
+  aux_common.set_str r.h "game_platform" plat
+  aux_common.set_str r.h "download_scope" "single_game"
+  aux_common.set_str r.h "message" "Select a .torrent file or magnet link for $title."
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ext_tor_begin_collection_review r:ui_js.HostReq -> ui_js.Val
+  plat = aux_common.arg_str r 0 ""
+  G_TOR_GAME_UID = ""
+  G_TOR_LB_ID = 0
+  aux_common.set_bool r.h "collection_mode" true
+  aux_common.set_bool r.h "register_for_platform" true
+  aux_common.set_str r.h "game_title" ""
+  aux_common.set_str r.h "game_platform" plat
+  aux_common.set_str r.h "download_scope" "collection"
+  aux_common.set_str r.h "message" "Select a collection torrent for $plat."
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ext_tor_set_collection_platform r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "game_platform" (aux_common.arg_str r 0 "")
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ext_tor_inspect_file r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    aux_common.set_str obj "message" "Torrent file not found: $fpath"
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    parsed = aux_common.parse_torrent_file fpath
+    fname = fs.basename fpath
+    cb = fn () -> ()
+      _tor_apply_parsed obj parsed "file" fname fpath
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ext_tor_inspect_magnet r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  uri = (aux_common.arg_str r 0 "").trim
+  parsed = aux_common.parse_magnet_uri uri
+  _tor_apply_parsed obj parsed "magnet" parsed.name uri
+  ui_js.Val.Undef
+
+def ext_tor_refresh_existing_torrents r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "existing_loading" true
+  base = _qb_base_url ()
+  work = fn () -> ()
+    mut items: Array[ExtTorExisting] = []
+    mut msg = ""
+    # 1. Query qBittorrent Web API if reachable
+    resp = http_client.get "$base/api/v2/torrents/info" ["Accept: application/json"] 3500
+    if resp.status >= 200 and resp.status < 300 and (not resp.body.trim.is_empty)
+      arr = json.array_items resp.body
+      for entry in arr
+        raw = json.stringify entry
+        ih = aux_common.json_get_str raw "hash" ""
+        nm = aux_common.json_get_str raw "name" ""
+        sz = aux_common.json_get_i64 raw "size" 0
+        st = aux_common.json_get_str raw "state" "active"
+        if not ih.is_empty
+          items.push (ExtTorExisting {
+            info_hash: ih, name: nm, detail: "qBittorrent · $st · ${aux_common.fmt_bytes sz}",
+            total_bytes: sz, selected: false
+          })
+      msg = "Loaded ${items.length} torrent(s) from qBittorrent."
+    else
+      msg = "qBittorrent unreachable at $base — showing registered sources."
+    # 2. Merge registered local external_torrent_sources from SQLite
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      rows = sqlite.query db "SELECT info_hash, name, platform, file_count, total_bytes FROM external_torrent_sources ORDER BY registered_at DESC"
+      sqlite.close db
+      for row in rows
+        if row.length >= 5
+          mut dup = false
+          for ex in items
+            if ex.info_hash == row[0]
+              dup = true
+              break
+          if not dup
+            tb = string.parse_i64 row[4] 0
+            items.push (ExtTorExisting {
+              info_hash: row[0], name: row[1],
+              detail: "${row[2]} · ${row[3]} file(s) · ${aux_common.fmt_bytes tb}",
+              total_bytes: tb, selected: false
+            })
+    cb = fn () -> ()
+      G_TOR_EXISTING = items
+      aux_common.set_bool obj "existing_loading" false
+      aux_common.set_str obj "existing_message" msg
+      _tor_rebuild_existing_filter obj ""
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ext_tor_inspect_existing_torrent r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_TOR_EXISTING.length
+    return ui_js.Val.Undef
+  ex = G_TOR_EXISTING[idx]
+  base = _qb_base_url ()
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    mut files: Array[aux_common.TorrentFileEntry] = []
+    resp = http_client.get "$base/api/v2/torrents/files?hash=${aux_common.url_encode ex.info_hash}" ["Accept: application/json"] 3500
+    if resp.status >= 200 and resp.status < 300
+      for it in (json.array_items resp.body)
+        raw = json.stringify it
+        fn_p = aux_common.json_get_str raw "name" ""
+        fsz = aux_common.json_get_i64 raw "size" 0
+        if not fn_p.is_empty
+          files.push (aux_common.TorrentFileEntry { path: fn_p, size: fsz })
+    parsed = aux_common.ParsedTorrent {
+      valid: true, error: "", name: ex.name, info_hash: ex.info_hash,
+      total_bytes: ex.total_bytes, files: files
+    }
+    cb = fn () -> ()
+      _tor_apply_parsed obj parsed "existing" ex.name "magnet:?xt=urn:btih:${ex.info_hash}"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ext_tor_toggle_existing_torrent r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_TOR_EXISTING.length
+    return ui_js.Val.Undef
+  mut ex = G_TOR_EXISTING[idx]
+  ex.selected = not ex.selected
+  G_TOR_EXISTING[idx] = ex
+  _tor_rebuild_existing_filter r.h ""
+  ui_js.Val.Undef
+
+def ext_tor_set_existing_torrent_selected r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  sel = aux_common.arg_bool r 1 false
+  if idx < 0 or idx >= G_TOR_EXISTING.length
+    return ui_js.Val.Undef
+  mut ex = G_TOR_EXISTING[idx]
+  ex.selected = sel
+  G_TOR_EXISTING[idx] = ex
+  _tor_rebuild_existing_filter r.h ""
+  ui_js.Val.Undef
+
+def ext_tor_clear_existing_selection r:ui_js.HostReq -> ui_js.Val
+  mut i: i64 = 0
+  while i < G_TOR_EXISTING.length
+    mut ex = G_TOR_EXISTING[i]
+    ex.selected = false
+    G_TOR_EXISTING[i] = ex
+    i += 1
+  _tor_rebuild_existing_filter r.h ""
+  ui_js.Val.Undef
+
+def ext_tor_inspect_selected_existing_torrents r:ui_js.HostReq -> ui_js.Val
+  mut batch: Array[ExtTorBatchItem] = []
+  mut valid_n: i64 = 0
+  mut err_n: i64 = 0
+  for ex in G_TOR_EXISTING
+    if ex.selected
+      ok = not ex.info_hash.is_empty
+      if ok
+        valid_n += 1
+      else
+        err_n += 1
+      batch.push (ExtTorBatchItem { name: ex.name, detail: ex.detail, info_hash: ex.info_hash, valid: ok })
+  G_TOR_BATCH = batch
+  aux_common.set_int r.h "batch_source_count" batch.length
+  aux_common.set_int r.h "batch_valid_count" valid_n
+  aux_common.set_int r.h "batch_error_count" err_n
+  _ = aux_common.bump_rev r.h "batch_revision"
+  ui_js.Val.Undef
+
+def ext_tor_filter_existing_torrents r:ui_js.HostReq -> ui_js.Val
+  _tor_rebuild_existing_filter r.h (aux_common.arg_str r 0 "")
+  ui_js.Val.Undef
+
+def ext_tor_inspect_probe_fixture r:ui_js.HostReq -> ui_js.Val
+  parsed = aux_common.ParsedTorrent {
+    valid: true, error: "", name: "Probe Fixture Pack", info_hash: "0123456789abcdef0123456789abcdef01234567",
+    total_bytes: 1048576,
+    files: [
+      aux_common.TorrentFileEntry { path: "Super Mario World (USA).sfc", size: 524288 },
+      aux_common.TorrentFileEntry { path: "Chrono Trigger (USA).sfc", size: 524288 }
+    ]
+  }
+  _tor_apply_parsed r.h parsed "probe" "probe.torrent" "probe://fixture"
+  ui_js.Val.Undef
+
+def ext_tor_select_file r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_TOR_FILES.length
+    return ui_js.Val.Undef
+  mut f = G_TOR_FILES[idx]
+  f.selected = not f.selected
+  G_TOR_FILES[idx] = f
+  _tor_rebuild_file_filter r.h (ui_core.peek_str r.h "file_filter")
+  ui_js.Val.Undef
+
+def ext_tor_filter_files r:ui_js.HostReq -> ui_js.Val
+  _tor_rebuild_file_filter r.h (aux_common.arg_str r 0 "")
+  ui_js.Val.Undef
+
+def ext_tor_set_platform_registration r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_bool r.h "register_for_platform" (aux_common.arg_bool r 0 false)
+  ui_js.Val.Undef
+
+def ext_tor_register_source r:ui_js.HostReq -> ui_js.Val
+  ih = (ui_core.peek_str r.h "info_hash").trim
+  nm = (ui_core.peek_str r.h "torrent_name").trim
+  plat = (ui_core.peek_str r.h "game_platform").trim
+  sk = (ui_core.peek_str r.h "source_kind").trim
+  if ih.is_empty
+    aux_common.set_str r.h "message" "Inspect a torrent before registering it."
+    return ui_js.Val.Undef
+  mut total: i64 = 0
+  for f in G_TOR_FILES
+    total += f.size_bytes
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    now = aux_common.now_epoch_s ()
+    _ = sqlite.exec db "INSERT OR REPLACE INTO external_torrent_sources (info_hash, name, platform, source_kind, source_uri, file_count, total_bytes, registered_at) VALUES ('${aux_common.sql_esc ih}', '${aux_common.sql_esc nm}', '${aux_common.sql_esc plat}', '${aux_common.sql_esc sk}', '${aux_common.sql_esc G_TOR_SOURCE_URI}', ${G_TOR_FILES.length}, $total, $now)"
+    sqlite.close db
+  _ = aux_common.bump_rev r.h "registered_revision"
+  aux_common.set_str r.h "message" "Registered torrent source '$nm' for $plat."
+  ui_js.Val.Undef
+
+def ext_tor_queue_selected r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  ih = (ui_core.peek_str obj "info_hash").trim
+  tname = (ui_core.peek_str obj "torrent_name").trim
+  gtitle = (ui_core.peek_str obj "game_title").trim
+  plat = (ui_core.peek_str obj "game_platform").trim
+  if ih.is_empty and tname.is_empty
+    aux_common.set_str obj "message" "Inspect a torrent first before queueing."
+    return ui_js.Val.Undef
+  mut payload = ""
+  mut sel_bytes: i64 = 0
+  for f in G_TOR_FILES
+    if f.selected
+      if payload.is_empty
+        payload = f.path
+      sel_bytes += f.size_bytes
+  job_id = "tor-${ih[0:(if ih.length > 12 then 12 else ih.length)]}-${aux_common.now_epoch_s ()}"
+  title = if not gtitle.is_empty then gtitle else tname
+  gid = if not G_TOR_GAME_UID.is_empty then G_TOR_GAME_UID else "tor-$ih"
+  job = db_catalog.DownloadJobItem {
+    id: job_id, game_id: gid, title: title, platform: plat,
+    source: "Torrent ($ih)", state: "queued", progress: 0,
+    size_str: aux_common.fmt_bytes sel_bytes, payload_file: payload
+  }
+  sdb = aux_common.ensure_aux_schema ()
+  db_catalog.persist_download sdb job
+  if ui_core.peek_bool obj "register_for_platform"
+    _ = ext_tor_register_source r
+  # Attempt to submit magnet to qBittorrent off UI thread if reachable
+  uri = if G_TOR_SOURCE_URI.starts_with "magnet:" then G_TOR_SOURCE_URI else "magnet:?xt=urn:btih:$ih"
+  base = _qb_base_url ()
+  work = fn () -> ()
+    _ = http_client.post "$base/api/v2/torrents/add" "urls=${aux_common.url_encode uri}" ["Content-Type: application/x-www-form-urlencoded"] 3500
+    ()
+  aux_common.spawn_bg work
+  aux_common.set_str obj "queued_job_id" job_id
+  _ = aux_common.bump_rev obj "queued_revision"
+  aux_common.set_str obj "message" "Queued download '$title' ($job_id)."
+  ui_js.Val.Undef
+
+def ext_tor_clear r:ui_js.HostReq -> ui_js.Val
+  G_TOR_FILES = []
+  G_TOR_FILTERED_FILES = []
+  G_TOR_BATCH = []
+  G_TOR_SOURCE_URI = ""
+  aux_common.set_bool r.h "ready" false
+  aux_common.set_str r.h "torrent_name" ""
+  aux_common.set_str r.h "info_hash" ""
+  aux_common.set_str r.h "total_size" ""
+  aux_common.set_str r.h "message" ""
+  _tor_rebuild_file_filter r.h ""
+  ui_js.Val.Undef
+
+def ext_tor_file_path_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_FILES.length then G_TOR_FILES[i].path else "")
+
+def ext_tor_file_size_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_FILES.length then (aux_common.fmt_bytes G_TOR_FILES[i].size_bytes) else "")
+
+def ext_tor_filtered_file_index_at r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  ui_js.num ((if row >= 0 and row < G_TOR_FILTERED_FILES.length then G_TOR_FILTERED_FILES[row] else -1) as f64)
+
+def ext_tor_filtered_row_for_file_index r:ui_js.HostReq -> ui_js.Val
+  want = aux_common.arg_int r 0 -1
+  mut i: i64 = 0
+  while i < G_TOR_FILTERED_FILES.length
+    if G_TOR_FILTERED_FILES[i] == want
+      return ui_js.num (i as f64)
+    i += 1
+  ui_js.num -1.0
+
+def ext_tor_file_selected_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_TOR_FILES.length then G_TOR_FILES[i].selected else false)
+
+def ext_tor_file_match_label_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_FILES.length then G_TOR_FILES[i].match_label else "")
+
+def ext_tor_existing_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_EXISTING.length then G_TOR_EXISTING[i].name else "")
+
+def ext_tor_existing_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_EXISTING.length then G_TOR_EXISTING[i].detail else "")
+
+def ext_tor_existing_info_hash_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_EXISTING.length then G_TOR_EXISTING[i].info_hash else "")
+
+def ext_tor_existing_filtered_index_at r:ui_js.HostReq -> ui_js.Val
+  row = aux_common.arg_int r 0 -1
+  ui_js.num ((if row >= 0 and row < G_TOR_EXISTING_FILTERED.length then G_TOR_EXISTING_FILTERED[row] else -1) as f64)
+
+def ext_tor_existing_filtered_row_for_info_hash r:ui_js.HostReq -> ui_js.Val
+  ih = (aux_common.arg_str r 0 "").trim.to_lower
+  mut i: i64 = 0
+  while i < G_TOR_EXISTING_FILTERED.length
+    ei = G_TOR_EXISTING_FILTERED[i]
+    if G_TOR_EXISTING[ei].info_hash.to_lower == ih
+      return ui_js.num (i as f64)
+    i += 1
+  ui_js.num -1.0
+
+def ext_tor_existing_selected_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_TOR_EXISTING.length then G_TOR_EXISTING[i].selected else false)
+
+def ext_tor_batch_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_BATCH.length then G_TOR_BATCH[i].name else "")
+
+def ext_tor_batch_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_BATCH.length then G_TOR_BATCH[i].detail else "")
+
+def ext_tor_batch_info_hash_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_TOR_BATCH.length then G_TOR_BATCH[i].info_hash else "")
+
+def ext_tor_batch_valid_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_TOR_BATCH.length then G_TOR_BATCH[i].valid else false)
+
+## ============================================================================
+## 3. DownloadQueueModel
+## ============================================================================
+
+struct DlHistoryRow
+  kind: String
+  label: String
+  detail: String
+  epoch: String
+
+static mut G_DL_JOBS: Array[db_catalog.DownloadJobItem] = []
+static mut G_DL_HISTORY: Array[DlHistoryRow] = []
+
+def _dl_record_history job_id:String kind:String label:String detail:String -> ()
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return ()
+  ep = "${aux_common.now_epoch_s ()}"
+  _ = sqlite.exec db "INSERT INTO download_job_history (job_id, kind, label, detail, epoch) VALUES ('${aux_common.sql_esc job_id}', '${aux_common.sql_esc kind}', '${aux_common.sql_esc label}', '${aux_common.sql_esc detail}', '$ep')"
+  sqlite.close db
+
+def _dl_reload_sync obj:i64 -> ()
+  sdb = aux_common.ensure_aux_schema ()
+  G_DL_JOBS = db_catalog.load_downloads_from_state sdb
+  mut act: i64 = 0
+  mut fin: i64 = 0
+  mut fail_n: i64 = 0
+  for d in G_DL_JOBS
+    if d.state == "downloading" or d.state == "queued"
+      act += 1
+    elif d.state == "completed"
+      fin += 1
+    elif d.state == "failed" or d.state == "cancelled"
+      fail_n += 1
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_bool obj "refreshing" false
+  aux_common.set_int obj "job_count" G_DL_JOBS.length
+  aux_common.set_int obj "active_count" act
+  aux_common.set_int obj "finished_count" fin
+  aux_common.set_int obj "failed_count" fail_n
+  aux_common.set_str obj "aggregate_speed" (if act > 0 then "Active ($act)" else "Idle")
+  _ = aux_common.bump_rev obj "revision"
+
+def init_download_queue obj:i64 -> ()
+  _dl_reload_sync obj
+
+def dl_initialize r:ui_js.HostReq -> ui_js.Val
+  _dl_reload_sync r.h
+  aux_common.set_str r.h "message" "Loaded ${G_DL_JOBS.length} download job(s)."
+  ui_js.Val.Undef
+
+def dl_refresh r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "refreshing" true
+  sdb = aux_common.ensure_aux_schema ()
+  work = fn () -> ()
+    dls = db_catalog.load_downloads_from_state sdb
+    cb = fn () -> ()
+      G_DL_JOBS = dls
+      _dl_reload_sync obj
+      aux_common.set_str obj "message" "Refreshed ${G_DL_JOBS.length} download job(s)."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def _dl_update_state obj:i64 job_idx:i64 new_state:String label:String detail:String -> ()
+  if job_idx < 0 or job_idx >= G_DL_JOBS.length
+    return ()
+  mut j = G_DL_JOBS[job_idx]
+  j.state = new_state
+  G_DL_JOBS[job_idx] = j
+  sdb = aux_common.ensure_aux_schema ()
+  db_catalog.persist_download sdb j
+  _dl_record_history j.id new_state label detail
+  _dl_reload_sync obj
+  aux_common.set_str obj "message" "$label: ${j.title}"
+
+def dl_pause_job r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  _dl_update_state r.h idx "paused" "Paused" "Paused by user"
+  ui_js.Val.Undef
+
+def dl_resume_job r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_DL_JOBS.length
+    return ui_js.Val.Undef
+  _dl_update_state obj idx "downloading" "Resumed" "Resumed download"
+  j = G_DL_JOBS[idx]
+  # If payload is a direct HTTP(S) URL, perform real background download off UI thread
+  if j.source.starts_with "http://" or j.source.starts_with "https://"
+    dest_dir = "${aux_common.data_root_dir ()}/downloads"
+    fname = if not j.payload_file.is_empty then (fs.basename j.payload_file) else "${j.id}.bin"
+    dest_path = "$dest_dir/$fname"
+    sdb = aux_common.ensure_aux_schema ()
+    work = fn () -> ()
+      _ = fs.mkdir_p dest_dir
+      code = http_client.http_download j.source dest_path ["User-Agent: Lunchpail/1.0"] 30000
+      mut nj = j
+      if code >= 200 and code < 300 and (fs.path_exists dest_path)
+        nj.state = "completed"
+        nj.progress = 100
+        nj.payload_file = dest_path
+        nj.size_str = aux_common.fmt_bytes (fs.file_size dest_path)
+        _dl_record_history nj.id "completed" "Completed" "Downloaded to $dest_path"
+      else
+        nj.state = "failed"
+        _dl_record_history nj.id "failed" "Failed" "HTTP status $code"
+      db_catalog.persist_download sdb nj
+      cb = fn () -> ()
+        _dl_reload_sync obj
+        if nj.state == "completed"
+          _ = aux_common.bump_rev obj "collection_revision"
+      aux_common.post_ui cb
+    aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def dl_cancel_job r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  _dl_update_state r.h idx "cancelled" "Cancelled" "Cancelled by user"
+  ui_js.Val.Undef
+
+def dl_retry_job r:ui_js.HostReq -> ui_js.Val
+  jid = (aux_common.arg_str r 0 "").trim
+  mut idx: i64 = -1
+  mut i: i64 = 0
+  while i < G_DL_JOBS.length
+    if G_DL_JOBS[i].id == jid
+      idx = i
+      break
+    i += 1
+  if idx >= 0
+    mut j = G_DL_JOBS[idx]
+    j.state = "queued"
+    j.progress = 0
+    G_DL_JOBS[idx] = j
+    db_catalog.persist_download (aux_common.ensure_aux_schema ()) j
+    _dl_record_history j.id "retry" "Retried" "Re-queued download"
+    _dl_reload_sync r.h
+    aux_common.set_str r.h "message" "Retrying ${j.title}."
+  ui_js.Val.Undef
+
+def dl_remove_job r:ui_js.HostReq -> ui_js.Val
+  jid = (aux_common.arg_str r 0 "").trim
+  if not jid.is_empty
+    db_catalog.delete_download_from_state (aux_common.ensure_aux_schema ()) jid
+    _dl_reload_sync r.h
+    aux_common.set_str r.h "message" "Removed download job $jid."
+  ui_js.Val.Undef
+
+def dl_clear_finished r:ui_js.HostReq -> ui_js.Val
+  db_catalog.clear_completed_downloads_in_state (aux_common.ensure_aux_schema ())
+  _dl_reload_sync r.h
+  aux_common.set_str r.h "message" "Cleared completed downloads."
+  ui_js.Val.Undef
+
+def dl_job_id_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_JOBS.length then G_DL_JOBS[i].id else "")
+
+def dl_job_title_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_JOBS.length then G_DL_JOBS[i].title else "")
+
+def dl_job_platform_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_JOBS.length then G_DL_JOBS[i].platform else "")
+
+def dl_job_state_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_JOBS.length then G_DL_JOBS[i].state else "")
+
+def dl_job_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.str ""
+  d = G_DL_JOBS[i]
+  ui_js.str "${d.source} · ${d.size_str} · ${d.payload_file}"
+
+def dl_job_progress_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.num 0.0
+  ui_js.num ((G_DL_JOBS[i].progress as f64) / 100.0)
+
+def dl_job_can_pause r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  st = G_DL_JOBS[i].state
+  ui_js.bool (st == "downloading" or st == "queued")
+
+def dl_job_can_resume r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  st = G_DL_JOBS[i].state
+  ui_js.bool (st == "paused" or st == "queued")
+
+def dl_job_can_cancel r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  st = G_DL_JOBS[i].state
+  ui_js.bool (st == "downloading" or st == "queued" or st == "paused")
+
+def dl_job_can_remove r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  st = G_DL_JOBS[i].state
+  ui_js.bool (st == "completed" or st == "failed" or st == "cancelled" or st == "paused")
+
+def dl_job_can_retry r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  st = G_DL_JOBS[i].state
+  ui_js.bool (st == "failed" or st == "cancelled")
+
+def dl_job_can_import r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.bool false
+  d = G_DL_JOBS[i]
+  ui_js.bool (d.state == "completed" and (not d.payload_file.is_empty) and (fs.path_exists d.payload_file))
+
+def dl_job_import_directory_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.str ""
+  pf = G_DL_JOBS[i].payload_file
+  ui_js.str (if pf.is_empty then "" else (fs.parent_dir pf))
+
+def dl_job_index_for_game r:ui_js.HostReq -> ui_js.Val
+  gid = (aux_common.arg_str r 0 "").trim
+  mut i: i64 = 0
+  while i < G_DL_JOBS.length
+    if G_DL_JOBS[i].game_id == gid
+      return ui_js.num (i as f64)
+    i += 1
+  ui_js.num -1.0
+
+def dl_job_badge_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_DL_JOBS.length
+    return ui_js.str ""
+  st = G_DL_JOBS[i].state
+  if st == "downloading"
+    return ui_js.str "Downloading"
+  if st == "queued"
+    return ui_js.str "Queued"
+  if st == "paused"
+    return ui_js.str "Paused"
+  if st == "completed"
+    return ui_js.str "Ready"
+  if st == "failed"
+    return ui_js.str "Failed"
+  ui_js.str st
+
+def dl_load_history r:ui_js.HostReq -> ui_js.Val
+  jid = (aux_common.arg_str r 0 "").trim
+  mut out: Array[DlHistoryRow] = []
+  mut title = jid
+  mut retryable = false
+  for j in G_DL_JOBS
+    if j.id == jid
+      title = j.title
+      retryable = (j.state == "failed" or j.state == "cancelled")
+      break
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    rows = sqlite.query db "SELECT kind, label, detail, epoch FROM download_job_history WHERE job_id='${aux_common.sql_esc jid}' ORDER BY id DESC LIMIT 50"
+    sqlite.close db
+    for row in rows
+      if row.length >= 4
+        out.push (DlHistoryRow { kind: row[0], label: row[1], detail: row[2], epoch: row[3] })
+  G_DL_HISTORY = out
+  aux_common.set_str r.h "history_title" title
+  aux_common.set_int r.h "history_count" out.length
+  aux_common.set_bool r.h "history_retryable" retryable
+  aux_common.set_str r.h "history_message" (if out.length > 0 then "${out.length} event(s) recorded." else "No history events yet for $title.")
+  _ = aux_common.bump_rev r.h "history_revision"
+  ui_js.Val.Undef
+
+def dl_history_kind_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_HISTORY.length then G_DL_HISTORY[i].kind else "")
+
+def dl_history_label_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_HISTORY.length then G_DL_HISTORY[i].label else "")
+
+def dl_history_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_HISTORY.length then G_DL_HISTORY[i].detail else "")
+
+def dl_history_epoch_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_DL_HISTORY.length then G_DL_HISTORY[i].epoch else "")
+
+def dl_report_recovery_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_set "download_queue.recovery_probe_reported" "${aux_common.now_epoch_s ()}"
+  aux_common.set_str r.h "message" "Download queue recovery probe verified (${G_DL_JOBS.length} jobs)."
+  ui_js.Val.Undef
+
+## ============================================================================
+## 4. LocalProviderManifestModel
+## ============================================================================
+
+struct ProviderManifestRow
+  provider_id: String
+  name: String
+  version: String
+  terms_url: String
+  path: String
+  offer_count: i64
+
+static mut G_PROV_ROWS: Array[ProviderManifestRow] = []
+
+def _prov_load_rows -> Array[ProviderManifestRow]
+  mut out: Array[ProviderManifestRow] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT provider_id, name, version, terms_url, path, offer_count FROM local_provider_manifests ORDER BY name ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 6
+      out.push (ProviderManifestRow {
+        provider_id: r[0], name: r[1], version: r[2], terms_url: r[3],
+        path: r[4], offer_count: string.parse_i64 r[5] 0
+      })
+  out
+
+def _prov_sync obj:i64 -> ()
+  G_PROV_ROWS = _prov_load_rows ()
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_int obj "entry_count" G_PROV_ROWS.length
+  _ = aux_common.bump_rev obj "revision"
+
+def _prov_import_file_sync fpath:String -> (bool, String)
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    return (false, "Manifest file not found: $fpath")
+  txt = (fs.read_text fpath) ?? ""
+  if txt.trim.is_empty
+    return (false, "Manifest file is empty: $fpath")
+  mut pid = aux_common.json_get_str txt "provider_id" ""
+  if pid.is_empty
+    pid = aux_common.json_get_str txt "id" ""
+  mut name = aux_common.json_get_str txt "name" ""
+  if name.is_empty
+    name = fs.basename fpath
+  if pid.is_empty
+    pid = rom_hash_scan.normalize_key name
+  ver = aux_common.json_get_str txt "version" "1.0"
+  terms = aux_common.json_get_str txt "terms_url" ""
+  mut offers_n: i64 = 0
+  match json.get txt "offers"
+    Ok arr_s -> offers_n = (json.array_items arr_s).length
+    Err _ ->
+      match json.get txt "games"
+        Ok arr_s2 -> offers_n = (json.array_items arr_s2).length
+        Err _ -> offers_n = 0
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return (false, "Could not open state database.")
+  now = aux_common.now_epoch_s ()
+  _ = sqlite.exec db "INSERT OR REPLACE INTO local_provider_manifests (provider_id, name, version, terms_url, path, offer_count, updated_at) VALUES ('${aux_common.sql_esc pid}', '${aux_common.sql_esc name}', '${aux_common.sql_esc ver}', '${aux_common.sql_esc terms}', '${aux_common.sql_esc fpath}', $offers_n, $now)"
+  sqlite.close db
+  (true, "Imported manifest '$name' ($offers_n offer(s)).")
+
+def prov_initialize r:ui_js.HostReq -> ui_js.Val
+  _prov_sync r.h
+  aux_common.set_str r.h "message" "Loaded ${G_PROV_ROWS.length} local provider manifest(s)."
+  ui_js.Val.Undef
+
+def prov_refresh r:ui_js.HostReq -> ui_js.Val
+  _prov_sync r.h
+  aux_common.set_str r.h "message" "Refreshed ${G_PROV_ROWS.length} provider manifest(s)."
+  ui_js.Val.Undef
+
+def prov_import_path r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _prov_import_file_sync fpath
+    cb = fn () -> ()
+      _prov_sync obj
+      if res.0
+        _ = aux_common.bump_rev obj "catalog_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def prov_choose_and_import r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    picked = aux_common.run_native_pick_file "open" "Import Provider Manifest" "JSON Manifests" "json" ""
+    mut res = (false, "Manifest import cancelled.")
+    if not picked.is_empty
+      res = _prov_import_file_sync picked
+    cb = fn () -> ()
+      _prov_sync obj
+      if res.0
+        _ = aux_common.bump_rev obj "catalog_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def prov_resync_at r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_PROV_ROWS.length
+    return ui_js.Val.Undef
+  fpath = G_PROV_ROWS[idx].path
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _prov_import_file_sync fpath
+    cb = fn () -> ()
+      _prov_sync obj
+      if res.0
+        _ = aux_common.bump_rev obj "catalog_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def prov_remove_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_PROV_ROWS.length
+    return ui_js.Val.Undef
+  pid = G_PROV_ROWS[idx].provider_id
+  nm = G_PROV_ROWS[idx].name
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM local_provider_manifests WHERE provider_id='${aux_common.sql_esc pid}'"
+    sqlite.close db
+  _prov_sync r.h
+  _ = aux_common.bump_rev r.h "catalog_revision"
+  aux_common.set_str r.h "message" "Removed manifest '$nm'."
+  ui_js.Val.Undef
+
+def prov_provider_id_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].provider_id else "")
+
+def prov_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].name else "")
+
+def prov_version_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].version else "")
+
+def prov_terms_url_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].terms_url else "")
+
+def prov_path_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].path else "")
+
+def prov_path_url_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_PROV_ROWS.length then (aux_common.path_to_file_url G_PROV_ROWS[i].path) else "")
+
+def prov_offer_count_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.num ((if i >= 0 and i < G_PROV_ROWS.length then G_PROV_ROWS[i].offer_count else 0) as f64)
+
+def prov_file_available_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_PROV_ROWS.length then (fs.path_exists G_PROV_ROWS[i].path) else false)
+
+## ============================================================================
+## 5. CollectionIdentityModel
+## ============================================================================
+
+struct ColIdFileRow
+  label: String
+  path: String
+  detail: String
+  selected: bool
+
+struct ColIdCandidateRow
+  game_uid: String
+  title: String
+  platform: String
+  match_label: String
+  launchbox_db_id: i64
+
+struct ColIdHistoryRow
+  id: i64
+  source_uid: String
+  target_uid: String
+  file_path: String
+  summary: String
+  detail: String
+  occurred_at: i64
+  undoable: bool
+
+static mut G_CID_FILES: Array[ColIdFileRow] = []
+static mut G_CID_CANDS: Array[ColIdCandidateRow] = []
+static mut G_CID_HISTORY: Array[ColIdHistoryRow] = []
+
+def _cid_load_history -> Array[ColIdHistoryRow]
+  mut out: Array[ColIdHistoryRow] = []
+  mut db = aux_common.open_aux_db ()
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, source_game_uid, target_game_uid, file_path, summary, detail, occurred_at, undone FROM collection_identity_history ORDER BY id DESC LIMIT 40"
+  sqlite.close db
+  for r in rows
+    if r.length >= 8
+      out.push (ColIdHistoryRow {
+        id: string.parse_i64 r[0] 0, source_uid: r[1], target_uid: r[2],
+        file_path: r[3], summary: r[4], detail: r[5],
+        occurred_at: string.parse_i64 r[6] 0, undoable: r[7] == "0"
+      })
+  out
+
+def _cid_sync_counts obj:i64 -> ()
+  mut sel_n: i64 = 0
+  mut first_sel: i64 = -1
+  mut i: i64 = 0
+  while i < G_CID_FILES.length
+    if G_CID_FILES[i].selected
+      sel_n += 1
+      if first_sel < 0
+        first_sel = i
+    i += 1
+  aux_common.set_int obj "file_count" G_CID_FILES.length
+  aux_common.set_int obj "selected_file" first_sel
+  aux_common.set_int obj "selected_file_count" sel_n
+  aux_common.set_int obj "candidate_count" G_CID_CANDS.length
+  aux_common.set_int obj "history_count" G_CID_HISTORY.length
+  aux_common.set_str obj "operation_label" (if sel_n > 0 then "Relink $sel_n file(s)" else "Select files to relink")
+  _ = aux_common.bump_rev obj "revision"
+
+def cid_load_game r:ui_js.HostReq -> ui_js.Val
+  gid = (aux_common.arg_str r 0 "").trim
+  title = aux_common.arg_str r 1 ""
+  plat = aux_common.arg_str r 2 ""
+  mut files: Array[ColIdFileRow] = []
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    rows = sqlite.query db "SELECT file_path, label FROM game_local_files WHERE game_id='${aux_common.sql_esc gid}' ORDER BY preferred DESC, id ASC"
+    for row in rows
+      if row.length >= 2
+        fp = row[0]
+        lbl = if row[1].is_empty then (fs.basename fp) else row[1]
+        ex = fs.path_exists fp
+        det = if ex then (aux_common.fmt_bytes (fs.file_size fp)) else "Missing on disk"
+        files.push (ColIdFileRow { label: lbl, path: fp, detail: det, selected: false })
+    if files.length == 0
+      irows = sqlite.query db "SELECT rom_path FROM installed_games WHERE game_id='${aux_common.sql_esc gid}' LIMIT 1"
+      if irows.length > 0 and irows[0].length > 0 and (not irows[0][0].is_empty)
+        fp = irows[0][0]
+        ex = fs.path_exists fp
+        files.push (ColIdFileRow {
+          label: fs.basename fp, path: fp,
+          detail: if ex then (aux_common.fmt_bytes (fs.file_size fp)) else "Missing on disk",
+          selected: true
+        })
+    sqlite.close db
+  G_CID_FILES = files
+  G_CID_HISTORY = _cid_load_history ()
+  aux_common.set_str r.h "game_uid" gid
+  aux_common.set_str r.h "game_title" title
+  aux_common.set_str r.h "game_platform" plat
+  aux_common.set_int r.h "selected_candidate" -1
+  aux_common.set_str r.h "message" "Loaded ${files.length} local file(s) for $title."
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_search_targets r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  plat = (aux_common.arg_str r 1 "").trim
+  cdb = aux_common.catalog_db_path ()
+  work = fn () -> ()
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb plat query "" "" false false "rating_desc" 25) else (db_catalog.fallback_games ())
+    mut cands: Array[ColIdCandidateRow] = []
+    for g in games
+      if cdb.is_empty and (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower))
+        continue
+      cands.push (ColIdCandidateRow {
+        game_uid: g.id, title: g.title, platform: g.platform,
+        match_label: "${g.year} · ${g.region}", launchbox_db_id: g.launchbox_id
+      })
+    cb = fn () -> ()
+      G_CID_CANDS = cands
+      aux_common.set_int obj "selected_candidate" (if cands.length > 0 then 0 else -1)
+      aux_common.set_str obj "message" "Found ${cands.length} target game(s)."
+      _cid_sync_counts obj
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def cid_select_file r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  mut i: i64 = 0
+  while i < G_CID_FILES.length
+    mut f = G_CID_FILES[i]
+    f.selected = (i == idx)
+    G_CID_FILES[i] = f
+    i += 1
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_toggle_file r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_CID_FILES.length
+    mut f = G_CID_FILES[idx]
+    f.selected = not f.selected
+    G_CID_FILES[idx] = f
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_select_all_files r:ui_js.HostReq -> ui_js.Val
+  mut i: i64 = 0
+  while i < G_CID_FILES.length
+    mut f = G_CID_FILES[i]
+    f.selected = true
+    G_CID_FILES[i] = f
+    i += 1
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_clear_file_selection r:ui_js.HostReq -> ui_js.Val
+  mut i: i64 = 0
+  while i < G_CID_FILES.length
+    mut f = G_CID_FILES[i]
+    f.selected = false
+    G_CID_FILES[i] = f
+    i += 1
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_select_candidate r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_CID_CANDS.length
+    aux_common.set_int r.h "selected_candidate" idx
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def cid_relink_selected r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  src_uid = (ui_core.peek_str obj "game_uid").trim
+  cidx = (ui_core.peek_num obj "selected_candidate") as i64
+  if cidx < 0 or cidx >= G_CID_CANDS.length
+    aux_common.set_str obj "message" "Select a target game before relinking."
+    return ui_js.Val.Undef
+  tgt = G_CID_CANDS[cidx]
+  mut moved: i64 = 0
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    now = aux_common.now_epoch_s ()
+    mut remaining: Array[ColIdFileRow] = []
+    for f in G_CID_FILES
+      if f.selected
+        _ = sqlite.exec db "DELETE FROM game_local_files WHERE game_id='${aux_common.sql_esc src_uid}' AND file_path='${aux_common.sql_esc f.path}'"
+        _ = sqlite.exec db "INSERT OR REPLACE INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('${aux_common.sql_esc tgt.game_uid}', '${aux_common.sql_esc f.path}', '${aux_common.sql_esc f.label}', 1, 0)"
+        _ = sqlite.exec db "INSERT OR REPLACE INTO installed_games (game_id, title, platform, rom_path) VALUES ('${aux_common.sql_esc tgt.game_uid}', '${aux_common.sql_esc tgt.title}', '${aux_common.sql_esc tgt.platform}', '${aux_common.sql_esc f.path}')"
+        summary = "Relinked ${f.label} -> ${tgt.title}"
+        detail = "${src_uid} -> ${tgt.game_uid}"
+        _ = sqlite.exec db "INSERT INTO collection_identity_history (source_game_uid, target_game_uid, file_path, summary, detail, occurred_at, undone) VALUES ('${aux_common.sql_esc src_uid}', '${aux_common.sql_esc tgt.game_uid}', '${aux_common.sql_esc f.path}', '${aux_common.sql_esc summary}', '${aux_common.sql_esc detail}', $now, 0)"
+        moved += 1
+      else
+        remaining.push f
+    G_CID_FILES = remaining
+    sqlite.close db
+  G_CID_HISTORY = _cid_load_history ()
+  aux_common.set_str obj "last_game_uid" tgt.game_uid
+  aux_common.set_str obj "last_game_title" tgt.title
+  aux_common.set_str obj "last_game_platform" tgt.platform
+  aux_common.set_int obj "last_launchbox_db_id" tgt.launchbox_db_id
+  _ = aux_common.bump_rev obj "change_revision"
+  aux_common.set_str obj "message" "Relinked $moved file(s) to ${tgt.title}."
+  _cid_sync_counts obj
+  ui_js.Val.Undef
+
+def cid_undo_at r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_CID_HISTORY.length
+    return ui_js.Val.Undef
+  h = G_CID_HISTORY[idx]
+  if not h.undoable
+    return ui_js.Val.Undef
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    _ = sqlite.exec db "DELETE FROM game_local_files WHERE game_id='${aux_common.sql_esc h.target_uid}' AND file_path='${aux_common.sql_esc h.file_path}'"
+    _ = sqlite.exec db "INSERT OR REPLACE INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('${aux_common.sql_esc h.source_uid}', '${aux_common.sql_esc h.file_path}', '${aux_common.sql_esc (fs.basename h.file_path)}', 1, 0)"
+    _ = sqlite.exec db "UPDATE collection_identity_history SET undone=1 WHERE id=${h.id}"
+    sqlite.close db
+  G_CID_HISTORY = _cid_load_history ()
+  _ = aux_common.bump_rev r.h "change_revision"
+  aux_common.set_str r.h "message" "Undid: ${h.summary}"
+  _cid_sync_counts r.h
+  ui_js.Val.Undef
+
+def cid_file_label_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_FILES.length then G_CID_FILES[i].label else "")
+
+def cid_file_path_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_FILES.length then G_CID_FILES[i].path else "")
+
+def cid_file_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_FILES.length then G_CID_FILES[i].detail else "")
+
+def cid_file_selected_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_CID_FILES.length then G_CID_FILES[i].selected else false)
+
+def cid_candidate_title_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_CANDS.length then G_CID_CANDS[i].title else "")
+
+def cid_candidate_platform_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_CANDS.length then G_CID_CANDS[i].platform else "")
+
+def cid_candidate_match_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_CANDS.length then G_CID_CANDS[i].match_label else "")
+
+def cid_candidate_game_uid_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_CANDS.length then G_CID_CANDS[i].game_uid else "")
+
+def cid_history_summary_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_HISTORY.length then G_CID_HISTORY[i].summary else "")
+
+def cid_history_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_CID_HISTORY.length then G_CID_HISTORY[i].detail else "")
+
+def cid_history_occurred_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.num ((if i >= 0 and i < G_CID_HISTORY.length then G_CID_HISTORY[i].occurred_at else 0) as f64)
+
+def cid_history_undoable_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_CID_HISTORY.length then G_CID_HISTORY[i].undoable else false)
+
+## ============================================================================
+## 6. WatchedTorrentModel
+## ============================================================================
+
+struct WatchedTorRow
+  file_name: String
+  file_path: String
+  torrent_name: String
+  info_hash: String
+  detail: String
+  status: String
+  can_review: bool
+
+static mut G_WTOR_ROWS: Array[WatchedTorRow] = []
+
+def _wtor_dir -> String
+  cfg = aux_common.kv_get "watched_torrents.directory" ""
+  if not cfg.is_empty
+    return cfg
+  "${aux_common.data_root_dir ()}/watched-torrents"
+
+def _wtor_scan_sync dir:String -> Array[WatchedTorRow]
+  mut out: Array[WatchedTorRow] = []
+  if dir.is_empty or (not (fs.path_exists dir))
+    return out
+  # Load known registered info_hashes
+  mut reg_hashes: Dict[String, bool] = Dict.new ()
+  mut db = aux_common.open_aux_db ()
+  if sqlite.is_open db
+    rows = sqlite.query db "SELECT info_hash FROM external_torrent_sources"
+    sqlite.close db
+    for r in rows
+      if r.length > 0 and (not r[0].is_empty)
+        reg_hashes[r[0].to_lower] = true
+  for entry in (fs.list_dir dir)
+    if not (entry.to_lower.ends_with ".torrent")
+      continue
+    fpath = "$dir/$entry"
+    if not (fs_is_file fpath)
+      continue
+    parsed = aux_common.parse_torrent_file fpath
+    if not parsed.valid
+      out.push (WatchedTorRow {
+        file_name: entry, file_path: fpath, torrent_name: entry, info_hash: "",
+        detail: parsed.error, status: "invalid", can_review: false
+      })
+    else
+      is_reg = reg_hashes.contains parsed.info_hash.to_lower
+      st = if is_reg then "registered" else "pending"
+      det = "${parsed.files.length} file(s) · ${aux_common.fmt_bytes parsed.total_bytes}"
+      out.push (WatchedTorRow {
+        file_name: entry, file_path: fpath, torrent_name: parsed.name,
+        info_hash: parsed.info_hash, detail: det, status: st, can_review: true
+      })
+  out
+
+def _wtor_apply_rows obj:i64 dir:String rows:Array[WatchedTorRow] -> ()
+  G_WTOR_ROWS = rows
+  mut pend: i64 = 0
+  mut reg: i64 = 0
+  mut inv: i64 = 0
+  for r in rows
+    if r.status == "pending"
+      pend += 1
+    elif r.status == "registered"
+      reg += 1
+    else
+      inv += 1
+  aux_common.set_bool obj "initialized" true
+  aux_common.set_bool obj "busy" false
+  aux_common.set_str obj "directory" dir
+  aux_common.set_int obj "entry_count" rows.length
+  aux_common.set_int obj "pending_count" pend
+  aux_common.set_int obj "registered_count" reg
+  aux_common.set_int obj "invalid_count" inv
+  aux_common.set_str obj "message" "Found ${rows.length} watched torrent(s) ($pend pending, $reg registered)."
+  _ = aux_common.bump_rev obj "revision"
+
+def wtor_initialize r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  dir = _wtor_dir ()
+  aux_common.set_str obj "directory" dir
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    rows = _wtor_scan_sync dir
+    cb = fn () -> ()
+      _wtor_apply_rows obj dir rows
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def wtor_refresh r:ui_js.HostReq -> ui_js.Val
+  wtor_initialize r
+
+def wtor_archive_registered_file r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    aux_common.set_str obj "message" "Watched torrent file not found: $fpath"
+    return ui_js.Val.Undef
+  dir = _wtor_dir ()
+  arch_dir = "$dir/archived"
+  fname = fs.basename fpath
+  dst = "$arch_dir/$fname"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    _ = fs.mkdir_p arch_dir
+    _ = fs.move_path fpath dst
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      now = aux_common.now_epoch_s ()
+      _ = sqlite.exec db "INSERT OR REPLACE INTO watched_torrent_archive (file_path, info_hash, archived_path, archived_at) VALUES ('${aux_common.sql_esc fpath}', '', '${aux_common.sql_esc dst}', $now)"
+      sqlite.close db
+    rows = _wtor_scan_sync dir
+    cb = fn () -> ()
+      _wtor_apply_rows obj dir rows
+      aux_common.set_str obj "message" "Archived $fname to $arch_dir."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def wtor_file_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].file_name else "")
+
+def wtor_file_path_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].file_path else "")
+
+def wtor_file_url_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then (aux_common.path_to_file_url G_WTOR_ROWS[i].file_path) else "")
+
+def wtor_torrent_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].torrent_name else "")
+
+def wtor_info_hash_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].info_hash else "")
+
+def wtor_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].detail else "")
+
+def wtor_status_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].status else "")
+
+def wtor_can_review_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.bool (if i >= 0 and i < G_WTOR_ROWS.length then G_WTOR_ROWS[i].can_review else false)

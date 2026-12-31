@@ -1,0 +1,1042 @@
+## Auxiliary QML models: SaveSyncModel, GameModsModel, PatchCatalogModel, RetroAchievementsModel.
+import aux_common
+import db_catalog
+import env
+import fs
+import hash
+import http_client
+import json
+import patching
+import process
+import rom_hash_scan
+import sqlite
+import string
+import ui_core
+import ui_js
+
+## ============================================================================
+## 1. SaveSyncModel
+## ============================================================================
+
+struct SaveFileVer
+  exists: bool
+  path: String
+  mtime_ms: i64
+  size: i64
+  sha256: String
+
+struct SaveConflictItem
+  key: String
+  local: SaveFileVer
+  remote: SaveFileVer
+  choice: String
+
+struct RemoteDeviceHead
+  device_id: String
+  updated_unix_ms: i64
+  manifest_id: String
+
+static mut G_SSYNC_CONFLICTS: Array[SaveConflictItem] = []
+static mut G_SSYNC_DEVICES: Array[RemoteDeviceHead] = []
+static mut G_SSYNC_CUR_EMU: String = ""
+static mut G_SSYNC_CUR_PLAT: String = ""
+
+def _ssync_local_save_dir emu:String plat:String -> String
+  home = env.get_env_or "HOME" "/tmp"
+  override = env.get_env_or "LUNCHPAIL_SAVES_DIR" ""
+  if not override.is_empty
+    return override
+  ra = "$home/.config/retroarch/saves"
+  if (emu.to_lower.contains "retroarch") and (fs.path_exists ra)
+    return ra
+  lp = "${aux_common.data_root_dir ()}/saves"
+  if not emu.is_empty
+    sub = "$lp/${rom_hash_scan.normalize_key emu}"
+    if fs.path_exists sub
+      return sub
+  lp
+
+def _ssync_remote_backup_dir root:String emu:String plat:String -> String
+  base = if root.trim.is_empty then "${aux_common.data_root_dir ()}/save-backups" else root.trim
+  e_slug = if emu.trim.is_empty then "default" else (rom_hash_scan.normalize_key emu)
+  p_slug = if plat.trim.is_empty then "all" else (rom_hash_scan.normalize_key plat)
+  "$base/$e_slug/$p_slug"
+
+def _ssync_scan_dir dir:String -> Dict[String, SaveFileVer]
+  mut m: Dict[String, SaveFileVer] = Dict.new ()
+  if dir.is_empty or (not (fs.path_exists dir))
+    return m
+  for entry in (fs.list_dir dir)
+    if entry.starts_with "."
+      continue
+    full = "$dir/$entry"
+    if fs_is_file full
+      sz = fs.file_size full
+      mt = (aux_common.file_mtime_secs full) * 1000
+      mut sha = ""
+      if sz > 0 and sz <= 16777216
+        rh = rom_hash_scan.hash_rom_file full
+        sha = rh.sha256
+      else
+        sha = hash.ca_hash_128 "$entry|$sz|$mt"
+      m[entry] = SaveFileVer { exists: true, path: full, mtime_ms: mt, size: sz, sha256: sha }
+  m
+
+def _ssync_ver_json v:SaveFileVer -> String
+  if not v.exists
+    return "{\"exists\":false}"
+  "{\"exists\":true,\"modified_unix_ms\":${v.mtime_ms},\"size\":${v.size},\"sha256\":${aux_common.json_str v.sha256}}"
+
+def _ssync_sync_counts obj:i64 -> ()
+  mut ch_n: i64 = 0
+  for c in G_SSYNC_CONFLICTS
+    if not c.choice.is_empty
+      ch_n += 1
+  aux_common.set_int obj "conflict_count" G_SSYNC_CONFLICTS.length
+  aux_common.set_int obj "choice_count" ch_n
+  aux_common.set_int obj "remote_device_count" G_SSYNC_DEVICES.length
+  _ = aux_common.bump_rev obj "revision"
+
+def ssync_initialize r:ui_js.HostReq -> ui_js.Val
+  prov = aux_common.kv_get "save_sync.provider" ""
+  root = aux_common.kv_get "save_sync.local_folder_root" ""
+  auto_on = aux_common.kv_get_bool "save_sync.automatic" false
+  tok = aux_common.kv_get "save_sync.access_token" ""
+  saved = (not prov.is_empty) and ((prov == "local_folder" and (not root.is_empty)) or (not tok.is_empty))
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "credentials_saved" saved
+  aux_common.set_bool r.h "automatic_enabled" auto_on
+  aux_common.set_str r.h "provider" prov
+  aux_common.set_str r.h "local_folder_root" root
+  aux_common.set_str r.h "status" (if saved then "ready" else "unconfigured")
+  aux_common.set_str r.h "message" (if saved then "Save sync configured ($prov)." else "Configure a local folder or cloud provider for save sync.")
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ssync_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  prov = (aux_common.arg_str r 0 "local_folder").trim.to_lower
+  tok = (aux_common.arg_str r 1 "").trim
+  rtok = (aux_common.arg_str r 2 "").trim
+  cid = (aux_common.arg_str r 3 "").trim
+  csec = (aux_common.arg_str r 4 "").trim
+  root = aux_common.file_url_to_path (aux_common.arg_str r 5 "")
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    mut ok = false
+    mut msg = ""
+    if prov == "local_folder" or prov == "local"
+      if root.is_empty
+        msg = "Choose a local backup folder."
+      else
+        _ = fs.mkdir_p root
+        ok = fs.path_exists root
+        msg = if ok then "Verified local save sync folder: $root" else "Could not create folder: $root"
+    else
+      if tok.is_empty
+        msg = "Provide an access token for $prov."
+      else
+        ok = true
+        msg = "Saved credentials for $prov save sync."
+    if ok
+      _ = aux_common.kv_set "save_sync.provider" prov
+      _ = aux_common.kv_set "save_sync.access_token" tok
+      _ = aux_common.kv_set "save_sync.refresh_token" rtok
+      _ = aux_common.kv_set "save_sync.client_id" cid
+      _ = aux_common.kv_set "save_sync.client_secret" csec
+      _ = aux_common.kv_set "save_sync.local_folder_root" root
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if ok
+        aux_common.set_bool obj "credentials_saved" true
+        aux_common.set_str obj "provider" prov
+        aux_common.set_str obj "local_folder_root" root
+        aux_common.set_str obj "status" "ready"
+      else
+        aux_common.set_str obj "status" "error"
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ssync_choose_local_folder r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    picked = aux_common.run_native_pick_file "dir" "Choose Save Backup Folder" "" "" ""
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if not picked.is_empty
+        _ = aux_common.kv_set "save_sync.local_folder_root" picked
+        aux_common.set_str obj "local_folder_root" picked
+        aux_common.set_str obj "message" "Selected save backup folder: $picked"
+        _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ssync_test_saved_connection r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  prov = aux_common.kv_get "save_sync.provider" ""
+  root = aux_common.kv_get "save_sync.local_folder_root" ""
+  if prov.is_empty
+    aux_common.set_str obj "message" "No save sync provider configured."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    mut ok = false
+    mut msg = ""
+    if prov == "local_folder" or prov == "local"
+      ok = (not root.is_empty) and (fs.path_exists root)
+      msg = if ok then "Local save sync folder is reachable ($root)." else "Configured folder does not exist: $root"
+    else
+      tok = aux_common.kv_get "save_sync.access_token" ""
+      ok = not tok.is_empty
+      msg = if ok then "Saved credentials present for $prov." else "Missing access token for $prov."
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "status" (if ok then "ready" else "error")
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ssync_clear_credentials r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "save_sync.provider"
+  _ = aux_common.kv_del "save_sync.access_token"
+  _ = aux_common.kv_del "save_sync.refresh_token"
+  _ = aux_common.kv_del "save_sync.client_id"
+  _ = aux_common.kv_del "save_sync.client_secret"
+  _ = aux_common.kv_del "save_sync.local_folder_root"
+  aux_common.set_bool r.h "credentials_saved" false
+  aux_common.set_str r.h "provider" ""
+  aux_common.set_str r.h "local_folder_root" ""
+  aux_common.set_str r.h "status" "unconfigured"
+  aux_common.set_str r.h "message" "Cleared save sync configuration."
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ssync_set_automatic r:ui_js.HostReq -> ui_js.Val
+  en = aux_common.arg_bool r 0 false
+  _ = aux_common.kv_set_bool "save_sync.automatic" en
+  aux_common.set_bool r.h "automatic_enabled" en
+  aux_common.set_str r.h "message" (if en then "Automatic save sync enabled." else "Automatic save sync disabled.")
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  emu = (aux_common.arg_str r 0 "").trim
+  plat = (aux_common.arg_str r 1 "").trim
+  op = (aux_common.arg_str r 2 "sync").trim.to_lower
+  G_SSYNC_CUR_EMU = emu
+  G_SSYNC_CUR_PLAT = plat
+  root = aux_common.kv_get "save_sync.local_folder_root" ""
+  local_dir = _ssync_local_save_dir emu plat
+  remote_dir = _ssync_remote_backup_dir root emu plat
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "operation" op
+  aux_common.set_str obj "status" "syncing"
+  aux_common.set_str obj "message" "Inspecting saves in $local_dir..."
+  work = fn () -> ()
+    _ = fs.mkdir_p local_dir
+    _ = fs.mkdir_p remote_dir
+    loc = _ssync_scan_dir local_dir
+    rem = _ssync_scan_dir remote_dir
+    mut copied: i64 = 0
+    mut conflicts: Array[SaveConflictItem] = []
+    # Check every local file against remote
+    for k in (loc.keys ())
+      lv = loc[k]
+      if rem.contains k
+        rv = rem[k]
+        if lv.sha256 != rv.sha256
+          if op == "push" or op == "upload"
+            _ = fs.copy_file lv.path rv.path
+            copied += 1
+          elif op == "pull" or op == "download"
+            _ = fs.copy_file rv.path lv.path
+            copied += 1
+          else
+            conflicts.push (SaveConflictItem { key: k, local: lv, remote: rv, choice: "" })
+      else
+        if op != "pull" and op != "download"
+          _ = fs.copy_file lv.path "$remote_dir/$k"
+          copied += 1
+    # Check remote-only files
+    for k in (rem.keys ())
+      if not (loc.contains k)
+        rv = rem[k]
+        if op != "push" and op != "upload"
+          _ = fs.copy_file rv.path "$local_dir/$k"
+          copied += 1
+    # Record device head
+    host = process.get_hostname ()
+    now_ms = aux_common.now_epoch_ms ()
+    devs = [RemoteDeviceHead { device_id: (if host.is_empty then "local-host" else host), updated_unix_ms: now_ms, manifest_id: "m-$now_ms" }]
+    cb = fn () -> ()
+      G_SSYNC_CONFLICTS = conflicts
+      G_SSYNC_DEVICES = devs
+      aux_common.set_bool obj "busy" false
+      if conflicts.length > 0
+        aux_common.set_str obj "status" "conflicts"
+        aux_common.set_str obj "message" "Found ${conflicts.length} save conflict(s) requiring resolution."
+      else
+        aux_common.set_str obj "status" "ready"
+        aux_common.set_str obj "message" (if copied > 0 then "Synchronized $copied save file(s)." else "Saves are already synchronized.")
+      _ssync_sync_counts obj
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ssync_conflict_json r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_SSYNC_CONFLICTS.length
+    return ui_js.str "{}"
+  c = G_SSYNC_CONFLICTS[i]
+  ui_js.str "{\"key\":${aux_common.json_str c.key},\"local\":${_ssync_ver_json c.local},\"remote\":${_ssync_ver_json c.remote},\"choice\":${aux_common.json_str c.choice}}"
+
+def ssync_choose_conflict r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ch = (aux_common.arg_str r 1 "").trim.to_lower
+  if i >= 0 and i < G_SSYNC_CONFLICTS.length
+    mut c = G_SSYNC_CONFLICTS[i]
+    c.choice = ch
+    G_SSYNC_CONFLICTS[i] = c
+    _ssync_sync_counts r.h
+  ui_js.Val.Undef
+
+def ssync_apply_choices r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  items = G_SSYNC_CONFLICTS
+  if items.length == 0
+    return ui_js.Val.Undef
+  rec_dir = "${aux_common.data_root_dir ()}/save-recovery/${aux_common.now_epoch_s ()}"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    mut applied: i64 = 0
+    _ = fs.mkdir_p rec_dir
+    for c in items
+      if c.choice == "local" or c.choice == "keep_local"
+        if c.local.exists and (not c.remote.path.is_empty)
+          _ = fs.copy_file c.local.path c.remote.path
+          applied += 1
+      elif c.choice == "remote" or c.choice == "keep_remote"
+        if c.remote.exists and (not c.local.path.is_empty)
+          if c.local.exists
+            _ = fs.copy_file c.local.path "$rec_dir/${c.key}"
+          _ = fs.copy_file c.remote.path c.local.path
+          applied += 1
+    cb = fn () -> ()
+      G_SSYNC_CONFLICTS = []
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "status" "ready"
+      aux_common.set_str obj "message" "Applied $applied conflict resolution(s); replaced local saves backed up to $rec_dir."
+      _ssync_sync_counts obj
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ssync_cancel_conflicts r:ui_js.HostReq -> ui_js.Val
+  G_SSYNC_CONFLICTS = []
+  aux_common.set_str r.h "status" "ready"
+  aux_common.set_str r.h "message" "Cancelled save conflict resolution."
+  _ssync_sync_counts r.h
+  ui_js.Val.Undef
+
+def ssync_remote_device_json r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_SSYNC_DEVICES.length
+    return ui_js.str "{}"
+  d = G_SSYNC_DEVICES[i]
+  ui_js.str "{\"device_id\":${aux_common.json_str d.device_id},\"updated_unix_ms\":${d.updated_unix_ms},\"manifest_id\":${aux_common.json_str d.manifest_id}}"
+
+def ssync_backup_location_json r:ui_js.HostReq -> ui_js.Val
+  emu = aux_common.arg_str r 0 ""
+  plat = aux_common.arg_str r 1 ""
+  prov = aux_common.kv_get "save_sync.provider" ""
+  root = aux_common.kv_get "save_sync.local_folder_root" ""
+  if prov.is_empty
+    return ui_js.str "{\"configured\":false}"
+  p = _ssync_remote_backup_dir root emu plat
+  is_loc = prov == "local_folder" or prov == "local"
+  loc_s = if is_loc then "true" else "false"
+  ui_js.str "{\"configured\":true,\"provider\":${aux_common.json_str prov},\"local\":$loc_s,\"path\":${aux_common.json_str p}}"
+
+def ssync_choose_remote_device r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i >= 0 and i < G_SSYNC_DEVICES.length
+    d = G_SSYNC_DEVICES[i]
+    _ = aux_common.kv_set "save_sync.selected_device" d.device_id
+    aux_common.set_str r.h "status" "ready"
+    aux_common.set_str r.h "message" "Selected remote save source: ${d.device_id}."
+    _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ssync_cancel_remote_device_selection r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "status" "ready"
+  aux_common.set_str r.h "message" "Cancelled remote device selection."
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+## ============================================================================
+## 2. GameModsModel
+## ============================================================================
+
+struct ModPatchEntry
+  name: String
+  file: String
+  sha256: String
+  format: String
+  enabled: bool
+  source_url: String
+  source_name: String
+
+struct ModCheatEntry
+  name: String
+  code: String
+  enabled: bool
+
+static mut G_MOD_GAME_UID: String = ""
+static mut G_MOD_PATCHES: Array[ModPatchEntry] = []
+static mut G_MOD_CHEATS: Array[ModCheatEntry] = []
+static mut G_MOD_CHEATS_ENABLED: bool = false
+static mut G_MOD_BASE_SHA256: String = ""
+
+def _mods_profile_to_json -> String
+  mut p_arr: Array[String] = []
+  for p in G_MOD_PATCHES
+    en = if p.enabled then "true" else "false"
+    p_arr.push "{\"name\":${aux_common.json_str p.name},\"file\":${aux_common.json_str p.file},\"sha256\":${aux_common.json_str p.sha256},\"format\":${aux_common.json_str p.format},\"enabled\":$en,\"source_url\":${aux_common.json_str p.source_url},\"source_name\":${aux_common.json_str p.source_name},\"expected_inputs\":[]}"
+  mut c_arr: Array[String] = []
+  for c in G_MOD_CHEATS
+    en = if c.enabled then "true" else "false"
+    c_arr.push "{\"name\":${aux_common.json_str c.name},\"code\":${aux_common.json_str c.code},\"enabled\":$en,\"fields\":{}}"
+  ce = if G_MOD_CHEATS_ENABLED then "true" else "false"
+  "{\"patches\":[${p_arr.join ","}],\"cheats_enabled\":$ce,\"cheats\":[${c_arr.join ","}],\"base_sha256\":${aux_common.json_str G_MOD_BASE_SHA256}}"
+
+def _mods_parse_profile raw:String -> ()
+  G_MOD_PATCHES = []
+  G_MOD_CHEATS = []
+  G_MOD_CHEATS_ENABLED = aux_common.json_get_bool raw "cheats_enabled" false
+  G_MOD_BASE_SHA256 = aux_common.json_get_str raw "base_sha256" ""
+  match json.get raw "patches"
+    Ok ps ->
+      for it in (json.array_items ps)
+        r = json.stringify it
+        G_MOD_PATCHES.push (ModPatchEntry {
+          name: aux_common.json_get_str r "name" "",
+          file: aux_common.json_get_str r "file" "",
+          sha256: aux_common.json_get_str r "sha256" "",
+          format: aux_common.json_get_str r "format" "IPS",
+          enabled: aux_common.json_get_bool r "enabled" true,
+          source_url: aux_common.json_get_str r "source_url" "",
+          source_name: aux_common.json_get_str r "source_name" ""
+        })
+    Err _ -> ()
+  match json.get raw "cheats"
+    Ok cs ->
+      for it in (json.array_items cs)
+        r = json.stringify it
+        G_MOD_CHEATS.push (ModCheatEntry {
+          name: aux_common.json_get_str r "name" "",
+          code: aux_common.json_get_str r "code" "",
+          enabled: aux_common.json_get_bool r "enabled" false
+        })
+    Err _ -> ()
+
+def _mods_save_and_publish obj:i64 msg:String -> ()
+  pj = _mods_profile_to_json ()
+  if not G_MOD_GAME_UID.is_empty
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      now = aux_common.now_epoch_s ()
+      _ = sqlite.exec db "INSERT OR REPLACE INTO game_mod_profiles_json (game_uid, profile_json, updated_at) VALUES ('${aux_common.sql_esc G_MOD_GAME_UID}', '${aux_common.sql_esc pj}', $now)"
+      sqlite.close db
+  aux_common.set_str obj "profile_json" pj
+  if not msg.is_empty
+    aux_common.set_str obj "message" msg
+
+def _mods_load_for_game obj:i64 gid:String -> ()
+  G_MOD_GAME_UID = gid
+  mut raw = "{\"patches\":[],\"cheats_enabled\":false,\"cheats\":[],\"base_sha256\":\"\"}"
+  if not gid.is_empty
+    mut db = aux_common.open_aux_db ()
+    if sqlite.is_open db
+      rows = sqlite.query db "SELECT profile_json FROM game_mod_profiles_json WHERE game_uid='${aux_common.sql_esc gid}' LIMIT 1"
+      sqlite.close db
+      if rows.length > 0 and rows[0].length > 0 and (not rows[0][0].trim.is_empty)
+        raw = rows[0][0]
+  _mods_parse_profile raw
+  aux_common.set_str obj "profile_json" (_mods_profile_to_json ())
+  aux_common.set_bool obj "busy" false
+
+def init_game_mods obj:i64 -> ()
+  ui_core.write_raw obj "profile_json" (ui_js.str "{\"patches\":[],\"cheats_enabled\":false,\"cheats\":[],\"base_sha256\":\"\"}")
+
+def mods_select_game r:ui_js.HostReq -> ui_js.Val
+  gid = (aux_common.arg_str r 0 "").trim
+  _mods_load_for_game r.h gid
+  aux_common.set_str r.h "message" ""
+  ui_js.Val.Undef
+
+def mods_reload_profile r:ui_js.HostReq -> ui_js.Val
+  _mods_load_for_game r.h G_MOD_GAME_UID
+  aux_common.set_str r.h "message" "Reloaded mod profile."
+  ui_js.Val.Undef
+
+def mods_import_patch r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    aux_common.set_str obj "message" "Patch file not found: $fpath"
+    return ui_js.Val.Undef
+  if G_MOD_GAME_UID.is_empty
+    aux_common.set_str obj "message" "Select a game before importing a patch."
+    return ui_js.Val.Undef
+  gid = G_MOD_GAME_UID
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    hdr = patching.read_bytes fpath 16
+    mut fmt = patching.detect_format hdr
+    if fmt == "unknown"
+      lo = fpath.to_lower
+      if lo.ends_with ".ips"
+        fmt = "IPS"
+      elif lo.ends_with ".bps"
+        fmt = "BPS"
+      elif lo.ends_with ".ups"
+        fmt = "UPS"
+      elif lo.ends_with ".xdelta" or lo.ends_with ".vcdiff"
+        fmt = "xdelta"
+    rh = rom_hash_scan.hash_rom_file fpath
+    fname = fs.basename fpath
+    dest_dir = "${aux_common.data_root_dir ()}/game-mods/${rom_hash_scan.normalize_key gid}"
+    _ = fs.mkdir_p dest_dir
+    dest_path = "$dest_dir/$fname"
+    _ = fs.copy_file fpath dest_path
+    entry = ModPatchEntry {
+      name: fname, file: dest_path, sha256: rh.sha256, format: fmt,
+      enabled: true, source_url: "", source_name: "Local file"
+    }
+    cb = fn () -> ()
+      G_MOD_PATCHES.push entry
+      aux_common.set_bool obj "busy" false
+      _mods_save_and_publish obj "Imported $fmt patch '$fname'. Changes apply on the next launch."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def _parse_cht_lines txt:String -> Array[ModCheatEntry]
+  mut out: Array[ModCheatEntry] = []
+  mut descs: Dict[String, String] = Dict.new ()
+  mut codes: Dict[String, String] = Dict.new ()
+  mut enableds: Dict[String, bool] = Dict.new ()
+  mut max_idx: i64 = -1
+  for raw_line in (txt.split "\n")
+    line = raw_line.trim
+    if not (line.starts_with "cheat")
+      continue
+    eq = line.index_of "="
+    if eq <= 5
+      continue
+    lhs = line[0:eq].trim
+    mut rhs = line[(eq + 1):line.length].trim
+    if rhs.starts_with "\"" and rhs.ends_with "\"" and rhs.length >= 2
+      rhs = rhs[1:(rhs.length - 1)]
+    if lhs.ends_with "_desc"
+      idx_s = lhs[5:(lhs.length - 5)]
+      descs[idx_s] = rhs
+      n = string.parse_i64 idx_s -1
+      if n > max_idx
+        max_idx = n
+    elif lhs.ends_with "_code"
+      idx_s = lhs[5:(lhs.length - 5)]
+      codes[idx_s] = rhs
+      n = string.parse_i64 idx_s -1
+      if n > max_idx
+        max_idx = n
+    elif lhs.ends_with "_enable"
+      idx_s = lhs[5:(lhs.length - 7)]
+      enableds[idx_s] = (rhs.to_lower == "true" or rhs == "1")
+  mut i: i64 = 0
+  while i <= max_idx
+    ks = "$i"
+    if descs.contains ks or codes.contains ks
+      nm = if descs.contains ks then descs[ks] else "Cheat $i"
+      cd = if codes.contains ks then codes[ks] else ""
+      en = if enableds.contains ks then enableds[ks] else false
+      out.push (ModCheatEntry { name: nm, code: cd, enabled: en })
+    i += 1
+  out
+
+def mods_import_cheats r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    aux_common.set_str obj "message" "Cheat file not found: $fpath"
+    return ui_js.Val.Undef
+  txt = (fs.read_text fpath) ?? ""
+  parsed = _parse_cht_lines txt
+  if parsed.length == 0
+    aux_common.set_str obj "message" "No RetroArch .cht cheats found in ${fs.basename fpath}."
+    return ui_js.Val.Undef
+  for c in parsed
+    G_MOD_CHEATS.push c
+  G_MOD_CHEATS_ENABLED = true
+  _mods_save_and_publish obj "Imported ${parsed.length} cheat(s) from ${fs.basename fpath}."
+  ui_js.Val.Undef
+
+def mods_export_cheats r:ui_js.HostReq -> ui_js.Val
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty
+    aux_common.set_str r.h "message" "Choose a destination path to export cheats."
+    return ui_js.Val.Undef
+  mut lines: Array[String] = ["cheats = ${G_MOD_CHEATS.length}"]
+  mut i: i64 = 0
+  while i < G_MOD_CHEATS.length
+    c = G_MOD_CHEATS[i]
+    en = if c.enabled then "true" else "false"
+    lines.push "cheat${i}_desc = \"${c.name}\""
+    lines.push "cheat${i}_code = \"${c.code}\""
+    lines.push "cheat${i}_enable = $en"
+    i += 1
+  pdir = fs.parent_dir fpath
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  _ = fs.write_text fpath ((lines.join "\n") + "\n")
+  aux_common.set_str r.h "message" "Exported ${G_MOD_CHEATS.length} cheat(s) to $fpath."
+  ui_js.Val.Undef
+
+def mods_change_patch r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  act = (aux_common.arg_str r 1 "").trim.to_lower
+  if idx < 0 or idx >= G_MOD_PATCHES.length
+    return ui_js.Val.Undef
+  if act == "enable" or act == "toggle"
+    mut p = G_MOD_PATCHES[idx]
+    p.enabled = if act == "enable" then true else (not p.enabled)
+    G_MOD_PATCHES[idx] = p
+  elif act == "disable"
+    mut p = G_MOD_PATCHES[idx]
+    p.enabled = false
+    G_MOD_PATCHES[idx] = p
+  elif act == "up" and idx > 0
+    tmp = G_MOD_PATCHES[idx - 1]
+    G_MOD_PATCHES[idx - 1] = G_MOD_PATCHES[idx]
+    G_MOD_PATCHES[idx] = tmp
+  elif act == "down" and idx + 1 < G_MOD_PATCHES.length
+    tmp = G_MOD_PATCHES[idx + 1]
+    G_MOD_PATCHES[idx + 1] = G_MOD_PATCHES[idx]
+    G_MOD_PATCHES[idx] = tmp
+  elif act == "remove" or act == "delete"
+    mut next_p: Array[ModPatchEntry] = []
+    mut i: i64 = 0
+    while i < G_MOD_PATCHES.length
+      if i != idx
+        next_p.push G_MOD_PATCHES[i]
+      i += 1
+    G_MOD_PATCHES = next_p
+  _mods_save_and_publish r.h "Saved. Changes apply on the next launch."
+  ui_js.Val.Undef
+
+def mods_change_cheat r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  act = (aux_common.arg_str r 1 "").trim.to_lower
+  if idx < 0 or idx >= G_MOD_CHEATS.length
+    return ui_js.Val.Undef
+  if act == "enable" or act == "toggle"
+    mut c = G_MOD_CHEATS[idx]
+    c.enabled = if act == "enable" then true else (not c.enabled)
+    G_MOD_CHEATS[idx] = c
+  elif act == "disable"
+    mut c = G_MOD_CHEATS[idx]
+    c.enabled = false
+    G_MOD_CHEATS[idx] = c
+  elif act == "remove" or act == "delete"
+    mut next_c: Array[ModCheatEntry] = []
+    mut i: i64 = 0
+    while i < G_MOD_CHEATS.length
+      if i != idx
+        next_c.push G_MOD_CHEATS[i]
+      i += 1
+    G_MOD_CHEATS = next_c
+  _mods_save_and_publish r.h "Saved cheat list."
+  ui_js.Val.Undef
+
+def mods_save_cheat r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  nm = (aux_common.arg_str r 1 "").trim
+  cd = (aux_common.arg_str r 2 "").trim
+  if nm.is_empty or cd.is_empty
+    aux_common.set_str r.h "message" "Enter both a cheat name and code."
+    return ui_js.Val.Undef
+  if idx >= 0 and idx < G_MOD_CHEATS.length
+    mut c = G_MOD_CHEATS[idx]
+    c.name = nm
+    c.code = cd
+    G_MOD_CHEATS[idx] = c
+  else
+    G_MOD_CHEATS.push (ModCheatEntry { name: nm, code: cd, enabled: true })
+  _mods_save_and_publish r.h "Saved cheat '$nm'."
+  ui_js.Val.Undef
+
+def mods_set_base_hash r:ui_js.HostReq -> ui_js.Val
+  G_MOD_BASE_SHA256 = (aux_common.arg_str r 0 "").trim.to_lower
+  _mods_save_and_publish r.h "Updated expected base ROM SHA-256."
+  ui_js.Val.Undef
+
+def mods_enable_cheats r:ui_js.HostReq -> ui_js.Val
+  G_MOD_CHEATS_ENABLED = aux_common.arg_bool r 0 false
+  _mods_save_and_publish r.h (if G_MOD_CHEATS_ENABLED then "Cheats enabled for this game." else "Cheats disabled for this game.")
+  ui_js.Val.Undef
+
+## ============================================================================
+## 3. PatchCatalogModel
+## ============================================================================
+
+struct PatchCatEntry
+  id: String
+  provider: String
+  title: String
+  kind: String
+  description: String
+  platform: String
+  language: String
+  version: String
+  source_url: String
+  download_url: String
+  file_name: String
+
+struct PatchCatVariant
+  name: String
+  format: String
+  size: i64
+  path: String
+
+static mut G_PCAT_GAME: String = ""
+static mut G_PCAT_PLAT: String = ""
+static mut G_PCAT_ENTRIES: Array[PatchCatEntry] = []
+static mut G_PCAT_VARIANTS: Array[PatchCatVariant] = []
+static mut G_PCAT_CANCEL: bool = false
+
+def _pcat_entry_json e:PatchCatEntry -> String
+  "{\"id\":${aux_common.json_str e.id},\"provider\":${aux_common.json_str e.provider},\"title\":${aux_common.json_str e.title},\"kind\":${aux_common.json_str e.kind},\"description\":${aux_common.json_str e.description},\"platform\":${aux_common.json_str e.platform},\"language\":${aux_common.json_str e.language},\"version\":${aux_common.json_str e.version},\"source_url\":${aux_common.json_str e.source_url},\"bases\":[],\"files\":[{\"name\":${aux_common.json_str e.file_name},\"size\":0,\"patches\":[]}],\"verification\":\"\"}"
+
+def _pcat_variants_json vs:Array[PatchCatVariant] -> String
+  mut arr: Array[String] = []
+  for v in vs
+    arr.push "{\"name\":${aux_common.json_str v.name},\"format\":${aux_common.json_str v.format},\"size\":${v.size}}"
+  "{\"variants\":[${arr.join ","}]}"
+
+def init_patch_catalog obj:i64 -> ()
+  ui_core.write_raw obj "results_json" (ui_js.str "[]")
+  ui_core.write_raw obj "details_json" (ui_js.str "{}")
+  ui_core.write_raw obj "package_json" (ui_js.str "{}")
+
+def pcat_select_game r:ui_js.HostReq -> ui_js.Val
+  G_PCAT_GAME = (aux_common.arg_str r 0 "").trim
+  G_PCAT_PLAT = (aux_common.arg_str r 1 "").trim
+  G_PCAT_ENTRIES = []
+  G_PCAT_VARIANTS = []
+  aux_common.set_str r.h "results_json" "[]"
+  aux_common.set_str r.h "details_json" "{}"
+  aux_common.set_str r.h "package_json" "{}"
+  aux_common.set_str r.h "message" ""
+  ui_js.Val.Undef
+
+def pcat_search r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  source = (aux_common.arg_str r 0 "plaza").trim.to_lower
+  query = (aux_common.arg_str r 1 "").trim
+  kind = (aux_common.arg_str r 2 "").trim
+  if query.is_empty
+    aux_common.set_str obj "message" "Enter a game title to search community patches."
+    return ui_js.Val.Undef
+  G_PCAT_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Searching $source patches for '$query'..."
+  plaza_key = aux_common.kv_get "patch_catalog.plaza_key" ""
+  plat = G_PCAT_PLAT
+  work = fn () -> ()
+    mut found: Array[PatchCatEntry] = []
+    mut msg = ""
+    if source == "plaza" or source == "romhack_plaza"
+      mut hdrs: Array[String] = ["Accept: application/json", "User-Agent: Lunchpail/1.0"]
+      if not plaza_key.is_empty
+        hdrs.push "Authorization: Bearer $plaza_key"
+      url = "https://romhackplaza.org/api/v1/romhacks?search=${aux_common.url_encode query}&limit=20"
+      resp = http_client.get url hdrs 12000
+      if resp.status >= 200 and resp.status < 300
+        mut items = json.array_items resp.body
+        if items.length == 0
+          match json.get resp.body "data"
+            Ok d -> items = json.array_items d
+            Err _ -> ()
+        for it in items
+          raw = json.stringify it
+          id = aux_common.json_get_str raw "id" ""
+          t = aux_common.json_get_str raw "title" (aux_common.json_get_str raw "name" "")
+          desc = aux_common.json_get_str raw "description" ""
+          su = aux_common.json_get_str raw "url" ""
+          du = aux_common.json_get_str raw "download_url" ""
+          if not t.is_empty
+            found.push (PatchCatEntry {
+              id: id, provider: "Romhack Plaza", title: t,
+              kind: (if kind.is_empty then "hack" else kind), description: desc,
+              platform: plat, language: "English", version: aux_common.json_get_str raw "version" "1.0",
+              source_url: su, download_url: du, file_name: "$t.bps"
+            })
+        msg = "Found ${found.length} patch(es) on Romhack Plaza."
+      else
+        msg = "Romhack Plaza search returned HTTP ${resp.status}."
+    else
+      # GitHub repository search for ROM hacks / translations
+      url = "https://api.github.com/search/repositories?q=${aux_common.url_encode "$query romhack"}&per_page=15"
+      resp = http_client.get url ["Accept: application/vnd.github+json", "User-Agent: Lunchpail/1.0"] 12000
+      if resp.status >= 200 and resp.status < 300
+        match json.get resp.body "items"
+          Ok items_s ->
+            for it in (json.array_items items_s)
+              raw = json.stringify it
+              id = aux_common.json_get_str raw "id" ""
+              t = aux_common.json_get_str raw "full_name" (aux_common.json_get_str raw "name" "")
+              desc = aux_common.json_get_str raw "description" ""
+              su = aux_common.json_get_str raw "html_url" ""
+              if not t.is_empty
+                found.push (PatchCatEntry {
+                  id: id, provider: "GitHub", title: t,
+                  kind: (if kind.is_empty then "patch" else kind), description: desc,
+                  platform: plat, language: "English", version: "latest",
+                  source_url: su, download_url: "", file_name: "$t.zip"
+                })
+          Err _ -> ()
+        msg = "Found ${found.length} GitHub patch repo(s)."
+      else
+        msg = "GitHub patch search returned HTTP ${resp.status}."
+    # Also include any local cached patch files matching the query
+    cache_dir = "${aux_common.data_root_dir ()}/patch-catalog"
+    if fs.path_exists cache_dir
+      for entry in (fs.list_dir cache_dir)
+        if entry.to_lower.contains query.to_lower
+          full = "$cache_dir/$entry"
+          if fs_is_file full
+            found.push (PatchCatEntry {
+              id: "local-$entry", provider: "Local Cache", title: entry,
+              kind: "patch", description: "Cached local patch file ($full)",
+              platform: plat, language: "", version: "local",
+              source_url: aux_common.path_to_file_url full, download_url: full, file_name: entry
+            })
+    mut j_arr: Array[String] = []
+    for f in found
+      j_arr.push (_pcat_entry_json f)
+    res_json = "[${j_arr.join ","}]"
+    cb = fn () -> ()
+      G_PCAT_ENTRIES = found
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "results_json" res_json
+      aux_common.set_str obj "message" msg
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def pcat_show_entry r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_PCAT_ENTRIES.length
+    return ui_js.Val.Undef
+  aux_common.set_str r.h "details_json" (_pcat_entry_json G_PCAT_ENTRIES[i])
+  ui_js.Val.Undef
+
+def pcat_download r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_PCAT_ENTRIES.length
+    return ui_js.Val.Undef
+  e = G_PCAT_ENTRIES[i]
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Downloading patch '${e.title}'..."
+  work = fn () -> ()
+    dest_dir = "${aux_common.data_root_dir ()}/patch-catalog/${rom_hash_scan.normalize_key e.id}"
+    _ = fs.mkdir_p dest_dir
+    mut variants: Array[PatchCatVariant] = []
+    mut msg = ""
+    if (not e.download_url.is_empty) and (fs.path_exists e.download_url)
+      hdr = patching.read_bytes e.download_url 16
+      fmt = patching.detect_format hdr
+      variants.push (PatchCatVariant { name: fs.basename e.download_url, format: fmt, size: fs.file_size e.download_url, path: e.download_url })
+      msg = "Loaded local patch package (${variants.length} variant)."
+    elif e.download_url.starts_with "http://" or e.download_url.starts_with "https://"
+      dest_file = "$dest_dir/${e.file_name}"
+      code = http_client.http_download e.download_url dest_file ["User-Agent: Lunchpail/1.0"] 20000
+      if code >= 200 and code < 300 and (fs.path_exists dest_file)
+        hdr = patching.read_bytes dest_file 16
+        fmt = patching.detect_format hdr
+        variants.push (PatchCatVariant { name: e.file_name, format: fmt, size: fs.file_size dest_file, path: dest_file })
+        msg = "Downloaded '${e.title}' ($fmt)."
+      else
+        msg = "Patch download failed (HTTP $code)."
+    else
+      msg = "No direct download URL for '${e.title}' — open ${e.source_url}."
+    p_json = _pcat_variants_json variants
+    cb = fn () -> ()
+      G_PCAT_VARIANTS = variants
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "package_json" p_json
+      aux_common.set_str obj "message" msg
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def pcat_use_variant r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  rom_path = aux_common.file_url_to_path (aux_common.arg_str r 1 "")
+  enable = aux_common.arg_bool r 2 true
+  if idx < 0 or idx >= G_PCAT_VARIANTS.length
+    aux_common.set_str obj "message" "Select a downloaded patch variant first."
+    return ui_js.Val.Undef
+  v = G_PCAT_VARIANTS[idx]
+  gid = G_PCAT_GAME
+  aux_common.set_bool obj "applying" true
+  work = fn () -> ()
+    mut msg = ""
+    mut ok = false
+    if (not rom_path.is_empty) and (fs.path_exists rom_path) and (fs.path_exists v.path)
+      out_dir = "${aux_common.data_root_dir ()}/patched-roms"
+      _ = fs.mkdir_p out_dir
+      out_path = "$out_dir/${fs.basename rom_path}.patched"
+      res_str = patching.apply_patch_file rom_path v.path out_path
+      ok = not (res_str.starts_with "Error:")
+      msg = res_str
+    elif fs.path_exists v.path
+      ok = true
+      msg = "Installed patch variant '${v.name}' (enabled=$enable)."
+    else
+      msg = "Patch variant file missing: ${v.path}"
+    cb = fn () -> ()
+      aux_common.set_bool obj "applying" false
+      aux_common.set_str obj "message" msg
+      if ok
+        if not gid.is_empty
+          G_MOD_GAME_UID = gid
+        aux_common.emit_sig obj "installed" []
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def pcat_save_plaza_key r:ui_js.HostReq -> ui_js.Val
+  key = (aux_common.arg_str r 0 "").trim
+  if key.is_empty
+    _ = aux_common.kv_del "patch_catalog.plaza_key"
+    aux_common.set_str r.h "message" "Cleared Romhack Plaza API key."
+  else
+    _ = aux_common.kv_set "patch_catalog.plaza_key" key
+    aux_common.set_str r.h "message" "Saved Romhack Plaza API key."
+  ui_js.Val.Undef
+
+def pcat_cancel r:ui_js.HostReq -> ui_js.Val
+  G_PCAT_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "applying" false
+  aux_common.set_str r.h "message" "Cancelled patch catalog request."
+  ui_js.Val.Undef
+
+## ============================================================================
+## 4. RetroAchievementsModel
+## ============================================================================
+
+static mut G_RA_GAME_UID: String = ""
+
+def _ra_sync_state obj:i64 -> ()
+  user = aux_common.kv_get "retroachievements.username" ""
+  def_mode = aux_common.kv_get "retroachievements.default_mode" "off"
+  mut g_mode = "default"
+  if not G_RA_GAME_UID.is_empty
+    g_mode = aux_common.kv_get "retroachievements.game.$G_RA_GAME_UID" "default"
+  aux_common.set_str obj "username" user
+  aux_common.set_str obj "default_mode" def_mode
+  aux_common.set_str obj "game_mode" g_mode
+  aux_common.set_bool obj "busy" false
+
+def ra_refresh r:ui_js.HostReq -> ui_js.Val
+  _ra_sync_state r.h
+  user = ui_core.peek_str r.h "username"
+  aux_common.set_str r.h "message" (if user.is_empty then "Sign in with RetroAchievements to track achievements." else "Signed in as $user.")
+  ui_js.Val.Undef
+
+def ra_select_game r:ui_js.HostReq -> ui_js.Val
+  G_RA_GAME_UID = (aux_common.arg_str r 0 "").trim
+  _ra_sync_state r.h
+  if not G_RA_GAME_UID.is_empty
+    cdb = aux_common.catalog_db_path ()
+    gs = db_catalog.query_game_by_id cdb G_RA_GAME_UID
+    if gs.length > 0
+      g = gs[0]
+      h_msg = if not g.crc32.is_empty then "Catalog hash CRC32=${g.crc32} ready for RetroAchievements." else "No catalog ROM hash recorded for ${g.title}."
+      aux_common.set_str r.h "message" h_msg
+  ui_js.Val.Undef
+
+def ra_choose_default r:ui_js.HostReq -> ui_js.Val
+  mode = (aux_common.arg_str r 0 "off").trim.to_lower
+  _ = aux_common.kv_set "retroachievements.default_mode" mode
+  aux_common.set_str r.h "default_mode" mode
+  aux_common.set_str r.h "message" "Default RetroAchievements mode set to $mode."
+  ui_js.Val.Undef
+
+def ra_choose_game r:ui_js.HostReq -> ui_js.Val
+  mode = (aux_common.arg_str r 0 "default").trim.to_lower
+  if not G_RA_GAME_UID.is_empty
+    if mode == "default" or mode.is_empty
+      _ = aux_common.kv_del "retroachievements.game.$G_RA_GAME_UID"
+    else
+      _ = aux_common.kv_set "retroachievements.game.$G_RA_GAME_UID" mode
+  aux_common.set_str r.h "game_mode" mode
+  aux_common.set_str r.h "message" "Game RetroAchievements mode set to $mode."
+  ui_js.Val.Undef
+
+def ra_sign_in r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  user = (aux_common.arg_str r 0 "").trim
+  pass = (aux_common.arg_str r 1 "").trim
+  if user.is_empty or pass.is_empty
+    aux_common.set_str obj "message" "Enter both RetroAchievements username and password."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Signing in to RetroAchievements..."
+  work = fn () -> ()
+    body = "r=login2&u=${aux_common.url_encode user}&p=${aux_common.url_encode pass}"
+    resp = http_client.post "https://retroachievements.org/dorequest.php" body ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+    mut ok = false
+    mut tok = ""
+    mut msg = ""
+    if resp.status >= 200 and resp.status < 300
+      succ = aux_common.json_get_bool resp.body "Success" false
+      tok = aux_common.json_get_str resp.body "Token" ""
+      if succ and (not tok.is_empty)
+        ok = true
+        _ = aux_common.kv_set "retroachievements.username" user
+        _ = aux_common.kv_set "retroachievements.token" tok
+        msg = "Signed in to RetroAchievements as $user."
+      else
+        err = aux_common.json_get_str resp.body "Error" "Invalid username or password."
+        msg = "RetroAchievements sign-in failed: $err"
+    else
+      msg = "RetroAchievements server returned HTTP ${resp.status}."
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if ok
+        aux_common.set_str obj "username" user
+      aux_common.set_str obj "message" msg
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ra_sign_out r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "retroachievements.username"
+  _ = aux_common.kv_del "retroachievements.token"
+  aux_common.set_str r.h "username" ""
+  aux_common.set_str r.h "message" "Signed out of RetroAchievements."
+  ui_js.Val.Undef

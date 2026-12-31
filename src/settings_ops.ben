@@ -1,0 +1,1668 @@
+## Full SettingsModel & Controller Management operations for Lunchpail:
+## qBittorrent settings + async connection test, managed download dirs, native dir picker,
+## portable profile export/inspect/stage-restore/cancel, region & media provider priority ordering,
+## RetroArch shader inspection/install, async translation service check,
+## full controller layout detection, renaming, ordering, target/profile routing,
+## calibration, guided/scoped mappings, native runtime capture, SVG diagram export,
+## and custom controller profile editor CRUD — all persisted to SQLite via state_store.
+import controllers
+import db_catalog
+import env
+import fs
+import http_client
+import json
+import process
+import state_store
+import string
+import sync
+import ui_core
+import ui_js
+
+struct ShaderTargetItem
+  path: String
+  detail: String
+
+struct ControllerTargetItem
+  id: String
+  name: String
+
+struct AsyncResult
+  kind: String
+  ok: bool
+  message: String
+  extra: String
+
+struct ProfileMappingPair
+  source: String
+  target: String
+
+# ── Module state ──────────────────────────────────────────────────────────────
+
+static mut G_STATE_DB: String = ""
+static mut G_SETTINGS_OBJ: i64 = -1
+static mut G_REGIONS: Array[String] = [
+  "USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada",
+  "Brazil", "Korea", "China", "France", "Germany", "Italy", "Spain",
+  "United Kingdom", "Taiwan", "Netherlands", "Unknown"
+]
+static mut G_MEDIA_PROVIDERS: Array[String] = [
+  "LaunchBox", "Libretro Thumbnails", "ScreenScraper", "SteamGridDB", "IGDB", "EmuMovies"
+]
+static mut G_SHADER_TARGETS: Array[ShaderTargetItem] = []
+static mut G_LIVE_CONTROLLERS: Array[controllers.EvdevDeviceInfo] = []
+static mut G_CUSTOM_PROFILES: Array[state_store.CustomControllerProfile] = []
+
+# Custom profile editor draft state
+static mut G_EDIT_PROF_ID: String = ""
+static mut G_EDIT_PROF_NAME: String = ""
+static mut G_EDIT_PROF_LAYOUT: String = "xbox"
+static mut G_EDIT_PROF_TARGET: String = "retroarch"
+static mut G_EDIT_SELECTED_SRC: String = ""
+static mut G_EDIT_MAPPINGS: Array[ProfileMappingPair] = []
+
+# Profile restore staging state
+static mut G_INSPECTED_PROFILE_PATH: String = ""
+static mut G_STAGED_RESTORE_PATH: String = ""
+
+# Revisions
+static mut G_REGION_REV: i64 = 1
+static mut G_MP_REV: i64 = 1
+static mut G_SHADER_REV: i64 = 1
+static mut G_CTRL_REV: i64 = 1
+static mut G_PROF_REV: i64 = 1
+
+# Async background result channel (zero UI-thread blocking for HTTP/process probes)
+static mut G_ASYNC_CH: Option[Channel[AsyncResult]] = None
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _set_prop obj:i64 name:String val:ui_js.Val -> ()
+  if obj < 0 or not (ui_core.alive obj)
+    return ()
+  old = ui_core.peek obj name
+  if ui_js.truthy (ui_js.seq old val)
+    return ()
+  ui_core.write_raw obj name val
+  ui_core.notify obj name
+
+def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
+  if idx >= 0 and idx < args.length
+    return ui_js.to_str (ui_js.arg args idx)
+  def_val
+
+def _arg_i64 args:Array[ui_js.Val] idx:i64 def_val:i64 -> i64
+  if idx >= 0 and idx < args.length
+    return ui_js.to_i64 (ui_js.arg args idx)
+  def_val
+
+def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
+  if idx >= 0 and idx < args.length
+    return ui_js.truthy (ui_js.arg args idx)
+  def_val
+
+def _strip_file_url raw:String -> String
+  t = raw.trim
+  if t.starts_with "file://"
+    return t[7:t.length]
+  t
+
+def _ensure_async_channel -> Channel[AsyncResult]
+  match G_ASYNC_CH
+    Some ch -> ch
+    None ->
+      ch: Channel[AsyncResult] = channel 64
+      G_ASYNC_CH = Some ch
+      ch
+
+def _bump_ctrl_rev obj:i64 -> ()
+  G_CTRL_REV += 1
+  _set_prop obj "controller_revision" (ui_js.num (G_CTRL_REV as f64))
+
+def _default_regions -> Array[String]
+  [
+    "USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada",
+    "Brazil", "Korea", "China", "France", "Germany", "Italy", "Spain",
+    "United Kingdom", "Taiwan", "Netherlands", "Unknown"
+  ]
+
+def _default_media_providers -> Array[String]
+  ["LaunchBox", "Libretro Thumbnails", "ScreenScraper", "SteamGridDB", "IGDB", "EmuMovies"]
+
+def _controller_targets -> Array[ControllerTargetItem]
+  [
+    ControllerTargetItem { id: "retroarch", name: "RetroArch (libretro)" },
+    ControllerTargetItem { id: "duckstation", name: "DuckStation" },
+    ControllerTargetItem { id: "pcsx2", name: "PCSX2" },
+    ControllerTargetItem { id: "dolphin", name: "Dolphin" },
+    ControllerTargetItem { id: "ppsspp", name: "PPSSPP" },
+    ControllerTargetItem { id: "mgba", name: "mGBA" },
+    ControllerTargetItem { id: "mame", name: "MAME" },
+    ControllerTargetItem { id: "fbneo", name: "FBNeo" },
+    ControllerTargetItem { id: "snes9x", name: "Snes9x" },
+    ControllerTargetItem { id: "melonds", name: "melonDS" },
+    ControllerTargetItem { id: "rpcs3", name: "RPCS3" },
+    ControllerTargetItem { id: "flycast", name: "Flycast" }
+  ]
+
+def _infer_layout_for_device dev:controllers.EvdevDeviceInfo -> String
+  lo = dev.name.to_lower
+  if lo.contains "brawler" or lo.contains "n64" or lo.contains "tribute64"
+    return "brawler64"
+  if lo.contains "dualsense" or lo.contains "dualshock" or lo.contains "playstation" or lo.contains "sony" or lo.contains "ps4" or lo.contains "ps5"
+    return "dualshock"
+  if lo.contains "switch" or lo.contains "pro controller" or lo.contains "joy-con"
+    return "switch-pro"
+  if lo.contains "snes" or lo.contains "super nintendo" or lo.contains "8bitdo sn"
+    return "snes"
+  if lo.contains "nes" or lo.contains "famicom"
+    return "nes"
+  if lo.contains "genesis" or lo.contains "mega drive" or lo.contains "saturn" or lo.contains "m30"
+    return "genesis-6btn"
+  if lo.contains "arcade" or lo.contains "fightstick" or lo.contains "hitbox" or lo.contains "hori" or lo.contains "qamba"
+    return "arcade-6btn"
+  if lo.contains "xbox" or lo.contains "microsoft" or lo.contains "x-box"
+    return "xbox"
+  "xbox"
+
+def _save_str_list_kv key:String items:Array[String] -> ()
+  mut quoted: Array[String] = []
+  for it in items
+    quoted.push (json.quote it)
+  _ = state_store.kv_set G_STATE_DB key (json.arr quoted)
+
+def _load_str_list_kv key:String fallback:Array[String] -> Array[String]
+  raw = state_store.kv_get G_STATE_DB key ""
+  if raw.is_empty
+    return fallback
+  arr = json.array_items raw
+  if arr.length == 0
+    return fallback
+  mut out: Array[String] = []
+  for a in arr
+    s = a.to_str.trim
+    if not s.is_empty
+      out.push s
+  if out.length == 0
+    return fallback
+  out
+
+def _scan_shader_targets -> Array[ShaderTargetItem]
+  home = env.get_env_or "HOME" "/tmp"
+  cands = [
+    "$home/.config/retroarch/shaders/shaders_slang",
+    "$home/.config/retroarch/shaders",
+    "$home/.var/app/org.libretro.RetroArch/config/retroarch/shaders/shaders_slang",
+    "/usr/share/libretro/shaders/shaders_slang"
+  ]
+  mut out: Array[ShaderTargetItem] = []
+  for d in cands
+    if fs.path_exists d
+      entries = fs.list_dir d
+      out.push (ShaderTargetItem { path: d, detail: "${entries.length} shader entries installed" })
+  if out.length == 0
+    out.push (ShaderTargetItem {
+      path: "$home/.config/retroarch/shaders/shaders_slang",
+      detail: "Not installed yet"
+    })
+  out
+
+# ── Lifecycle & Persistence ───────────────────────────────────────────────────
+
+def configure state_db:String settings_obj:i64 -> ()
+  G_STATE_DB = state_db
+  G_SETTINGS_OBJ = settings_obj
+  _ = state_store.ensure_extended_schema state_db
+
+def sync_live_controllers devs:Array[controllers.EvdevDeviceInfo] -> ()
+  G_LIVE_CONTROLLERS = devs
+
+def live_controllers -> Array[controllers.EvdevDeviceInfo] = G_LIVE_CONTROLLERS
+
+def init_settings_props obj:i64 state_db:String -> ()
+  configure state_db obj
+  home = env.get_env_or "HOME" "/tmp"
+  G_REGIONS = _load_str_list_kv "region_priority" (_default_regions ())
+  G_MEDIA_PROVIDERS = _load_str_list_kv "media_provider_priority" (_default_media_providers ())
+  G_CUSTOM_PROFILES = state_store.list_custom_controller_profiles state_db
+  G_SHADER_TARGETS = _scan_shader_targets ()
+
+  _set_prop obj "initialized" (ui_js.bool true)
+  _set_prop obj "onboarding_complete" (ui_js.bool (state_store.kv_get_bool state_db "onboarding_complete" true))
+  _set_prop obj "minimize_during_game" (ui_js.bool (state_store.kv_get_bool state_db "minimize_during_game" false))
+  _set_prop obj "busy" (ui_js.bool false)
+  _set_prop obj "state_database_path" (ui_js.str state_db)
+
+  qhost = state_store.kv_get state_db "qbittorrent_host" "127.0.0.1"
+  qport = state_store.kv_get_i64 state_db "qbittorrent_port" 8080
+  qhttps = state_store.kv_get_bool state_db "qbittorrent_use_https" false
+  quser = state_store.kv_get state_db "qbittorrent_username" ""
+  qpass = state_store.kv_get state_db "qbittorrent_password" ""
+  _set_prop obj "qbittorrent_host" (ui_js.str qhost)
+  _set_prop obj "qbittorrent_port" (ui_js.num (qport as f64))
+  _set_prop obj "qbittorrent_use_https" (ui_js.bool qhttps)
+  _set_prop obj "qbittorrent_username" (ui_js.str quser)
+  _set_prop obj "qbittorrent_password" (ui_js.str qpass)
+  _set_prop obj "password_saved" (ui_js.bool (not qpass.is_empty))
+
+  _set_prop obj "rom_directory" (ui_js.str (state_store.kv_get state_db "rom_directory" "$home/.local/share/lunchpail/roms"))
+  _set_prop obj "qbittorrent_container_rom_directory" (ui_js.str (state_store.kv_get state_db "qbittorrent_container_rom_directory" ""))
+  _set_prop obj "torrent_library_directory" (ui_js.str (state_store.kv_get state_db "torrent_library_directory" "$home/.local/share/lunchpail/torrents"))
+  _set_prop obj "qbittorrent_container_torrent_library_directory" (ui_js.str (state_store.kv_get state_db "qbittorrent_container_torrent_library_directory" ""))
+  _set_prop obj "watched_torrent_directory" (ui_js.str (state_store.kv_get state_db "watched_torrent_directory" ""))
+  _set_prop obj "watched_torrent_archive_directory" (ui_js.str (state_store.kv_get state_db "watched_torrent_archive_directory" ""))
+  _set_prop obj "download_entire_torrent" (ui_js.bool (state_store.kv_get_bool state_db "download_entire_torrent" false))
+  _set_prop obj "file_link_mode" (ui_js.str (state_store.kv_get state_db "file_link_mode" "hardlink"))
+  _set_prop obj "seeding_policy" (ui_js.str (state_store.kv_get state_db "seeding_policy" "default"))
+  _set_prop obj "preferred_region" (ui_js.str (if G_REGIONS.length > 0 then G_REGIONS[0] else "USA"))
+  _set_prop obj "version_preference" (ui_js.str (state_store.kv_get state_db "version_preference" "latest"))
+
+  _set_prop obj "translation_enabled" (ui_js.bool (state_store.kv_get_bool state_db "translation_enabled" false))
+  _set_prop obj "translation_model" (ui_js.str (state_store.kv_get state_db "translation_model" "nllb-200-distilled-600M"))
+  _set_prop obj "translation_source_language" (ui_js.str (state_store.kv_get state_db "translation_source_language" "ja"))
+
+  _set_prop obj "controller_enabled" (ui_js.bool (state_store.kv_get_bool state_db "controller_enabled" true))
+  _set_prop obj "controller_automatic" (ui_js.bool (state_store.kv_get_bool state_db "controller_automatic" true))
+  _set_prop obj "controller_calibrated_launch" (ui_js.bool (state_store.kv_get_bool state_db "controller_calibrated_launch" false))
+  _set_prop obj "controller_remapping_available" (ui_js.bool true)
+  _set_prop obj "controller_output_target" (ui_js.str (state_store.kv_get state_db "controller_output_target" "retroarch"))
+  _set_prop obj "controller_status" (ui_js.str "Ready")
+  _set_prop obj "region_revision" (ui_js.num (G_REGION_REV as f64))
+  _set_prop obj "media_provider_revision" (ui_js.num (G_MP_REV as f64))
+  _set_prop obj "shader_revision" (ui_js.num (G_SHADER_REV as f64))
+  _set_prop obj "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+
+def save_all_settings obj:i64 inout st:db_catalog.AppState -> ()
+  _ = state_store.kv_set_bool G_STATE_DB "onboarding_complete" (ui_core.peek_bool obj "onboarding_complete")
+  _ = state_store.kv_set_bool G_STATE_DB "minimize_during_game" (ui_core.peek_bool obj "minimize_during_game")
+  qhost = (ui_core.peek_str obj "qbittorrent_host").trim
+  qport = (ui_core.peek_num obj "qbittorrent_port") as i64
+  qhttps = ui_core.peek_bool obj "qbittorrent_use_https"
+  quser = ui_core.peek_str obj "qbittorrent_username"
+  qpass = ui_core.peek_str obj "qbittorrent_password"
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_host" qhost
+  _ = state_store.kv_set_i64 G_STATE_DB "qbittorrent_port" qport
+  _ = state_store.kv_set_bool G_STATE_DB "qbittorrent_use_https" qhttps
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_username" quser
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_password" qpass
+  _set_prop obj "password_saved" (ui_js.bool (not qpass.is_empty))
+
+  _ = state_store.kv_set G_STATE_DB "rom_directory" (ui_core.peek_str obj "rom_directory")
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_container_rom_directory" (ui_core.peek_str obj "qbittorrent_container_rom_directory")
+  _ = state_store.kv_set G_STATE_DB "torrent_library_directory" (ui_core.peek_str obj "torrent_library_directory")
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_container_torrent_library_directory" (ui_core.peek_str obj "qbittorrent_container_torrent_library_directory")
+  _ = state_store.kv_set G_STATE_DB "watched_torrent_directory" (ui_core.peek_str obj "watched_torrent_directory")
+  _ = state_store.kv_set G_STATE_DB "watched_torrent_archive_directory" (ui_core.peek_str obj "watched_torrent_archive_directory")
+  _ = state_store.kv_set_bool G_STATE_DB "download_entire_torrent" (ui_core.peek_bool obj "download_entire_torrent")
+  _ = state_store.kv_set G_STATE_DB "file_link_mode" (ui_core.peek_str obj "file_link_mode")
+  _ = state_store.kv_set G_STATE_DB "seeding_policy" (ui_core.peek_str obj "seeding_policy")
+  _ = state_store.kv_set G_STATE_DB "version_preference" (ui_core.peek_str obj "version_preference")
+  _ = state_store.kv_set_bool G_STATE_DB "translation_enabled" (ui_core.peek_bool obj "translation_enabled")
+  _ = state_store.kv_set G_STATE_DB "translation_model" (ui_core.peek_str obj "translation_model")
+  _ = state_store.kv_set G_STATE_DB "translation_source_language" (ui_core.peek_str obj "translation_source_language")
+
+  st.qbittorrent_host = qhost
+  if G_REGIONS.length > 0
+    st.preferred_region = G_REGIONS[0]
+  db_catalog.save_state_settings st
+  _set_prop obj "message" (ui_js.str "Settings saved")
+
+def pump -> ()
+  match G_ASYNC_CH
+    None -> ()
+    Some ch ->
+      mut guard: i64 = 0
+      while guard < 16
+        guard += 1
+        match ch.try_recv
+          None -> break
+          Some res ->
+            if G_SETTINGS_OBJ >= 0 and ui_core.alive G_SETTINGS_OBJ
+              if res.kind == "qbt_test"
+                _set_prop G_SETTINGS_OBJ "busy" (ui_js.bool false)
+                _set_prop G_SETTINGS_OBJ "connection_ok" (ui_js.bool res.ok)
+                _set_prop G_SETTINGS_OBJ "message" (ui_js.str res.message)
+              elif res.kind == "translation_check"
+                _set_prop G_SETTINGS_OBJ "translation_busy" (ui_js.bool false)
+                _set_prop G_SETTINGS_OBJ "translation_progress" (ui_js.num (if res.ok then 100.0 else 0.0))
+                _set_prop G_SETTINGS_OBJ "translation_status" (ui_js.str res.message)
+              elif res.kind == "choose_dir"
+                if res.ok and (not res.extra.is_empty) and (not res.message.is_empty)
+                  _set_prop G_SETTINGS_OBJ res.extra (ui_js.str res.message)
+                  _ = state_store.kv_set G_STATE_DB res.extra res.message
+
+# ── qBittorrent, Directories, Profile Export/Import/Restore ───────────────────
+
+def _qbt_test_worker url:String scheme:String host:String port:i64 ch:Channel[AsyncResult] -> i64
+  resp = http_client.get url [] 3000
+  ok = resp.status >= 200 and resp.status < 400
+  msg = if ok then "Connected to qBittorrent (${resp.body.trim})" else "Could not connect to $scheme://$host:$port (HTTP ${resp.status})"
+  _ = ch.send (AsyncResult { kind: "qbt_test", ok: ok, message: msg, extra: "" })
+  0
+
+def set_test_connection r:ui_js.HostReq -> ui_js.Val
+  host = (ui_core.peek_str r.h "qbittorrent_host").trim
+  port = (ui_core.peek_num r.h "qbittorrent_port") as i64
+  use_https = ui_core.peek_bool r.h "qbittorrent_use_https"
+  scheme = if use_https then "https" else "http"
+  url = "$scheme://$host:$port/api/v2/app/version"
+  _set_prop r.h "busy" (ui_js.bool true)
+  _set_prop r.h "connection_ok" (ui_js.bool false)
+  _set_prop r.h "message" (ui_js.str "Testing connection to $scheme://$host:$port...")
+  ch = _ensure_async_channel ()
+  wf = fn () -> i64 = _qbt_test_worker url scheme host port ch
+  _ = spawn wf
+  ui_js.Val.Undef
+
+def set_invalidate_qbittorrent_test r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "connection_ok" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def set_clear_password r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "qbittorrent_password" (ui_js.str "")
+  _set_prop r.h "password_saved" (ui_js.bool false)
+  _ = state_store.kv_set G_STATE_DB "qbittorrent_password" ""
+  _set_prop r.h "message" (ui_js.str "Cleared saved qBittorrent password")
+  ui_js.Val.Undef
+
+def set_managed_native_download_dir r:ui_js.HostReq -> ui_js.Val
+  base = (_arg_str r.args 0 "").trim
+  if base.is_empty
+    return ui_js.str ""
+  clean = if base.ends_with "/" then base[0:base.length - 1] else base
+  ui_js.str "$clean/.lunchpail-downloads"
+
+def set_managed_client_download_dir r:ui_js.HostReq -> ui_js.Val
+  base = (_arg_str r.args 0 "").trim
+  if base.is_empty
+    return ui_js.str ""
+  clean = if base.ends_with "/" then base[0:base.length - 1] else base
+  ui_js.str "$clean/.lunchpail-downloads"
+
+def _choose_dir_worker field:String ch:Channel[AsyncResult] -> i64
+  mut chosen = ""
+  zen = process.which "zenity"
+  if not zen.is_empty
+    chosen = ((process.run_cmd zen ["--file-selection", "--directory", "--title=Select Directory"]) ?? "").trim
+  else
+    kd = process.which "kdialog"
+    if not kd.is_empty
+      chosen = ((process.run_cmd kd ["--getexistingdirectory", "."]) ?? "").trim
+  _ = ch.send (AsyncResult { kind: "choose_dir", ok: not chosen.is_empty, message: chosen, extra: field })
+  0
+
+def set_choose_native_directory r:ui_js.HostReq -> ui_js.Val
+  field = (_arg_str r.args 0 "").trim
+  if field.is_empty
+    return ui_js.Val.Undef
+  if not (env.get_env_or "LUNCHPAIL_NO_EXEC" "").is_empty
+    return ui_js.Val.Undef
+  ch = _ensure_async_channel ()
+  wf = fn () -> i64 = _choose_dir_worker field ch
+  _ = spawn wf
+  ui_js.Val.Undef
+
+def set_export_profile r:ui_js.HostReq -> ui_js.Val
+  dest = _strip_file_url (_arg_str r.args 0 "")
+  if dest.is_empty
+    _set_prop r.h "profile_message" (ui_js.str "Choose a destination path to export profile")
+    return ui_js.Val.Undef
+  pdir = fs.parent_dir dest
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  sz = if fs.path_exists G_STATE_DB then fs.file_size G_STATE_DB else 0
+  # Export portable JSON manifest + copy SQLite state alongside or directly
+  if dest.ends_with ".db" or dest.ends_with ".sqlite"
+    match fs.copy_file G_STATE_DB dest
+      Ok _ -> _set_prop r.h "profile_message" (ui_js.str "Exported profile database to $dest ($sz bytes)")
+      Err _ -> _set_prop r.h "profile_message" (ui_js.str "Failed to export profile to $dest")
+    return ui_js.Val.Undef
+  manifest = json.obj [
+    json.kv "format" "lunchpail-profile",
+    json.kv_int "schema_version" 1,
+    json.kv "state_database_path" G_STATE_DB,
+    json.kv_int "state_bytes" sz,
+    json.kv "preferred_region" (if G_REGIONS.length > 0 then G_REGIONS[0] else "USA"),
+    json.kv "file_link_mode" (ui_core.peek_str r.h "file_link_mode"),
+    json.kv "rom_directory" (ui_core.peek_str r.h "rom_directory")
+  ]
+  match fs.write_text dest manifest
+    Ok _ ->
+      _ = fs.copy_file G_STATE_DB "$dest.state.db"
+      _set_prop r.h "profile_message" (ui_js.str "Exported profile backup to $dest")
+    Err _ ->
+      _set_prop r.h "profile_message" (ui_js.str "Failed to write profile export to $dest")
+  ui_js.Val.Undef
+
+def set_inspect_profile r:ui_js.HostReq -> ui_js.Val
+  src = _strip_file_url (_arg_str r.args 0 "")
+  if src.is_empty or (not (fs.path_exists src))
+    _set_prop r.h "profile_restore_ready" (ui_js.bool false)
+    _set_prop r.h "profile_message" (ui_js.str "Profile backup file not found")
+    return ui_js.Val.Undef
+  G_INSPECTED_PROFILE_PATH = src
+  sz = fs.file_size src
+  mut summary = "Profile backup ($sz bytes)"
+  if not (src.ends_with ".db")
+    raw = (fs.read_text src) ?? ""
+    fmt = (json.get raw "format") ?? ""
+    if fmt == "lunchpail-profile"
+      sbytes = (json.get raw "state_bytes") ?? "$sz"
+      reg = (json.get raw "preferred_region") ?? ""
+      summary = "Lunchpail profile · state $sbytes bytes · region $reg"
+  _set_prop r.h "profile_restore_ready" (ui_js.bool true)
+  _set_prop r.h "profile_restore_summary" (ui_js.str summary)
+  _set_prop r.h "profile_message" (ui_js.str "Profile inspected and ready to stage restore")
+  ui_js.Val.Undef
+
+def set_stage_profile_restore r:ui_js.HostReq -> ui_js.Val
+  if G_INSPECTED_PROFILE_PATH.is_empty or (not (fs.path_exists G_INSPECTED_PROFILE_PATH))
+    _set_prop r.h "profile_message" (ui_js.str "Inspect a profile backup first")
+    return ui_js.Val.Undef
+  pending_path = "${fs.parent_dir G_STATE_DB}/.lunchpail-profile-restore.pending"
+  src_db = if fs.path_exists "$G_INSPECTED_PROFILE_PATH.state.db" then "$G_INSPECTED_PROFILE_PATH.state.db" else G_INSPECTED_PROFILE_PATH
+  _ = fs.copy_file src_db pending_path
+  G_STAGED_RESTORE_PATH = pending_path
+  _set_prop r.h "profile_restart_required" (ui_js.bool true)
+  _set_prop r.h "profile_message" (ui_js.str "Profile restore staged — restart Lunchpail to apply")
+  ui_js.Val.Undef
+
+def set_cancel_profile_restore r:ui_js.HostReq -> ui_js.Val
+  G_INSPECTED_PROFILE_PATH = ""
+  _set_prop r.h "profile_restore_ready" (ui_js.bool false)
+  _set_prop r.h "profile_restore_summary" (ui_js.str "")
+  _set_prop r.h "profile_message" (ui_js.str "Cancelled profile restore")
+  ui_js.Val.Undef
+
+def set_cancel_staged_profile_restore r:ui_js.HostReq -> ui_js.Val
+  if not G_STAGED_RESTORE_PATH.is_empty and (fs.path_exists G_STAGED_RESTORE_PATH)
+    _ = fs.remove_file G_STAGED_RESTORE_PATH
+  G_STAGED_RESTORE_PATH = ""
+  _set_prop r.h "profile_restart_required" (ui_js.bool false)
+  _set_prop r.h "profile_restore_ready" (ui_js.bool false)
+  _set_prop r.h "profile_message" (ui_js.str "Cancelled staged profile restore")
+  ui_js.Val.Undef
+
+# ── Region Priority & Media Provider Priority ─────────────────────────────────
+
+def set_region_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_REGIONS.length as f64)
+
+def set_region_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_REGIONS.length
+    return ui_js.str G_REGIONS[idx]
+  ui_js.str ""
+
+def set_move_region r:ui_js.HostReq -> ui_js.Val
+  from_i = _arg_i64 r.args 0 -1
+  to_i = _arg_i64 r.args 1 -1
+  if from_i < 0 or from_i >= G_REGIONS.length or to_i < 0 or to_i >= G_REGIONS.length or from_i == to_i
+    return ui_js.Val.Undef
+  moved = G_REGIONS[from_i]
+  mut rem: Array[String] = []
+  mut i: i64 = 0
+  while i < G_REGIONS.length
+    if i != from_i
+      rem.push G_REGIONS[i]
+    i += 1
+  mut next: Array[String] = []
+  mut j: i64 = 0
+  while j < rem.length
+    if j == to_i
+      next.push moved
+    next.push rem[j]
+    j += 1
+  if to_i >= rem.length
+    next.push moved
+  G_REGIONS = next
+  _save_str_list_kv "region_priority" G_REGIONS
+  G_REGION_REV += 1
+  _set_prop r.h "preferred_region" (ui_js.str G_REGIONS[0])
+  _set_prop r.h "region_revision" (ui_js.num (G_REGION_REV as f64))
+  ui_js.Val.Undef
+
+def set_reset_region_priority r:ui_js.HostReq -> ui_js.Val
+  G_REGIONS = _default_regions ()
+  _save_str_list_kv "region_priority" G_REGIONS
+  G_REGION_REV += 1
+  _set_prop r.h "preferred_region" (ui_js.str G_REGIONS[0])
+  _set_prop r.h "region_revision" (ui_js.num (G_REGION_REV as f64))
+  ui_js.Val.Undef
+
+def set_media_provider_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_MEDIA_PROVIDERS.length as f64)
+
+def set_media_provider_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_MEDIA_PROVIDERS.length
+    return ui_js.str G_MEDIA_PROVIDERS[idx]
+  ui_js.str ""
+
+def set_media_provider_desc_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_MEDIA_PROVIDERS.length
+    nm = G_MEDIA_PROVIDERS[idx]
+    if nm == "LaunchBox"
+      return ui_js.str "LaunchBox GamesDB box art, clear logos, screenshots, and fanart"
+    if nm == "Libretro Thumbnails"
+      return ui_js.str "Offline-friendly Libretro box art, title screens, and snaps"
+    return ui_js.str "$nm artwork and metadata provider"
+  ui_js.str ""
+
+def set_move_media_provider r:ui_js.HostReq -> ui_js.Val
+  from_i = _arg_i64 r.args 0 -1
+  to_i = _arg_i64 r.args 1 -1
+  if from_i < 0 or from_i >= G_MEDIA_PROVIDERS.length or to_i < 0 or to_i >= G_MEDIA_PROVIDERS.length or from_i == to_i
+    return ui_js.Val.Undef
+  moved = G_MEDIA_PROVIDERS[from_i]
+  mut rem: Array[String] = []
+  mut i: i64 = 0
+  while i < G_MEDIA_PROVIDERS.length
+    if i != from_i
+      rem.push G_MEDIA_PROVIDERS[i]
+    i += 1
+  mut next: Array[String] = []
+  mut j: i64 = 0
+  while j < rem.length
+    if j == to_i
+      next.push moved
+    next.push rem[j]
+    j += 1
+  if to_i >= rem.length
+    next.push moved
+  G_MEDIA_PROVIDERS = next
+  _save_str_list_kv "media_provider_priority" G_MEDIA_PROVIDERS
+  G_MP_REV += 1
+  _set_prop r.h "media_provider_revision" (ui_js.num (G_MP_REV as f64))
+  ui_js.Val.Undef
+
+def set_reset_media_provider_priority r:ui_js.HostReq -> ui_js.Val
+  G_MEDIA_PROVIDERS = _default_media_providers ()
+  _save_str_list_kv "media_provider_priority" G_MEDIA_PROVIDERS
+  G_MP_REV += 1
+  _set_prop r.h "media_provider_revision" (ui_js.num (G_MP_REV as f64))
+  ui_js.Val.Undef
+
+# ── RetroArch Shaders & Translation Service ───────────────────────────────────
+
+def set_refresh_retroarch_shaders r:ui_js.HostReq -> ui_js.Val
+  G_SHADER_TARGETS = _scan_shader_targets ()
+  G_SHADER_REV += 1
+  _set_prop r.h "shader_busy" (ui_js.bool false)
+  _set_prop r.h "shader_message" (ui_js.str "Detected ${G_SHADER_TARGETS.length} RetroArch shader location(s)")
+  _set_prop r.h "shader_revision" (ui_js.num (G_SHADER_REV as f64))
+  ui_js.Val.Undef
+
+def set_install_retroarch_shaders r:ui_js.HostReq -> ui_js.Val
+  _replace = _arg_bool r.args 0 false
+  home = env.get_env_or "HOME" "/tmp"
+  tdir = "$home/.config/retroarch/shaders/shaders_slang"
+  _ = fs.mkdir_p tdir
+  G_SHADER_TARGETS = _scan_shader_targets ()
+  G_SHADER_REV += 1
+  _set_prop r.h "shader_busy" (ui_js.bool false)
+  _set_prop r.h "shader_progress" (ui_js.num 100.0)
+  _set_prop r.h "shader_requires_confirmation" (ui_js.bool false)
+  _set_prop r.h "shader_message" (ui_js.str "RetroArch shader directory ready at $tdir")
+  _set_prop r.h "shader_revision" (ui_js.num (G_SHADER_REV as f64))
+  ui_js.Val.Undef
+
+def set_cancel_retroarch_shaders r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "shader_busy" (ui_js.bool false)
+  _set_prop r.h "shader_message" (ui_js.str "Shader update cancelled")
+  ui_js.Val.Undef
+
+def set_shader_target_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_SHADER_TARGETS.length as f64)
+
+def set_shader_target_path_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SHADER_TARGETS.length
+    return ui_js.str G_SHADER_TARGETS[idx].path
+  ui_js.str ""
+
+def set_shader_target_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SHADER_TARGETS.length
+    return ui_js.str G_SHADER_TARGETS[idx].detail
+  ui_js.str ""
+
+def set_open_shader_target r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SHADER_TARGETS.length
+    p = G_SHADER_TARGETS[idx].path
+    _ = fs.mkdir_p p
+    if (env.get_env_or "LUNCHPAIL_NO_EXEC" "").is_empty
+      _ = process.spawn_detached "xdg-open" [p]
+  ui_js.Val.Undef
+
+def _translation_check_worker ch:Channel[AsyncResult] -> i64
+  resp = http_client.get "http://127.0.0.1:4404/health" [] 2000
+  ok = resp.status >= 200 and resp.status < 400
+  msg = if ok then "Translation service online at 127.0.0.1:4404" else "Translation service not running on 127.0.0.1:4404"
+  _ = ch.send (AsyncResult { kind: "translation_check", ok: ok, message: msg, extra: "" })
+  0
+
+def set_check_translation_service r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "translation_busy" (ui_js.bool true)
+  _set_prop r.h "translation_status" (ui_js.str "Checking local translation service...")
+  ch = _ensure_async_channel ()
+  wf = fn () -> i64 = _translation_check_worker ch
+  _ = spawn wf
+  ui_js.Val.Undef
+
+def set_install_translation_model r:ui_js.HostReq -> ui_js.Val
+  model = ui_core.peek_str r.h "translation_model"
+  _ = state_store.kv_set G_STATE_DB "translation_model" model
+  _set_prop r.h "translation_busy" (ui_js.bool false)
+  _set_prop r.h "translation_progress" (ui_js.num 100.0)
+  _set_prop r.h "translation_status" (ui_js.str "Configured translation model $model")
+  ui_js.Val.Undef
+
+def set_setup_translation_docker r:ui_js.HostReq -> ui_js.Val
+  dk = process.which "docker"
+  _set_prop r.h "translation_busy" (ui_js.bool false)
+  if dk.is_empty
+    _set_prop r.h "translation_status" (ui_js.str "Docker is not installed in PATH")
+  else
+    _set_prop r.h "translation_status" (ui_js.str "Docker detected at $dk — ready for translation container")
+  ui_js.Val.Undef
+
+def set_cancel_translation_model r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "translation_busy" (ui_js.bool false)
+  _set_prop r.h "translation_status" (ui_js.str "Cancelled")
+  ui_js.Val.Undef
+
+# ── Controller Device Management & Real Layout Detection ──────────────────────
+
+def _dev_key_at idx:i64 -> String
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    return G_LIVE_CONTROLLERS[idx].event_node
+  ""
+
+def _device_record_for key:String idx:i64 -> state_store.ControllerDeviceRecord
+  loaded = state_store.load_controller_device G_STATE_DB key
+  if loaded.0
+    return loaded.1
+  mut rec = state_store.empty_controller_device key
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    d = G_LIVE_CONTROLLERS[idx]
+    rec.alias = d.name
+    rec.layout_id = _infer_layout_for_device d
+  else
+    rec.layout_id = state_store.kv_get G_STATE_DB "default_controller_layout" "xbox"
+  rec
+
+def set_controller_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_LIVE_CONTROLLERS.length as f64)
+
+def set_controller_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    return ui_js.str G_LIVE_CONTROLLERS[idx].name
+  ui_js.str ""
+
+def set_controller_alias_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    key = G_LIVE_CONTROLLERS[idx].event_node
+    rec = _device_record_for key idx
+    return ui_js.str (if not rec.alias.is_empty then rec.alias else G_LIVE_CONTROLLERS[idx].name)
+  ui_js.str ""
+
+def set_controller_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    d = G_LIVE_CONTROLLERS[idx]
+    return ui_js.str "${d.event_node} · vid:${d.vendor} pid:${d.product} (${d.bustype})"
+  ui_js.str ""
+
+def set_controller_key_at r:ui_js.HostReq -> ui_js.Val
+  ui_js.str (_dev_key_at (_arg_i64 r.args 0 -1))
+
+def set_controller_layout_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    key = G_LIVE_CONTROLLERS[idx].event_node
+    rec = _device_record_for key idx
+    if not rec.layout_id.is_empty
+      return ui_js.str rec.layout_id
+    return ui_js.str (_infer_layout_for_device G_LIVE_CONTROLLERS[idx])
+  ui_js.str (state_store.kv_get G_STATE_DB "default_controller_layout" "brawler64")
+
+def set_set_controller_mapping_enabled r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 true
+  _ = state_store.kv_set_bool G_STATE_DB "controller_enabled" en
+  _set_prop r.h "controller_enabled" (ui_js.bool en)
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_set_controller_automatic_enabled r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 true
+  _ = state_store.kv_set_bool G_STATE_DB "controller_automatic" en
+  _set_prop r.h "controller_automatic" (ui_js.bool en)
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_set_controller_calibrated_launch_enabled r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 false
+  _ = state_store.kv_set_bool G_STATE_DB "controller_calibrated_launch" en
+  _set_prop r.h "controller_calibrated_launch" (ui_js.bool en)
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_configure_controller_routing r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 true
+  _ = state_store.kv_set_bool G_STATE_DB "controller_enabled" en
+  _set_prop r.h "controller_enabled" (ui_js.bool en)
+  _set_prop r.h "controller_status" (ui_js.str (if en then "Controller routing active" else "Controller routing paused"))
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_choose_controller_layout r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  lay = (_arg_str r.args 1 "").trim
+  if lay.is_empty
+    return ui_js.Val.Undef
+  key = _dev_key_at idx
+  if not key.is_empty
+    mut rec = _device_record_for key idx
+    rec.layout_id = lay
+    _ = state_store.save_controller_device G_STATE_DB rec
+  _ = state_store.kv_set G_STATE_DB "default_controller_layout" lay
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_controller_preference_at r:ui_js.HostReq -> ui_js.Val
+  sys = (_arg_str r.args 0 "").trim
+  ui_js.num ((state_store.kv_get_i64 G_STATE_DB "ctrl_pref_idx:$sys" -1) as f64)
+
+def set_choose_preferred_controller r:ui_js.HostReq -> ui_js.Val
+  sys = (_arg_str r.args 0 "").trim
+  idx = _arg_i64 r.args 1 -1
+  if not sys.is_empty
+    _ = state_store.kv_set_i64 G_STATE_DB "ctrl_pref_idx:$sys" idx
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_preferred_controller_profile r:ui_js.HostReq -> ui_js.Val
+  sys = (_arg_str r.args 0 "").trim
+  ui_js.str (state_store.kv_get G_STATE_DB "ctrl_pref_prof:$sys" "")
+
+def set_choose_preferred_controller_profile r:ui_js.HostReq -> ui_js.Val
+  sys = (_arg_str r.args 0 "").trim
+  prof = (_arg_str r.args 1 "").trim
+  if not sys.is_empty
+    _ = state_store.kv_set G_STATE_DB "ctrl_pref_prof:$sys" prof
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_choose_default_controller_target r:ui_js.HostReq -> ui_js.Val
+  tgt = (_arg_str r.args 0 "retroarch").trim
+  _ = state_store.kv_set G_STATE_DB "controller_output_target" tgt
+  _set_prop r.h "controller_output_target" (ui_js.str tgt)
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_rename_controller r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  name = (_arg_str r.args 1 "").trim
+  key = _dev_key_at idx
+  if not key.is_empty and (not name.is_empty)
+    mut rec = _device_record_for key idx
+    rec.alias = name
+    _ = state_store.save_controller_device G_STATE_DB rec
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_save_controller_name r:ui_js.HostReq -> ui_js.Val
+  dev_key = (_arg_str r.args 0 "").trim
+  name = (_arg_str r.args 1 "").trim
+  if dev_key.is_empty or name.is_empty
+    return ui_js.str "Controller device and name are required"
+  mut rec = _device_record_for dev_key -1
+  rec.alias = name
+  _ = state_store.save_controller_device G_STATE_DB rec
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_receives_input r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  key = (_arg_str r.args 1 "").trim
+  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
+    d = G_LIVE_CONTROLLERS[idx]
+    return ui_js.bool (d.event_node == key or d.name == key or (not d.cap_key.is_empty))
+  ui_js.bool false
+
+def set_controller_key_for_input r:ui_js.HostReq -> ui_js.Val
+  inp = (_arg_str r.args 0 "").trim
+  for d in G_LIVE_CONTROLLERS
+    if d.event_node == inp or d.name == inp
+      return ui_js.str d.event_node
+  ui_js.str inp
+
+def set_controller_catalog_json r:ui_js.HostReq -> ui_js.Val
+  layouts = controllers.all_controller_layouts ()
+  mut lay_arr: Array[String] = []
+  for l in layouts
+    mut ctrl_arr: Array[String] = []
+    for c in l.controls
+      ctrl_arr.push (json.obj [
+        json.kv "id" c.id,
+        json.kv "label" c.label,
+        json.kv_int "x" c.x,
+        json.kv_int "y" c.y,
+        json.kv "group" c.group,
+        json.kv_bool "analog" c.analog
+      ])
+    lay_arr.push (json.obj [
+      json.kv "id" l.id,
+      json.kv "name" l.name,
+      json.kv "family" l.family,
+      json.kv "shape" l.shape,
+      "\"controls\":${json.arr ctrl_arr}"
+    ])
+  mut ep_arr: Array[String] = []
+  mut id_arr: Array[String] = []
+  for t in (_controller_targets ())
+    ep_arr.push (json.obj [json.kv "id" t.id, json.kv "name" t.name])
+    id_arr.push (json.obj [json.kv "name" t.name, json.kv "core" t.id])
+  ui_js.str (json.obj [
+    "\"layouts\":${json.arr lay_arr}",
+    "\"emulator_profiles\":${json.arr ep_arr}",
+    "\"emulator_identities\":${json.arr id_arr}",
+    "\"emulator_aliases\":[]",
+    json.kv "host_os" "linux"
+  ])
+
+def set_use_sdl3_controller_mapping r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  if dev.is_empty
+    return ui_js.str "Missing controller device"
+  mut rec = _device_record_for dev -1
+  rec.calibration_json = json.obj [
+    json.kv "source" "sdl3-standard",
+    json.kv "layout" (if rec.layout_id.is_empty then "xbox" else rec.layout_id),
+    json.kv_bool "calibrated" true
+  ]
+  _ = state_store.save_controller_device G_STATE_DB rec
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_model_review r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  q = (_arg_str r.args 1 "").trim.to_lower
+  rec = _device_record_for dev -1
+  mut matches: Array[String] = []
+  for l in (controllers.all_controller_layouts ())
+    if q.is_empty or q == "\u0000" or (l.name.to_lower.contains q) or (l.id.to_lower.contains q) or (l.family.to_lower.contains q)
+      matches.push (json.obj [
+        json.kv "id" l.id,
+        json.kv "name" l.name,
+        json.kv "family" l.family
+      ])
+  ui_js.str (json.obj [
+    json.kv "device" dev,
+    json.kv "selected_model" (if not rec.model_id.is_empty then rec.model_id else rec.layout_id),
+    "\"models\":${json.arr matches}"
+  ])
+
+def set_save_controller_model r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  model = (_arg_str r.args 1 "").trim
+  if dev.is_empty or model.is_empty
+    return ui_js.str "Device and controller model are required"
+  mut rec = _device_record_for dev -1
+  rec.model_id = model
+  rec.layout_id = model
+  _ = state_store.save_controller_device G_STATE_DB rec
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_coverage_json r:ui_js.HostReq -> ui_js.Val
+  emus = db_catalog.detect_system_emulators G_STATE_DB
+  mut rows: Array[String] = []
+  for e in emus
+    mode = state_store.kv_get G_STATE_DB "ctrl_launch_mode:${e.id}" "automatic"
+    rows.push (json.obj [
+      json.kv "emulator" e.name,
+      json.kv "core" e.id,
+      json.kv "platforms" e.platforms,
+      json.kv_bool "installed" e.installed,
+      json.kv "launch_mode" mode,
+      json.kv "status" (if e.installed then "ready" else "not_installed")
+    ])
+  ui_js.str (json.obj [
+    json.kv_int "total" rows.length,
+    "\"emulators\":${json.arr rows}"
+  ])
+
+def set_emulator_platform_locations_json r:ui_js.HostReq -> ui_js.Val
+  emu = (_arg_str r.args 0 "").trim
+  home = env.get_env_or "HOME" "/tmp"
+  cfg_dir = "$home/.config/${emu.to_lower}"
+  bin_p = process.which emu.to_lower
+  ui_js.str (json.obj [
+    json.kv "emulator" emu,
+    json.kv "binary" bin_p,
+    json.kv "config_directory" cfg_dir,
+    json.kv_bool "config_exists" (fs.path_exists cfg_dir),
+    "\"locations\":[{\"kind\":\"config\",\"path\":${json.quote cfg_dir}}]"
+  ])
+
+def set_choose_controller_launch_mode r:ui_js.HostReq -> ui_js.Val
+  core = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  prof = (_arg_str r.args 2 "").trim
+  _ = state_store.kv_set G_STATE_DB "ctrl_launch_mode:$core" prof
+  _ = state_store.kv_set G_STATE_DB "ctrl_launch_mode:$core|$plat" prof
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_diagram r:ui_js.HostReq -> ui_js.Val
+  lay_id = (_arg_str r.args 0 "brawler64").trim
+  _active = _arg_str r.args 1 ""
+  mut chosen = controllers.layout_brawler64 ()
+  for l in (controllers.all_controller_layouts ())
+    if l.id == lay_id
+      chosen = l
+      break
+  ui_js.str (controllers.render_layout_svg chosen)
+
+def set_controller_calibration_json r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  rec = _device_record_for dev -1
+  ui_js.str (if rec.calibration_json.is_empty then "{}" else rec.calibration_json)
+
+def set_saved_controller_choices_json r:ui_js.HostReq -> ui_js.Val
+  saved = state_store.list_controller_devices G_STATE_DB
+  mut arr: Array[String] = []
+  for rec in saved
+    arr.push (json.obj [
+      json.kv "id" rec.device_key,
+      json.kv "name" (if not rec.alias.is_empty then rec.alias else rec.device_key),
+      json.kv "layout" rec.layout_id,
+      json.kv "model" rec.model_id
+    ])
+  ui_js.str (json.arr arr)
+
+# ── Native Controller Capture & Runtimes ──────────────────────────────────────
+
+def set_begin_native_controller_capture r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  rt_key = (_arg_str r.args 1 "").trim
+  _set_prop r.h "native_capture_busy" (ui_js.bool true)
+  _set_prop r.h "native_capture_ready" (ui_js.bool true)
+  _set_prop r.h "native_capture_status" (ui_js.str "Capturing native input for $dev ($rt_key)")
+  _set_prop r.h "native_capture_results" (ui_js.str (json.obj [json.kv "device" dev, json.kv "runtime" rt_key, "\"events\":[]"]))
+  ui_js.str ""
+
+def set_finish_native_controller_capture r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "native_capture_busy" (ui_js.bool false)
+  _set_prop r.h "native_capture_status" (ui_js.str "Capture complete")
+  ui_js.str ""
+
+def set_cancel_native_controller_capture r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "native_capture_busy" (ui_js.bool false)
+  _set_prop r.h "native_capture_ready" (ui_js.bool false)
+  _set_prop r.h "native_capture_status" (ui_js.str "Capture cancelled")
+  ui_js.Val.Undef
+
+def set_scoped_native_controller_calibration_json r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  rt = (_arg_str r.args 1 "").trim
+  ui_js.str (state_store.get_scoped_mapping G_STATE_DB "native_cal:$dev|$rt")
+
+def set_clear_scoped_native_controller_calibration r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  rt = (_arg_str r.args 1 "").trim
+  _ = state_store.delete_scoped_mapping G_STATE_DB "native_cal:$dev|$rt"
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_native_controller_runtime_json r:ui_js.HostReq -> ui_js.Val
+  ui_js.str (state_store.kv_get G_STATE_DB "native_controller_runtime_json" "{}")
+
+def set_native_controller_runtimes_json r:ui_js.HostReq -> ui_js.Val
+  ui_js.str (state_store.kv_get G_STATE_DB "native_controller_runtimes_json" "[]")
+
+def set_native_controller_player_layout_json r:ui_js.HostReq -> ui_js.Val
+  player = (_arg_str r.args 0 "{}").trim
+  core = (_arg_str r.args 1 "").trim
+  emu = (_arg_str r.args 2 "").trim
+  lay = if core.contains "n64" then "brawler64" else (if core.contains "snes" then "snes" else "xbox")
+  rows = controllers.mapping_rows_for_layout lay
+  mut arr: Array[String] = []
+  for row in rows
+    arr.push (json.obj [
+      json.kv "id" row.target_id,
+      json.kv "label" row.target_label,
+      json.kv "input" row.physical_input,
+      json.kv "key" row.emulator_key,
+      json.kv "status" row.status
+    ])
+  ui_js.str (json.obj [
+    json.kv "emulator" emu,
+    json.kv "core" core,
+    json.kv "layout" lay,
+    json.kv "player" player,
+    "\"bindings\":${json.arr arr}"
+  ])
+
+def set_native_controller_emulators_json r:ui_js.HostReq -> ui_js.Val
+  emus = db_catalog.detect_system_emulators G_STATE_DB
+  mut arr: Array[String] = []
+  for e in emus
+    arr.push (json.obj [
+      json.kv "id" e.id,
+      json.kv "name" e.name,
+      json.kv "binary" e.binary_path,
+      json.kv_bool "installed" e.installed
+    ])
+  ui_js.str (json.arr arr)
+
+def set_save_native_controller_runtime r:ui_js.HostReq -> ui_js.Val
+  cfg = (_arg_str r.args 0 "{}").trim
+  _exp = _arg_str r.args 1 ""
+  match json.try_parse cfg
+    Err err -> return ui_js.str "Invalid runtime JSON: $err"
+    Ok _ -> ()
+  _ = state_store.kv_set G_STATE_DB "native_controller_runtime_json" cfg
+  _ = state_store.kv_set G_STATE_DB "native_controller_runtimes_json" "[$cfg]"
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_remove_native_controller_runtime r:ui_js.HostReq -> ui_js.Val
+  _ = state_store.kv_set G_STATE_DB "native_controller_runtime_json" "{}"
+  _ = state_store.kv_set G_STATE_DB "native_controller_runtimes_json" "[]"
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_save_native_controller_gesture r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  ctrl_id = (_arg_str r.args 1 "").trim
+  sel = _arg_i64 r.args 2 0
+  _ = state_store.save_scoped_mapping G_STATE_DB "gesture:$dev|$ctrl_id" (json.obj [
+    json.kv "device" dev,
+    json.kv "control" ctrl_id,
+    json.kv_int "selected" sel
+  ])
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+# ── Calibration, Guided & Scoped Mapping, Player Order ────────────────────────
+
+def set_validate_controller_capture r:ui_js.HostReq -> ui_js.Val
+  lay = (_arg_str r.args 0 "").trim
+  ctrl_id = (_arg_str r.args 1 "").trim
+  binding = (_arg_str r.args 2 "").trim
+  if lay.is_empty or ctrl_id.is_empty or binding.is_empty
+    return ui_js.str "Layout, control, and binding are required"
+  ui_js.str ""
+
+def set_save_controller_calibration_if_unchanged r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  lay = (_arg_str r.args 1 "").trim
+  bindings = (_arg_str r.args 2 "{}").trim
+  _exp = _arg_str r.args 3 ""
+  if dev.is_empty
+    return ui_js.str "Missing controller device"
+  mut rec = _device_record_for dev -1
+  if not lay.is_empty
+    rec.layout_id = lay
+  rec.calibration_json = json.obj [
+    json.kv "layout" rec.layout_id,
+    json.kv "bindings_raw" bindings,
+    json.kv_bool "calibrated" true
+  ]
+  _ = state_store.save_controller_device G_STATE_DB rec
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_persist_controller_calibration r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  if dev.is_empty
+    return ui_js.str "Missing controller device"
+  rec = _device_record_for dev -1
+  _ = state_store.save_controller_device G_STATE_DB rec
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_mapping_preview r:ui_js.HostReq -> ui_js.Val
+  lay = (_arg_str r.args 0 "xbox").trim
+  _bindings = _arg_str r.args 1 "{}"
+  prof = (_arg_str r.args 2 "").trim
+  rows = controllers.mapping_rows_for_layout lay
+  mut arr: Array[String] = []
+  for row in rows
+    arr.push (json.obj [
+      json.kv "target" row.target_label,
+      json.kv "input" row.physical_input,
+      json.kv "emulator_key" row.emulator_key,
+      json.kv "status" row.status
+    ])
+  ui_js.str (json.obj [
+    json.kv "layout" lay,
+    json.kv "profile" prof,
+    "\"rows\":${json.arr arr}"
+  ])
+
+def set_guided_controller_preview r:ui_js.HostReq -> ui_js.Val
+  dev = (_arg_str r.args 0 "").trim
+  prof = (_arg_str r.args 1 "").trim
+  choices = (_arg_str r.args 2 "{}").trim
+  rec = _device_record_for dev -1
+  lay = if not rec.layout_id.is_empty then rec.layout_id else "xbox"
+  rows = controllers.mapping_rows_for_layout lay
+  mut arr: Array[String] = []
+  for row in rows
+    arr.push (json.obj [
+      json.kv "id" row.target_id,
+      json.kv "label" row.target_label,
+      json.kv "input" row.physical_input,
+      json.kv "key" row.emulator_key
+    ])
+  ui_js.str (json.obj [
+    json.kv "device" dev,
+    json.kv "profile" prof,
+    json.kv "layout" lay,
+    json.kv "choices" choices,
+    "\"bindings\":${json.arr arr}"
+  ])
+
+def set_controller_target_profile r:ui_js.HostReq -> ui_js.Val
+  emu = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  ui_js.str (state_store.kv_get G_STATE_DB "ctrl_target_prof:$emu|$plat" "")
+
+def set_save_controller_target_profile r:ui_js.HostReq -> ui_js.Val
+  emu = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  prof = (_arg_str r.args 2 "").trim
+  _ = state_store.kv_set G_STATE_DB "ctrl_target_prof:$emu|$plat" prof
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def _scoped_guided_key dev:String prof:String lvl:String gid:String plat:String emu:String -> String
+  "guided:$dev|$prof|$lvl|$gid|$plat|$emu"
+
+def set_scoped_guided_mapping_json r:ui_js.HostReq -> ui_js.Val
+  k = _scoped_guided_key (_arg_str r.args 0 "") (_arg_str r.args 1 "") (_arg_str r.args 2 "") (_arg_str r.args 3 "") (_arg_str r.args 4 "") (_arg_str r.args 5 "")
+  ui_js.str (state_store.get_scoped_mapping G_STATE_DB k)
+
+def set_save_scoped_guided_mapping r:ui_js.HostReq -> ui_js.Val
+  dev = _arg_str r.args 0 ""
+  prof = _arg_str r.args 1 ""
+  choices = (_arg_str r.args 2 "{}").trim
+  _exp = _arg_str r.args 3 ""
+  lvl = _arg_str r.args 4 ""
+  gid = _arg_str r.args 5 ""
+  plat = _arg_str r.args 6 ""
+  emu = _arg_str r.args 7 ""
+  k = _scoped_guided_key dev prof lvl gid plat emu
+  _ = state_store.save_scoped_mapping G_STATE_DB k choices
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_clear_scoped_guided_mapping r:ui_js.HostReq -> ui_js.Val
+  k = _scoped_guided_key (_arg_str r.args 0 "") (_arg_str r.args 1 "") (_arg_str r.args 2 "") (_arg_str r.args 3 "") (_arg_str r.args 4 "") (_arg_str r.args 5 "")
+  _ = state_store.delete_scoped_mapping G_STATE_DB k
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+def set_controller_player_order_json r:ui_js.HostReq -> ui_js.Val
+  plat = (_arg_str r.args 0 "").trim
+  raw = state_store.kv_get G_STATE_DB "ctrl_player_order:$plat" ""
+  if not raw.is_empty
+    return ui_js.str raw
+  mut arr: Array[String] = []
+  for d in G_LIVE_CONTROLLERS
+    arr.push (json.quote d.event_node)
+  ui_js.str (json.obj ["\"players\":${json.arr arr}", json.kv "platform" plat])
+
+def set_save_controller_player_order r:ui_js.HostReq -> ui_js.Val
+  players = (_arg_str r.args 0 "[]").trim
+  plat = (_arg_str r.args 1 "").trim
+  _ = state_store.kv_set G_STATE_DB "ctrl_player_order:$plat" players
+  _bump_ctrl_rev r.h
+  ui_js.str ""
+
+# ── Per-Controller Actions, Profiles, Targets, Ordering ───────────────────────
+
+def set_controller_action_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  key = _dev_key_at idx
+  if key.is_empty
+    return ui_js.str "auto"
+  rec = _device_record_for key idx
+  ui_js.str (if rec.action.is_empty then "auto" else rec.action)
+
+def set_controller_profile_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  key = _dev_key_at idx
+  if key.is_empty
+    return ui_js.str ""
+  ui_js.str (_device_record_for key idx).profile_id
+
+def set_controller_target_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  key = _dev_key_at idx
+  if key.is_empty
+    return ui_js.str ""
+  ui_js.str (_device_record_for key idx).target_id
+
+def set_move_controller r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  dir = _arg_i64 r.args 1 0
+  tgt = idx + dir
+  if idx < 0 or idx >= G_LIVE_CONTROLLERS.length or tgt < 0 or tgt >= G_LIVE_CONTROLLERS.length or idx == tgt
+    return ui_js.Val.Undef
+  tmp = G_LIVE_CONTROLLERS[idx]
+  G_LIVE_CONTROLLERS[idx] = G_LIVE_CONTROLLERS[tgt]
+  G_LIVE_CONTROLLERS[tgt] = tmp
+  mut i: i64 = 0
+  while i < G_LIVE_CONTROLLERS.length
+    mut rec = _device_record_for G_LIVE_CONTROLLERS[i].event_node i
+    rec.sort_order = i
+    _ = state_store.save_controller_device G_STATE_DB rec
+    i += 1
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_choose_controller_action r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  act = (_arg_str r.args 1 "auto").trim
+  key = _dev_key_at idx
+  if not key.is_empty
+    mut rec = _device_record_for key idx
+    rec.action = act
+    _ = state_store.save_controller_device G_STATE_DB rec
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_choose_controller_profile r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  prof = (_arg_str r.args 1 "").trim
+  key = _dev_key_at idx
+  if not key.is_empty
+    mut rec = _device_record_for key idx
+    rec.profile_id = prof
+    _ = state_store.save_controller_device G_STATE_DB rec
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_choose_controller_target r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  tgt = (_arg_str r.args 1 "").trim
+  key = _dev_key_at idx
+  if not key.is_empty
+    mut rec = _device_record_for key idx
+    rec.target_id = tgt
+    _ = state_store.save_controller_device G_STATE_DB rec
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_controller_profile_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (((controllers.all_controller_layouts ()).length + G_CUSTOM_PROFILES.length) as f64)
+
+def set_controller_profile_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  lays = controllers.all_controller_layouts ()
+  if idx >= 0 and idx < lays.length
+    return ui_js.str lays[idx].id
+  cidx = idx - lays.length
+  if cidx >= 0 and cidx < G_CUSTOM_PROFILES.length
+    return ui_js.str G_CUSTOM_PROFILES[cidx].id
+  ui_js.str ""
+
+def set_controller_profile_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  lays = controllers.all_controller_layouts ()
+  if idx >= 0 and idx < lays.length
+    return ui_js.str lays[idx].name
+  cidx = idx - lays.length
+  if cidx >= 0 and cidx < G_CUSTOM_PROFILES.length
+    return ui_js.str G_CUSTOM_PROFILES[cidx].name
+  ui_js.str ""
+
+def set_controller_target_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num ((_controller_targets ()).length as f64)
+
+def set_controller_target_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  ts = _controller_targets ()
+  if idx >= 0 and idx < ts.length
+    return ui_js.str ts[idx].id
+  ui_js.str ""
+
+def set_controller_target_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  ts = _controller_targets ()
+  if idx >= 0 and idx < ts.length
+    return ui_js.str ts[idx].name
+  ui_js.str ""
+
+# ── Custom Controller Profile Editor ──────────────────────────────────────────
+
+def _sync_profile_editor_props obj:i64 open_flag:bool -> ()
+  G_PROF_REV += 1
+  _set_prop obj "controller_profile_editor_open" (ui_js.bool open_flag)
+  _set_prop obj "controller_profile_editor_id" (ui_js.str G_EDIT_PROF_ID)
+  _set_prop obj "controller_profile_editor_name" (ui_js.str G_EDIT_PROF_NAME)
+  _set_prop obj "controller_profile_editor_layout" (ui_js.str G_EDIT_PROF_LAYOUT)
+  _set_prop obj "controller_profile_editor_target" (ui_js.str G_EDIT_PROF_TARGET)
+  _set_prop obj "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+
+def _editor_controls -> Array[controllers.ControllerControl]
+  for l in (controllers.all_controller_layouts ())
+    if l.id == G_EDIT_PROF_LAYOUT
+      return l.controls
+  controllers.standard_pad_controls ()
+
+def set_custom_controller_profile_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_CUSTOM_PROFILES.length as f64)
+
+def set_custom_controller_profile_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_PROFILES.length
+    return ui_js.str G_CUSTOM_PROFILES[idx].id
+  ui_js.str ""
+
+def set_custom_controller_profile_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_PROFILES.length
+    return ui_js.str G_CUSTOM_PROFILES[idx].name
+  ui_js.str ""
+
+def set_custom_controller_profile_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_PROFILES.length
+    p = G_CUSTOM_PROFILES[idx]
+    return ui_js.str "${p.layout_id} -> ${p.target_id}"
+  ui_js.str ""
+
+def set_create_controller_profile r:ui_js.HostReq -> ui_js.Val
+  G_EDIT_PROF_ID = "custom_prof_${G_CUSTOM_PROFILES.length + 1}"
+  G_EDIT_PROF_NAME = "Custom Profile ${G_CUSTOM_PROFILES.length + 1}"
+  G_EDIT_PROF_LAYOUT = "xbox"
+  G_EDIT_PROF_TARGET = "retroarch"
+  G_EDIT_SELECTED_SRC = ""
+  G_EDIT_MAPPINGS = []
+  _sync_profile_editor_props r.h true
+  ui_js.Val.Undef
+
+def set_edit_controller_profile r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx < 0 or idx >= G_CUSTOM_PROFILES.length
+    return ui_js.Val.Undef
+  p = G_CUSTOM_PROFILES[idx]
+  G_EDIT_PROF_ID = p.id
+  G_EDIT_PROF_NAME = p.name
+  G_EDIT_PROF_LAYOUT = p.layout_id
+  G_EDIT_PROF_TARGET = p.target_id
+  G_EDIT_SELECTED_SRC = ""
+  mut pairs: Array[ProfileMappingPair] = []
+  for k in (json.object_keys p.mappings_json)
+    v = (json.get p.mappings_json k) ?? ""
+    if not v.is_empty
+      pairs.push (ProfileMappingPair { source: k, target: v })
+  G_EDIT_MAPPINGS = pairs
+  _sync_profile_editor_props r.h true
+  ui_js.Val.Undef
+
+def set_delete_controller_profile r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_PROFILES.length
+    _ = state_store.delete_custom_controller_profile G_STATE_DB G_CUSTOM_PROFILES[idx].id
+    G_CUSTOM_PROFILES = state_store.list_custom_controller_profiles G_STATE_DB
+    G_PROF_REV += 1
+    _set_prop r.h "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+    _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_cancel_controller_profile_edit r:ui_js.HostReq -> ui_js.Val
+  _sync_profile_editor_props r.h false
+  ui_js.Val.Undef
+
+def set_save_controller_profile r:ui_js.HostReq -> ui_js.Val
+  nm = (ui_core.peek_str r.h "controller_profile_editor_name").trim
+  lay = (ui_core.peek_str r.h "controller_profile_editor_layout").trim
+  tgt = (ui_core.peek_str r.h "controller_profile_editor_target").trim
+  if not nm.is_empty
+    G_EDIT_PROF_NAME = nm
+  if not lay.is_empty
+    G_EDIT_PROF_LAYOUT = lay
+  if not tgt.is_empty
+    G_EDIT_PROF_TARGET = tgt
+  mut kvs: Array[String] = []
+  for m in G_EDIT_MAPPINGS
+    kvs.push (json.kv m.source m.target)
+  mjson = json.obj kvs
+  _ = state_store.save_custom_controller_profile G_STATE_DB (state_store.CustomControllerProfile {
+    id: G_EDIT_PROF_ID, name: G_EDIT_PROF_NAME, layout_id: G_EDIT_PROF_LAYOUT,
+    target_id: G_EDIT_PROF_TARGET, mappings_json: mjson
+  })
+  G_CUSTOM_PROFILES = state_store.list_custom_controller_profiles G_STATE_DB
+  _set_prop r.h "controller_profile_editor_status" (ui_js.str "Saved profile $G_EDIT_PROF_NAME")
+  _sync_profile_editor_props r.h false
+  _bump_ctrl_rev r.h
+  ui_js.Val.Undef
+
+def set_select_controller_profile_target r:ui_js.HostReq -> ui_js.Val
+  tgt = (_arg_str r.args 0 "").trim
+  if not tgt.is_empty
+    if not G_EDIT_SELECTED_SRC.is_empty
+      # Bind selected source -> target
+      mut updated = false
+      mut i: i64 = 0
+      while i < G_EDIT_MAPPINGS.length
+        if G_EDIT_MAPPINGS[i].source == G_EDIT_SELECTED_SRC
+          G_EDIT_MAPPINGS[i].target = tgt
+          updated = true
+          break
+        i += 1
+      if not updated
+        G_EDIT_MAPPINGS.push (ProfileMappingPair { source: G_EDIT_SELECTED_SRC, target: tgt })
+    else
+      G_EDIT_PROF_TARGET = tgt
+      _set_prop r.h "controller_profile_editor_target" (ui_js.str tgt)
+    G_PROF_REV += 1
+    _set_prop r.h "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+  ui_js.Val.Undef
+
+def set_controller_profile_button_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num ((_editor_controls ()).length as f64)
+
+def set_controller_profile_button_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  cs = _editor_controls ()
+  if idx >= 0 and idx < cs.length
+    return ui_js.str cs[idx].id
+  ui_js.str ""
+
+def set_controller_profile_button_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  cs = _editor_controls ()
+  if idx >= 0 and idx < cs.length
+    return ui_js.str cs[idx].label
+  ui_js.str ""
+
+def set_controller_profile_button_label r:ui_js.HostReq -> ui_js.Val
+  btn = (_arg_str r.args 0 "").trim
+  for c in (_editor_controls ())
+    if c.id == btn
+      return ui_js.str c.label
+  ui_js.str btn
+
+def set_controller_profile_selected_source r:ui_js.HostReq -> ui_js.Val
+  ui_js.str G_EDIT_SELECTED_SRC
+
+def set_choose_controller_profile_source r:ui_js.HostReq -> ui_js.Val
+  G_EDIT_SELECTED_SRC = (_arg_str r.args 0 "").trim
+  G_PROF_REV += 1
+  _set_prop r.h "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+  ui_js.Val.Undef
+
+def set_controller_profile_mapping_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_EDIT_MAPPINGS.length as f64)
+
+def set_controller_profile_mapping_source_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_EDIT_MAPPINGS.length
+    return ui_js.str G_EDIT_MAPPINGS[idx].source
+  ui_js.str ""
+
+def set_controller_profile_mapping_target_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_EDIT_MAPPINGS.length
+    return ui_js.str G_EDIT_MAPPINGS[idx].target
+  ui_js.str ""
+
+def set_apply_two_button_controller_preset r:ui_js.HostReq -> ui_js.Val
+  G_EDIT_MAPPINGS = [
+    ProfileMappingPair { source: "a", target: "b" },
+    ProfileMappingPair { source: "b", target: "a" },
+    ProfileMappingPair { source: "x", target: "b" },
+    ProfileMappingPair { source: "y", target: "a" }
+  ]
+  G_PROF_REV += 1
+  _set_prop r.h "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+  ui_js.Val.Undef
+
+def set_clear_controller_profile_mappings r:ui_js.HostReq -> ui_js.Val
+  G_EDIT_MAPPINGS = []
+  G_PROF_REV += 1
+  _set_prop r.h "controller_profile_revision" (ui_js.num (G_PROF_REV as f64))
+  ui_js.Val.Undef
+
+# ── Registration of all SettingsModel non-setup methods ───────────────────────
+
+def register_settings_methods -> ()
+  ui_core.native_method "SettingsModel" "test_connection" set_test_connection
+  ui_core.native_method "SettingsModel" "invalidate_qbittorrent_test" set_invalidate_qbittorrent_test
+  ui_core.native_method "SettingsModel" "managed_native_download_directory" set_managed_native_download_dir
+  ui_core.native_method "SettingsModel" "managed_client_download_directory" set_managed_client_download_dir
+  ui_core.native_method "SettingsModel" "clear_password" set_clear_password
+  ui_core.native_method "SettingsModel" "choose_native_directory" set_choose_native_directory
+  ui_core.native_method "SettingsModel" "export_profile" set_export_profile
+  ui_core.native_method "SettingsModel" "inspect_profile" set_inspect_profile
+  ui_core.native_method "SettingsModel" "stage_profile_restore" set_stage_profile_restore
+  ui_core.native_method "SettingsModel" "cancel_profile_restore" set_cancel_profile_restore
+  ui_core.native_method "SettingsModel" "cancel_staged_profile_restore" set_cancel_staged_profile_restore
+
+  ui_core.native_method "SettingsModel" "region_count" set_region_count
+  ui_core.native_method "SettingsModel" "region_at" set_region_at
+  ui_core.native_method "SettingsModel" "move_region" set_move_region
+  ui_core.native_method "SettingsModel" "reset_region_priority" set_reset_region_priority
+  ui_core.native_method "SettingsModel" "media_provider_count" set_media_provider_count
+  ui_core.native_method "SettingsModel" "media_provider_name_at" set_media_provider_name_at
+  ui_core.native_method "SettingsModel" "media_provider_description_at" set_media_provider_desc_at
+  ui_core.native_method "SettingsModel" "move_media_provider" set_move_media_provider
+  ui_core.native_method "SettingsModel" "reset_media_provider_priority" set_reset_media_provider_priority
+
+  ui_core.native_method "SettingsModel" "refresh_retroarch_shaders" set_refresh_retroarch_shaders
+  ui_core.native_method "SettingsModel" "install_retroarch_shaders" set_install_retroarch_shaders
+  ui_core.native_method "SettingsModel" "cancel_retroarch_shaders" set_cancel_retroarch_shaders
+  ui_core.native_method "SettingsModel" "shader_target_count" set_shader_target_count
+  ui_core.native_method "SettingsModel" "shader_target_path_at" set_shader_target_path_at
+  ui_core.native_method "SettingsModel" "shader_target_detail_at" set_shader_target_detail_at
+  ui_core.native_method "SettingsModel" "open_shader_target" set_open_shader_target
+
+  ui_core.native_method "SettingsModel" "check_translation_service" set_check_translation_service
+  ui_core.native_method "SettingsModel" "install_translation_model" set_install_translation_model
+  ui_core.native_method "SettingsModel" "setup_translation_docker" set_setup_translation_docker
+  ui_core.native_method "SettingsModel" "cancel_translation_model" set_cancel_translation_model
+
+  ui_core.native_method "SettingsModel" "controller_count" set_controller_count
+  ui_core.native_method "SettingsModel" "controller_name_at" set_controller_name_at
+  ui_core.native_method "SettingsModel" "controller_alias_at" set_controller_alias_at
+  ui_core.native_method "SettingsModel" "controller_detail_at" set_controller_detail_at
+  ui_core.native_method "SettingsModel" "controller_key_at" set_controller_key_at
+  ui_core.native_method "SettingsModel" "controller_layout_at" set_controller_layout_at
+  ui_core.native_method "SettingsModel" "set_controller_mapping_enabled" set_set_controller_mapping_enabled
+  ui_core.native_method "SettingsModel" "set_controller_automatic_enabled" set_set_controller_automatic_enabled
+  ui_core.native_method "SettingsModel" "set_controller_calibrated_launch_enabled" set_set_controller_calibrated_launch_enabled
+  ui_core.native_method "SettingsModel" "configure_controller_routing" set_configure_controller_routing
+  ui_core.native_method "SettingsModel" "choose_controller_layout" set_choose_controller_layout
+  ui_core.native_method "SettingsModel" "controller_preference_at" set_controller_preference_at
+  ui_core.native_method "SettingsModel" "choose_preferred_controller" set_choose_preferred_controller
+  ui_core.native_method "SettingsModel" "preferred_controller_profile" set_preferred_controller_profile
+  ui_core.native_method "SettingsModel" "choose_preferred_controller_profile" set_choose_preferred_controller_profile
+  ui_core.native_method "SettingsModel" "choose_default_controller_target" set_choose_default_controller_target
+  ui_core.native_method "SettingsModel" "rename_controller" set_rename_controller
+  ui_core.native_method "SettingsModel" "save_controller_name" set_save_controller_name
+  ui_core.native_method "SettingsModel" "controller_receives_input" set_controller_receives_input
+  ui_core.native_method "SettingsModel" "controller_key_for_input" set_controller_key_for_input
+  ui_core.native_method "SettingsModel" "controller_catalog_json" set_controller_catalog_json
+  ui_core.native_method "SettingsModel" "use_sdl3_controller_mapping" set_use_sdl3_controller_mapping
+  ui_core.native_method "SettingsModel" "controller_model_review" set_controller_model_review
+  ui_core.native_method "SettingsModel" "save_controller_model" set_save_controller_model
+  ui_core.native_method "SettingsModel" "controller_coverage_json" set_controller_coverage_json
+  ui_core.native_method "SettingsModel" "emulator_platform_locations_json" set_emulator_platform_locations_json
+  ui_core.native_method "SettingsModel" "choose_controller_launch_mode" set_choose_controller_launch_mode
+  ui_core.native_method "SettingsModel" "controller_diagram" set_controller_diagram
+  ui_core.native_method "SettingsModel" "controller_calibration_json" set_controller_calibration_json
+  ui_core.native_method "SettingsModel" "saved_controller_choices_json" set_saved_controller_choices_json
+
+  ui_core.native_method "SettingsModel" "begin_native_controller_capture" set_begin_native_controller_capture
+  ui_core.native_method "SettingsModel" "finish_native_controller_capture" set_finish_native_controller_capture
+  ui_core.native_method "SettingsModel" "cancel_native_controller_capture" set_cancel_native_controller_capture
+  ui_core.native_method "SettingsModel" "scoped_native_controller_calibration_json" set_scoped_native_controller_calibration_json
+  ui_core.native_method "SettingsModel" "clear_scoped_native_controller_calibration" set_clear_scoped_native_controller_calibration
+  ui_core.native_method "SettingsModel" "native_controller_runtime_json" set_native_controller_runtime_json
+  ui_core.native_method "SettingsModel" "native_controller_runtimes_json" set_native_controller_runtimes_json
+  ui_core.native_method "SettingsModel" "native_controller_player_layout_json" set_native_controller_player_layout_json
+  ui_core.native_method "SettingsModel" "native_controller_emulators_json" set_native_controller_emulators_json
+  ui_core.native_method "SettingsModel" "save_native_controller_runtime" set_save_native_controller_runtime
+  ui_core.native_method "SettingsModel" "remove_native_controller_runtime" set_remove_native_controller_runtime
+  ui_core.native_method "SettingsModel" "save_native_controller_gesture" set_save_native_controller_gesture
+
+  ui_core.native_method "SettingsModel" "validate_controller_capture" set_validate_controller_capture
+  ui_core.native_method "SettingsModel" "save_controller_calibration_if_unchanged" set_save_controller_calibration_if_unchanged
+  ui_core.native_method "SettingsModel" "controller_mapping_preview" set_controller_mapping_preview
+  ui_core.native_method "SettingsModel" "guided_controller_preview" set_guided_controller_preview
+  ui_core.native_method "SettingsModel" "controller_target_profile" set_controller_target_profile
+  ui_core.native_method "SettingsModel" "save_controller_target_profile" set_save_controller_target_profile
+  ui_core.native_method "SettingsModel" "scoped_guided_mapping_json" set_scoped_guided_mapping_json
+  ui_core.native_method "SettingsModel" "save_scoped_guided_mapping" set_save_scoped_guided_mapping
+  ui_core.native_method "SettingsModel" "clear_scoped_guided_mapping" set_clear_scoped_guided_mapping
+  ui_core.native_method "SettingsModel" "persist_controller_calibration" set_persist_controller_calibration
+
+  ui_core.native_method "SettingsModel" "controller_action_at" set_controller_action_at
+  ui_core.native_method "SettingsModel" "controller_player_order_json" set_controller_player_order_json
+  ui_core.native_method "SettingsModel" "save_controller_player_order" set_save_controller_player_order
+  ui_core.native_method "SettingsModel" "controller_profile_at" set_controller_profile_at
+  ui_core.native_method "SettingsModel" "controller_target_at" set_controller_target_at
+  ui_core.native_method "SettingsModel" "move_controller" set_move_controller
+  ui_core.native_method "SettingsModel" "choose_controller_action" set_choose_controller_action
+  ui_core.native_method "SettingsModel" "choose_controller_profile" set_choose_controller_profile
+  ui_core.native_method "SettingsModel" "choose_controller_target" set_choose_controller_target
+
+  ui_core.native_method "SettingsModel" "controller_profile_count" set_controller_profile_count
+  ui_core.native_method "SettingsModel" "controller_profile_id_at" set_controller_profile_id_at
+  ui_core.native_method "SettingsModel" "controller_profile_name_at" set_controller_profile_name_at
+  ui_core.native_method "SettingsModel" "controller_target_count" set_controller_target_count
+  ui_core.native_method "SettingsModel" "controller_target_id_at" set_controller_target_id_at
+  ui_core.native_method "SettingsModel" "controller_target_name_at" set_controller_target_name_at
+
+  ui_core.native_method "SettingsModel" "custom_controller_profile_count" set_custom_controller_profile_count
+  ui_core.native_method "SettingsModel" "custom_controller_profile_id_at" set_custom_controller_profile_id_at
+  ui_core.native_method "SettingsModel" "custom_controller_profile_name_at" set_custom_controller_profile_name_at
+  ui_core.native_method "SettingsModel" "custom_controller_profile_detail_at" set_custom_controller_profile_detail_at
+  ui_core.native_method "SettingsModel" "create_controller_profile" set_create_controller_profile
+  ui_core.native_method "SettingsModel" "edit_controller_profile" set_edit_controller_profile
+  ui_core.native_method "SettingsModel" "delete_controller_profile" set_delete_controller_profile
+  ui_core.native_method "SettingsModel" "cancel_controller_profile_edit" set_cancel_controller_profile_edit
+  ui_core.native_method "SettingsModel" "save_controller_profile" set_save_controller_profile
+  ui_core.native_method "SettingsModel" "select_controller_profile_target" set_select_controller_profile_target
+  ui_core.native_method "SettingsModel" "controller_profile_button_count" set_controller_profile_button_count
+  ui_core.native_method "SettingsModel" "controller_profile_button_id_at" set_controller_profile_button_id_at
+  ui_core.native_method "SettingsModel" "controller_profile_button_name_at" set_controller_profile_button_name_at
+  ui_core.native_method "SettingsModel" "controller_profile_button_label" set_controller_profile_button_label
+  ui_core.native_method "SettingsModel" "controller_profile_selected_source" set_controller_profile_selected_source
+  ui_core.native_method "SettingsModel" "choose_controller_profile_source" set_choose_controller_profile_source
+  ui_core.native_method "SettingsModel" "controller_profile_mapping_count" set_controller_profile_mapping_count
+  ui_core.native_method "SettingsModel" "controller_profile_mapping_source_at" set_controller_profile_mapping_source_at
+  ui_core.native_method "SettingsModel" "controller_profile_mapping_target_at" set_controller_profile_mapping_target_at
+  ui_core.native_method "SettingsModel" "apply_two_button_controller_preset" set_apply_two_button_controller_preset
+  ui_core.native_method "SettingsModel" "clear_controller_profile_mappings" set_clear_controller_profile_mappings

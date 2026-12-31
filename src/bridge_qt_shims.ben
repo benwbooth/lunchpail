@@ -1,45 +1,1447 @@
 ## Retained BenUI type registrations for QtQuick / QtMultimedia / QtQuick3D / QtTextToSpeech
 ## types referenced by Lunchpail QML that are not built into ui_controls_basic.
+import fs
+import json
+import libc
+import math
+import process
+import string
 import ui_core
 import ui_js
 
-def _ignore_call r:ui_js.HostReq -> ui_js.Val
+## ── Shared Process / Media State ─────────────────────────────────────────────
+
+struct SoundState
+  pid: i64 = -1
+  remaining_loops: i64 = 1
+  src: String = ""
+  volume: f64 = 1.0
+
+struct MediaState
+  pid: i64 = -1
+  paused: bool = false
+  start_ms: i64 = 0
+  base_pos_ms: i64 = 0
+  duration_ms: i64 = 0
+  loops_left: i64 = 1
+  src: String = ""
+  volume: f64 = 1.0
+  muted: bool = false
+
+struct MediaProbe
+  ok: bool = false
+  duration_ms: i64 = 0
+  has_audio: bool = false
+  has_video: bool = false
+  seekable: bool = false
+
+struct TtsState
+  pid: i64 = -1
+  paused: bool = false
+  engine: String = ""
+
+struct TtsVoice
+  name: String = ""
+  language: String = ""
+  variant: String = ""
+  engine: String = ""
+
+struct PendingReap
+  pid: i64 = -1
+  deadline_ms: i64 = 0
+
+static mut SHIMS_REGISTERED: bool = false
+static mut PV_ITEMS: Dict[i64, Dict[i64, i64]] = Dict.new ()
+static mut PV_LIST: Dict[i64, Array[i64]] = Dict.new ()
+static mut SE_STATE: Dict[i64, SoundState] = Dict.new ()
+static mut MP_STATE: Dict[i64, MediaState] = Dict.new ()
+static mut MP_PROBED_SRC: Dict[i64, String] = Dict.new ()
+static mut MEDIA_PROBE_CACHE: Dict[String, MediaProbe] = Dict.new ()
+static mut TTS_STATE: Dict[i64, TtsState] = Dict.new ()
+static mut TTS_VOICE_CACHE: Dict[String, Array[TtsVoice]] = Dict.new ()
+static mut REAP_QUEUE: Array[PendingReap] = []
+static mut SHIM_POLL_TIMER: i64 = -1
+static mut PV_REBUILD_HOOK: i64 = -1
+static mut PV_INDEX_HOOK: i64 = -1
+static mut SE_SOURCE_HOOK: i64 = -1
+static mut MP_SOURCE_HOOK: i64 = -1
+static mut TTS_ENGINE_HOOK: i64 = -1
+
+## ── Small Utilities ──────────────────────────────────────────────────────────
+
+def _now_ms -> i64
+  time_unix_millis
+
+def _clamp_f64 v:f64 lo:f64 hi:f64 -> f64
+  if v < lo
+    return lo
+  if v > hi
+    return hi
+  v
+
+def _clamp_i64 v:i64 lo:i64 hi:i64 -> i64
+  if v < lo
+    return lo
+  if v > hi
+    return hi
+  v
+
+def _round_i64 v:f64 -> i64
+  if v >= 0.0
+    return trunc_i64 (v + 0.5)
+  trunc_i64 (v - 0.5)
+
+def _fmt_f64_2 v:f64 -> String
+  c = _round_i64 (v * 100.0)
+  neg = c < 0
+  ac = if neg then -c else c
+  whole = ac / 100
+  frac = ac % 100
+  sgn = if neg then "-" else ""
+  if frac < 10
+    return "$sgn$whole.0$frac"
+  "$sgn$whole.$frac"
+
+def _try_reap pid:i64 -> i64
+  if pid <= 0
+    return 1
+  mut ch = process.Child { pid }
+  match ch.try_wait
+    Ok(opt) ->
+      match opt
+        Some(es) ->
+          if es.success
+            return 1
+          return -1
+        None ->
+          return 0
+    Err(_) ->
+      return 1
+
+def _terminate_pid_nonblocking pid:i64 was_paused:bool -> ()
+  if pid <= 0
+    return ()
+  if was_paused
+    _ = process.kill_pid pid libc.SIGCONT
+  _ = process.kill_pid pid libc.SIGTERM
+  if (_try_reap pid) == 0
+    REAP_QUEUE.push (PendingReap { pid, deadline_ms: (_now_ms ()) + 250 })
+    _ensure_poll_timer ()
+
+def _has_active_work -> bool
+  SE_STATE.length > 0 or MP_STATE.length > 0 or TTS_STATE.length > 0 or REAP_QUEUE.length > 0
+
+def _ensure_poll_timer -> ()
+  if not (_has_active_work ())
+    return ()
+  if SHIM_POLL_TIMER < 0 or not (ui_core.alive SHIM_POLL_TIMER)
+    if ui_core.has_type "Timer"
+      t = ui_core.create "Timer" (ui_core.root_ctx ()) -1
+      if t >= 0
+        SHIM_POLL_TIMER = t
+        ui_core.write_raw t "interval" (ui_js.num 50.0)
+        ui_core.write_raw t "repeat" (ui_js.bool true)
+        ui_core.on t "triggered" (fn (_a:Array[ui_js.Val]) -> ui_js.Val = _poll_timer_cb ())
+        ui_core.write_raw t "running" (ui_js.bool true)
+  elif not (ui_core.peek_bool SHIM_POLL_TIMER "running")
+    ui_core.write_raw SHIM_POLL_TIMER "running" (ui_js.bool true)
+
+def _sync_poll_timer -> ()
+  if SHIM_POLL_TIMER >= 0 and ui_core.alive SHIM_POLL_TIMER
+    want = _has_active_work ()
+    cur = ui_core.peek_bool SHIM_POLL_TIMER "running"
+    if cur != want
+      ui_core.write_raw SHIM_POLL_TIMER "running" (ui_js.bool want)
+
+def _poll_timer_cb -> ui_js.Val
+  poll_qt_shims ()
   ui_js.Val.Undef
 
-def _ret_false r:ui_js.HostReq -> ui_js.Val
-  ui_js.bool false
+def _spawn_bg prog:String args:Array[String] -> Result[i64, String]
+  mut cmd = process.Command.new prog
+  _ = cmd.args args
+  _ = cmd.stdin 2
+  _ = cmd.stdout 2
+  _ = cmd.stderr 2
+  match cmd.spawn
+    Ok(ch) -> Ok ch.pid
+    Err(e) -> Err e
 
-def _ret_empty_arr r:ui_js.HostReq -> ui_js.Val
-  ui_js.arr []
+def _run_capture_timeout secs:i64 prog:String args:Array[String] -> Result[String, String]
+  tbin = process.which "timeout"
+  mut cmd = if not tbin.is_empty then process.Command.new tbin else process.Command.new prog
+  if not tbin.is_empty
+    _ = cmd.arg "$secs"
+    _ = cmd.arg prog
+  _ = cmd.args args
+  _ = cmd.stdin 2
+  _ = cmd.stdout 1
+  _ = cmd.stderr 2
+  match cmd.output
+    Ok(o) ->
+      if o.status.success or not o.stdout.trim.is_empty
+        return Ok o.stdout
+      Err "command exited with code ${o.status.raw_code}"
+    Err(e) -> Err e
 
-def _ret_empty_str r:ui_js.HostReq -> ui_js.Val
-  ui_js.str ""
+## ── Media Path Resolution & Synthesized Couch Cue WAVs ───────────────────────
 
-def _ret_zero r:ui_js.HostReq -> ui_js.Val
-  ui_js.num 0.0
+def _decode_file_url raw:String -> String
+  mut s = raw.trim
+  if s.starts_with "file://"
+    s = s[7:s.length]
+  s = s.replace "%20" " " "%23" "#" "%25" "%"
+  s
 
-def _ret_null r:ui_js.HostReq -> ui_js.Val
-  ui_js.Val.Null
+def _write_u16_le inout buf:Array[u8] v:i64 -> ()
+  buf.push (trunc_u8 (v & 255))
+  buf.push (trunc_u8 ((v >> 8) & 255))
+
+def _write_u32_le inout buf:Array[u8] v:i64 -> ()
+  buf.push (trunc_u8 (v & 255))
+  buf.push (trunc_u8 ((v >> 8) & 255))
+  buf.push (trunc_u8 ((v >> 16) & 255))
+  buf.push (trunc_u8 ((v >> 24) & 255))
+
+def _synth_cue_wav path:String freq_hz:f64 dur_ms:i64 -> bool
+  if fs.path_exists path
+    return true
+  sr: i64 = 22050
+  nsamp = math.max_i64 256 ((sr * dur_ms) / 1000)
+  data_bytes = nsamp * 2
+  mut buf: Array[u8] = []
+  # "RIFF"
+  buf.push 82
+  buf.push 73
+  buf.push 70
+  buf.push 70
+  _write_u32_le buf (36 + data_bytes)
+  # "WAVEfmt "
+  buf.push 87
+  buf.push 65
+  buf.push 86
+  buf.push 69
+  buf.push 102
+  buf.push 109
+  buf.push 116
+  buf.push 32
+  _write_u32_le buf 16
+  _write_u16_le buf 1
+  _write_u16_le buf 1
+  _write_u32_le buf sr
+  _write_u32_le buf (sr * 2)
+  _write_u16_le buf 2
+  _write_u16_le buf 16
+  # "data"
+  buf.push 100
+  buf.push 97
+  buf.push 116
+  buf.push 97
+  _write_u32_le buf data_bytes
+  two_pi = 6.283185307179586
+  sr_f = sr as f64
+  dur_f = nsamp as f64
+  mut i: i64 = 0
+  while i < nsamp
+    t = (i as f64) / sr_f
+    progress = (i as f64) / dur_f
+    attack = _clamp_f64 (progress * 12.0) 0.0 1.0
+    decay = math.exp (-progress * 5.0)
+    sample = math.sin (two_pi * freq_hz * t) * attack * decay * 14000.0
+    mut s16 = _round_i64 sample
+    s16 = _clamp_i64 s16 -32767 32767
+    _write_u16_le buf (s16 & 65535)
+    i += 1
+  match fs.write_bytes path buf
+    Ok(_) -> true
+    Err(_) -> false
+
+def _couch_cue_params name:String -> (f64, i64)
+  if name == "move.wav"
+    return (520.0, 36)
+  if name == "wheel.wav"
+    return (440.0, 32)
+  if name == "wall.wav"
+    return (480.0, 34)
+  if name == "flow.wav"
+    return (560.0, 38)
+  if name == "focus.wav"
+    return (620.0, 40)
+  if name == "confirm.wav"
+    return (740.0, 72)
+  if name == "back.wav"
+    return (330.0, 65)
+  if name == "switch.wav"
+    return (660.0, 55)
+  if name == "enter.wav"
+    return (820.0, 80)
+  if name == "launch.wav"
+    return (880.0, 95)
+  (540.0, 45)
+
+def _resolve_media_path raw:String -> String
+  s0 = raw.trim
+  if s0.is_empty
+    return ""
+  if s0.starts_with "http://" or s0.starts_with "https://"
+    return s0
+  if s0.starts_with "file://"
+    return _decode_file_url s0
+  if s0.starts_with "qrc:/" or s0.starts_with ":/"
+    rel = if s0.starts_with "qrc:/" then s0[5:s0.length] else s0[2:s0.length]
+    cands = [
+      "/home/ben/src/lunchpail/assets/$rel",
+      "/home/ben/src/lunchpail/resources/$rel",
+      "/home/ben/src/lunchpail/$rel",
+      "assets/$rel",
+      "resources/$rel",
+      rel
+    ]
+    for c in cands
+      if fs.path_exists c
+        return c
+    if rel.starts_with "couch-sounds/" and rel.ends_with ".wav"
+      base = rel[13:rel.length]
+      cache_dir = "/tmp/lunchpail_sound_cache"
+      _ = fs.mkdir_p cache_dir
+      out_path = "$cache_dir/$base"
+      (hz, ms) = _couch_cue_params base
+      if _synth_cue_wav out_path hz ms
+        return out_path
+    return ""
+  s0
+
+def _is_network_url s:String -> bool
+  s.starts_with "http://" or s.starts_with "https://"
+
+def _is_pcm_audio_ext p:String -> bool
+  lo = p.to_ascii_lower
+  lo.ends_with ".wav" or lo.ends_with ".ogg" or lo.ends_with ".flac" or lo.ends_with ".au" or lo.ends_with ".aiff"
+
+def _is_video_ext p:String -> bool
+  lo = p.to_ascii_lower
+  lo.ends_with ".mp4" or lo.ends_with ".mkv" or lo.ends_with ".webm" or lo.ends_with ".mov" or lo.ends_with ".avi" or lo.ends_with ".m4v"
+
+def _is_audio_ext p:String -> bool
+  lo = p.to_ascii_lower
+  _is_pcm_audio_ext lo or lo.ends_with ".mp3" or lo.ends_with ".m4a" or lo.ends_with ".aac" or lo.ends_with ".opus" or lo.ends_with ".wma"
+
+## ── PathView Implementation ──────────────────────────────────────────────────
+
+def _pv_model_count m:ui_js.Val -> i64
+  if ui_js.is_obj m and ui_js.truthy (ui_js.get m "@delegateModel")
+    return _pv_model_count (ui_js.get m "model")
+  match m
+    ui_js.Val.Num n -> math.max_i64 0 (trunc_i64 n)
+    ui_js.Val.Arr a -> a.items.length
+    ui_js.Val.Ref h ->
+      if h >= 0 and ui_core.alive h
+        if ui_core.has_prop h "@rows"
+          _ = ui_core.read h "@rows"
+        return math.max_i64 0 (ui_js.to_i64 (ui_core.read h "count"))
+      0
+    _ -> 0
+
+def _pv_model_entry m:ui_js.Val i:i64 -> ui_js.Val
+  if ui_js.is_obj m and ui_js.truthy (ui_js.get m "@delegateModel")
+    return _pv_model_entry (ui_js.get m "model") i
+  match m
+    ui_js.Val.Num _ -> ui_js.num (i as f64)
+    ui_js.Val.Arr a ->
+      if i >= 0 and i < a.items.length
+        return a.items[i]
+      ui_js.Val.Undef
+    ui_js.Val.Ref h ->
+      if h >= 0 and ui_core.alive h
+        if ui_core.has_prop h "@rows"
+          rows_v = ui_core.peek h "@rows"
+          match rows_v
+            ui_js.Val.Arr a ->
+              if i >= 0 and i < a.items.length
+                return a.items[i]
+            _ -> ()
+        if ui_core.inherits h "ListModel"
+          return ui_core.call_method h "get" [ui_js.num (i as f64)]
+        return ui_js.num (i as f64)
+      ui_js.Val.Undef
+    _ -> ui_js.Val.Undef
+
+def _pv_effective_count pv:i64 -> i64
+  m = ui_core.peek pv "model"
+  mc = _pv_model_count m
+  if mc > 0
+    return mc
+  c = ui_js.to_i64 (ui_core.peek pv "count")
+  if c > 0
+    return c
+  kids = ui_core.children_of pv
+  kids.length
+
+def _pv_lookup_item pv:i64 idx:i64 -> i64
+  if idx < 0
+    return -1
+  if PV_ITEMS.contains pv
+    imap = PV_ITEMS[pv]
+    if imap.contains idx
+      h = imap[idx]
+      if ui_core.alive h
+        return h
+  kids = ui_core.children_of pv
+  for k in kids
+    if ui_core.alive k and ui_core.has_prop k "index"
+      if ui_js.to_i64 (ui_core.peek k "index") == idx
+        return k
+  if idx >= 0 and idx < kids.length
+    if ui_core.alive kids[idx]
+      return kids[idx]
+  -1
+
+def _pv_sync_attached_and_layout pv:i64 cur_idx:i64 c:i64 -> ()
+  if not (ui_core.alive pv)
+    return ()
+  vw = ui_core.peek_num pv "width"
+  vh = ui_core.peek_num pv "height"
+  eff_w = if vw > 1.0 then vw else 800.0
+  eff_h = if vh > 1.0 then vh else 400.0
+  vis_n = math.max_i64 1 (ui_js.to_i64 (ui_core.peek pv "pathItemCount"))
+  half_span = math.max_i64 1 (vis_n / 2)
+  if PV_ITEMS.contains pv
+    imap = PV_ITEMS[pv]
+    for idx in imap.keys
+      child_h = imap[idx]
+      if not (ui_core.alive child_h)
+        continue
+      is_cur = (idx == cur_idx)
+      mut rel = idx - cur_idx
+      if c > 1
+        if rel > c / 2
+          rel -= c
+        elif rel < -(c / 2)
+          rel += c
+      dist = if rel < 0 then -rel else rel
+      on_path = dist <= half_span
+      t = _clamp_f64 ((rel as f64) / ((half_span + 1) as f64)) -1.0 1.0
+      abs_t = if t < 0.0 then -t else t
+      scale_v = if is_cur then 1.0 else _clamp_f64 (1.0 - abs_t * 0.42) 0.48 1.0
+      opacity_v = if on_path then _clamp_f64 (1.0 - abs_t * 0.25) 0.35 1.0 else 0.0
+      depth_v = if is_cur then 30.0 else _clamp_f64 ((half_span - dist) as f64 * 4.0) 0.0 20.0
+      angle_v = -t * 52.0
+      pa = ui_core.attached child_h "PathView"
+      ui_core.write_raw pa "view" (ui_js.ref pv)
+      ui_core.write_raw pa "isCurrentItem" (ui_js.bool is_cur)
+      ui_core.write_raw pa "onPath" (ui_js.bool on_path)
+      ui_core.write_raw pa "itemScale" (ui_js.num scale_v)
+      ui_core.write_raw pa "itemOpacity" (ui_js.num opacity_v)
+      ui_core.write_raw pa "itemDepth" (ui_js.num depth_v)
+      ui_core.write_raw pa "itemAngle" (ui_js.num angle_v)
+      cw = ui_core.peek_num child_h "width"
+      ch = ui_core.peek_num child_h "height"
+      cx = eff_w * 0.5 + t * (eff_w * 0.38) - cw * 0.5
+      cy = eff_h * 0.5 - ch * 0.5
+      ui_core.write_raw child_h "x" (ui_js.num cx)
+      ui_core.write_raw child_h "y" (ui_js.num cy)
+
+def _pv_update_current_item pv:i64 idx:i64 c:i64 -> ()
+  ch = if c > 0 and idx >= 0 then _pv_lookup_item pv idx else -1
+  val = if ch >= 0 then ui_js.ref ch else ui_js.Val.Null
+  ui_core.write_raw pv "currentItem" val
+  ui_core.notify pv "currentItem"
+  _pv_sync_attached_and_layout pv idx c
+
+def _pv_set_index pv:i64 raw_idx:i64 wrap:bool -> ()
+  if not (ui_core.alive pv)
+    return ()
+  c = _pv_effective_count pv
+  if c <= 0
+    ui_core.write_raw pv "currentIndex" (ui_js.num -1.0)
+    ui_core.write_raw pv "offset" (ui_js.num 0.0)
+    ui_core.write_raw pv "currentItem" ui_js.Val.Null
+    ui_core.notify pv "currentIndex"
+    ui_core.notify pv "offset"
+    ui_core.notify pv "currentItem"
+    ui_core.mark_dirty ()
+    return ()
+  mut nxt = raw_idx
+  if wrap
+    nxt = raw_idx % c
+    if nxt < 0
+      nxt += c
+  else
+    nxt = _clamp_i64 raw_idx 0 (c - 1)
+  off = if nxt == 0 then 0.0 else ((c - nxt) % c) as f64
+  ui_core.write_raw pv "currentIndex" (ui_js.num (nxt as f64))
+  ui_core.write_raw pv "offset" (ui_js.num off)
+  ui_core.notify pv "currentIndex"
+  ui_core.notify pv "offset"
+  _pv_update_current_item pv nxt c
+  ui_core.mark_dirty ()
+
+def _pv_clear_delegates pv:i64 -> ()
+  if PV_LIST.contains pv
+    old = PV_LIST[pv]
+    for h in old
+      if ui_core.alive h
+        ui_core.destroy h
+    PV_LIST.delete pv
+  if PV_ITEMS.contains pv
+    PV_ITEMS.delete pv
+
+def _pv_rebuild pv:i64 -> ()
+  if not (ui_core.alive pv)
+    return ()
+  m = ui_core.peek pv "model"
+  mc = _pv_model_count m
+  del = ui_core.peek pv "delegate"
+  has_del = ui_core.comp_of del >= 0
+  if mc > 0 or has_del
+    ui_core.write_raw pv "count" (ui_js.num (mc as f64))
+    ui_core.notify pv "count"
+  _pv_clear_delegates pv
+  if has_del and mc > 0
+    mut imap: Dict[i64, i64] = Dict.new ()
+    mut ilist: Array[i64] = []
+    cap = math.min_i64 mc (math.max_i64 32 (ui_js.to_i64 (ui_core.peek pv "pathItemCount") + ui_js.to_i64 (ui_core.peek pv "cacheItemCount") + 4))
+    mut i: i64 = 0
+    while i < cap
+      md = _pv_model_entry m i
+      mobj = ui_js.new_obj ()
+      ui_js.obj_put mobj "index" (ui_js.num (i as f64))
+      ui_js.obj_put mobj "modelData" md
+      mut en: Array[String] = ["index", "modelData", "model"]
+      mut ev: Array[ui_js.Val] = [ui_js.num (i as f64), md, ui_js.Val.Obj mobj]
+      if ui_js.is_obj md
+        for k in ui_js.own_keys md
+          kv = ui_js.get md k
+          ui_js.obj_put mobj k kv
+          en.push k
+          ev.push kv
+      ui_core.begin_create ()
+      inst = ui_core.instantiate del pv ui_js.Val.Undef en ev
+      if inst >= 0
+        pa = ui_core.attached inst "PathView"
+        ui_core.write_raw pa "view" (ui_js.ref pv)
+        imap[i] = inst
+        ilist.push inst
+      ui_core.end_create ()
+      i += 1
+    PV_ITEMS[pv] = imap
+    PV_LIST[pv] = ilist
+  c = _pv_effective_count pv
+  cur = ui_js.to_i64 (ui_core.peek pv "currentIndex")
+  if c <= 0
+    ui_core.write_raw pv "currentItem" ui_js.Val.Null
+    ui_core.notify pv "currentItem"
+  else
+    clamped = _clamp_i64 cur 0 (c - 1)
+    if clamped != cur
+      ui_core.write_raw pv "currentIndex" (ui_js.num (clamped as f64))
+      ui_core.notify pv "currentIndex"
+    off = if clamped == 0 then 0.0 else ((c - clamped) % c) as f64
+    ui_core.write_raw pv "offset" (ui_js.num off)
+    _pv_update_current_item pv clamped c
+  ui_core.mark_dirty ()
+
+def _pv_on_index_changed pv:i64 -> ()
+  if not (ui_core.alive pv)
+    return ()
+  c = _pv_effective_count pv
+  if c <= 0
+    ui_core.write_raw pv "currentItem" ui_js.Val.Null
+    return ()
+  cur = ui_js.to_i64 (ui_core.peek pv "currentIndex")
+  clamped = _clamp_i64 cur 0 (c - 1)
+  off = if clamped == 0 then 0.0 else ((c - clamped) % c) as f64
+  ui_core.write_raw pv "offset" (ui_js.num off)
+  _pv_update_current_item pv clamped c
+  ui_core.mark_dirty ()
+
+def _pv_complete pv:i64 -> ()
+  if PV_REBUILD_HOOK >= 0
+    ui_core.slot_hook pv "model" PV_REBUILD_HOOK
+    ui_core.slot_hook pv "delegate" PV_REBUILD_HOOK
+  if PV_INDEX_HOOK >= 0
+    ui_core.slot_hook pv "currentIndex" PV_INDEX_HOOK
+  _pv_rebuild pv
 
 def _pv_inc r:ui_js.HostReq -> ui_js.Val
-  c = ui_js.to_i64 (ui_core.peek r.h "count")
+  c = _pv_effective_count r.h
   if c > 0
     cur = ui_js.to_i64 (ui_core.peek r.h "currentIndex")
-    nxt = (cur + 1) % c
-    ui_core.write_raw r.h "currentIndex" (ui_js.num (nxt as f64))
-    ui_core.notify r.h "currentIndex"
+    _pv_set_index r.h (cur + 1) true
   ui_js.Val.Undef
 
 def _pv_dec r:ui_js.HostReq -> ui_js.Val
-  c = ui_js.to_i64 (ui_core.peek r.h "count")
+  c = _pv_effective_count r.h
   if c > 0
     cur = ui_js.to_i64 (ui_core.peek r.h "currentIndex")
-    nxt = (cur - 1 + c) % c
-    ui_core.write_raw r.h "currentIndex" (ui_js.num (nxt as f64))
-    ui_core.notify r.h "currentIndex"
+    _pv_set_index r.h (cur - 1) true
   ui_js.Val.Undef
 
+def _pv_position_view_at_index r:ui_js.HostReq -> ui_js.Val
+  idx = ui_js.to_i64 (ui_js.arg r.args 0)
+  _mode = ui_js.to_i64 (ui_js.arg r.args 1)
+  _pv_set_index r.h idx false
+  ui_js.Val.Undef
+
+def _pv_item_at_index r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Null
+  idx = ui_js.to_i64 (ui_js.arg r.args 0)
+  c = _pv_effective_count r.h
+  if idx < 0 or (c > 0 and idx >= c)
+    return ui_js.Val.Null
+  ch = _pv_lookup_item r.h idx
+  if ch >= 0 and ui_core.alive ch
+    return ui_js.ref ch
+  ui_js.Val.Null
+
+def _pv_force_layout r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  c = _pv_effective_count r.h
+  has_items = PV_ITEMS.contains r.h
+  if not has_items and c > 0
+    _pv_rebuild r.h
+  else
+    cur = ui_js.to_i64 (ui_core.peek r.h "currentIndex")
+    clamped = if c > 0 then _clamp_i64 cur 0 (c - 1) else -1
+    _pv_update_current_item r.h clamped c
+    ui_core.mark_dirty ()
+  ui_js.Val.Undef
+
+## ── SoundEffect Implementation ───────────────────────────────────────────────
+
+def _find_sound_backend -> (String, String)
+  for nm in ["pw-play", "paplay", "aplay", "ffplay", "play"]
+    p = process.which nm
+    if not p.is_empty
+      return (nm, p)
+  ("", "")
+
+def _spawn_sound_file path:String vol:f64 -> Result[i64, String]
+  (kind, bin) = _find_sound_backend ()
+  if bin.is_empty
+    return Err "no audio playback tool installed (pw-play/paplay/aplay/ffplay)"
+  v = _clamp_f64 vol 0.0 1.0
+  if kind == "pw-play"
+    return _spawn_bg bin ["--volume", _fmt_f64_2 v, path]
+  if kind == "paplay"
+    pa_vol = _round_i64 (v * 65536.0)
+    return _spawn_bg bin ["--volume=$pa_vol", path]
+  if kind == "ffplay"
+    ff_vol = _round_i64 (v * 100.0)
+    return _spawn_bg bin ["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", "$ff_vol", path]
+  if kind == "play"
+    return _spawn_bg bin ["-q", "-v", _fmt_f64_2 v, path]
+  _spawn_bg bin ["-q", path]
+
+def _se_stop_obj h:i64 -> ()
+  if SE_STATE.contains h
+    st = SE_STATE[h]
+    SE_STATE.delete h
+    _terminate_pid_nonblocking st.pid false
+  if ui_core.alive h and ui_core.peek_bool h "playing"
+    ui_core.write_raw h "playing" (ui_js.bool false)
+    ui_core.notify h "playing"
+  _sync_poll_timer ()
+
+def _se_on_source_changed h:i64 -> ()
+  if not (ui_core.alive h)
+    return ()
+  raw = ui_core.peek_str h "source"
+  if raw.trim.is_empty
+    ui_core.write_raw h "status" (ui_js.num 0.0)
+    return ()
+  resolved = _resolve_media_path raw
+  if not resolved.is_empty and fs.path_exists resolved
+    ui_core.write_raw h "status" (ui_js.num 2.0)
+  else
+    ui_core.write_raw h "status" (ui_js.num 3.0)
+
+def _se_init h:i64 -> ()
+  if SE_SOURCE_HOOK >= 0
+    ui_core.slot_hook h "source" SE_SOURCE_HOOK
+
+def _se_play r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  _se_stop_obj r.h
+  muted = ui_core.peek_bool r.h "muted"
+  vol = _clamp_f64 (ui_core.peek_num r.h "volume") 0.0 1.0
+  if muted or vol <= 0.0
+    ui_core.write_raw r.h "playing" (ui_js.bool false)
+    return ui_js.Val.Undef
+  raw_src = ui_core.peek_str r.h "source"
+  resolved = _resolve_media_path raw_src
+  if resolved.is_empty or not (fs.path_exists resolved)
+    ui_core.write_raw r.h "status" (ui_js.num 3.0)
+    ui_core.write_raw r.h "playing" (ui_js.bool false)
+    return ui_js.Val.Undef
+  ui_core.write_raw r.h "status" (ui_js.num 2.0)
+  loops_raw = ui_js.to_i64 (ui_core.peek r.h "loops")
+  loops = if loops_raw == 0 then 1 else loops_raw
+  match _spawn_sound_file resolved vol
+    Ok(pid) ->
+      SE_STATE[r.h] = SoundState { pid, remaining_loops: loops, src: resolved, volume: vol }
+      ui_core.write_raw r.h "playing" (ui_js.bool true)
+      ui_core.notify r.h "playing"
+      _ensure_poll_timer ()
+    Err(_) ->
+      ui_core.write_raw r.h "status" (ui_js.num 3.0)
+      ui_core.write_raw r.h "playing" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def _se_stop r:ui_js.HostReq -> ui_js.Val
+  _se_stop_obj r.h
+  ui_js.Val.Undef
+
+## ── MediaPlayer Implementation ───────────────────────────────────────────────
+
+def _read_u16_le bs:Array[u8] off:i64 -> i64
+  (bs[off] as i64) | ((bs[off + 1] as i64) << 8)
+
+def _read_u32_le bs:Array[u8] off:i64 -> i64
+  (bs[off] as i64) | ((bs[off + 1] as i64) << 8) | ((bs[off + 2] as i64) << 16) | ((bs[off + 3] as i64) << 24)
+
+def _probe_wav_fast path:String -> MediaProbe
+  match fs.read_bytes path
+    Ok(bs) ->
+      if bs.length >= 44 and bs[0] == 82 and bs[1] == 73 and bs[2] == 70 and bs[3] == 70 and bs[8] == 87 and bs[9] == 65 and bs[10] == 86 and bs[11] == 69
+        mut byte_rate: i64 = 0
+        mut data_sz: i64 = 0
+        mut pos: i64 = 12
+        while pos + 8 <= bs.length
+          c0 = bs[pos]
+          c1 = bs[pos + 1]
+          c2 = bs[pos + 2]
+          c3 = bs[pos + 3]
+          csz = _read_u32_le bs (pos + 4)
+          if c0 == 102 and c1 == 109 and c2 == 116 and c3 == 32 and pos + 24 <= bs.length
+            byte_rate = _read_u32_le bs (pos + 16)
+          elif c0 == 100 and c1 == 97 and c2 == 116 and c3 == 97
+            data_sz = csz
+            break
+          if csz < 0
+            break
+          step = csz + (csz & 1)
+          pos += 8 + step
+        dur_ms = if byte_rate > 0 and data_sz > 0 then (data_sz * 1000) / byte_rate else 0
+        return MediaProbe { ok: true, duration_ms: dur_ms, has_audio: true, has_video: false, seekable: true }
+      MediaProbe {}
+    Err(_) -> MediaProbe {}
+
+def _probe_media path:String -> MediaProbe
+  if MEDIA_PROBE_CACHE.contains path
+    return MEDIA_PROBE_CACHE[path]
+  if _is_network_url path
+    res = MediaProbe { ok: true, duration_ms: 0, has_audio: true, has_video: _is_video_ext path, seekable: true }
+    MEDIA_PROBE_CACHE[path] = res
+    return res
+  if not (fs.path_exists path)
+    return MediaProbe {}
+  if path.to_ascii_lower.ends_with ".wav"
+    wp = _probe_wav_fast path
+    if wp.ok
+      MEDIA_PROBE_CACHE[path] = wp
+      return wp
+  ffprobe_bin = process.which "ffprobe"
+  if not ffprobe_bin.is_empty
+    match _run_capture_timeout 2 ffprobe_bin ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path]
+      Ok(out) ->
+        match json.try_parse out
+          Ok(doc) ->
+            mut has_a = false
+            mut has_v = false
+            streams = doc.get "streams"
+            if streams.is_array
+              for st in streams.as_array
+                ct = (st.get "codec_type").str_or ""
+                if ct == "audio"
+                  has_a = true
+                elif ct == "video"
+                  has_v = true
+            fmt_obj = doc.get "format"
+            dur_s = (fmt_obj.get "duration").str_or ""
+            mut dur_ms: i64 = 0
+            if not dur_s.is_empty
+              if let Some(df) = dur_s.parse[f64]
+                if df > 0.0
+                  dur_ms = _round_i64 (df * 1000.0)
+            res = MediaProbe { ok: (has_a or has_v or dur_ms > 0), duration_ms: dur_ms, has_audio: has_a, has_video: has_v, seekable: true }
+            if res.ok
+              MEDIA_PROBE_CACHE[path] = res
+              return res
+          Err(_) -> ()
+      Err(_) -> ()
+  fallback = MediaProbe { ok: true, duration_ms: 0, has_audio: (_is_audio_ext path or _is_video_ext path), has_video: _is_video_ext path, seekable: true }
+  MEDIA_PROBE_CACHE[path] = fallback
+  fallback
+
+def _mp_audio_settings h:i64 -> (bool, f64)
+  ao = ui_core.peek_ref h "audioOutput"
+  if ao >= 0 and ui_core.alive ao
+    m = ui_core.peek_bool ao "muted"
+    v = _clamp_f64 (ui_core.peek_num ao "volume") 0.0 1.0
+    return (m, v)
+  (false, 1.0)
+
+def _mp_emit_error h:i64 code:i64 msg:String -> ()
+  ui_core.write_raw h "error" (ui_js.num (code as f64))
+  ui_core.write_raw h "errorString" (ui_js.str msg)
+  ui_core.write_raw h "mediaStatus" (ui_js.num 7.0)
+  ui_core.write_raw h "playbackState" (ui_js.num 0.0)
+  ui_core.write_raw h "playing" (ui_js.bool false)
+  ui_core.emit h "errorOccurred" [ui_js.num (code as f64), ui_js.str msg]
+
+def _mp_spawn h:i64 src:String pos_ms:i64 muted:bool vol:f64 has_video:bool -> Result[i64, String]
+  eff_vol = if muted then 0.0 else _clamp_f64 vol 0.0 1.0
+  want_video = has_video and (ui_core.peek_ref h "videoOutput") >= 0 and (ui_js.to_i64 (ui_core.peek h "activeVideoTrack")) >= 0
+  start_sec = if pos_ms > 0 then _fmt_f64_2 ((pos_ms as f64) / 1000.0) else "0.00"
+
+  mpv_bin = process.which "mpv"
+  if not mpv_bin.is_empty
+    mut args = ["--no-terminal", "--really-quiet", "--volume=${_round_i64 (eff_vol * 100.0)}"]
+    if muted
+      args.push "--mute=yes"
+    if not want_video
+      args.push "--no-video"
+    if pos_ms > 0
+      args.push "--start=$start_sec"
+    args.push src
+    return _spawn_bg mpv_bin args
+
+  ffplay_bin = process.which "ffplay"
+  if not ffplay_bin.is_empty
+    mut args = ["-autoexit", "-loglevel", "quiet", "-volume", "${_round_i64 (eff_vol * 100.0)}"]
+    if not want_video
+      args.push "-nodisp"
+    if muted
+      args.push "-an"
+    if pos_ms > 0
+      args.push "-ss"
+      args.push start_sec
+    args.push src
+    return _spawn_bg ffplay_bin args
+
+  pw_bin = process.which "pw-play"
+  if not pw_bin.is_empty and not want_video and _is_pcm_audio_ext src and not (_is_network_url src)
+    return _spawn_bg pw_bin ["--volume", _fmt_f64_2 eff_vol, src]
+
+  cvlc_bin = process.which "cvlc"
+  if not cvlc_bin.is_empty
+    mut args = ["--intf", "dummy", "--play-and-exit", "--quiet"]
+    if not want_video
+      args.push "--no-video"
+    if muted or eff_vol <= 0.0
+      args.push "--no-audio"
+    else
+      args.push "--gain=${_fmt_f64_2 eff_vol}"
+    if pos_ms > 0
+      args.push "--start-time=$start_sec"
+    args.push src
+    return _spawn_bg cvlc_bin args
+
+  if not pw_bin.is_empty and not (_is_network_url src)
+    return _spawn_bg pw_bin ["--volume", _fmt_f64_2 eff_vol, src]
+
+  _spawn_sound_file src eff_vol
+
+def _mp_stop_obj h:i64 reset_pos:bool -> ()
+  if MP_STATE.contains h
+    st = MP_STATE[h]
+    MP_STATE.delete h
+    _terminate_pid_nonblocking st.pid st.paused
+  if ui_core.alive h
+    ui_core.write_raw h "playbackState" (ui_js.num 0.0)
+    ui_core.write_raw h "playing" (ui_js.bool false)
+    if reset_pos
+      ui_core.write_raw h "position" (ui_js.num 0.0)
+    ui_core.notify h "playbackState"
+    ui_core.notify h "playing"
+  _sync_poll_timer ()
+
+def _mp_load_source h:i64 -> ()
+  if not (ui_core.alive h)
+    return ()
+  _mp_stop_obj h true
+  raw = ui_core.peek_str h "source"
+  if raw.trim.is_empty
+    MP_PROBED_SRC.delete h
+    ui_core.write_raw h "mediaStatus" (ui_js.num 0.0)
+    ui_core.write_raw h "hasAudio" (ui_js.bool false)
+    ui_core.write_raw h "hasVideo" (ui_js.bool false)
+    ui_core.write_raw h "duration" (ui_js.num 0.0)
+    ui_core.write_raw h "position" (ui_js.num 0.0)
+    ui_core.write_raw h "seekable" (ui_js.bool false)
+    ui_core.write_raw h "error" (ui_js.num 0.0)
+    ui_core.write_raw h "errorString" (ui_js.str "")
+    return ()
+  resolved = _resolve_media_path raw
+  if resolved.is_empty or (not (_is_network_url resolved) and not (fs.path_exists resolved))
+    MP_PROBED_SRC.delete h
+    _mp_emit_error h 1 "Media source not found: $raw"
+    return ()
+  pr = _probe_media resolved
+  MP_PROBED_SRC[h] = resolved
+  ui_core.write_raw h "error" (ui_js.num 0.0)
+  ui_core.write_raw h "errorString" (ui_js.str "")
+  ui_core.write_raw h "duration" (ui_js.num (pr.duration_ms as f64))
+  ui_core.write_raw h "hasAudio" (ui_js.bool pr.has_audio)
+  ui_core.write_raw h "hasVideo" (ui_js.bool pr.has_video)
+  ui_core.write_raw h "seekable" (ui_js.bool pr.seekable)
+  ui_core.write_raw h "mediaStatus" (ui_js.num 2.0)
+  if ui_core.peek_bool h "autoPlay"
+    _ = _mp_play_impl h
+
+def _mp_init h:i64 -> ()
+  if MP_SOURCE_HOOK >= 0
+    ui_core.slot_hook h "source" MP_SOURCE_HOOK
+
+def _mp_play_impl h:i64 -> ui_js.Val
+  if not (ui_core.alive h)
+    return ui_js.Val.Undef
+  # Resume from paused state
+  if MP_STATE.contains h
+    st = MP_STATE[h]
+    if st.paused and st.pid > 0 and (_try_reap st.pid) == 0
+      _ = process.kill_pid st.pid libc.SIGCONT
+      MP_STATE[h] = MediaState {
+        pid: st.pid,
+        paused: false,
+        start_ms: _now_ms (),
+        base_pos_ms: st.base_pos_ms,
+        duration_ms: st.duration_ms,
+        loops_left: st.loops_left,
+        src: st.src,
+        volume: st.volume,
+        muted: st.muted
+      }
+      ui_core.write_raw h "playbackState" (ui_js.num 1.0)
+      ui_core.write_raw h "playing" (ui_js.bool true)
+      ui_core.notify h "playbackState"
+      ui_core.notify h "playing"
+      _ensure_poll_timer ()
+      return ui_js.Val.Undef
+  _mp_stop_obj h false
+  raw = ui_core.peek_str h "source"
+  if raw.trim.is_empty
+    return ui_js.Val.Undef
+  resolved = _resolve_media_path raw
+  if resolved.is_empty or (not (_is_network_url resolved) and not (fs.path_exists resolved))
+    _mp_emit_error h 1 "Media source not found: $raw"
+    return ui_js.Val.Undef
+  if not (MP_PROBED_SRC.contains h) or MP_PROBED_SRC[h] != resolved
+    pr = _probe_media resolved
+    MP_PROBED_SRC[h] = resolved
+    ui_core.write_raw h "duration" (ui_js.num (pr.duration_ms as f64))
+    ui_core.write_raw h "hasAudio" (ui_js.bool pr.has_audio)
+    ui_core.write_raw h "hasVideo" (ui_js.bool pr.has_video)
+    ui_core.write_raw h "seekable" (ui_js.bool pr.seekable)
+  (muted, vol) = _mp_audio_settings h
+  dur_ms = ui_js.to_i64 (ui_core.peek h "duration")
+  mut pos_ms = ui_js.to_i64 (ui_core.peek h "position")
+  if pos_ms < 0 or (dur_ms > 0 and pos_ms >= dur_ms)
+    pos_ms = 0
+  has_video = ui_core.peek_bool h "hasVideo"
+  loops_raw = ui_js.to_i64 (ui_core.peek h "loops")
+  loops = if loops_raw == 0 then 1 else loops_raw
+  match _mp_spawn h resolved pos_ms muted vol has_video
+    Ok(pid) ->
+      MP_STATE[h] = MediaState {
+        pid,
+        paused: false,
+        start_ms: _now_ms (),
+        base_pos_ms: pos_ms,
+        duration_ms: dur_ms,
+        loops_left: loops,
+        src: resolved,
+        volume: vol,
+        muted
+      }
+      ui_core.write_raw h "error" (ui_js.num 0.0)
+      ui_core.write_raw h "errorString" (ui_js.str "")
+      ui_core.write_raw h "mediaStatus" (ui_js.num 5.0)
+      ui_core.write_raw h "playbackState" (ui_js.num 1.0)
+      ui_core.write_raw h "playing" (ui_js.bool true)
+      ui_core.notify h "playbackState"
+      ui_core.notify h "playing"
+      _ensure_poll_timer ()
+    Err(err) ->
+      _mp_emit_error h 1 err
+  ui_js.Val.Undef
+
+def _mp_play r:ui_js.HostReq -> ui_js.Val
+  _mp_play_impl r.h
+
+def _mp_pause r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  if MP_STATE.contains r.h
+    st = MP_STATE[r.h]
+    if not st.paused and st.pid > 0 and (_try_reap st.pid) == 0
+      _ = process.kill_pid st.pid libc.SIGSTOP
+      rate = ui_core.peek_num r.h "playbackRate"
+      eff_rate = if rate > 0.0 then rate else 1.0
+      elapsed = _round_i64 (((_now_ms () - st.start_ms) as f64) * eff_rate)
+      mut new_pos = st.base_pos_ms + math.max_i64 0 elapsed
+      if st.duration_ms > 0 and new_pos > st.duration_ms
+        new_pos = st.duration_ms
+      MP_STATE[r.h] = MediaState {
+        pid: st.pid,
+        paused: true,
+        start_ms: _now_ms (),
+        base_pos_ms: new_pos,
+        duration_ms: st.duration_ms,
+        loops_left: st.loops_left,
+        src: st.src,
+        volume: st.volume,
+        muted: st.muted
+      }
+      ui_core.write_raw r.h "position" (ui_js.num (new_pos as f64))
+      ui_core.write_raw r.h "playbackState" (ui_js.num 2.0)
+      ui_core.write_raw r.h "playing" (ui_js.bool false)
+      ui_core.notify r.h "position"
+      ui_core.notify r.h "playbackState"
+      ui_core.notify r.h "playing"
+  ui_js.Val.Undef
+
+def _mp_stop r:ui_js.HostReq -> ui_js.Val
+  _mp_stop_obj r.h true
+  ui_js.Val.Undef
+
+## ── TextToSpeech Implementation ──────────────────────────────────────────────
+
+def _tts_detect_engines -> Array[String]
+  mut out: Array[String] = []
+  if not (process.which "spd-say").is_empty
+    out.push "speechd"
+  if not (process.which "espeak-ng").is_empty
+    out.push "espeak-ng"
+  if not (process.which "espeak").is_empty
+    out.push "espeak"
+  if not (process.which "piper").is_empty
+    out.push "piper"
+  if not (process.which "festival").is_empty
+    out.push "festival"
+  out
+
+def _tts_pick_engine h:i64 -> String
+  engines = _tts_detect_engines ()
+  if engines.length == 0
+    return ""
+  req = (ui_core.peek_str h "engine").trim
+  if not req.is_empty
+    for e in engines
+      if e == req
+        return e
+  engines[0]
+
+def _split_ws_cols line:String -> Array[String]
+  mut cols: Array[String] = []
+  mut cur = ""
+  mut i: i64 = 0
+  while i < line.length
+    b = str_byte_at line i
+    if b == 32 or b == 9 or b == 13
+      if not cur.is_empty
+        cols.push cur
+        cur = ""
+    else
+      cur = "$cur${line[i:i + 1]}"
+    i += 1
+  if not cur.is_empty
+    cols.push cur
+  cols
+
+def _tts_voices_for_engine eng:String -> Array[TtsVoice]
+  if eng.is_empty
+    return []
+  if TTS_VOICE_CACHE.contains eng
+    return TTS_VOICE_CACHE[eng]
+  mut voices: Array[TtsVoice] = []
+  if eng == "speechd"
+    bin = process.which "spd-say"
+    if not bin.is_empty
+      match _run_capture_timeout 2 bin ["-L"]
+        Ok(out) ->
+          mut first = true
+          for ln in out.lines
+            t = ln.trim
+            if t.is_empty
+              continue
+            cols = _split_ws_cols t
+            if first and cols.length >= 2 and cols[0] == "NAME"
+              first = false
+              continue
+            first = false
+            if cols.length >= 2
+              vname = cols[0]
+              vlang = cols[1]
+              vvar = if cols.length >= 3 then cols[2] else "none"
+              voices.push (TtsVoice { name: vname, language: vlang, variant: vvar, engine: eng })
+        Err(_) -> ()
+  elif eng == "espeak-ng" or eng == "espeak"
+    bin = process.which eng
+    if not bin.is_empty
+      match _run_capture_timeout 2 bin ["--voices"]
+        Ok(out) ->
+          mut first = true
+          for ln in out.lines
+            t = ln.trim
+            if t.is_empty
+              continue
+            if first
+              first = false
+              continue
+            cols = _split_ws_cols t
+            if cols.length >= 4
+              voices.push (TtsVoice { name: cols[3], language: cols[1], variant: cols[2], engine: eng })
+        Err(_) -> ()
+  elif eng == "piper"
+    voices.push (TtsVoice { name: "piper-default", language: "en-US", variant: "none", engine: eng })
+  elif eng == "festival"
+    voices.push (TtsVoice { name: "festival-default", language: "en-US", variant: "none", engine: eng })
+  TTS_VOICE_CACHE[eng] = voices
+  voices
+
+def _tts_set_state h:i64 st:i64 -> ()
+  if not (ui_core.alive h)
+    return ()
+  prev = ui_js.to_i64 (ui_core.peek h "state")
+  v = ui_js.num (st as f64)
+  ui_core.write_raw h "state" v
+  if prev != st
+    ui_core.emit h "stateChanged" [v]
+
+def _tts_stop_obj h:i64 -> ()
+  if TTS_STATE.contains h
+    st = TTS_STATE[h]
+    TTS_STATE.delete h
+    _terminate_pid_nonblocking st.pid st.paused
+    if st.engine == "speechd"
+      spd = process.which "spd-say"
+      if not spd.is_empty
+        _ = _spawn_bg spd ["-C"]
+  if ui_core.alive h
+    cur = ui_js.to_i64 (ui_core.peek h "state")
+    if cur != 0
+      _tts_set_state h 0
+  _sync_poll_timer ()
+
+def _tts_voice_name h:i64 -> String
+  v = ui_core.peek h "voice"
+  if ui_js.is_obj v
+    return (ui_js.to_str (ui_js.get v "name")).trim
+  if ui_js.is_str v
+    return (ui_js.to_str v).trim
+  ""
+
+def _tts_init h:i64 -> ()
+  eng = _tts_pick_engine h
+  if not eng.is_empty and (ui_core.peek_str h "engine").trim.is_empty
+    ui_core.write_raw h "engine" (ui_js.str eng)
+  if TTS_ENGINE_HOOK >= 0
+    ui_core.slot_hook h "engine" TTS_ENGINE_HOOK
+
+def _tts_on_engine_changed h:i64 -> ()
+  if not (ui_core.alive h)
+    return ()
+  _tts_stop_obj h
+
+def _tts_say r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  text = (ui_js.to_str (ui_js.arg r.args 0)).trim
+  if text.is_empty
+    return ui_js.Val.Undef
+  _tts_stop_obj r.h
+  eng = _tts_pick_engine r.h
+  if eng.is_empty
+    msg = "No speech synthesis engine available on PATH"
+    ui_core.write_raw r.h "errorReason" (ui_js.num 1.0)
+    ui_core.write_raw r.h "errorString" (ui_js.str msg)
+    _tts_set_state r.h 3
+    ui_core.emit r.h "errorOccurred" [ui_js.num 1.0, ui_js.str msg]
+    return ui_js.Val.Undef
+  vol = _clamp_f64 (ui_core.peek_num r.h "volume") 0.0 1.0
+  rate = _clamp_f64 (ui_core.peek_num r.h "rate") -1.0 1.0
+  pitch = _clamp_f64 (ui_core.peek_num r.h "pitch") -1.0 1.0
+  vname = _tts_voice_name r.h
+  mut res: Result[i64, String] = Err "unsupported TTS engine: $eng"
+  if eng == "speechd"
+    bin = process.which "spd-say"
+    spd_vol = _clamp_i64 (_round_i64 (vol * 200.0 - 100.0)) -100 100
+    spd_rate = _clamp_i64 (_round_i64 (rate * 100.0)) -100 100
+    spd_pitch = _clamp_i64 (_round_i64 (pitch * 100.0)) -100 100
+    mut args = ["-w", "-i", "$spd_vol", "-r", "$spd_rate", "-p", "$spd_pitch"]
+    if not vname.is_empty
+      args.push "-y"
+      args.push vname
+    args.push "--"
+    args.push text
+    res = _spawn_bg bin args
+  elif eng == "espeak-ng" or eng == "espeak"
+    bin = process.which eng
+    amp = _clamp_i64 (_round_i64 (vol * 200.0)) 0 200
+    spd = _clamp_i64 (_round_i64 (175.0 + rate * 100.0)) 80 450
+    ptc = _clamp_i64 (_round_i64 (50.0 + pitch * 50.0)) 0 99
+    mut args = ["-a", "$amp", "-s", "$spd", "-p", "$ptc"]
+    if not vname.is_empty
+      args.push "-v"
+      args.push vname
+    args.push "--"
+    args.push text
+    res = _spawn_bg bin args
+  elif eng == "festival"
+    bin = process.which "festival"
+    esc = text.replace "\\" "\\\\" "\"" "\\\""
+    res = _spawn_bg bin ["--batch", "(SayText \"$esc\")"]
+  elif eng == "piper"
+    bin = process.which "piper"
+    res = _spawn_bg "/bin/sh" ["-c", "printf '%s\\n' \"$1\" | \"$2\" --output-raw | pw-play -", "_", text, bin]
+  match res
+    Ok(pid) ->
+      TTS_STATE[r.h] = TtsState { pid, paused: false, engine: eng }
+      ui_core.write_raw r.h "errorReason" (ui_js.num 0.0)
+      ui_core.write_raw r.h "errorString" (ui_js.str "")
+      _tts_set_state r.h 1
+      _ensure_poll_timer ()
+    Err(err) ->
+      ui_core.write_raw r.h "errorReason" (ui_js.num 1.0)
+      ui_core.write_raw r.h "errorString" (ui_js.str err)
+      _tts_set_state r.h 3
+      ui_core.emit r.h "errorOccurred" [ui_js.num 1.0, ui_js.str err]
+  ui_js.Val.Undef
+
+def _tts_stop r:ui_js.HostReq -> ui_js.Val
+  _tts_stop_obj r.h
+  ui_js.Val.Undef
+
+def _tts_pause r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  if TTS_STATE.contains r.h
+    st = TTS_STATE[r.h]
+    if not st.paused and st.pid > 0 and (_try_reap st.pid) == 0
+      _ = process.kill_pid st.pid libc.SIGSTOP
+      TTS_STATE[r.h] = TtsState { pid: st.pid, paused: true, engine: st.engine }
+      _tts_set_state r.h 2
+  ui_js.Val.Undef
+
+def _tts_resume r:ui_js.HostReq -> ui_js.Val
+  if not (ui_core.alive r.h)
+    return ui_js.Val.Undef
+  if TTS_STATE.contains r.h
+    st = TTS_STATE[r.h]
+    if st.paused and st.pid > 0 and (_try_reap st.pid) == 0
+      _ = process.kill_pid st.pid libc.SIGCONT
+      TTS_STATE[r.h] = TtsState { pid: st.pid, paused: false, engine: st.engine }
+      _tts_set_state r.h 1
+      _ensure_poll_timer ()
+  ui_js.Val.Undef
+
+def _tts_available_engines r:ui_js.HostReq -> ui_js.Val
+  ui_js.strs (_tts_detect_engines ())
+
+def _tts_available_voices r:ui_js.HostReq -> ui_js.Val
+  eng = _tts_pick_engine r.h
+  vs = _tts_voices_for_engine eng
+  mut items: Array[ui_js.Val] = []
+  for v in vs
+    items.push (ui_js.obj_of ["name", "language", "locale", "variant", "engine"] [
+      ui_js.str v.name,
+      ui_js.str v.language,
+      ui_js.str v.language,
+      ui_js.str v.variant,
+      ui_js.str v.engine
+    ])
+  ui_js.arr items
+
+def _tts_error_string r:ui_js.HostReq -> ui_js.Val
+  ui_js.str (ui_core.peek_str r.h "errorString")
+
+## ── Non-blocking Process Poller & Object Destroy Cleanup ─────────────────────
+
+pub def poll_qt_shims -> ()
+  now = _now_ms ()
+
+  # 1. Reap terminated background processes (send SIGKILL if past grace deadline)
+  if REAP_QUEUE.length > 0
+    mut keep_reap: Array[PendingReap] = []
+    for pr in REAP_QUEUE
+      if (_try_reap pr.pid) == 0
+        if now >= pr.deadline_ms
+          _ = process.kill_pid pr.pid libc.SIGKILL
+          if (_try_reap pr.pid) == 0
+            keep_reap.push (PendingReap { pid: pr.pid, deadline_ms: now + 200 })
+        else
+          keep_reap.push pr
+    REAP_QUEUE = keep_reap
+
+  # 2. Poll active SoundEffect children
+  mut se_keys: Array[i64] = []
+  for k in SE_STATE.keys
+    se_keys.push k
+  for h in se_keys
+    if not (SE_STATE.contains h)
+      continue
+    st = SE_STATE[h]
+    if not (ui_core.alive h)
+      SE_STATE.delete h
+      _terminate_pid_nonblocking st.pid false
+      continue
+    rc = _try_reap st.pid
+    if rc != 0
+      SE_STATE.delete h
+      want_loop = (st.remaining_loops < 0) or (st.remaining_loops > 1)
+      if want_loop and not (ui_core.peek_bool h "muted")
+        next_loops = if st.remaining_loops < 0 then st.remaining_loops else st.remaining_loops - 1
+        vol = _clamp_f64 (ui_core.peek_num h "volume") 0.0 1.0
+        match _spawn_sound_file st.src vol
+          Ok(npid) ->
+            SE_STATE[h] = SoundState { pid: npid, remaining_loops: next_loops, src: st.src, volume: vol }
+            continue
+          Err(_) -> ()
+      ui_core.write_raw h "playing" (ui_js.bool false)
+      ui_core.notify h "playing"
+
+  # 3. Poll active MediaPlayer children
+  mut mp_keys: Array[i64] = []
+  for k in MP_STATE.keys
+    mp_keys.push k
+  for h in mp_keys
+    if not (MP_STATE.contains h)
+      continue
+    st = MP_STATE[h]
+    if not (ui_core.alive h)
+      MP_STATE.delete h
+      _terminate_pid_nonblocking st.pid st.paused
+      continue
+    if st.paused
+      continue
+    rc = _try_reap st.pid
+    if rc == 0
+      rate = ui_core.peek_num h "playbackRate"
+      eff_rate = if rate > 0.0 then rate else 1.0
+      elapsed = _round_i64 (((now - st.start_ms) as f64) * eff_rate)
+      mut cur_pos = st.base_pos_ms + math.max_i64 0 elapsed
+      if st.duration_ms > 0 and cur_pos > st.duration_ms
+        cur_pos = st.duration_ms
+      ui_core.write_raw h "position" (ui_js.num (cur_pos as f64))
+    else
+      MP_STATE.delete h
+      want_loop = (st.loops_left < 0) or (st.loops_left > 1)
+      if want_loop
+        next_loops = if st.loops_left < 0 then st.loops_left else st.loops_left - 1
+        (muted, vol) = _mp_audio_settings h
+        has_v = ui_core.peek_bool h "hasVideo"
+        match _mp_spawn h st.src 0 muted vol has_v
+          Ok(npid) ->
+            MP_STATE[h] = MediaState {
+              pid: npid,
+              paused: false,
+              start_ms: now,
+              base_pos_ms: 0,
+              duration_ms: st.duration_ms,
+              loops_left: next_loops,
+              src: st.src,
+              volume: vol,
+              muted
+            }
+            ui_core.write_raw h "position" (ui_js.num 0.0)
+            continue
+          Err(_) -> ()
+      if st.duration_ms > 0
+        ui_core.write_raw h "position" (ui_js.num (st.duration_ms as f64))
+      ui_core.write_raw h "playbackState" (ui_js.num 0.0)
+      ui_core.write_raw h "playing" (ui_js.bool false)
+      ui_core.write_raw h "mediaStatus" (ui_js.num 6.0)
+      ui_core.notify h "playbackState"
+      ui_core.notify h "playing"
+      ui_core.notify h "mediaStatus"
+
+  # 4. Poll active TextToSpeech children
+  mut tts_keys: Array[i64] = []
+  for k in TTS_STATE.keys
+    tts_keys.push k
+  for h in tts_keys
+    if not (TTS_STATE.contains h)
+      continue
+    st = TTS_STATE[h]
+    if not (ui_core.alive h)
+      TTS_STATE.delete h
+      _terminate_pid_nonblocking st.pid st.paused
+      continue
+    if st.paused
+      continue
+    rc = _try_reap st.pid
+    if rc != 0
+      TTS_STATE.delete h
+      _tts_set_state h 0
+
+  _sync_poll_timer ()
+
+pub def shutdown_qt_shims -> ()
+  mut se_keys: Array[i64] = []
+  for k in SE_STATE.keys
+    se_keys.push k
+  for h in se_keys
+    _se_stop_obj h
+  mut mp_keys: Array[i64] = []
+  for k in MP_STATE.keys
+    mp_keys.push k
+  for h in mp_keys
+    _mp_stop_obj h false
+  mut tts_keys: Array[i64] = []
+  for k in TTS_STATE.keys
+    tts_keys.push k
+  for h in tts_keys
+    _tts_stop_obj h
+  if REAP_QUEUE.length > 0
+    for pr in REAP_QUEUE
+      if (_try_reap pr.pid) == 0
+        _ = process.kill_pid pr.pid libc.SIGKILL
+        _ = _try_reap pr.pid
+    REAP_QUEUE = []
+  _sync_poll_timer ()
+
+def _on_shim_obj_destroyed h:i64 -> ()
+  if SE_STATE.contains h
+    st = SE_STATE[h]
+    SE_STATE.delete h
+    _terminate_pid_nonblocking st.pid false
+  if MP_STATE.contains h
+    st = MP_STATE[h]
+    MP_STATE.delete h
+    _terminate_pid_nonblocking st.pid st.paused
+  if MP_PROBED_SRC.contains h
+    MP_PROBED_SRC.delete h
+  if TTS_STATE.contains h
+    st = TTS_STATE[h]
+    TTS_STATE.delete h
+    _terminate_pid_nonblocking st.pid st.paused
+  if PV_ITEMS.contains h
+    PV_ITEMS.delete h
+  if PV_LIST.contains h
+    PV_LIST.delete h
+  if h == SHIM_POLL_TIMER
+    SHIM_POLL_TIMER = -1
+  _sync_poll_timer ()
+
+## ── Type Registration ────────────────────────────────────────────────────────
+
 def register_qt_shims -> ()
+  if SHIMS_REGISTERED
+    return ()
+  SHIMS_REGISTERED = true
+
+  ui_core.add_destroy_hook _on_shim_obj_destroyed
+  PV_REBUILD_HOOK = ui_core.add_hook _pv_rebuild
+  PV_INDEX_HOOK = ui_core.add_hook _pv_on_index_changed
+  SE_SOURCE_HOOK = ui_core.add_hook _se_on_source_changed
+  MP_SOURCE_HOOK = ui_core.add_hook _mp_load_source
+  TTS_ENGINE_HOOK = ui_core.add_hook _tts_on_engine_changed
+
   # QtQuick.Controls extras
   ui_core.register_type "CheckDelegate" "ItemDelegate" true [
     ui_core.prop "checked" "bool" (ui_js.bool false),
@@ -102,6 +1504,7 @@ def register_qt_shims -> ()
     ui_core.prop "cacheItemCount" "int" (ui_js.num 0.0),
     ui_core.prop "snapMode" "int" (ui_js.num 0.0)
   ]
+  ui_core.type_complete "PathView" _pv_complete
   ui_core.type_attached "PathView" "PathView.Attached"
   ui_core.type_enum "PathView" "NoHighlightRange" (ui_js.num 0.0)
   ui_core.type_enum "PathView" "ApplyRange" (ui_js.num 1.0)
@@ -117,8 +1520,9 @@ def register_qt_shims -> ()
   ui_core.type_enum "PathView" "SnapPosition" (ui_js.num 1.0)
   ui_core.native_method "PathView" "incrementCurrentIndex" _pv_inc
   ui_core.native_method "PathView" "decrementCurrentIndex" _pv_dec
-  ui_core.native_method "PathView" "positionViewAtIndex" _ignore_call
-  ui_core.native_method "PathView" "itemAtIndex" _ret_null
+  ui_core.native_method "PathView" "positionViewAtIndex" _pv_position_view_at_index
+  ui_core.native_method "PathView" "itemAtIndex" _pv_item_at_index
+  ui_core.native_method "PathView" "forceLayout" _pv_force_layout
 
   # QtQuick.Shapes LinearGradient
   ui_core.register_type "LinearGradient" "QtObject" false [
@@ -130,6 +1534,12 @@ def register_qt_shims -> ()
   ]
 
   # QtMultimedia
+  ui_core.register_type "AudioOutput" "QtObject" false [
+    ui_core.prop "device" "var" ui_js.Val.Null,
+    ui_core.prop "muted" "bool" (ui_js.bool false),
+    ui_core.prop "volume" "real" (ui_js.num 1.0)
+  ]
+
   ui_core.register_type "MediaDevices" "QtObject" false [
     ui_core.prop "defaultAudioOutput" "var" ui_js.Val.Null,
     ui_core.prop "audioOutputs" "var" (ui_js.arr []),
@@ -146,8 +1556,14 @@ def register_qt_shims -> ()
     ui_core.prop "status" "int" (ui_js.num 2.0),
     ui_core.prop "audioDevice" "var" ui_js.Val.Null
   ]
-  ui_core.native_method "SoundEffect" "play" _ignore_call
-  ui_core.native_method "SoundEffect" "stop" _ignore_call
+  ui_core.type_init "SoundEffect" _se_init
+  ui_core.type_enum "SoundEffect" "Null" (ui_js.num 0.0)
+  ui_core.type_enum "SoundEffect" "Loading" (ui_js.num 1.0)
+  ui_core.type_enum "SoundEffect" "Ready" (ui_js.num 2.0)
+  ui_core.type_enum "SoundEffect" "Error" (ui_js.num 3.0)
+  ui_core.type_enum "SoundEffect" "Infinite" (ui_js.num -2.0)
+  ui_core.native_method "SoundEffect" "play" _se_play
+  ui_core.native_method "SoundEffect" "stop" _se_stop
 
   ui_core.register_type "MediaPlayer" "QtObject" false [
     ui_core.prop "source" "string" (ui_js.str ""),
@@ -165,11 +1581,32 @@ def register_qt_shims -> ()
     ui_core.prop "seekable" "bool" (ui_js.bool false),
     ui_core.prop "autoPlay" "bool" (ui_js.bool false),
     ui_core.prop "playing" "bool" (ui_js.bool false),
-    ui_core.prop "playbackRate" "real" (ui_js.num 1.0)
+    ui_core.prop "playbackRate" "real" (ui_js.num 1.0),
+    ui_core.prop "activeAudioTrack" "int" (ui_js.num 0.0),
+    ui_core.prop "activeVideoTrack" "int" (ui_js.num 0.0)
   ]
-  ui_core.native_method "MediaPlayer" "play" _ignore_call
-  ui_core.native_method "MediaPlayer" "pause" _ignore_call
-  ui_core.native_method "MediaPlayer" "stop" _ignore_call
+  ui_core.type_init "MediaPlayer" _mp_init
+  ui_core.type_enum "MediaPlayer" "StoppedState" (ui_js.num 0.0)
+  ui_core.type_enum "MediaPlayer" "PlayingState" (ui_js.num 1.0)
+  ui_core.type_enum "MediaPlayer" "PausedState" (ui_js.num 2.0)
+  ui_core.type_enum "MediaPlayer" "NoMedia" (ui_js.num 0.0)
+  ui_core.type_enum "MediaPlayer" "LoadingMedia" (ui_js.num 1.0)
+  ui_core.type_enum "MediaPlayer" "LoadedMedia" (ui_js.num 2.0)
+  ui_core.type_enum "MediaPlayer" "StalledMedia" (ui_js.num 3.0)
+  ui_core.type_enum "MediaPlayer" "BufferingMedia" (ui_js.num 4.0)
+  ui_core.type_enum "MediaPlayer" "BufferedMedia" (ui_js.num 5.0)
+  ui_core.type_enum "MediaPlayer" "EndOfMedia" (ui_js.num 6.0)
+  ui_core.type_enum "MediaPlayer" "InvalidMedia" (ui_js.num 7.0)
+  ui_core.type_enum "MediaPlayer" "NoError" (ui_js.num 0.0)
+  ui_core.type_enum "MediaPlayer" "ResourceError" (ui_js.num 1.0)
+  ui_core.type_enum "MediaPlayer" "FormatError" (ui_js.num 2.0)
+  ui_core.type_enum "MediaPlayer" "NetworkError" (ui_js.num 3.0)
+  ui_core.type_enum "MediaPlayer" "AccessDeniedError" (ui_js.num 4.0)
+  ui_core.type_enum "MediaPlayer" "Once" (ui_js.num 1.0)
+  ui_core.type_enum "MediaPlayer" "Infinite" (ui_js.num -1.0)
+  ui_core.native_method "MediaPlayer" "play" _mp_play
+  ui_core.native_method "MediaPlayer" "pause" _mp_pause
+  ui_core.native_method "MediaPlayer" "stop" _mp_stop
   ui_core.type_signal "MediaPlayer" "errorOccurred" ["error", "errorString"]
 
   ui_core.register_type "VideoOutput" "Item" true [
@@ -185,15 +1622,24 @@ def register_qt_shims -> ()
     ui_core.prop "rate" "real" (ui_js.num 0.0),
     ui_core.prop "pitch" "real" (ui_js.num 0.0),
     ui_core.prop "engine" "string" (ui_js.str ""),
+    ui_core.prop "voice" "var" ui_js.Val.Null,
     ui_core.prop "errorReason" "int" (ui_js.num 0.0),
     ui_core.prop "errorString" "string" (ui_js.str "")
   ]
-  ui_core.native_method "TextToSpeech" "say" _ignore_call
-  ui_core.native_method "TextToSpeech" "stop" _ignore_call
-  ui_core.native_method "TextToSpeech" "pause" _ignore_call
-  ui_core.native_method "TextToSpeech" "resume" _ignore_call
-  ui_core.native_method "TextToSpeech" "availableEngines" _ret_empty_arr
-  ui_core.native_method "TextToSpeech" "availableVoices" _ret_empty_arr
+  ui_core.type_init "TextToSpeech" _tts_init
+  ui_core.type_enum "TextToSpeech" "Ready" (ui_js.num 0.0)
+  ui_core.type_enum "TextToSpeech" "Speaking" (ui_js.num 1.0)
+  ui_core.type_enum "TextToSpeech" "Paused" (ui_js.num 2.0)
+  ui_core.type_enum "TextToSpeech" "Error" (ui_js.num 3.0)
+  ui_core.type_enum "TextToSpeech" "Synthesizing" (ui_js.num 4.0)
+  ui_core.type_signal "TextToSpeech" "errorOccurred" ["reason", "message"]
+  ui_core.native_method "TextToSpeech" "say" _tts_say
+  ui_core.native_method "TextToSpeech" "stop" _tts_stop
+  ui_core.native_method "TextToSpeech" "pause" _tts_pause
+  ui_core.native_method "TextToSpeech" "resume" _tts_resume
+  ui_core.native_method "TextToSpeech" "availableEngines" _tts_available_engines
+  ui_core.native_method "TextToSpeech" "availableVoices" _tts_available_voices
+  ui_core.native_method "TextToSpeech" "errorString" _tts_error_string
 
   # QtQuick3D (used by Box3DViewer)
   ui_core.register_type "View3D" "Item" true [

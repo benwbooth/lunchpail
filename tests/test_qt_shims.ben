@@ -1,0 +1,351 @@
+## End-to-end verification test suite for Lunchpail QtQuick/QtMultimedia/QtTextToSpeech shims.
+## Compile & run from /home/ben/src/lunchpail:
+##   /home/ben/src/benos/out/ben lang build tests/test_qt_shims.ben -o /tmp/lunchpail_test_qt_shims
+##   BEN_NO_CRASH_UI=1 /tmp/lunchpail_test_qt_shims
+
+import bridge_qt_shims
+import fs
+import process
+import ui_core
+import ui_items
+import ui_js
+
+static mut PASS_COUNT: i64 = 0
+static mut FAIL_COUNT: i64 = 0
+static mut FAILURES: Array[String] = []
+static mut PV_IDX_CHANGED: i64 = 0
+static mut PV_OFF_CHANGED: i64 = 0
+static mut MP_ERR_FIRED: bool = false
+static mut MP_ERR_CODE: i64 = 0
+static mut TTS_SEEN_SPEAKING: bool = false
+static mut TTS_SEEN_PAUSED: bool = false
+static mut TTS_SEEN_READY: bool = false
+
+def check name:String cond:bool detail:String -> ()
+  if cond
+    PASS_COUNT += 1
+    print "  PASS  $name"
+  else
+    FAIL_COUNT += 1
+    msg = "$name ($detail)"
+    FAILURES.push msg
+    print "  FAIL  $msg"
+
+def _u16_le inout buf:Array[u8] v:i64 -> ()
+  buf.push (trunc_u8 (v & 255))
+  buf.push (trunc_u8 ((v >> 8) & 255))
+
+def _u32_le inout buf:Array[u8] v:i64 -> ()
+  buf.push (trunc_u8 (v & 255))
+  buf.push (trunc_u8 ((v >> 8) & 255))
+  buf.push (trunc_u8 ((v >> 16) & 255))
+  buf.push (trunc_u8 ((v >> 24) & 255))
+
+def write_silent_wav path:String dur_ms:i64 -> bool
+  sr: i64 = 22050
+  nsamp = (sr * dur_ms) / 1000
+  data_bytes = nsamp * 2
+  mut buf: Array[u8] = []
+  buf.push 82
+  buf.push 73
+  buf.push 70
+  buf.push 70
+  _u32_le buf (36 + data_bytes)
+  buf.push 87
+  buf.push 65
+  buf.push 86
+  buf.push 69
+  buf.push 102
+  buf.push 109
+  buf.push 116
+  buf.push 32
+  _u32_le buf 16
+  _u16_le buf 1
+  _u16_le buf 1
+  _u32_le buf sr
+  _u32_le buf (sr * 2)
+  _u16_le buf 2
+  _u16_le buf 16
+  buf.push 100
+  buf.push 97
+  buf.push 116
+  buf.push 97
+  _u32_le buf data_bytes
+  mut i: i64 = 0
+  while i < data_bytes
+    buf.push 0
+    i += 1
+  match fs.write_bytes path buf
+    Ok(_) -> true
+    Err(_) -> false
+
+def _build_pv_delegate req:ui_core.BuildReq -> i64
+  o = ui_core.create "Item" req.ctx req.parent
+  _ = ui_core.declare o "index" "int" (ui_js.num -1.0)
+  ui_core.write_raw o "width" (ui_js.num 120.0)
+  ui_core.write_raw o "height" (ui_js.num 80.0)
+  o
+
+def _on_pv_idx_changed _args:Array[ui_js.Val] -> ui_js.Val
+  PV_IDX_CHANGED += 1
+  ui_js.Val.Undef
+
+def _on_pv_off_changed _args:Array[ui_js.Val] -> ui_js.Val
+  PV_OFF_CHANGED += 1
+  ui_js.Val.Undef
+
+def _on_mp_error args:Array[ui_js.Val] -> ui_js.Val
+  MP_ERR_FIRED = true
+  MP_ERR_CODE = ui_js.to_i64 (ui_js.arg args 0)
+  ui_js.Val.Undef
+
+def _on_tts_state args:Array[ui_js.Val] -> ui_js.Val
+  if args.length > 0
+    st = ui_js.to_i64 args[0]
+    if st == 1
+      TTS_SEEN_SPEAKING = true
+    elif st == 2
+      TTS_SEEN_PAUSED = true
+    elif st == 0
+      TTS_SEEN_READY = true
+  ui_js.Val.Undef
+
+def test_pathview -> ()
+  print "[1/4] PathView"
+  ctx = ui_core.root_ctx ()
+
+  del_comp = ui_core.component "TestPvDelegate" ctx _build_pv_delegate
+
+  ui_core.begin_create ()
+  pv = ui_core.create "PathView" ctx -1
+  ui_core.write_raw pv "width" (ui_js.num 800.0)
+  ui_core.write_raw pv "height" (ui_js.num 400.0)
+  ui_core.write_raw pv "pathItemCount" (ui_js.num 5.0)
+  ui_core.write_raw pv "model" (ui_js.num 5.0)
+  ui_core.write_raw pv "delegate" del_comp
+  ui_core.end_create ()
+
+  PV_IDX_CHANGED = 0
+  PV_OFF_CHANGED = 0
+  ui_core.on pv "currentIndexChanged" _on_pv_idx_changed
+  ui_core.on pv "offsetChanged" _on_pv_off_changed
+
+  cnt = ui_js.to_i64 (ui_core.peek pv "count")
+  check "PathView count matches model (5)" (cnt == 5) "got $cnt"
+
+  item0 = ui_core.call_method pv "itemAtIndex" [ui_js.num 0.0]
+  item3 = ui_core.call_method pv "itemAtIndex" [ui_js.num 3.0]
+  item_neg = ui_core.call_method pv "itemAtIndex" [ui_js.num -1.0]
+  item_oob = ui_core.call_method pv "itemAtIndex" [ui_js.num 5.0]
+  h0 = ui_js.raw_ref item0
+  h3 = ui_js.raw_ref item3
+  check "PathView.itemAtIndex(0) returns valid ref" (h0 >= 0 and ui_core.alive h0) "h0=$h0"
+  check "PathView.itemAtIndex(3) returns distinct ref" (h3 >= 0 and h3 != h0 and ui_core.alive h3) "h3=$h3"
+  check "PathView.itemAtIndex(-1) returns Null" (ui_js.is_null item_neg) "not null"
+  check "PathView.itemAtIndex(5) returns Null" (ui_js.is_null item_oob) "not null"
+
+  _ = ui_core.take_dirty ()
+  _ = ui_core.call_method pv "positionViewAtIndex" [ui_js.num 3.0, ui_js.num 1.0]
+  cur_after = ui_js.to_i64 (ui_core.peek pv "currentIndex")
+  off_after = ui_core.peek_num pv "offset"
+  cur_item = ui_core.peek_ref pv "currentItem"
+  pa3 = ui_core.attached h3 "PathView"
+  pa0 = ui_core.attached h0 "PathView"
+  check "PathView.positionViewAtIndex(3) updates currentIndex" (cur_after == 3) "got $cur_after"
+  check "PathView.positionViewAtIndex(3) updates offset" (off_after == 2.0) "got $off_after"
+  check "PathView.positionViewAtIndex(3) updates currentItem to itemAtIndex(3)" (cur_item == h3) "cur=$cur_item expected=$h3"
+  check "PathView.Attached.isCurrentItem true on index 3, false on 0" ((ui_core.peek_bool pa3 "isCurrentItem") and not (ui_core.peek_bool pa0 "isCurrentItem")) "pa3/pa0 mismatch"
+  check "PathView.positionViewAtIndex emits currentIndexChanged & offsetChanged" (PV_IDX_CHANGED > 0 and PV_OFF_CHANGED > 0) "idx=$PV_IDX_CHANGED off=$PV_OFF_CHANGED"
+  check "PathView.positionViewAtIndex marks dirty" (ui_core.take_dirty ()) "not dirty"
+
+  _ = ui_core.call_method pv "positionViewAtIndex" [ui_js.num 99.0, ui_js.num 0.0]
+  check "PathView.positionViewAtIndex(99) clamps to 4" (ui_js.to_i64 (ui_core.peek pv "currentIndex") == 4) "got ${ui_js.to_i64 (ui_core.peek pv "currentIndex")}"
+
+  _ = ui_core.call_method pv "incrementCurrentIndex" []
+  check "PathView.incrementCurrentIndex wraps 4 -> 0" (ui_js.to_i64 (ui_core.peek pv "currentIndex") == 0 and ui_core.peek_num pv "offset" == 0.0 and ui_core.peek_ref pv "currentItem" == h0) "idx=${ui_js.to_i64 (ui_core.peek pv "currentIndex")} off=${ui_core.peek_num pv "offset"}"
+
+  _ = ui_core.call_method pv "decrementCurrentIndex" []
+  item4 = ui_core.call_method pv "itemAtIndex" [ui_js.num 4.0]
+  check "PathView.decrementCurrentIndex wraps 0 -> 4" (ui_js.to_i64 (ui_core.peek pv "currentIndex") == 4 and ui_core.peek_num pv "offset" == 1.0 and ui_core.peek_ref pv "currentItem" == ui_js.raw_ref item4) "idx=${ui_js.to_i64 (ui_core.peek pv "currentIndex")}"
+
+  _ = ui_core.take_dirty ()
+  _ = ui_core.call_method pv "forceLayout" []
+  check "PathView.forceLayout() updates currentItem and marks dirty" (ui_core.peek_ref pv "currentItem" == ui_js.raw_ref item4 and ui_core.take_dirty ()) "forceLayout failed"
+
+  ui_core.destroy pv
+
+def test_soundeffect -> ()
+  print "[2/4] SoundEffect"
+  ctx = ui_core.root_ctx ()
+  wav_short = "/tmp/test_qt_shims_se_short.wav"
+  wav_long = "/tmp/test_qt_shims_se_long.wav"
+  ok_w1 = write_silent_wav wav_short 120
+  ok_w2 = write_silent_wav wav_long 1200
+  check "Generated test WAV fixtures" (ok_w1 and ok_w2) "write_silent_wav failed"
+
+  se = ui_core.create "SoundEffect" ctx -1
+  ui_core.write_raw se "source" (ui_js.str "qrc:/couch-sounds/move.wav")
+  check "SoundEffect resolves qrc:/couch-sounds/move.wav to Ready(2)" (ui_js.to_i64 (ui_core.peek se "status") == 2) "status=${ui_js.to_i64 (ui_core.peek se "status")}"
+
+  ui_core.write_raw se "source" (ui_js.str "file://$wav_long")
+  ui_core.write_raw se "volume" (ui_js.num 0.05)
+  ui_core.write_raw se "muted" (ui_js.bool true)
+  _ = ui_core.call_method se "play" []
+  check "SoundEffect muted=true stays playing=false" (not (ui_core.peek_bool se "playing")) "was playing"
+
+  ui_core.write_raw se "muted" (ui_js.bool false)
+  _ = ui_core.call_method se "play" []
+  check "SoundEffect.play() transitions playing -> true" (ui_core.peek_bool se "playing") "not playing"
+  _ = ui_core.call_method se "stop" []
+  check "SoundEffect.stop() transitions playing -> false" (not (ui_core.peek_bool se "playing")) "still playing"
+
+  ui_core.write_raw se "source" (ui_js.str "file://$wav_short")
+  ui_core.write_raw se "loops" (ui_js.num 1.0)
+  _ = ui_core.call_method se "play" []
+  started_short = ui_core.peek_bool se "playing"
+  mut finished_short = false
+  mut tries: i64 = 0
+  while tries < 40
+    process.sleep_ms 50
+    bridge_qt_shims.poll_qt_shims ()
+    if not (ui_core.peek_bool se "playing")
+      finished_short = true
+      break
+    tries += 1
+  check "SoundEffect short clip transitions playing true -> false on completion" (started_short and finished_short) "started=$started_short finished=$finished_short"
+
+  ui_core.destroy se
+  _ = fs.remove_file wav_short
+  _ = fs.remove_file wav_long
+
+def test_mediaplayer -> ()
+  print "[3/4] MediaPlayer"
+  ctx = ui_core.root_ctx ()
+  wav_mp = "/tmp/test_qt_shims_mp.wav"
+  wav_mp_short = "/tmp/test_qt_shims_mp_short.wav"
+  _ = write_silent_wav wav_mp 1200
+  _ = write_silent_wav wav_mp_short 120
+
+  ao = ui_core.create "AudioOutput" ctx -1
+  ui_core.write_raw ao "muted" (ui_js.bool false)
+  ui_core.write_raw ao "volume" (ui_js.num 0.05)
+  check "AudioOutput exposes device, muted, volume properties" (ui_core.has_prop ao "device" and ui_core.has_prop ao "muted" and ui_core.has_prop ao "volume") "missing AudioOutput props"
+
+  mp = ui_core.create "MediaPlayer" ctx -1
+  ui_core.write_raw mp "audioOutput" (ui_js.ref ao)
+
+  MP_ERR_FIRED = false
+  MP_ERR_CODE = 0
+  ui_core.on mp "errorOccurred" _on_mp_error
+
+  ui_core.write_raw mp "source" (ui_js.str "file:///tmp/nonexistent_lunchpail_media_404.wav")
+  check "MediaPlayer missing file emits errorOccurred (ResourceError=1)" (MP_ERR_FIRED and MP_ERR_CODE == 1 and ui_js.to_i64 (ui_core.peek mp "mediaStatus") == 7) "fired=$MP_ERR_FIRED code=$MP_ERR_CODE status=${ui_js.to_i64 (ui_core.peek mp "mediaStatus")}"
+
+  ui_core.write_raw mp "source" (ui_js.str "file://$wav_mp")
+  dur = ui_js.to_i64 (ui_core.peek mp "duration")
+  check "MediaPlayer loads valid WAV metadata (LoadedMedia=2, hasAudio, duration~1200ms)" (ui_js.to_i64 (ui_core.peek mp "mediaStatus") == 2 and ui_core.peek_bool mp "hasAudio" and not (ui_core.peek_bool mp "hasVideo") and dur >= 1000 and dur <= 1400) "status=${ui_js.to_i64 (ui_core.peek mp "mediaStatus")} dur=$dur"
+
+  _ = ui_core.call_method mp "play" []
+  check "MediaPlayer.play() sets PlayingState(1) and playing=true" (ui_js.to_i64 (ui_core.peek mp "playbackState") == 1 and ui_core.peek_bool mp "playing") "state=${ui_js.to_i64 (ui_core.peek mp "playbackState")}"
+
+  process.sleep_ms 120
+  bridge_qt_shims.poll_qt_shims ()
+  _ = ui_core.call_method mp "pause" []
+  pos_paused = ui_js.to_i64 (ui_core.peek mp "position")
+  check "MediaPlayer.pause() sets PausedState(2), playing=false, preserves position" (ui_js.to_i64 (ui_core.peek mp "playbackState") == 2 and not (ui_core.peek_bool mp "playing") and pos_paused >= 60) "state=${ui_js.to_i64 (ui_core.peek mp "playbackState")} pos=$pos_paused"
+
+  _ = ui_core.call_method mp "play" []
+  check "MediaPlayer.play() resumes from pause to PlayingState(1)" (ui_js.to_i64 (ui_core.peek mp "playbackState") == 1 and ui_core.peek_bool mp "playing") "state=${ui_js.to_i64 (ui_core.peek mp "playbackState")}"
+
+  _ = ui_core.call_method mp "stop" []
+  check "MediaPlayer.stop() sets StoppedState(0), playing=false, position=0" (ui_js.to_i64 (ui_core.peek mp "playbackState") == 0 and not (ui_core.peek_bool mp "playing") and ui_js.to_i64 (ui_core.peek mp "position") == 0) "state=${ui_js.to_i64 (ui_core.peek mp "playbackState")} pos=${ui_js.to_i64 (ui_core.peek mp "position")}"
+
+  ui_core.write_raw mp "source" (ui_js.str "file://$wav_mp_short")
+  ui_core.write_raw mp "loops" (ui_js.num 1.0)
+  _ = ui_core.call_method mp "play" []
+  mut reached_eof = false
+  mut tries: i64 = 0
+  while tries < 40
+    process.sleep_ms 50
+    bridge_qt_shims.poll_qt_shims ()
+    if ui_js.to_i64 (ui_core.peek mp "playbackState") == 0 and ui_js.to_i64 (ui_core.peek mp "mediaStatus") == 6
+      reached_eof = true
+      break
+    tries += 1
+  check "MediaPlayer short clip finishes cleanly at EndOfMedia(6)" reached_eof "state=${ui_js.to_i64 (ui_core.peek mp "playbackState")} status=${ui_js.to_i64 (ui_core.peek mp "mediaStatus")}"
+
+  ui_core.destroy mp
+  ui_core.destroy ao
+  _ = fs.remove_file wav_mp
+  _ = fs.remove_file wav_mp_short
+
+def test_texttospeech -> ()
+  print "[4/4] TextToSpeech"
+  ctx = ui_core.root_ctx ()
+  tts = ui_core.create "TextToSpeech" ctx -1
+
+  engines_v = ui_core.call_method tts "availableEngines" []
+  mut eng_count: i64 = 0
+  mut first_eng = ""
+  match engines_v
+    ui_js.Val.Arr a ->
+      eng_count = a.items.length
+      if eng_count > 0
+        first_eng = ui_js.to_str a.items[0]
+    _ -> ()
+  check "TextToSpeech.availableEngines() detects real engine(s)" (eng_count > 0 and first_eng != "mock") "count=$eng_count first=$first_eng"
+
+  voices_v = ui_core.call_method tts "availableVoices" []
+  mut voice_count: i64 = 0
+  mut first_vname = ""
+  match voices_v
+    ui_js.Val.Arr a ->
+      voice_count = a.items.length
+      if voice_count > 0
+        first_vname = ui_js.to_str (ui_js.get a.items[0] "name")
+    _ -> ()
+  check "TextToSpeech.availableVoices() returns real voice objects with name" (voice_count > 0 and not first_vname.is_empty) "count=$voice_count first=$first_vname"
+
+  TTS_SEEN_SPEAKING = false
+  TTS_SEEN_PAUSED = false
+  TTS_SEEN_READY = false
+  ui_core.on tts "stateChanged" _on_tts_state
+
+  ui_core.write_raw tts "volume" (ui_js.num 0.0)
+  ui_core.write_raw tts "rate" (ui_js.num 0.0)
+  ui_core.write_raw tts "pitch" (ui_js.num 0.0)
+  _ = ui_core.call_method tts "say" [ui_js.str "Lunchpail verification test speech output"]
+  check "TextToSpeech.say() sets state=Speaking(1) and emits stateChanged(1)" (ui_js.to_i64 (ui_core.peek tts "state") == 1 and TTS_SEEN_SPEAKING) "state=${ui_js.to_i64 (ui_core.peek tts "state")} seen=$TTS_SEEN_SPEAKING"
+
+  _ = ui_core.call_method tts "pause" []
+  check "TextToSpeech.pause() sets state=Paused(2)" (ui_js.to_i64 (ui_core.peek tts "state") == 2 and TTS_SEEN_PAUSED) "state=${ui_js.to_i64 (ui_core.peek tts "state")}"
+
+  _ = ui_core.call_method tts "resume" []
+  check "TextToSpeech.resume() sets state=Speaking(1)" (ui_js.to_i64 (ui_core.peek tts "state") == 1) "state=${ui_js.to_i64 (ui_core.peek tts "state")}"
+
+  _ = ui_core.call_method tts "stop" []
+  check "TextToSpeech.stop() sets state=Ready(0)" (ui_js.to_i64 (ui_core.peek tts "state") == 0 and TTS_SEEN_READY) "state=${ui_js.to_i64 (ui_core.peek tts "state")}"
+
+  es = ui_js.to_str (ui_core.call_method tts "errorString" [])
+  check "TextToSpeech.errorString() callable and empty on clean run" es.is_empty "got '$es'"
+
+  ui_core.destroy tts
+
+def main -> ()
+  ui_items.init ()
+  bridge_qt_shims.register_qt_shims ()
+
+  test_pathview ()
+  test_soundeffect ()
+  test_mediaplayer ()
+  test_texttospeech ()
+
+  process.sleep_ms 60
+  bridge_qt_shims.poll_qt_shims ()
+
+  print ""
+  print "test_qt_shims summary: $PASS_COUNT passed, $FAIL_COUNT failed"
+  if FAIL_COUNT > 0
+    for f in FAILURES
+      print "  FAILURE: $f"
+    process.exit 1

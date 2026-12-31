@@ -1,6 +1,7 @@
 ## Retained BenUI QObject bridge for Lunchpail.
 ## Wires QML LibraryModel, GameDetailsModel, SettingsModel, and auxiliary models
-## to Lunchpail's BenLang SQLite catalog, state DB, artwork resolver, background fetcher, and controller backend.
+## to Lunchpail's BenLang SQLite catalog, extended state store, artwork resolver,
+## background fetcher, controller backend, and native emulator setup engine.
 import artwork
 import artwork_fetcher
 import bridge_aux
@@ -8,9 +9,14 @@ import bridge_core_props
 import bridge_qt_shims
 import controllers
 import db_catalog
+import details_ops
 import env
 import fs
 import json
+import library_ops
+import settings_native_setups
+import settings_ops
+import state_store
 import string
 import ui_canvas
 import ui_core
@@ -50,7 +56,7 @@ static mut G_STATE: db_catalog.AppState = db_catalog.AppState {
   selected_game_id: "",
   alpha_filter: "",
   filter_region: "",
-  preferred_region: "North America",
+  preferred_region: "USA",
   hide_adult: true,
   hide_non_retail: true,
   installed_only: false,
@@ -75,7 +81,7 @@ static mut G_STATE: db_catalog.AppState = db_catalog.AppState {
   ra_username: "",
   selected_bezel: "",
   selected_shader: "",
-  selected_controller_layout: "xbox",
+  selected_controller_layout: "brawler64",
   calib_step: 0,
   onboarding_done: true,
   status_msg: "Ready",
@@ -106,9 +112,6 @@ static mut G_EXTRA_GAME_BY_MEDIA_ID: Dict[i64, db_catalog.GameItem] = Dict.new (
 static mut G_EXTRA_UID_MISS: Dict[String, bool] = Dict.new ()
 static mut G_LAST_ROWS_SIG: String = ""
 static mut G_LAST_FILTER_SIG: String = ""
-static mut G_LIVE_CONTROLLERS: Array[controllers.EvdevDeviceInfo] = []
-static mut G_REGIONS: Array[String] = ["North America", "Europe", "Japan", "World", "Korea", "Asia", "Brazil", "Australia"]
-static mut G_MEDIA_PROVIDERS: Array[String] = ["LaunchBox", "ScreenScraper", "SteamGridDB", "IGDB", "EmuMovies"]
 static mut G_LIB_OBJ: i64 = -1
 static mut G_DETAILS_OBJ: i64 = -1
 static mut G_SETTINGS_OBJ: i64 = -1
@@ -116,8 +119,6 @@ static mut G_WIN_OBJ: i64 = -1
 static mut G_FAV_REV: i64 = 1
 static mut G_COL_REV: i64 = 1
 static mut G_PLAT_REV: i64 = 1
-static mut G_DETAIL_REV: i64 = 1
-static mut G_CTRL_REV: i64 = 1
 static mut G_MEDIA_REV: i64 = 0
 static mut G_CTRL_PROBED: bool = false
 static mut G_VIEW_MODE: String = "grid"
@@ -190,13 +191,25 @@ def _ensure_state -> ()
   if not G_INITIALIZED
     _load_library_session ()
     G_STATE = db_catalog.init_app_state G_CLI_DB G_STATE_DB false false
+    _ = state_store.ensure_extended_schema G_STATE.state_db_path
     G_STATE.page_size = 200
     G_STATE.view_mode = G_VIEW_MODE
     if not G_SESSION_PLATFORM.is_empty
       G_STATE.selected_platform = G_SESSION_PLATFORM
     if not G_SESSION_GAME_UID.is_empty
       G_STATE.selected_game_id = G_SESSION_GAME_UID
+    # Populate collection member counts accurately on startup
+    mut ci: i64 = 0
+    while ci < G_STATE.collections.length
+      G_STATE.collections[ci].count = db_catalog.collection_game_count G_STATE G_STATE.collections[ci].id
+      ci += 1
     db_catalog.refresh_catalog_view G_STATE
+    state_store.apply_metadata_overrides_to_games G_STATE.state_db_path G_STATE.games
+    library_ops.configure G_STATE.state_db_path G_STATE.db_path G_LIB_OBJ
+    details_ops.configure G_STATE.state_db_path G_STATE.db_path G_DETAILS_OBJ
+    settings_ops.configure G_STATE.state_db_path G_SETTINGS_OBJ
+    settings_native_setups.configure G_STATE.state_db_path G_SETTINGS_OBJ
+    bridge_aux.configure G_STATE.state_db_path G_STATE.db_path
     G_INITIALIZED = true
 
 ## Pre-initializes catalog + saved session before QML window construction so frame 0 has real data.
@@ -291,17 +304,20 @@ def _game_to_row g:db_catalog.GameItem -> ui_js.Val
 def _visible_rows_sig games:Array[db_catalog.GameItem] -> String
   n = games.length
   if n == 0
-    return "0"
+    return "0|${library_ops.active_tag_filter ()}"
   first = games[0].id
+  first_t = games[0].title
   last = games[n - 1].id
   mid_g = games[n / 2].id
-  "$n|$first|$mid_g|$last|${G_STATE.selected_platform}|${G_STATE.search_query}|${G_STATE.selected_collection}|${G_STATE.sort_by}"
+  "$n|$first|$first_t|$mid_g|$last|${G_STATE.selected_platform}|${G_STATE.search_query}|${G_STATE.selected_collection}|${G_STATE.sort_by}|${library_ops.active_tag_filter ()}"
 
 def _sync_library_model obj:i64 -> ()
   if obj < 0 or not (ui_core.alive obj)
     return ()
   _rebuild_filtered_platforms ()
-  next_games = db_catalog.filtered_games G_STATE
+  state_store.apply_metadata_overrides_to_games G_STATE.state_db_path G_STATE.games
+  base_games = db_catalog.filtered_games G_STATE
+  next_games = library_ops.filter_games_by_extras base_games
   next_sig = _visible_rows_sig next_games
   rows_changed = (next_sig != G_LAST_ROWS_SIG) or (G_VISIBLE_GAMES.length != next_games.length)
   if rows_changed
@@ -314,6 +330,8 @@ def _sync_library_model obj:i64 -> ()
     ui_core.write_raw obj "@rows" (ui_js.arr rows)
     ui_core.notify obj "@rows"
     _set_prop obj "count" (ui_js.num (rows.length as f64))
+
+  library_ops.sync_snapshot G_VISIBLE_GAMES base_games G_STATE.collections
 
   _set_prop obj "database_path" (ui_js.str G_STATE.db_path)
   _set_prop obj "status_message" (ui_js.str G_STATE.status_msg)
@@ -347,7 +365,7 @@ def _sync_library_model obj:i64 -> ()
   _set_prop obj "local_game_count" (ui_js.num (inst_cnt as f64))
   _set_prop obj "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop obj "emulator_count" (ui_js.num (G_STATE.emulators.length as f64))
-  _set_prop obj "release_region_count" (ui_js.num (G_REGIONS.length as f64))
+  _set_prop obj "release_region_count" (ui_js.num ((library_ops.regions_list ()).length as f64))
   if rows_changed
     G_PLAT_REV += 1
     _set_prop obj "platform_revision" (ui_js.num (G_PLAT_REV as f64))
@@ -379,13 +397,14 @@ def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
   if G_EXTRA_GAME_BY_UID.contains gid
     return (true, G_EXTRA_GAME_BY_UID[gid])
   if _is_pure_numeric gid
-    # Never run a failing SQLite WHERE g.id IN ('136') query for numeric media IDs!
     return (false, _empty_game ())
   if G_EXTRA_UID_MISS.contains gid
     return (false, _empty_game ())
   if not G_STATE.db_path.is_empty
-    found = db_catalog.query_game_by_id G_STATE.db_path gid
+    mut found = db_catalog.query_game_by_id G_STATE.db_path gid
     if found.length > 0
+      db_catalog.apply_persisted_state_to_games G_STATE.state_db_path found
+      state_store.apply_metadata_overrides_to_games G_STATE.state_db_path found
       g = found[0]
       mid = artwork.stable_media_id g.launchbox_id g.id
       G_EXTRA_GAME_BY_UID[gid] = g
@@ -394,8 +413,6 @@ def _find_game_by_id gid:String -> (bool, db_catalog.GameItem)
     G_EXTRA_UID_MISS[gid] = true
   (false, _empty_game ())
 
-## Fast O(1) resolver for artwork methods receiving either numeric mediaId or string gameId.
-## Returns (media_id, game_id, title, platform, launchbox_id) with ZERO SQLite queries for numeric IDs.
 def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, String, i64)
   mid_arg = _arg_i64 args 0 0
   if mid_arg > 0
@@ -403,7 +420,6 @@ def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, Strin
     if found_m.0
       g = found_m.1
       return (mid_arg, g.id, g.title, g.platform, g.launchbox_id)
-    # Even if game is not in current visible page, lb-<mid_arg> still resolves directly on disk!
     lb_guess = if mid_arg < 2251799813685248 then mid_arg else 0
     return (mid_arg, "", "", "", lb_guess)
   gid = _arg_str args 0 ""
@@ -423,10 +439,14 @@ def _resolve_artwork_target args:Array[ui_js.Val] -> (i64, String, String, Strin
 def _init_library_model obj:i64 -> ()
   G_LIB_OBJ = obj
   _ensure_state ()
+  library_ops.configure G_STATE.state_db_path G_STATE.db_path obj
+  library_ops.restore_persisted_library_props obj
   _sync_library_model obj
 
 def _lib_initialize r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
+  library_ops.configure G_STATE.state_db_path G_STATE.db_path r.h
+  library_ops.restore_persisted_library_props r.h
   _sync_library_model r.h
   ui_js.Val.Undef
 
@@ -434,6 +454,8 @@ def _lib_reload r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
   G_LAST_ROWS_SIG = ""
   G_LAST_FILTER_SIG = ""
+  G_EXTRA_GAME_BY_UID = Dict.new ()
+  G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
@@ -443,7 +465,7 @@ def _lib_apply_filter r:ui_js.HostReq -> ui_js.Val
   q = _arg_str r.args 0 ""
   plat = _arg_str r.args 1 ""
   avail = _arg_str r.args 2 ""
-  fsig = "$q|$plat|$avail|${G_STATE.hide_adult}|${G_STATE.hide_non_retail}|${G_STATE.filter_region}|${G_STATE.sort_by}"
+  fsig = "$q|$plat|$avail|${G_STATE.hide_adult}|${G_STATE.hide_non_retail}|${G_STATE.filter_region}|${G_STATE.sort_by}|${library_ops.active_tag_filter ()}"
   if fsig == G_LAST_FILTER_SIG and G_VISIBLE_GAMES.length > 0
     _set_prop r.h "availability_filter" (ui_js.str avail)
     _set_prop r.h "current_platform" (ui_js.str G_STATE.selected_platform)
@@ -476,7 +498,9 @@ def _lib_set_content_filters r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
   G_STATE.hide_non_retail = _arg_bool r.args 0 true
   G_STATE.hide_adult = _arg_bool r.args 1 true
+  db_catalog.save_state_settings G_STATE
   G_LAST_FILTER_SIG = ""
+  G_LAST_ROWS_SIG = ""
   db_catalog.refresh_catalog_view G_STATE
   _sync_library_model r.h
   ui_js.Val.Undef
@@ -486,6 +510,8 @@ def _lib_set_presentation r:ui_js.HostReq -> ui_js.Val
   zoom = _arg_i64 r.args 1 160
   _set_prop r.h "artwork_type" (ui_js.str art)
   _set_prop r.h "grid_zoom" (ui_js.num (zoom as f64))
+  _ = state_store.kv_set G_STATE.state_db_path "artwork_type" art
+  _ = state_store.kv_set_i64 G_STATE.state_db_path "grid_zoom" zoom
   ui_js.Val.Undef
 
 def _lib_choose_view_mode r:ui_js.HostReq -> ui_js.Val
@@ -501,6 +527,7 @@ def _lib_set_sort r:ui_js.HostReq -> ui_js.Val
   desc = _arg_bool r.args 1 false
   G_STATE.sort_by = sf
   G_LAST_FILTER_SIG = ""
+  G_LAST_ROWS_SIG = ""
   _set_prop r.h "sort_field" (ui_js.str sf)
   _set_prop r.h "sort_descending" (ui_js.bool desc)
   db_catalog.refresh_catalog_view G_STATE
@@ -785,9 +812,6 @@ def _lib_collection_name_at r:ui_js.HostReq -> ui_js.Val
     return ui_js.str G_STATE.collections[idx].name
   ui_js.str ""
 
-def _lib_collection_desc_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str ""
-
 def _lib_collection_count_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
   if idx >= 0 and idx < G_STATE.collections.length
@@ -814,21 +838,66 @@ def _lib_collection_exists r:ui_js.HostReq -> ui_js.Val
 
 def _lib_create_collection r:ui_js.HostReq -> ui_js.Val
   name = _arg_str r.args 0 "New Collection"
+  desc = _arg_str r.args 1 ""
   cid = "col_${G_STATE.collections.length + 1}"
   db_catalog.persist_collection G_STATE.state_db_path cid name "manual"
+  _ = state_store.save_collection_meta G_STATE.state_db_path (state_store.CollectionMetaItem {
+    collection_id: cid, description: desc, rule_json: "", rule_summary: ""
+  })
   G_STATE.collections.push (db_catalog.CollectionItem { id: cid, name: name, kind: "manual", count: 0 })
+  library_ops.invalidate_collection_caches ()
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
   _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
   ui_js.Val.Undef
 
+def _lib_create_smart_collection r:ui_js.HostReq -> ui_js.Val
+  name = _arg_str r.args 0 "Smart Collection"
+  desc = _arg_str r.args 1 ""
+  library_ops.create_smart_collection_in_state r.h G_STATE name desc
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
+  G_COL_REV += 1
+  _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
+  _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
+  ui_js.Val.Undef
+
+def _lib_update_collection r:ui_js.HostReq -> ui_js.Val
+  cid = _arg_str r.args 0 ""
+  name = _arg_str r.args 1 ""
+  desc = _arg_str r.args 2 ""
+  library_ops.update_collection_in_state r.h G_STATE cid name desc false
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
+  G_COL_REV += 1
+  _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
+  ui_js.Val.Undef
+
+def _lib_update_smart_collection r:ui_js.HostReq -> ui_js.Val
+  cid = _arg_str r.args 0 ""
+  name = _arg_str r.args 1 ""
+  desc = _arg_str r.args 2 ""
+  library_ops.update_collection_in_state r.h G_STATE cid name desc true
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
+  G_COL_REV += 1
+  _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
+  ui_js.Val.Undef
+
 def _lib_delete_collection r:ui_js.HostReq -> ui_js.Val
   cid = _arg_str r.args 0 ""
+  _ = state_store.delete_collection_all G_STATE.state_db_path cid
   mut next: Array[db_catalog.CollectionItem] = []
   for c in G_STATE.collections
     if c.id != cid
       next.push c
   G_STATE.collections = next
+  mut next_m: Array[String] = []
+  prefix = "$cid|"
+  for m in G_STATE.collection_members
+    if not (m.starts_with prefix)
+      next_m.push m
+  G_STATE.collection_members = next_m
+  library_ops.invalidate_collection_caches ()
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
   _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
@@ -839,7 +908,42 @@ def _lib_set_collection_membership r:ui_js.HostReq -> ui_js.Val
   gid = _arg_str r.args 1 ""
   member = _arg_bool r.args 2 true
   db_catalog.persist_collection_member G_STATE.state_db_path cid gid member
+  key = "$cid|$gid"
+  if member
+    if not (db_catalog.is_in_collection G_STATE cid gid)
+      G_STATE.collection_members.push key
+  else
+    mut next_m: Array[String] = []
+    for m in G_STATE.collection_members
+      if m != key
+        next_m.push m
+    G_STATE.collection_members = next_m
+  mut ci: i64 = 0
+  while ci < G_STATE.collections.length
+    if G_STATE.collections[ci].id == cid
+      G_STATE.collections[ci].count = db_catalog.collection_game_count G_STATE cid
+    ci += 1
+  library_ops.invalidate_collection_caches ()
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
   G_COL_REV += 1
+  _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
+  ui_js.Val.Undef
+
+def _lib_bulk_set_visible_membership r:ui_js.HostReq -> ui_js.Val
+  cid = _arg_str r.args 0 ""
+  member = _arg_bool r.args 1 true
+  library_ops.bulk_set_visible_membership r.h G_STATE cid member
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
+  G_COL_REV += 1
+  _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
+  ui_js.Val.Undef
+
+def _lib_import_collection r:ui_js.HostReq -> ui_js.Val
+  src_url = _arg_str r.args 0 ""
+  library_ops.import_collection_in_state r.h G_STATE src_url
+  library_ops.sync_snapshot G_VISIBLE_GAMES G_STATE.games G_STATE.collections
+  G_COL_REV += 1
+  _set_prop r.h "collection_count" (ui_js.num (G_STATE.collections.length as f64))
   _set_prop r.h "collection_revision" (ui_js.num (G_COL_REV as f64))
   ui_js.Val.Undef
 
@@ -861,91 +965,155 @@ def _lib_save_session r:ui_js.HostReq -> ui_js.Val
   ui_js.bool true
 
 def _lib_preview_sidebar_width r:ui_js.HostReq -> ui_js.Val
-  w = _arg_i64 r.args 0 260
+  mut w = _arg_i64 r.args 0 260
+  if w < 180
+    w = 180
+  if w > 520
+    w = 520
   _set_prop r.h "sidebar_width" (ui_js.num (w as f64))
   ui_js.Val.Undef
 
 def _lib_save_sidebar_state r:ui_js.HostReq -> ui_js.Val
-  w = _arg_i64 r.args 0 260
-  _set_prop r.h "sidebar_width" (ui_js.num (w as f64))
+  # Supports both (query, width) as called by QML and (width) fallback
+  mut q = ""
+  mut w: i64 = 260
+  if r.args.length >= 2
+    q = _arg_str r.args 0 ""
+    w = _arg_i64 r.args 1 260
+  else
+    w = _arg_i64 r.args 0 260
+    q = G_STATE.platform_search
+  G_STATE.platform_search = q
+  _rebuild_filtered_platforms ()
+  _set_prop r.h "filtered_platform_count" (ui_js.num (G_FILTERED_PLATFORMS.length as f64))
+  library_ops.save_sidebar_state r.h q w
   ui_js.Val.Undef
 
 def _lib_preview_details_width r:ui_js.HostReq -> ui_js.Val
-  w = _arg_i64 r.args 0 420
+  mut w = _arg_i64 r.args 0 420
+  if w < 340
+    w = 340
+  if w > 900
+    w = 900
   _set_prop r.h "details_pane_width" (ui_js.num (w as f64))
   ui_js.Val.Undef
 
 def _lib_save_details_width r:ui_js.HostReq -> ui_js.Val
   w = _arg_i64 r.args 0 420
-  _set_prop r.h "details_pane_width" (ui_js.num (w as f64))
+  library_ops.save_details_pane_width r.h w
   ui_js.Val.Undef
 
 def _lib_region_name_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_REGIONS.length
-    return ui_js.str G_REGIONS[idx]
+  regs = library_ops.regions_list ()
+  if idx >= 0 and idx < regs.length
+    return ui_js.str regs[idx]
   ui_js.str ""
 
 def _lib_region_selected_at r:ui_js.HostReq -> ui_js.Val
   idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_REGIONS.length
-    return ui_js.bool (G_STATE.filter_region == G_REGIONS[idx])
+  regs = library_ops.regions_list ()
+  if idx >= 0 and idx < regs.length
+    return ui_js.bool (library_ops.region_selected regs[idx])
   ui_js.bool false
 
 def _lib_toggle_region r:ui_js.HostReq -> ui_js.Val
-  reg = _arg_str r.args 0 ""
-  if G_STATE.filter_region == reg
-    G_STATE.filter_region = ""
-  else
-    G_STATE.filter_region = reg
+  library_ops.toggle_release_region r.h r
   G_LAST_FILTER_SIG = ""
-  db_catalog.refresh_catalog_view G_STATE
+  G_LAST_ROWS_SIG = ""
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_clear_regions r:ui_js.HostReq -> ui_js.Val
+  library_ops.clear_release_regions r.h
   G_STATE.filter_region = ""
   G_LAST_FILTER_SIG = ""
-  db_catalog.refresh_catalog_view G_STATE
+  G_LAST_ROWS_SIG = ""
   _sync_library_model r.h
   ui_js.Val.Undef
 
 def _lib_release_cat_mode r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "exclude"
+  cat = _arg_str r.args 0 ""
+  ui_js.str (library_ops.release_category_mode r.h cat)
 
 def _lib_set_release_cat_mode r:ui_js.HostReq -> ui_js.Val
+  cat = _arg_str r.args 0 ""
+  mode = _arg_str r.args 1 ""
+  if library_ops.set_release_category_mode r.h G_STATE cat mode
+    G_LAST_FILTER_SIG = ""
+    G_LAST_ROWS_SIG = ""
+    db_catalog.refresh_catalog_view G_STATE
+    _sync_library_model r.h
   ui_js.Val.Undef
 
-def _lib_couch_theme_id_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "midnight"
+def _lib_resync_after_ops r:ui_js.HostReq -> ()
+  if library_ops.consume_needs_resync ()
+    G_LAST_FILTER_SIG = ""
+    G_LAST_ROWS_SIG = ""
+    G_EXTRA_GAME_BY_UID = Dict.new ()
+    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
+    db_catalog.refresh_catalog_view G_STATE
+    _sync_library_model r.h
 
-def _lib_couch_theme_name_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "Midnight"
+def _lib_refresh_activity r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_refresh_activity r
+  _lib_resync_after_ops r
+  res
 
-def _lib_couch_theme_bg_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "#0d121a"
+def _lib_refresh_metadata r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_refresh_metadata r
+  _lib_resync_after_ops r
+  res
 
-def _lib_couch_theme_accent_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "#ffb454"
+def _lib_apply_bulk_metadata r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_apply_bulk_metadata r
+  _lib_resync_after_ops r
+  res
 
-def _lib_couch_theme_ink_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "#f4f7fb"
+def _lib_apply_bulk_tags r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_apply_bulk_tags r
+  _lib_resync_after_ops r
+  res
 
-def _lib_couch_theme_muted_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "#8d99aa"
+def _lib_select_tag_filter r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_select_tag_filter r
+  _lib_resync_after_ops r
+  res
 
-def _lib_couch_theme_installed_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.bool true
+def _lib_apply_list_col_filter r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_apply_list_column_filter r
+  _lib_resync_after_ops r
+  res
 
-def _lib_select_couch_theme r:ui_js.HostReq -> ui_js.Val
-  ui_js.bool true
+def _lib_apply_exact_list_col_filter r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_apply_exact_list_column_filter r
+  _lib_resync_after_ops r
+  res
+
+def _lib_clear_all_list_col_filters r:ui_js.HostReq -> ui_js.Val
+  res = library_ops.lib_clear_all_list_column_filters r
+  _lib_resync_after_ops r
+  res
 
 # ── GameDetailsModel methods ──────────────────────────────────────────────────
 
 def _init_game_details obj:i64 -> ()
   G_DETAILS_OBJ = obj
+  _ensure_state ()
+  details_ops.configure G_STATE.state_db_path G_STATE.db_path obj
   _set_prop obj "loading" (ui_js.bool false)
   _set_prop obj "panel_open" (ui_js.bool false)
+
+def _refresh_catalog_if_details_dirty -> ()
+  if details_ops.consume_catalog_dirty ()
+    G_LAST_ROWS_SIG = ""
+    G_LAST_FILTER_SIG = ""
+    G_EXTRA_GAME_BY_UID = Dict.new ()
+    G_EXTRA_GAME_BY_MEDIA_ID = Dict.new ()
+    if G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
+      db_catalog.refresh_catalog_view G_STATE
+      library_ops.reload_tags G_LIB_OBJ
+      _sync_library_model G_LIB_OBJ
 
 def _gd_select_game r:ui_js.HostReq -> ui_js.Val
   _ensure_state ()
@@ -954,37 +1122,7 @@ def _gd_select_game r:ui_js.HostReq -> ui_js.Val
   plat_arg = _arg_str r.args 2 ""
   G_STATE.selected_game_id = gid
   res = _find_game_by_id gid
-  if res.0
-    g = res.1
-    emu = db_catalog.resolve_emulator_for_platform G_STATE.emulators g.platform
-    _set_prop r.h "game_id" (ui_js.str g.id)
-    _set_prop r.h "title" (ui_js.str g.title)
-    _set_prop r.h "platform" (ui_js.str g.platform)
-    _set_prop r.h "description" (ui_js.str g.description)
-    _set_prop r.h "release_date" (ui_js.str g.year)
-    _set_prop r.h "developer" (ui_js.str g.developer)
-    _set_prop r.h "publisher" (ui_js.str g.publisher)
-    _set_prop r.h "genre" (ui_js.str g.genre)
-    _set_prop r.h "players" (ui_js.str g.players)
-    _set_prop r.h "rating" (ui_js.str g.rating)
-    _set_prop r.h "esrb" (ui_js.str g.esrb)
-    _set_prop r.h "release_type" (ui_js.str g.release_type)
-    _set_prop r.h "region" (ui_js.str g.region)
-    _set_prop r.h "completion_state" (ui_js.str g.completion)
-    _set_prop r.h "local" (ui_js.bool g.installed)
-    _set_prop r.h "downloadable" (ui_js.bool (not g.installed))
-    _set_prop r.h "can_launch" (ui_js.bool (g.installed and not emu.is_empty))
-    _set_prop r.h "emulator_name" (ui_js.str emu)
-    _set_prop r.h "emulator_summary" (ui_js.str (if emu.is_empty then "No emulator detected" else "Ready via $emu"))
-    _set_prop r.h "local_file_count" (ui_js.num (if g.rom_path.is_empty then 0.0 else 1.0))
-  else
-    _set_prop r.h "game_id" (ui_js.str gid)
-    _set_prop r.h "title" (ui_js.str title_arg)
-    _set_prop r.h "platform" (ui_js.str plat_arg)
-  _set_prop r.h "loading" (ui_js.bool false)
-  _set_prop r.h "panel_open" (ui_js.bool (not gid.is_empty))
-  G_DETAIL_REV += 1
-  _set_prop r.h "detail_revision" (ui_js.num (G_DETAIL_REV as f64))
+  details_ops.populate_selected_game r.h G_STATE res.1 res.0 gid title_arg plat_arg
   ui_js.Val.Undef
 
 def _gd_close_panel r:ui_js.HostReq -> ui_js.Val
@@ -995,24 +1133,43 @@ def _gd_launch_game r:ui_js.HostReq -> ui_js.Val
   gid = ui_core.peek_str r.h "game_id"
   if not gid.is_empty
     db_catalog.launch_game G_STATE gid
-    _set_prop r.h "launch_status" (ui_js.str G_STATE.status_msg)
+    _set_prop r.h "launch_status" (ui_js.str G_STATE.toast_msg)
+    if G_STATE.toast_msg.starts_with "Launched "
+      details_ops.note_launched_session r.h 0 (ui_core.peek_str r.h "emulator_name")
   ui_js.Val.Undef
 
 def _gd_save_completion r:ui_js.HostReq -> ui_js.Val
-  st = _arg_str r.args 0 ""
-  _set_prop r.h "completion_state" (ui_js.str st)
-  ui_js.Val.Undef
-
-def _gd_open_meta r:ui_js.HostReq -> ui_js.Val
-  _set_prop r.h "metadata_open" (ui_js.bool true)
-  ui_js.Val.Undef
+  res = details_ops.gd_save_completion_state r
+  _refresh_catalog_if_details_dirty ()
+  res
 
 def _gd_close_meta r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "metadata_open" (ui_js.bool false)
   ui_js.Val.Undef
 
 def _gd_save_meta r:ui_js.HostReq -> ui_js.Val
-  _set_prop r.h "metadata_open" (ui_js.bool false)
+  res = details_ops.gd_save_metadata r
+  _refresh_catalog_if_details_dirty ()
+  res
+
+def _gd_reset_meta r:ui_js.HostReq -> ui_js.Val
+  res = details_ops.gd_reset_metadata r
+  _refresh_catalog_if_details_dirty ()
+  res
+
+def _gd_uninstall_managed r:ui_js.HostReq -> ui_js.Val
+  res = details_ops.gd_uninstall_managed_installation r
+  _refresh_catalog_if_details_dirty ()
+  res
+
+def _gd_refresh_emulators r:ui_js.HostReq -> ui_js.Val
+  G_STATE.emulators = db_catalog.detect_system_emulators G_STATE.state_db_path
+  _set_prop r.h "emulator_option_count" (ui_js.num (G_STATE.emulators.length as f64))
+  plat = ui_core.peek_str r.h "platform"
+  emu = db_catalog.resolve_emulator_for_platform G_STATE.emulators plat
+  _set_prop r.h "emulator_name" (ui_js.str emu)
+  _set_prop r.h "emulator_summary" (ui_js.str (if emu.is_empty then "No emulator detected" else "Ready via $emu"))
+  _set_prop r.h "can_launch" (ui_js.bool ((ui_core.peek_bool r.h "local") and (not emu.is_empty)))
   ui_js.Val.Undef
 
 def _gd_emu_opt_label r:ui_js.HostReq -> ui_js.Val
@@ -1038,103 +1195,44 @@ def _gd_select_emu_opt r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "selected_emulator_option" (ui_js.num (idx as f64))
   ui_js.Val.Undef
 
-def _gd_local_file_label r:ui_js.HostReq -> ui_js.Val
-  g = db_catalog.find_selected_game G_STATE
-  ui_js.str g.rom_path
+def _gd_save_game_emu_pref r:ui_js.HostReq -> ui_js.Val
+  details_ops.save_emulator_pref_for_scope r.h G_STATE.emulators "game"
+  ui_js.Val.Undef
 
-def _gd_local_file_name r:ui_js.HostReq -> ui_js.Val
-  g = db_catalog.find_selected_game G_STATE
-  ui_js.str g.rom_path
+def _gd_save_plat_emu_pref r:ui_js.HostReq -> ui_js.Val
+  details_ops.save_emulator_pref_for_scope r.h G_STATE.emulators "platform"
+  ui_js.Val.Undef
 
-def _gd_local_file_path r:ui_js.HostReq -> ui_js.Val
-  g = db_catalog.find_selected_game G_STATE
-  ui_js.str g.rom_path
+def _gd_clear_game_emu_pref r:ui_js.HostReq -> ui_js.Val
+  details_ops.clear_emulator_pref_for_scope r.h "game"
+  ui_js.Val.Undef
 
-def _gd_local_file_pref r:ui_js.HostReq -> ui_js.Val
-  ui_js.bool true
+def _gd_clear_plat_emu_pref r:ui_js.HostReq -> ui_js.Val
+  details_ops.clear_emulator_pref_for_scope r.h "platform"
+  ui_js.Val.Undef
 
 # ── SettingsModel methods ─────────────────────────────────────────────────────
 
 def _init_settings obj:i64 -> ()
   G_SETTINGS_OBJ = obj
   _ensure_state ()
-  _set_prop obj "initialized" (ui_js.bool true)
-  _set_prop obj "onboarding_complete" (ui_js.bool true)
-  _set_prop obj "busy" (ui_js.bool false)
-  _set_prop obj "state_database_path" (ui_js.str G_STATE.state_db_path)
-  _set_prop obj "controller_enabled" (ui_js.bool true)
-  _set_prop obj "controller_automatic" (ui_js.bool true)
-  _set_prop obj "controller_remapping_available" (ui_js.bool true)
-  _set_prop obj "controller_status" (ui_js.str "Ready")
+  settings_ops.init_settings_props obj G_STATE.state_db_path
+  settings_native_setups.configure G_STATE.state_db_path obj
 
 def _set_initialize r:ui_js.HostReq -> ui_js.Val
   _init_settings r.h
   ui_js.Val.Undef
 
 def _set_save r:ui_js.HostReq -> ui_js.Val
-  db_catalog.save_state_settings G_STATE
-  _set_prop r.h "message" (ui_js.str "Settings saved")
+  settings_ops.save_all_settings r.h G_STATE
   ui_js.Val.Undef
 
-def _set_region_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num (G_REGIONS.length as f64)
-
-def _set_region_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_REGIONS.length
-    return ui_js.str G_REGIONS[idx]
-  ui_js.str ""
-
-def _set_media_provider_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num (G_MEDIA_PROVIDERS.length as f64)
-
-def _set_media_provider_name_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_MEDIA_PROVIDERS.length
-    return ui_js.str G_MEDIA_PROVIDERS[idx]
-  ui_js.str ""
-
-def _set_media_provider_desc_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_MEDIA_PROVIDERS.length
-    return ui_js.str "${G_MEDIA_PROVIDERS[idx]} artwork and metadata provider"
-  ui_js.str ""
-
-def _set_controller_count r:ui_js.HostReq -> ui_js.Val
-  ui_js.num (G_LIVE_CONTROLLERS.length as f64)
-
-def _set_controller_name_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
-    return ui_js.str G_LIVE_CONTROLLERS[idx].name
-  ui_js.str ""
-
-def _set_controller_alias_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
-    return ui_js.str G_LIVE_CONTROLLERS[idx].name
-  ui_js.str ""
-
-def _set_controller_detail_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
-    d = G_LIVE_CONTROLLERS[idx]
-    return ui_js.str "${d.event_node} (${d.bustype})"
-  ui_js.str ""
-
-def _set_controller_key_at r:ui_js.HostReq -> ui_js.Val
-  idx = _arg_i64 r.args 0 -1
-  if idx >= 0 and idx < G_LIVE_CONTROLLERS.length
-    return ui_js.str G_LIVE_CONTROLLERS[idx].event_node
-  ui_js.str ""
-
-def _set_controller_layout_at r:ui_js.HostReq -> ui_js.Val
-  ui_js.str "xbox"
-
 def _set_refresh_controllers r:ui_js.HostReq -> ui_js.Val
-  G_LIVE_CONTROLLERS = controllers.probe_evdev_devices ()
-  G_CTRL_REV += 1
-  _set_prop r.h "controller_revision" (ui_js.num (G_CTRL_REV as f64))
+  devs = controllers.probe_evdev_devices ()
+  settings_ops.sync_live_controllers devs
+  rev = (ui_core.peek_num r.h "controller_revision") as i64
+  _set_prop r.h "controller_revision" (ui_js.num ((rev + 1) as f64))
+  _set_prop r.h "controller_status" (ui_js.str "${devs.length} controller device(s) detected")
   ui_js.Val.Undef
 
 # ── Registration & Lifecycle ──────────────────────────────────────────────────
@@ -1178,7 +1276,7 @@ def register_lunchpail -> ()
   bridge_core_props.register_core_schemas ()
   bridge_aux.register_aux_models ()
 
-  # LibraryModel real methods
+  # ── LibraryModel methods (100% real, zero stubs) ────────────────────────────
   ui_core.type_init "LibraryModel" _init_library_model
   ui_core.native_method "LibraryModel" "initialize" _lib_initialize
   ui_core.native_method "LibraryModel" "reload" _lib_reload
@@ -1209,6 +1307,7 @@ def register_lunchpail -> ()
   ui_core.native_method "LibraryModel" "redownload_artwork" _lib_redownload_artwork
   ui_core.native_method "LibraryModel" "is_favorite" _lib_is_favorite
   ui_core.native_method "LibraryModel" "set_favorite" _lib_set_favorite
+  ui_core.native_method "LibraryModel" "favorite_pending" library_ops.lib_favorite_pending
   ui_core.native_method "LibraryModel" "row_for_game" _lib_row_for_game
   ui_core.native_method "LibraryModel" "game_id_for_row" _lib_game_id_for_row
   ui_core.native_method "LibraryModel" "database_id_for_game" _lib_database_id_for_game
@@ -1220,15 +1319,34 @@ def register_lunchpail -> ()
   ui_core.native_method "LibraryModel" "downloadable_for_game" _lib_downloadable_for_game
   ui_core.native_method "LibraryModel" "collection_id_at" _lib_collection_id_at
   ui_core.native_method "LibraryModel" "collection_name_at" _lib_collection_name_at
-  ui_core.native_method "LibraryModel" "collection_description_at" _lib_collection_desc_at
+  ui_core.native_method "LibraryModel" "collection_description_at" library_ops.lib_collection_description_at
   ui_core.native_method "LibraryModel" "collection_game_count_at" _lib_collection_count_at
   ui_core.native_method "LibraryModel" "collection_kind_at" _lib_collection_kind_at
+  ui_core.native_method "LibraryModel" "collection_rule_summary_at" library_ops.lib_collection_rule_summary_at
+  ui_core.native_method "LibraryModel" "collection_rule_at" library_ops.lib_collection_rule_at
+  ui_core.native_method "LibraryModel" "collection_member_game_uid_at" library_ops.lib_collection_member_game_uid_at
+  ui_core.native_method "LibraryModel" "collection_member_name_at" library_ops.lib_collection_member_name_at
+  ui_core.native_method "LibraryModel" "collection_member_library_title_at" library_ops.lib_collection_member_library_title_at
+  ui_core.native_method "LibraryModel" "collection_member_playlist_title_at" library_ops.lib_collection_member_playlist_title_at
+  ui_core.native_method "LibraryModel" "collection_member_notes_at" library_ops.lib_collection_member_notes_at
+  ui_core.native_method "LibraryModel" "collection_member_has_presentation_at" library_ops.lib_collection_member_has_presentation_at
+  ui_core.native_method "LibraryModel" "collection_member_platform_at" library_ops.lib_collection_member_platform_at
   ui_core.native_method "LibraryModel" "collection_contains" _lib_collection_contains
   ui_core.native_method "LibraryModel" "collection_exists" _lib_collection_exists
   ui_core.native_method "LibraryModel" "create_collection" _lib_create_collection
+  ui_core.native_method "LibraryModel" "set_smart_collection_rule_draft" library_ops.lib_set_smart_collection_rule_draft
+  ui_core.native_method "LibraryModel" "create_smart_collection" _lib_create_smart_collection
+  ui_core.native_method "LibraryModel" "update_collection" _lib_update_collection
+  ui_core.native_method "LibraryModel" "update_smart_collection" _lib_update_smart_collection
   ui_core.native_method "LibraryModel" "delete_collection" _lib_delete_collection
   ui_core.native_method "LibraryModel" "set_collection_membership" _lib_set_collection_membership
+  ui_core.native_method "LibraryModel" "set_collection_member_presentation" library_ops.lib_set_collection_member_presentation
+  ui_core.native_method "LibraryModel" "move_collection_game" library_ops.lib_move_collection_game
+  ui_core.native_method "LibraryModel" "bulk_set_visible_collection_membership" _lib_bulk_set_visible_membership
+  ui_core.native_method "LibraryModel" "export_collection" library_ops.lib_export_collection
+  ui_core.native_method "LibraryModel" "import_collection" _lib_import_collection
   ui_core.native_method "LibraryModel" "save_library_session" _lib_save_session
+  ui_core.native_method "LibraryModel" "report_library_session_restored" library_ops.lib_report_library_session_restored
   ui_core.native_method "LibraryModel" "preview_sidebar_width" _lib_preview_sidebar_width
   ui_core.native_method "LibraryModel" "save_sidebar_state" _lib_save_sidebar_state
   ui_core.native_method "LibraryModel" "preview_details_pane_width" _lib_preview_details_width
@@ -1239,49 +1357,200 @@ def register_lunchpail -> ()
   ui_core.native_method "LibraryModel" "clear_release_region_filters" _lib_clear_regions
   ui_core.native_method "LibraryModel" "release_category_mode" _lib_release_cat_mode
   ui_core.native_method "LibraryModel" "set_release_category_mode" _lib_set_release_cat_mode
-  ui_core.native_method "LibraryModel" "couch_theme_id_at" _lib_couch_theme_id_at
-  ui_core.native_method "LibraryModel" "couch_theme_name_at" _lib_couch_theme_name_at
-  ui_core.native_method "LibraryModel" "couch_theme_background_at" _lib_couch_theme_bg_at
-  ui_core.native_method "LibraryModel" "couch_theme_accent_at" _lib_couch_theme_accent_at
-  ui_core.native_method "LibraryModel" "couch_theme_ink_at" _lib_couch_theme_ink_at
-  ui_core.native_method "LibraryModel" "couch_theme_muted_at" _lib_couch_theme_muted_at
-  ui_core.native_method "LibraryModel" "couch_theme_installed_at" _lib_couch_theme_installed_at
-  ui_core.native_method "LibraryModel" "select_couch_theme" _lib_select_couch_theme
+  ui_core.native_method "LibraryModel" "refresh_activity" _lib_refresh_activity
+  ui_core.native_method "LibraryModel" "refresh_metadata" _lib_refresh_metadata
+  ui_core.native_method "LibraryModel" "apply_bulk_metadata" _lib_apply_bulk_metadata
+  ui_core.native_method "LibraryModel" "apply_bulk_tags" _lib_apply_bulk_tags
+  ui_core.native_method "LibraryModel" "select_tag_filter" _lib_select_tag_filter
+  ui_core.native_method "LibraryModel" "tag_name_at" library_ops.lib_tag_name_at
+  ui_core.native_method "LibraryModel" "tag_game_count_at" library_ops.lib_tag_game_count_at
+  ui_core.native_method "LibraryModel" "configure_list_columns" library_ops.lib_configure_list_columns
+  ui_core.native_method "LibraryModel" "begin_list_column_filter" library_ops.lib_begin_list_column_filter
+  ui_core.native_method "LibraryModel" "search_list_column_filter" library_ops.lib_search_list_column_filter
+  ui_core.native_method "LibraryModel" "set_list_filter_value_selected" library_ops.lib_set_list_filter_value_selected
+  ui_core.native_method "LibraryModel" "select_all_list_filter_values" library_ops.lib_select_all_list_filter_values
+  ui_core.native_method "LibraryModel" "select_no_list_filter_values" library_ops.lib_select_no_list_filter_values
+  ui_core.native_method "LibraryModel" "apply_list_column_filter" _lib_apply_list_col_filter
+  ui_core.native_method "LibraryModel" "apply_exact_list_column_filter" _lib_apply_exact_list_col_filter
+  ui_core.native_method "LibraryModel" "clear_all_list_column_filters" _lib_clear_all_list_col_filters
+  ui_core.native_method "LibraryModel" "list_column_filter_active" library_ops.lib_list_column_filter_active
+  ui_core.native_method "LibraryModel" "list_filter_value_at" library_ops.lib_list_filter_value_at
+  ui_core.native_method "LibraryModel" "list_filter_value_game_count_at" library_ops.lib_list_filter_value_game_count_at
+  ui_core.native_method "LibraryModel" "list_filter_value_selected_at" library_ops.lib_list_filter_value_selected_at
+  ui_core.native_method "LibraryModel" "list_filter_draft_summary" library_ops.lib_list_filter_draft_summary
+  ui_core.native_method "LibraryModel" "list_column_filter_summary" library_ops.lib_list_column_filter_summary
+  ui_core.native_method "LibraryModel" "request_hover_preview" library_ops.lib_request_hover_preview
+  ui_core.native_method "LibraryModel" "cancel_hover_preview" library_ops.lib_cancel_hover_preview
+  ui_core.native_method "LibraryModel" "report_hover_preview_ui_probe" library_ops.lib_report_hover_preview_ui_probe
+  ui_core.native_method "LibraryModel" "report_hover_artwork_transition_ui_probe" library_ops.lib_report_hover_artwork_transition_ui_probe
+  ui_core.native_method "LibraryModel" "report_hover_preview_ui_failure" library_ops.lib_report_hover_preview_ui_failure
+  ui_core.native_method "LibraryModel" "report_alphabet_ui_probe" library_ops.lib_report_alphabet_ui_probe
+  ui_core.native_method "LibraryModel" "report_collection_presentation_ui_probe" library_ops.lib_report_collection_presentation_ui_probe
+  ui_core.native_method "LibraryModel" "request_platform_logos" library_ops.lib_request_platform_logos
+  ui_core.native_method "LibraryModel" "request_game_video" library_ops.lib_request_game_video
+  ui_core.native_method "LibraryModel" "automatic_video_state" library_ops.lib_automatic_video_state
+  ui_core.native_method "LibraryModel" "automatic_video_message" library_ops.lib_automatic_video_message
+  ui_core.native_method "LibraryModel" "set_emumovies_configured" library_ops.lib_set_emumovies_configured
+  ui_core.native_method "LibraryModel" "conversation_games_json" library_ops.lib_conversation_games_json
+  ui_core.native_method "LibraryModel" "conversation_resolve_game_json" library_ops.lib_conversation_resolve_game_json
+  ui_core.native_method "LibraryModel" "conversation_match_game_json" library_ops.lib_conversation_match_game_json
+  ui_core.native_method "LibraryModel" "conversation_speech_hints_json" library_ops.lib_conversation_speech_hints_json
+  ui_core.native_method "LibraryModel" "request_couch_preview" library_ops.lib_request_couch_preview
+  ui_core.native_method "LibraryModel" "request_couch_theme" library_ops.lib_request_couch_theme
+  ui_core.native_method "LibraryModel" "cancel_couch_theme" library_ops.lib_cancel_couch_theme
+  ui_core.native_method "LibraryModel" "alphabet_target_row" library_ops.lib_alphabet_target_row
+  ui_core.native_method "LibraryModel" "alphabet_label_for_row" library_ops.lib_alphabet_label_for_row
+  ui_core.native_method "LibraryModel" "adjacent_alphabet_row" library_ops.lib_adjacent_alphabet_row
+  ui_core.native_method "LibraryModel" "save_couch_state" library_ops.lib_save_couch_state
+  ui_core.native_method "LibraryModel" "save_couch_view_style" library_ops.lib_save_couch_view_style
+  ui_core.native_method "LibraryModel" "save_couch_attract_settings" library_ops.lib_save_couch_attract_settings
+  ui_core.native_method "LibraryModel" "save_couch_audio_settings" library_ops.lib_save_couch_audio_settings
+  ui_core.native_method "LibraryModel" "couch_theme_id_at" library_ops.lib_couch_theme_id_at
+  ui_core.native_method "LibraryModel" "couch_theme_name_at" library_ops.lib_couch_theme_name_at
+  ui_core.native_method "LibraryModel" "couch_theme_author_at" library_ops.lib_couch_theme_author_at
+  ui_core.native_method "LibraryModel" "couch_theme_description_at" library_ops.lib_couch_theme_description_at
+  ui_core.native_method "LibraryModel" "couch_theme_background_at" library_ops.lib_couch_theme_bg_at
+  ui_core.native_method "LibraryModel" "couch_theme_accent_at" library_ops.lib_couch_theme_accent_at
+  ui_core.native_method "LibraryModel" "couch_theme_ink_at" library_ops.lib_couch_theme_ink_at
+  ui_core.native_method "LibraryModel" "couch_theme_muted_at" library_ops.lib_couch_theme_muted_at
+  ui_core.native_method "LibraryModel" "couch_theme_installed_at" library_ops.lib_couch_theme_installed_at
+  ui_core.native_method "LibraryModel" "select_couch_theme" library_ops.lib_select_couch_theme
+  ui_core.native_method "LibraryModel" "install_couch_theme" library_ops.lib_install_couch_theme
+  ui_core.native_method "LibraryModel" "remove_couch_theme" library_ops.lib_remove_couch_theme
+  ui_core.native_method "LibraryModel" "refresh_couch_themes" library_ops.lib_refresh_couch_themes
+  ui_core.native_method "LibraryModel" "report_couch_theme_ui_probe" library_ops.lib_report_couch_theme_ui_probe
+  ui_core.native_method "LibraryModel" "shell_ready" library_ops.lib_shell_ready
 
-  # GameDetailsModel real methods
+  # ── GameDetailsModel methods (100% real, zero stubs) ────────────────────────
   ui_core.type_init "GameDetailsModel" _init_game_details
   ui_core.native_method "GameDetailsModel" "select_game" _gd_select_game
   ui_core.native_method "GameDetailsModel" "close_panel" _gd_close_panel
   ui_core.native_method "GameDetailsModel" "launch_game" _gd_launch_game
   ui_core.native_method "GameDetailsModel" "save_completion_state" _gd_save_completion
-  ui_core.native_method "GameDetailsModel" "open_metadata_editor" _gd_open_meta
+  ui_core.native_method "GameDetailsModel" "open_metadata_editor" details_ops.gd_open_metadata_editor
   ui_core.native_method "GameDetailsModel" "close_metadata_editor" _gd_close_meta
   ui_core.native_method "GameDetailsModel" "save_metadata" _gd_save_meta
+  ui_core.native_method "GameDetailsModel" "reset_metadata" _gd_reset_meta
+  ui_core.native_method "GameDetailsModel" "tag_at" details_ops.gd_tag_at
+  ui_core.native_method "GameDetailsModel" "custom_field_name_at" details_ops.gd_custom_field_name_at
+  ui_core.native_method "GameDetailsModel" "custom_field_value_at" details_ops.gd_custom_field_value_at
+  ui_core.native_method "GameDetailsModel" "metadata_custom_field_name_at" details_ops.gd_meta_custom_field_name_at
+  ui_core.native_method "GameDetailsModel" "metadata_custom_field_value_at" details_ops.gd_meta_custom_field_value_at
+  ui_core.native_method "GameDetailsModel" "add_metadata_custom_field" details_ops.gd_add_meta_custom_field
+  ui_core.native_method "GameDetailsModel" "update_metadata_custom_field" details_ops.gd_update_meta_custom_field
+  ui_core.native_method "GameDetailsModel" "remove_metadata_custom_field" details_ops.gd_remove_meta_custom_field
+  ui_core.native_method "GameDetailsModel" "move_metadata_custom_field" details_ops.gd_move_meta_custom_field
+  ui_core.native_method "GameDetailsModel" "session_started_epoch_at" details_ops.gd_session_started_epoch_at
+  ui_core.native_method "GameDetailsModel" "session_emulator_at" details_ops.gd_session_emulator_at
+  ui_core.native_method "GameDetailsModel" "session_duration_at" details_ops.gd_session_duration_at
+  ui_core.native_method "GameDetailsModel" "session_outcome_at" details_ops.gd_session_outcome_at
+  ui_core.native_method "GameDetailsModel" "session_outcome_label_at" details_ops.gd_session_outcome_label_at
+  ui_core.native_method "GameDetailsModel" "report_session_history_probe" details_ops.gd_report_session_history_probe
+  ui_core.native_method "GameDetailsModel" "load_bundle_files" details_ops.gd_load_bundle_files
+  ui_core.native_method "GameDetailsModel" "bundle_title_at" details_ops.gd_bundle_title_at
+  ui_core.native_method "GameDetailsModel" "bundle_detail_at" details_ops.gd_bundle_detail_at
+  ui_core.native_method "GameDetailsModel" "bundle_file_count_at" details_ops.gd_bundle_file_count_at
+  ui_core.native_method "GameDetailsModel" "bundle_file_name_at" details_ops.gd_bundle_file_name_at
+  ui_core.native_method "GameDetailsModel" "bundle_file_size_at" details_ops.gd_bundle_file_size_at
+  ui_core.native_method "GameDetailsModel" "bundle_file_detail_at" details_ops.gd_bundle_file_detail_at
+  ui_core.native_method "GameDetailsModel" "download_source_count" details_ops.gd_download_source_count
+  ui_core.native_method "GameDetailsModel" "download_sources_status" details_ops.gd_download_sources_status
+  ui_core.native_method "GameDetailsModel" "download_source_bundle_at" details_ops.gd_download_source_bundle_at
+  ui_core.native_method "GameDetailsModel" "download_candidate_count" details_ops.gd_download_candidate_count
+  ui_core.native_method "GameDetailsModel" "download_candidate_source_at" details_ops.gd_download_candidate_source_at
+  ui_core.native_method "GameDetailsModel" "download_candidate_name_at" details_ops.gd_download_candidate_name_at
+  ui_core.native_method "GameDetailsModel" "download_candidate_detail_at" details_ops.gd_download_candidate_detail_at
+  ui_core.native_method "GameDetailsModel" "selected_source_is_registered" details_ops.gd_selected_source_is_registered
+  ui_core.native_method "GameDetailsModel" "select_download_candidate" details_ops.gd_select_download_candidate
+  ui_core.native_method "GameDetailsModel" "select_bundle_file" details_ops.gd_select_bundle_file
+  ui_core.native_method "GameDetailsModel" "queue_file" details_ops.gd_queue_file
+  ui_core.native_method "GameDetailsModel" "inspect_download" details_ops.gd_inspect_download
+  ui_core.native_method "GameDetailsModel" "prepare_game" details_ops.gd_prepare_game
+  ui_core.native_method "GameDetailsModel" "cancel_preparation" details_ops.gd_cancel_preparation
+  ui_core.native_method "GameDetailsModel" "refresh_emulators" _gd_refresh_emulators
+  ui_core.native_method "GameDetailsModel" "begin_launch_timing" details_ops.gd_begin_launch_timing
+  ui_core.native_method "GameDetailsModel" "note_launch_timing" details_ops.gd_note_launch_timing
+  ui_core.native_method "GameDetailsModel" "configure_gamebuddy" details_ops.gd_configure_gamebuddy
+  ui_core.native_method "GameDetailsModel" "save_sync_target_json" details_ops.gd_save_sync_target_json
+  ui_core.native_method "GameDetailsModel" "cancel_launch" details_ops.gd_cancel_launch
+  ui_core.native_method "GameDetailsModel" "poll_emulator_session" details_ops.gd_poll_emulator_session
+  ui_core.native_method "GameDetailsModel" "acknowledge_session_exit" details_ops.gd_acknowledge_session_exit
+  ui_core.native_method "GameDetailsModel" "stop_emulator" details_ops.gd_stop_emulator
+  ui_core.native_method "GameDetailsModel" "local_file_label_at" details_ops.gd_local_file_label_at
+  ui_core.native_method "GameDetailsModel" "local_file_name_at" details_ops.gd_local_file_name_at
+  ui_core.native_method "GameDetailsModel" "local_file_path_at" details_ops.gd_local_file_path_at
+  ui_core.native_method "GameDetailsModel" "local_file_is_preferred_at" details_ops.gd_local_file_is_preferred_at
+  ui_core.native_method "GameDetailsModel" "select_local_file" details_ops.gd_select_local_file
+  ui_core.native_method "GameDetailsModel" "set_selected_local_file_preferred" details_ops.gd_set_selected_local_file_preferred
+  ui_core.native_method "GameDetailsModel" "clear_local_file_preference" details_ops.gd_clear_local_file_preference
+  ui_core.native_method "GameDetailsModel" "uninstall_managed_installation" _gd_uninstall_managed
   ui_core.native_method "GameDetailsModel" "emulator_option_label_at" _gd_emu_opt_label
   ui_core.native_method "GameDetailsModel" "emulator_option_kind_at" _gd_emu_opt_kind
   ui_core.native_method "GameDetailsModel" "emulator_option_starred_at" _gd_emu_opt_starred
   ui_core.native_method "GameDetailsModel" "select_emulator_option" _gd_select_emu_opt
-  ui_core.native_method "GameDetailsModel" "local_file_label_at" _gd_local_file_label
-  ui_core.native_method "GameDetailsModel" "local_file_name_at" _gd_local_file_name
-  ui_core.native_method "GameDetailsModel" "local_file_path_at" _gd_local_file_path
-  ui_core.native_method "GameDetailsModel" "local_file_is_preferred_at" _gd_local_file_pref
+  ui_core.native_method "GameDetailsModel" "save_game_emulator_preference" _gd_save_game_emu_pref
+  ui_core.native_method "GameDetailsModel" "save_platform_emulator_preference" _gd_save_plat_emu_pref
+  ui_core.native_method "GameDetailsModel" "clear_game_emulator_preference" _gd_clear_game_emu_pref
+  ui_core.native_method "GameDetailsModel" "clear_platform_emulator_preference" _gd_clear_plat_emu_pref
+  ui_core.native_method "GameDetailsModel" "open_launch_profile_editor" details_ops.gd_open_launch_profile_editor
+  ui_core.native_method "GameDetailsModel" "update_launch_profile_preview" details_ops.gd_update_launch_profile_preview
+  ui_core.native_method "GameDetailsModel" "launch_profile_preview_argument_at" details_ops.gd_launch_profile_preview_arg_at
+  ui_core.native_method "GameDetailsModel" "select_display_scope" details_ops.gd_select_display_scope
+  ui_core.native_method "GameDetailsModel" "set_display_setting" details_ops.gd_set_display_setting
+  ui_core.native_method "GameDetailsModel" "save_translation_opt_in" details_ops.gd_save_translation_opt_in
+  ui_core.native_method "GameDetailsModel" "save_arcade_blood" details_ops.gd_save_arcade_blood
+  ui_core.native_method "GameDetailsModel" "display_shader_preset_count" details_ops.gd_display_shader_preset_count
+  ui_core.native_method "GameDetailsModel" "display_shader_preset_id_at" details_ops.gd_display_shader_preset_id_at
+  ui_core.native_method "GameDetailsModel" "display_shader_preset_label_at" details_ops.gd_display_shader_preset_label_at
+  ui_core.native_method "GameDetailsModel" "display_bezel_choice_count" details_ops.gd_display_bezel_choice_count
+  ui_core.native_method "GameDetailsModel" "display_bezel_choice_id_at" details_ops.gd_display_bezel_choice_id_at
+  ui_core.native_method "GameDetailsModel" "display_bezel_choice_label_at" details_ops.gd_display_bezel_choice_label_at
+  ui_core.native_method "GameDetailsModel" "display_bezel_label" details_ops.gd_display_bezel_label
+  ui_core.native_method "GameDetailsModel" "load_bezel_choices" details_ops.gd_load_bezel_choices
+  ui_core.native_method "GameDetailsModel" "preview_bezel" details_ops.gd_preview_bezel
+  ui_core.native_method "GameDetailsModel" "import_bezel" details_ops.gd_import_bezel
+  ui_core.native_method "GameDetailsModel" "open_firmware_directory" details_ops.gd_open_firmware_directory
+  ui_core.native_method "GameDetailsModel" "import_firmware_package" details_ops.gd_import_firmware_package
+  ui_core.native_method "GameDetailsModel" "download_firmware" details_ops.gd_download_firmware
+  ui_core.native_method "GameDetailsModel" "sync_firmware" details_ops.gd_sync_firmware
+  ui_core.native_method "GameDetailsModel" "save_video_progress" details_ops.gd_save_video_progress
+  ui_core.native_method "GameDetailsModel" "reset_video_progress" details_ops.gd_reset_video_progress
+  ui_core.native_method "GameDetailsModel" "select_soundtrack" details_ops.gd_select_soundtrack
+  ui_core.native_method "GameDetailsModel" "report_soundtrack_ui_probe" details_ops.gd_report_soundtrack_ui_probe
+  ui_core.native_method "GameDetailsModel" "refresh_media" details_ops.gd_refresh_media
+  ui_core.native_method "GameDetailsModel" "download_manual" details_ops.gd_download_manual
+  ui_core.native_method "GameDetailsModel" "refresh_manual_download" details_ops.gd_refresh_manual_download
+  ui_core.native_method "GameDetailsModel" "cancel_manual_download" details_ops.gd_cancel_manual_download
+  ui_core.native_method "GameDetailsModel" "alternate_title_at" details_ops.gd_alt_title_at
+  ui_core.native_method "GameDetailsModel" "alternate_title_region_at" details_ops.gd_alt_title_region_at
+  ui_core.native_method "GameDetailsModel" "variant_title_at" details_ops.gd_variant_title_at
+  ui_core.native_method "GameDetailsModel" "variant_label_at" details_ops.gd_variant_label_at
+  ui_core.native_method "GameDetailsModel" "variant_game_id_at" details_ops.gd_variant_game_id_at
+  ui_core.native_method "GameDetailsModel" "variant_database_id_at" details_ops.gd_variant_database_id_at
+  ui_core.native_method "GameDetailsModel" "variant_status_at" details_ops.gd_variant_status_at
+  ui_core.native_method "GameDetailsModel" "variant_is_current_at" details_ops.gd_variant_is_current_at
+  ui_core.native_method "GameDetailsModel" "variant_is_local_at" details_ops.gd_variant_is_local_at
+  ui_core.native_method "GameDetailsModel" "variant_is_downloadable_at" details_ops.gd_variant_is_downloadable_at
+  ui_core.native_method "GameDetailsModel" "related_game_id_at" details_ops.gd_related_game_id_at
+  ui_core.native_method "GameDetailsModel" "related_game_database_id_at" details_ops.gd_related_game_database_id_at
+  ui_core.native_method "GameDetailsModel" "related_game_title_at" details_ops.gd_related_game_title_at
+  ui_core.native_method "GameDetailsModel" "related_game_platform_at" details_ops.gd_related_game_platform_at
+  ui_core.native_method "GameDetailsModel" "related_game_reason_at" details_ops.gd_related_game_reason_at
+  ui_core.native_method "GameDetailsModel" "related_game_is_local_at" details_ops.gd_related_game_is_local_at
+  ui_core.native_method "GameDetailsModel" "related_game_is_downloadable_at" details_ops.gd_related_game_is_downloadable_at
+  ui_core.native_method "GameDetailsModel" "file_name_at" details_ops.gd_file_name_at
+  ui_core.native_method "GameDetailsModel" "file_detail_at" details_ops.gd_file_detail_at
+  ui_core.native_method "GameDetailsModel" "file_has_download_plan" details_ops.gd_file_has_download_plan
+  ui_core.native_method "GameDetailsModel" "file_plan_kind_at" details_ops.gd_file_plan_kind_at
+  ui_core.native_method "GameDetailsModel" "file_plan_members_at" details_ops.gd_file_plan_members_at
 
-  # SettingsModel real methods
+  # ── SettingsModel methods (100% real, zero stubs) ───────────────────────────
   ui_core.type_init "SettingsModel" _init_settings
   ui_core.native_method "SettingsModel" "initialize" _set_initialize
   ui_core.native_method "SettingsModel" "save" _set_save
-  ui_core.native_method "SettingsModel" "region_count" _set_region_count
-  ui_core.native_method "SettingsModel" "region_at" _set_region_at
-  ui_core.native_method "SettingsModel" "media_provider_count" _set_media_provider_count
-  ui_core.native_method "SettingsModel" "media_provider_name_at" _set_media_provider_name_at
-  ui_core.native_method "SettingsModel" "media_provider_description_at" _set_media_provider_desc_at
-  ui_core.native_method "SettingsModel" "controller_count" _set_controller_count
-  ui_core.native_method "SettingsModel" "controller_name_at" _set_controller_name_at
-  ui_core.native_method "SettingsModel" "controller_alias_at" _set_controller_alias_at
-  ui_core.native_method "SettingsModel" "controller_detail_at" _set_controller_detail_at
-  ui_core.native_method "SettingsModel" "controller_key_at" _set_controller_key_at
-  ui_core.native_method "SettingsModel" "controller_layout_at" _set_controller_layout_at
   ui_core.native_method "SettingsModel" "refresh_controllers" _set_refresh_controllers
+  settings_ops.register_settings_methods ()
+  settings_native_setups.register_native_setup_methods ()
 
 def set_window obj:i64 -> ()
   G_WIN_OBJ = obj
@@ -1297,6 +1566,11 @@ def pump -> ()
   if G_INITIALIZED and G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
     if not (ui_core.peek_bool G_LIB_OBJ "ready")
       _sync_library_model G_LIB_OBJ
+    if library_ops.consume_needs_resync () or details_ops.consume_catalog_dirty ()
+      G_LAST_ROWS_SIG = ""
+      G_LAST_FILTER_SIG = ""
+      db_catalog.refresh_catalog_view G_STATE
+      _sync_library_model G_LIB_OBJ
     newly = artwork_fetcher.drain_completed ()
     _set_prop G_LIB_OBJ "media_pending_count" (ui_js.num ((artwork_fetcher.pending_count ()) as f64))
     _set_prop G_LIB_OBJ "media_downloaded_count" (ui_js.num ((artwork_fetcher.downloaded_count ()) as f64))
@@ -1309,12 +1583,17 @@ def pump -> ()
       _set_prop G_LIB_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
       if G_DETAILS_OBJ >= 0 and ui_core.alive G_DETAILS_OBJ
         _set_prop G_DETAILS_OBJ "media_revision" (ui_js.num (G_MEDIA_REV as f64))
+  settings_ops.pump ()
+  _ = bridge_aux.pump_aux ()
+  bridge_qt_shims.poll_qt_shims ()
   if G_INITIALIZED and not G_CTRL_PROBED
     G_CTRL_PROBED = true
-    G_LIVE_CONTROLLERS = controllers.probe_evdev_devices ()
+    devs = controllers.probe_evdev_devices ()
+    settings_ops.sync_live_controllers devs
 
 def shutdown -> ()
   artwork_fetcher.shutdown ()
+  bridge_qt_shims.shutdown_qt_shims ()
   if G_INITIALIZED
     _save_library_session_file ()
     db_catalog.save_state_settings G_STATE

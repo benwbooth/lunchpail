@@ -1,0 +1,1585 @@
+## Full GameDetailsModel operations for Lunchpail:
+## Metadata override editing/reset, tags & custom fields, completion state & session history,
+## local file preferences & uninstall, emulator preferences & launch profiles,
+## display settings / RetroArch shader presets / bezels, firmware management,
+## supplemental media (video/manual/soundtrack), download bundles/candidates/preflight,
+## alternate names, regional variants, and related games from SQLite.
+import artwork
+import db_catalog
+import env
+import fs
+import json
+import process
+import state_store
+import string
+import time
+import ui_core
+import ui_js
+
+struct ShaderPresetItem
+  id: String
+  label: String
+
+struct BezelChoiceItem
+  id: String
+  label: String
+  path: String
+
+struct BundleEntry
+  title: String
+  detail: String
+  source: String
+  registered: bool
+  files: Array[BundleFileEntry]
+
+struct BundleFileEntry
+  name: String
+  size_str: String
+  detail: String
+  has_plan: bool
+  plan_kind: String
+  plan_members: String
+
+struct SoundtrackEntry
+  title: String
+  path: String
+  source: String
+
+# ── Module state ──────────────────────────────────────────────────────────────
+
+static mut G_STATE_DB: String = ""
+static mut G_CATALOG_DB: String = ""
+static mut G_DETAILS_OBJ: i64 = -1
+
+static mut G_CUR_GID: String = ""
+static mut G_CUR_TITLE: String = ""
+static mut G_CUR_PLATFORM: String = ""
+static mut G_CUR_LB_ID: i64 = 0
+
+static mut G_TAGS: Array[String] = []
+static mut G_CUSTOM_FIELDS: Array[state_store.CustomFieldItem] = []
+static mut G_DRAFT_CUSTOM_FIELDS: Array[state_store.CustomFieldItem] = []
+static mut G_SESSIONS: Array[state_store.GameSessionItem] = []
+static mut G_LOCAL_FILES: Array[state_store.LocalFileItem] = []
+static mut G_SELECTED_LOCAL_IDX: i64 = -1
+static mut G_ALT_NAMES: Array[state_store.AlternateNameItem] = []
+static mut G_VARIANTS: Array[state_store.GameVariantItem] = []
+static mut G_RELATED: Array[state_store.RelatedGameItem] = []
+static mut G_BUNDLES: Array[BundleEntry] = []
+static mut G_SELECTED_BUNDLE: i64 = -1
+static mut G_SELECTED_FILE: i64 = -1
+static mut G_SOUNDTRACKS: Array[SoundtrackEntry] = []
+static mut G_BEZEL_CHOICES: Array[BezelChoiceItem] = []
+static mut G_DISPLAY_SCOPE: String = "game"
+static mut G_LAUNCH_PREVIEW_ARGS: Array[String] = []
+static mut G_LAUNCH_START_MS: i64 = 0
+static mut G_RUNNING_PID: i64 = 0
+static mut G_RUNNING_START_EPOCH: i64 = 0
+static mut G_RUNNING_EMU: String = ""
+
+static mut G_TAG_REV: i64 = 1
+static mut G_CF_REV: i64 = 1
+static mut G_DRAFT_CF_REV: i64 = 1
+static mut G_META_REV: i64 = 1
+static mut G_ACT_REV: i64 = 1
+static mut G_SESS_REV: i64 = 1
+static mut G_LOCAL_REV: i64 = 1
+static mut G_INST_REV: i64 = 1
+static mut G_DISP_REV: i64 = 1
+static mut G_LP_REV: i64 = 1
+static mut G_MEDIA_REV: i64 = 1
+static mut G_REL_REV: i64 = 1
+static mut G_DETAIL_REV: i64 = 1
+static mut G_CATALOG_DIRTY: bool = false
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _set_prop obj:i64 name:String val:ui_js.Val -> ()
+  if obj < 0 or not (ui_core.alive obj)
+    return ()
+  old = ui_core.peek obj name
+  if ui_js.truthy (ui_js.seq old val)
+    return ()
+  ui_core.write_raw obj name val
+  ui_core.notify obj name
+
+def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
+  if idx >= 0 and idx < args.length
+    return ui_js.to_str (ui_js.arg args idx)
+  def_val
+
+def _arg_i64 args:Array[ui_js.Val] idx:i64 def_val:i64 -> i64
+  if idx >= 0 and idx < args.length
+    return ui_js.to_i64 (ui_js.arg args idx)
+  def_val
+
+def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
+  if idx >= 0 and idx < args.length
+    return ui_js.truthy (ui_js.arg args idx)
+  def_val
+
+def _strip_file_url raw:String -> String
+  t = raw.trim
+  if t.starts_with "file://"
+    return t[7:t.length]
+  t
+
+def _format_duration secs:i64 -> String
+  if secs <= 0
+    return "0m"
+  hrs = secs / 3600
+  mins = (secs % 3600) / 60
+  rem = secs % 60
+  if hrs > 0
+    return "${hrs}h ${mins}m"
+  if mins > 0
+    return "${mins}m"
+  "${rem}s"
+
+def _format_bytes bytes:i64 -> String
+  if bytes <= 0
+    return "Unknown size"
+  if bytes >= 1073741824
+    gb10 = (bytes * 10) / 1073741824
+    return "${gb10 / 10}.${gb10 % 10} GB"
+  if bytes >= 1048576
+    mb10 = (bytes * 10) / 1048576
+    return "${mb10 / 10}.${mb10 % 10} MB"
+  if bytes >= 1024
+    kb = bytes / 1024
+    return "$kb KB"
+  "$bytes B"
+
+def configure state_db:String catalog_db:String details_obj:i64 -> ()
+  G_STATE_DB = state_db
+  G_CATALOG_DB = catalog_db
+  G_DETAILS_OBJ = details_obj
+  _ = state_store.ensure_extended_schema state_db
+
+def consume_catalog_dirty -> bool
+  d = G_CATALOG_DIRTY
+  G_CATALOG_DIRTY = false
+  d
+
+def shader_presets -> Array[ShaderPresetItem]
+  [
+    ShaderPresetItem { id: "none", label: "None (sharp pixels)" },
+    ShaderPresetItem { id: "retrotube-tv", label: "RetroTube TV · bezel + ambient light (Koko-AIO)" },
+    ShaderPresetItem { id: "retrotube-tv-beam", label: "RetroTube TV + CRT beam simulator (120/180/240 Hz)" },
+    ShaderPresetItem { id: "crt-guest-advanced", label: "CRT Guest Advanced" },
+    ShaderPresetItem { id: "crt-royale-fast", label: "CRT Royale Fast" },
+    ShaderPresetItem { id: "crt-easymode", label: "CRT Easy Mode" },
+    ShaderPresetItem { id: "zfast-crt", label: "ZFast CRT Geometry" },
+    ShaderPresetItem { id: "retrotube-aperture-warp", label: "RetroTube aperture warp · geometry only" },
+    ShaderPresetItem { id: "lcd-grid", label: "LCD grid · general handheld" },
+    ShaderPresetItem { id: "lcd-gameboy", label: "LCD · Game Boy (green)" },
+    ShaderPresetItem { id: "lcd-gameboy-pocket", label: "LCD · Game Boy Pocket (gray)" },
+    ShaderPresetItem { id: "lcd-gameboy-color", label: "LCD · Game Boy Color" },
+    ShaderPresetItem { id: "lcd-gameboy-advance", label: "LCD · Game Boy Advance" }
+  ]
+
+def _bezels_dir -> String
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/bezels"
+
+def _firmware_dir -> String
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/firmware"
+
+def _rebuild_bezel_choices obj:i64 -> ()
+  mut out: Array[BezelChoiceItem] = [
+    BezelChoiceItem { id: "auto", label: "Automatic system bezel", path: "" },
+    BezelChoiceItem { id: "none", label: "None", path: "" },
+    BezelChoiceItem { id: "orionsangel-arcade", label: "Orionsangel Arcade", path: "" }
+  ]
+  bdir = _bezels_dir ()
+  if fs.path_exists bdir
+    for entry in (fs.list_dir bdir)
+      lo = entry.to_lower
+      if lo.ends_with ".png" or lo.ends_with ".jpg" or lo.ends_with ".webp"
+        out.push (BezelChoiceItem { id: "custom:$entry", label: entry, path: "$bdir/$entry" })
+  G_BEZEL_CHOICES = out
+  mut cat_arr: Array[String] = []
+  for b in G_BEZEL_CHOICES
+    cat_arr.push (json.obj [
+      json.kv "id" b.id,
+      json.kv "label" b.label,
+      json.kv "preview_url" (if b.path.is_empty then "" else artwork.path_to_file_url b.path)
+    ])
+  _set_prop obj "bezel_catalog_json" (ui_js.str (json.obj ["\"bezels\":${json.arr cat_arr}"]))
+
+def _sync_local_file_props obj:i64 -> ()
+  pref_path = state_store.get_preferred_local_file G_STATE_DB G_CUR_GID
+  mut pref_configured = not pref_path.is_empty
+  mut pref_stale = false
+  if pref_configured and (not (fs.path_exists pref_path))
+    pref_stale = true
+  if G_LOCAL_FILES.length == 0
+    G_SELECTED_LOCAL_IDX = -1
+  elif G_SELECTED_LOCAL_IDX < 0 or G_SELECTED_LOCAL_IDX >= G_LOCAL_FILES.length
+    G_SELECTED_LOCAL_IDX = 0
+  mut sel_is_pref = false
+  mut sel_dir_url = ""
+  if G_SELECTED_LOCAL_IDX >= 0 and G_SELECTED_LOCAL_IDX < G_LOCAL_FILES.length
+    lf = G_LOCAL_FILES[G_SELECTED_LOCAL_IDX]
+    sel_is_pref = lf.preferred
+    pdir = fs.parent_dir lf.path
+    if not pdir.is_empty
+      sel_dir_url = artwork.path_to_file_url pdir
+  mut owned_cnt: i64 = 0
+  mut shared_cnt: i64 = 0
+  for f in G_LOCAL_FILES
+    if f.managed
+      owned_cnt += 1
+    else
+      shared_cnt += 1
+  G_LOCAL_REV += 1
+  _set_prop obj "local_file_count" (ui_js.num (G_LOCAL_FILES.length as f64))
+  _set_prop obj "selected_local_file" (ui_js.num (G_SELECTED_LOCAL_IDX as f64))
+  _set_prop obj "selected_local_directory_url" (ui_js.str sel_dir_url)
+  _set_prop obj "local_file_preference_configured" (ui_js.bool pref_configured)
+  _set_prop obj "selected_local_file_is_preferred" (ui_js.bool sel_is_pref)
+  _set_prop obj "local_file_preference_stale" (ui_js.bool pref_stale)
+  _set_prop obj "local_file_revision" (ui_js.num (G_LOCAL_REV as f64))
+  _set_prop obj "managed_install_present" (ui_js.bool (G_LOCAL_FILES.length > 0))
+  _set_prop obj "managed_install_can_delete" (ui_js.bool (owned_cnt > 0))
+  _set_prop obj "managed_install_owned_count" (ui_js.num (owned_cnt as f64))
+  _set_prop obj "managed_install_shared_count" (ui_js.num (shared_cnt as f64))
+
+def _sync_display_props obj:i64 -> ()
+  gkey = "game:$G_CUR_GID"
+  pkey = "platform:$G_CUR_PLATFORM"
+  gd = state_store.get_display_setting G_STATE_DB gkey
+  pd = state_store.get_display_setting G_STATE_DB pkey
+  cur = if G_DISPLAY_SCOPE == "platform" then pd else gd
+  inh_fs = if pd.fullscreen.is_empty then "System default" else pd.fullscreen
+  inh_sh = if pd.shader.is_empty then "None" else pd.shader
+  inh_bz = if pd.bezel.is_empty then "Automatic" else pd.bezel
+  inh_ss = if pd.save_states.is_empty then "Default" else pd.save_states
+  eff_sh = if not gd.shader.is_empty then gd.shader else (if not pd.shader.is_empty then pd.shader else "none")
+  eff_bz = if not gd.bezel.is_empty then gd.bezel else (if not pd.bezel.is_empty then pd.bezel else "auto")
+  eff_fs = if not gd.fullscreen.is_empty then gd.fullscreen else (if not pd.fullscreen.is_empty then pd.fullscreen else "default")
+  G_DISP_REV += 1
+  _set_prop obj "display_scope" (ui_js.str G_DISPLAY_SCOPE)
+  _set_prop obj "display_fullscreen" (ui_js.str cur.fullscreen)
+  _set_prop obj "display_shader" (ui_js.str cur.shader)
+  _set_prop obj "display_bezel" (ui_js.str cur.bezel)
+  _set_prop obj "display_save_states" (ui_js.str cur.save_states)
+  _set_prop obj "display_inherited_fullscreen_label" (ui_js.str inh_fs)
+  _set_prop obj "display_inherited_shader_label" (ui_js.str inh_sh)
+  _set_prop obj "display_inherited_bezel_label" (ui_js.str inh_bz)
+  _set_prop obj "display_inherited_save_states_label" (ui_js.str inh_ss)
+  _set_prop obj "display_fullscreen_supported" (ui_js.bool true)
+  _set_prop obj "display_shader_supported" (ui_js.bool true)
+  _set_prop obj "display_bezel_supported" (ui_js.bool true)
+  _set_prop obj "display_save_states_supported" (ui_js.bool true)
+  _set_prop obj "display_effective_summary" (ui_js.str "Fullscreen: $eff_fs · Shader: $eff_sh · Bezel: $eff_bz")
+  _set_prop obj "display_revision" (ui_js.num (G_DISP_REV as f64))
+
+def _sync_firmware_props obj:i64 fw:Array[db_catalog.FirmwareItem] -> ()
+  mut total: i64 = 0
+  mut missing: i64 = 0
+  mut optional: i64 = 0
+  mut next_pkg = ""
+  plat_lo = G_CUR_PLATFORM.to_lower
+  for item in fw
+    if plat_lo.is_empty or (item.platform.to_lower.contains plat_lo) or (plat_lo.contains item.platform.to_lower)
+      total += 1
+      if not item.present
+        if item.required
+          missing += 1
+          if next_pkg.is_empty
+            next_pkg = item.filename
+        else
+          optional += 1
+  _set_prop obj "firmware_rule_count" (ui_js.num (total as f64))
+  _set_prop obj "firmware_missing_count" (ui_js.num (missing as f64))
+  _set_prop obj "firmware_optional_count" (ui_js.num (optional as f64))
+  _set_prop obj "firmware_needs_import" (ui_js.bool (missing > 0))
+  _set_prop obj "firmware_can_sync" (ui_js.bool (total > 0 and missing == 0))
+  _set_prop obj "firmware_runtime_path" (ui_js.str (_firmware_dir ()))
+  _set_prop obj "firmware_next_package" (ui_js.str next_pkg)
+  _set_prop obj "firmware_summary" (ui_js.str (if total == 0 then "No firmware required for $G_CUR_PLATFORM" else (if missing == 0 then "All required firmware present ($total files)" else "$missing required firmware file(s) missing")))
+
+def _scan_supplemental_media obj:i64 -> ()
+  mroot = artwork.media_root_dir ()
+  mid = artwork.stable_media_id G_CUR_LB_ID G_CUR_GID
+  mut vpath = ""
+  mut mpath = ""
+  mut tracks: Array[SoundtrackEntry] = []
+  if not mroot.is_empty
+    vcands = [
+      "$mroot/games/lb-$mid/video.mp4",
+      "$mroot/games/lb-$mid/video.webm",
+      "$mroot/games/$G_CUR_GID/video.mp4",
+      "$mroot/videos/$mid.mp4"
+    ]
+    for vc in vcands
+      if fs.path_exists vc
+        vpath = vc
+        break
+    mcands = [
+      "$mroot/games/lb-$mid/manual.pdf",
+      "$mroot/games/$G_CUR_GID/manual.pdf",
+      "$mroot/manuals/$mid.pdf"
+    ]
+    for mc in mcands
+      if fs.path_exists mc
+        mpath = mc
+        break
+    sdir = "$mroot/games/lb-$mid/music"
+    if fs.path_exists sdir
+      for entry in (fs.list_dir sdir)
+        lo = entry.to_lower
+        if lo.ends_with ".mp3" or lo.ends_with ".ogg" or lo.ends_with ".flac" or lo.ends_with ".wav"
+          tracks.push (SoundtrackEntry { title: entry, path: "$sdir/$entry", source: "Local" })
+  G_SOUNDTRACKS = tracks
+  vp = state_store.get_video_progress G_STATE_DB G_CUR_GID
+  _set_prop obj "media_visible" (ui_js.bool ((not vpath.is_empty) or (not mpath.is_empty) or tracks.length > 0))
+  _set_prop obj "video_available" (ui_js.bool (not vpath.is_empty))
+  _set_prop obj "video_url" (ui_js.str (if vpath.is_empty then "" else artwork.path_to_file_url vpath))
+  _set_prop obj "video_source" (ui_js.str (if vpath.is_empty then "" else "Local"))
+  _set_prop obj "video_resume_position" (ui_js.num (vp.0 as f64))
+  _set_prop obj "manual_available" (ui_js.bool (not mpath.is_empty))
+  _set_prop obj "manual_url" (ui_js.str (if mpath.is_empty then "" else artwork.path_to_file_url mpath))
+  _set_prop obj "manual_source" (ui_js.str (if mpath.is_empty then "" else "Local"))
+  _set_prop obj "soundtrack_available" (ui_js.bool (tracks.length > 0))
+  _set_prop obj "soundtrack_count" (ui_js.num (tracks.length as f64))
+  if tracks.length > 0
+    _set_prop obj "soundtrack_index" (ui_js.num 0.0)
+    _set_prop obj "soundtrack_url" (ui_js.str (artwork.path_to_file_url tracks[0].path))
+    _set_prop obj "soundtrack_title" (ui_js.str tracks[0].title)
+    _set_prop obj "soundtrack_source" (ui_js.str tracks[0].source)
+  else
+    _set_prop obj "soundtrack_index" (ui_js.num -1.0)
+    _set_prop obj "soundtrack_url" (ui_js.str "")
+    _set_prop obj "soundtrack_title" (ui_js.str "")
+    _set_prop obj "soundtrack_source" (ui_js.str "")
+  G_MEDIA_REV += 1
+  _set_prop obj "media_revision" (ui_js.num (G_MEDIA_REV as f64))
+
+def _rebuild_bundles obj:i64 row:state_store.GameCatalogDetailRow -> ()
+  mut out: Array[BundleEntry] = []
+  if not row.minerva_torrent_file.is_empty or (not row.minerva_file_name.is_empty)
+    btitle = if not row.minerva_torrent_file.is_empty then fs.basename row.minerva_torrent_file else "${row.platform} Minerva Pack"
+    fname = if not row.minerva_file_name.is_empty then row.minerva_file_name else "${row.title}.zip"
+    sz = _format_bytes row.minerva_size
+    out.push (BundleEntry {
+      title: btitle,
+      detail: "Minerva · $sz",
+      source: "Minerva",
+      registered: true,
+      files: [
+        BundleFileEntry {
+          name: fname,
+          size_str: sz,
+          detail: "${row.region} · $sz",
+          has_plan: true,
+          plan_kind: "single_file",
+          plan_members: fname
+        }
+      ]
+    })
+  G_BUNDLES = out
+  G_SELECTED_BUNDLE = if out.length > 0 then 0 else -1
+  G_SELECTED_FILE = if out.length > 0 and out[0].files.length > 0 then 0 else -1
+  fcnt = if G_SELECTED_BUNDLE >= 0 then out[G_SELECTED_BUNDLE].files.length else 0
+  _set_prop obj "registered_torrent_source_count" (ui_js.num (out.length as f64))
+  _set_prop obj "bundle_count" (ui_js.num (out.length as f64))
+  _set_prop obj "file_count" (ui_js.num (fcnt as f64))
+  _set_prop obj "selected_bundle" (ui_js.num (G_SELECTED_BUNDLE as f64))
+
+def populate_selected_game obj:i64 st:db_catalog.AppState g:db_catalog.GameItem has_game:bool fallback_gid:String fallback_title:String fallback_plat:String -> ()
+  gid = if has_game then g.id else fallback_gid
+  G_CUR_GID = gid
+  G_CUR_TITLE = if has_game then g.title else fallback_title
+  G_CUR_PLATFORM = if has_game then g.platform else fallback_plat
+  G_CUR_LB_ID = if has_game then g.launchbox_id else 0
+
+  full = state_store.query_game_full_row G_CATALOG_DB gid
+  ovr = state_store.load_metadata_override G_STATE_DB gid
+
+  mut title = if full.found then full.title else G_CUR_TITLE
+  mut plat = if full.found then full.platform else G_CUR_PLATFORM
+  mut desc = if full.found then full.description else (if has_game then g.description else "")
+  mut rdate = if full.found then full.release_date else (if has_game then g.year else "")
+  mut dev = if full.found then full.developer else (if has_game then g.developer else "")
+  mut pub = if full.found then full.publisher else (if has_game then g.publisher else "")
+  mut genre = if full.found then full.genre else (if has_game then g.genre else "")
+  mut players = if full.found then full.players else (if has_game then g.players else "")
+  mut rating = if full.found then full.rating else (if has_game then g.rating else "")
+  mut esrb = if full.found then full.esrb else (if has_game then g.esrb else "")
+  mut rtype = if full.found then full.release_type else (if has_game then g.release_type else "")
+  mut stitle = if full.found then full.sort_title else ""
+  mut series = if full.found then full.series else ""
+  mut region = if full.found then full.region else (if has_game then g.region else "")
+  mut pmode = if full.found then full.play_mode else players
+  mut ver = if full.found then full.version else ""
+  mut rstat = if full.found then full.release_status else "Released"
+  mut coop = if full.found then full.cooperative else ""
+  mut notes = if full.found then full.notes else ""
+
+  if ovr.0
+    m = ovr.1
+    if not m.title.is_empty
+      title = m.title
+    if not m.description.is_empty
+      desc = m.description
+    if not m.release_date.is_empty
+      rdate = m.release_date
+    if not m.developer.is_empty
+      dev = m.developer
+    if not m.publisher.is_empty
+      pub = m.publisher
+    if not m.genre.is_empty
+      genre = m.genre
+    if not m.players.is_empty
+      players = m.players
+    if not m.rating.is_empty
+      rating = m.rating
+    if not m.esrb.is_empty
+      esrb = m.esrb
+    if not m.release_type.is_empty
+      rtype = m.release_type
+    if not m.sort_title.is_empty
+      stitle = m.sort_title
+    if not m.series.is_empty
+      series = m.series
+    if not m.region.is_empty
+      region = m.region
+    if not m.play_mode.is_empty
+      pmode = m.play_mode
+    if not m.version.is_empty
+      ver = m.version
+    if not m.release_status.is_empty
+      rstat = m.release_status
+    if not m.cooperative.is_empty
+      coop = m.cooperative
+    if not m.notes.is_empty
+      notes = m.notes
+
+  G_CUR_TITLE = title
+  G_CUR_PLATFORM = plat
+  if full.found and full.launchbox_db_id > 0
+    G_CUR_LB_ID = full.launchbox_db_id
+
+  _set_prop obj "game_id" (ui_js.str gid)
+  _set_prop obj "title" (ui_js.str title)
+  _set_prop obj "platform" (ui_js.str plat)
+  _set_prop obj "description" (ui_js.str desc)
+  _set_prop obj "release_date" (ui_js.str rdate)
+  _set_prop obj "developer" (ui_js.str dev)
+  _set_prop obj "publisher" (ui_js.str pub)
+  _set_prop obj "genre" (ui_js.str genre)
+  _set_prop obj "players" (ui_js.str players)
+  _set_prop obj "rating" (ui_js.str rating)
+  _set_prop obj "rating_count" (ui_js.num (full.rating_count as f64))
+  _set_prop obj "esrb" (ui_js.str esrb)
+  _set_prop obj "release_type" (ui_js.str rtype)
+  _set_prop obj "sort_title" (ui_js.str stitle)
+  _set_prop obj "series" (ui_js.str series)
+  _set_prop obj "region" (ui_js.str region)
+  _set_prop obj "play_mode" (ui_js.str pmode)
+  _set_prop obj "version" (ui_js.str ver)
+  _set_prop obj "release_status" (ui_js.str rstat)
+  _set_prop obj "cooperative" (ui_js.str coop)
+  _set_prop obj "catalog_video_url" (ui_js.str full.video_url)
+  _set_prop obj "wikipedia_url" (ui_js.str full.wikipedia_url)
+  _set_prop obj "steam_store_url" (ui_js.str (if full.steam_app_id > 0 then "https://store.steampowered.com/app/${full.steam_app_id}" else ""))
+  _set_prop obj "metadata_source" (ui_js.str (if ovr.0 then "Custom override" else full.metadata_source))
+  _set_prop obj "notes" (ui_js.str notes)
+  _set_prop obj "metadata_has_override" (ui_js.bool ovr.0)
+
+  # Tags & custom fields
+  G_TAGS = state_store.get_game_tags G_STATE_DB gid
+  G_CUSTOM_FIELDS = state_store.get_custom_fields G_STATE_DB gid
+  G_TAG_REV += 1
+  G_CF_REV += 1
+  _set_prop obj "tag_count" (ui_js.num (G_TAGS.length as f64))
+  _set_prop obj "tag_revision" (ui_js.num (G_TAG_REV as f64))
+  _set_prop obj "custom_field_count" (ui_js.num (G_CUSTOM_FIELDS.length as f64))
+  _set_prop obj "custom_field_revision" (ui_js.num (G_CF_REV as f64))
+
+  # Activity & sessions
+  act = state_store.load_game_activity G_STATE_DB gid
+  G_SESSIONS = state_store.list_game_sessions G_STATE_DB gid
+  G_ACT_REV += 1
+  G_SESS_REV += 1
+  _set_prop obj "activity_visible" (ui_js.bool (not gid.is_empty))
+  _set_prop obj "activity_busy" (ui_js.bool false)
+  _set_prop obj "play_count" (ui_js.num (act.0 as f64))
+  _set_prop obj "play_time" (ui_js.str (_format_duration act.1))
+  _set_prop obj "last_played" (ui_js.str act.2)
+  _set_prop obj "completion_state" (ui_js.str (if act.3.is_empty then (if has_game then g.completion else "") else act.3))
+  _set_prop obj "activity_revision" (ui_js.num (G_ACT_REV as f64))
+  _set_prop obj "session_count" (ui_js.num (G_SESSIONS.length as f64))
+  _set_prop obj "session_history_revision" (ui_js.num (G_SESS_REV as f64))
+
+  # Local files & emulators
+  fallback_rom = if has_game then g.rom_path else ""
+  G_LOCAL_FILES = state_store.list_local_files G_STATE_DB gid fallback_rom
+  G_SELECTED_LOCAL_IDX = if G_LOCAL_FILES.length > 0 then 0 else -1
+  _sync_local_file_props obj
+
+  emu_bin = db_catalog.resolve_emulator_for_platform st.emulators plat
+  is_loc = G_LOCAL_FILES.length > 0 or (has_game and g.installed)
+  _set_prop obj "local" (ui_js.bool is_loc)
+  _set_prop obj "downloadable" (ui_js.bool (not is_loc))
+  _set_prop obj "can_launch" (ui_js.bool (is_loc and not emu_bin.is_empty))
+  _set_prop obj "emulator_name" (ui_js.str emu_bin)
+  _set_prop obj "emulator_summary" (ui_js.str (if emu_bin.is_empty then "No emulator detected" else "Ready via $emu_bin"))
+  _set_prop obj "emulator_option_count" (ui_js.num (st.emulators.length as f64))
+
+  # GameBuddy & options
+  gb_en = state_store.kv_get_bool G_STATE_DB "gamebuddy_enabled" false
+  gb_exe = state_store.kv_get G_STATE_DB "gamebuddy_executable" ""
+  _set_prop obj "gamebuddy_enabled" (ui_js.bool gb_en)
+  _set_prop obj "gamebuddy_executable" (ui_js.str gb_exe)
+  opts = state_store.get_game_options G_STATE_DB gid
+  is_arc = plat.to_lower.contains "arcade" or plat.to_lower.contains "neo geo"
+  _set_prop obj "translation_opted_in" (ui_js.bool opts.0)
+  _set_prop obj "arcade_blood" (ui_js.str opts.1)
+  _set_prop obj "arcade_blood_available" (ui_js.bool is_arc)
+  _set_prop obj "arcade_blood_supported" (ui_js.bool is_arc)
+
+  # Emulator preference scope
+  gp = state_store.get_emulator_pref G_STATE_DB "game:$gid"
+  pp = state_store.get_emulator_pref G_STATE_DB "platform:$plat"
+  _set_prop obj "emulator_preference_scope" (ui_js.str (if gp.0 then "game" else (if pp.0 then "platform" else "auto")))
+
+  # Display, bezels, firmware, media, bundles, alt names, variants, related
+  _rebuild_bezel_choices obj
+  _sync_display_props obj
+  _sync_firmware_props obj st.firmware
+  _scan_supplemental_media obj
+  _rebuild_bundles obj full
+
+  G_ALT_NAMES = state_store.query_alternate_names G_CATALOG_DB G_CUR_LB_ID
+  G_VARIANTS = state_store.query_game_variants G_CATALOG_DB gid title plat
+  G_RELATED = state_store.query_related_games G_CATALOG_DB gid series dev genre plat
+  G_REL_REV += 1
+  _set_prop obj "alternate_title_count" (ui_js.num (G_ALT_NAMES.length as f64))
+  _set_prop obj "variant_count" (ui_js.num (G_VARIANTS.length as f64))
+  _set_prop obj "related_game_count" (ui_js.num (G_RELATED.length as f64))
+  _set_prop obj "related_game_revision" (ui_js.num (G_REL_REV as f64))
+
+  G_DETAIL_REV += 1
+  _set_prop obj "loading" (ui_js.bool false)
+  _set_prop obj "panel_open" (ui_js.bool (not gid.is_empty))
+  _set_prop obj "detail_revision" (ui_js.num (G_DETAIL_REV as f64))
+
+# ── Completion State & Metadata Editing ───────────────────────────────────────
+
+def gd_save_completion_state r:ui_js.HostReq -> ui_js.Val
+  st = (_arg_str r.args 0 "").trim
+  gid = if not G_CUR_GID.is_empty then G_CUR_GID else ui_core.peek_str r.h "game_id"
+  if gid.is_empty
+    return ui_js.Val.Undef
+  _ = state_store.save_completion_state G_STATE_DB gid st
+  _set_prop r.h "completion_state" (ui_js.str st)
+  G_ACT_REV += 1
+  _set_prop r.h "activity_revision" (ui_js.num (G_ACT_REV as f64))
+  G_CATALOG_DIRTY = true
+  ui_js.Val.Undef
+
+def gd_open_metadata_editor r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "metadata_title" (ui_js.str (ui_core.peek_str r.h "title"))
+  _set_prop r.h "metadata_description" (ui_js.str (ui_core.peek_str r.h "description"))
+  _set_prop r.h "metadata_release_date" (ui_js.str (ui_core.peek_str r.h "release_date"))
+  _set_prop r.h "metadata_developer" (ui_js.str (ui_core.peek_str r.h "developer"))
+  _set_prop r.h "metadata_publisher" (ui_js.str (ui_core.peek_str r.h "publisher"))
+  _set_prop r.h "metadata_genre" (ui_js.str (ui_core.peek_str r.h "genre"))
+  _set_prop r.h "metadata_players" (ui_js.str (ui_core.peek_str r.h "players"))
+  _set_prop r.h "metadata_rating" (ui_js.str (ui_core.peek_str r.h "rating"))
+  _set_prop r.h "metadata_esrb" (ui_js.str (ui_core.peek_str r.h "esrb"))
+  _set_prop r.h "metadata_release_type" (ui_js.str (ui_core.peek_str r.h "release_type"))
+  _set_prop r.h "metadata_sort_title" (ui_js.str (ui_core.peek_str r.h "sort_title"))
+  _set_prop r.h "metadata_series" (ui_js.str (ui_core.peek_str r.h "series"))
+  _set_prop r.h "metadata_region" (ui_js.str (ui_core.peek_str r.h "region"))
+  _set_prop r.h "metadata_play_mode" (ui_js.str (ui_core.peek_str r.h "play_mode"))
+  _set_prop r.h "metadata_version" (ui_js.str (ui_core.peek_str r.h "version"))
+  _set_prop r.h "metadata_release_status" (ui_js.str (ui_core.peek_str r.h "release_status"))
+  _set_prop r.h "metadata_cooperative" (ui_js.str (ui_core.peek_str r.h "cooperative"))
+  _set_prop r.h "metadata_notes" (ui_js.str (ui_core.peek_str r.h "notes"))
+  _set_prop r.h "metadata_tags" (ui_js.str (G_TAGS.join ", "))
+  mut draft: Array[state_store.CustomFieldItem] = []
+  for f in G_CUSTOM_FIELDS
+    draft.push f
+  G_DRAFT_CUSTOM_FIELDS = draft
+  G_DRAFT_CF_REV += 1
+  _set_prop r.h "metadata_custom_field_count" (ui_js.num (G_DRAFT_CUSTOM_FIELDS.length as f64))
+  _set_prop r.h "metadata_custom_field_revision" (ui_js.num (G_DRAFT_CF_REV as f64))
+  _set_prop r.h "metadata_open" (ui_js.bool true)
+  ui_js.Val.Undef
+
+def gd_save_metadata r:ui_js.HostReq -> ui_js.Val
+  gid = if not G_CUR_GID.is_empty then G_CUR_GID else ui_core.peek_str r.h "game_id"
+  if gid.is_empty
+    _set_prop r.h "metadata_open" (ui_js.bool false)
+    return ui_js.Val.Undef
+  m = state_store.MetadataOverride {
+    game_id: gid,
+    title: (ui_core.peek_str r.h "metadata_title").trim,
+    description: (ui_core.peek_str r.h "metadata_description").trim,
+    release_date: (ui_core.peek_str r.h "metadata_release_date").trim,
+    developer: (ui_core.peek_str r.h "metadata_developer").trim,
+    publisher: (ui_core.peek_str r.h "metadata_publisher").trim,
+    genre: (ui_core.peek_str r.h "metadata_genre").trim,
+    players: (ui_core.peek_str r.h "metadata_players").trim,
+    rating: (ui_core.peek_str r.h "metadata_rating").trim,
+    esrb: (ui_core.peek_str r.h "metadata_esrb").trim,
+    release_type: (ui_core.peek_str r.h "metadata_release_type").trim,
+    sort_title: (ui_core.peek_str r.h "metadata_sort_title").trim,
+    series: (ui_core.peek_str r.h "metadata_series").trim,
+    region: (ui_core.peek_str r.h "metadata_region").trim,
+    play_mode: (ui_core.peek_str r.h "metadata_play_mode").trim,
+    version: (ui_core.peek_str r.h "metadata_version").trim,
+    release_status: (ui_core.peek_str r.h "metadata_release_status").trim,
+    cooperative: (ui_core.peek_str r.h "metadata_cooperative").trim,
+    notes: (ui_core.peek_str r.h "metadata_notes").trim
+  }
+  _ = state_store.save_metadata_override G_STATE_DB m
+  new_tags = state_store.parse_tag_list (ui_core.peek_str r.h "metadata_tags")
+  _ = state_store.set_game_tags G_STATE_DB gid new_tags
+  _ = state_store.save_custom_fields G_STATE_DB gid G_DRAFT_CUSTOM_FIELDS
+  G_TAGS = new_tags
+  G_CUSTOM_FIELDS = state_store.get_custom_fields G_STATE_DB gid
+
+  if not m.title.is_empty
+    _set_prop r.h "title" (ui_js.str m.title)
+  _set_prop r.h "description" (ui_js.str m.description)
+  _set_prop r.h "release_date" (ui_js.str m.release_date)
+  _set_prop r.h "developer" (ui_js.str m.developer)
+  _set_prop r.h "publisher" (ui_js.str m.publisher)
+  _set_prop r.h "genre" (ui_js.str m.genre)
+  _set_prop r.h "players" (ui_js.str m.players)
+  _set_prop r.h "rating" (ui_js.str m.rating)
+  _set_prop r.h "esrb" (ui_js.str m.esrb)
+  _set_prop r.h "release_type" (ui_js.str m.release_type)
+  _set_prop r.h "sort_title" (ui_js.str m.sort_title)
+  _set_prop r.h "series" (ui_js.str m.series)
+  _set_prop r.h "region" (ui_js.str m.region)
+  _set_prop r.h "play_mode" (ui_js.str m.play_mode)
+  _set_prop r.h "version" (ui_js.str m.version)
+  _set_prop r.h "release_status" (ui_js.str m.release_status)
+  _set_prop r.h "cooperative" (ui_js.str m.cooperative)
+  _set_prop r.h "notes" (ui_js.str m.notes)
+  _set_prop r.h "metadata_source" (ui_js.str "Custom override")
+  _set_prop r.h "metadata_has_override" (ui_js.bool true)
+  _set_prop r.h "metadata_open" (ui_js.bool false)
+  _set_prop r.h "metadata_message" (ui_js.str "Saved metadata changes")
+
+  G_TAG_REV += 1
+  G_CF_REV += 1
+  G_META_REV += 1
+  G_DETAIL_REV += 1
+  _set_prop r.h "tag_count" (ui_js.num (G_TAGS.length as f64))
+  _set_prop r.h "tag_revision" (ui_js.num (G_TAG_REV as f64))
+  _set_prop r.h "custom_field_count" (ui_js.num (G_CUSTOM_FIELDS.length as f64))
+  _set_prop r.h "custom_field_revision" (ui_js.num (G_CF_REV as f64))
+  _set_prop r.h "metadata_revision" (ui_js.num (G_META_REV as f64))
+  _set_prop r.h "detail_revision" (ui_js.num (G_DETAIL_REV as f64))
+  G_CATALOG_DIRTY = true
+  ui_js.Val.Undef
+
+def gd_reset_metadata r:ui_js.HostReq -> ui_js.Val
+  gid = if not G_CUR_GID.is_empty then G_CUR_GID else ui_core.peek_str r.h "game_id"
+  if gid.is_empty
+    return ui_js.Val.Undef
+  _ = state_store.delete_metadata_override G_STATE_DB gid
+  full = state_store.query_game_full_row G_CATALOG_DB gid
+  if full.found
+    _set_prop r.h "title" (ui_js.str full.title)
+    _set_prop r.h "description" (ui_js.str full.description)
+    _set_prop r.h "release_date" (ui_js.str full.release_date)
+    _set_prop r.h "developer" (ui_js.str full.developer)
+    _set_prop r.h "publisher" (ui_js.str full.publisher)
+    _set_prop r.h "genre" (ui_js.str full.genre)
+    _set_prop r.h "players" (ui_js.str full.players)
+    _set_prop r.h "rating" (ui_js.str full.rating)
+    _set_prop r.h "esrb" (ui_js.str full.esrb)
+    _set_prop r.h "release_type" (ui_js.str full.release_type)
+    _set_prop r.h "sort_title" (ui_js.str full.sort_title)
+    _set_prop r.h "series" (ui_js.str full.series)
+    _set_prop r.h "region" (ui_js.str full.region)
+    _set_prop r.h "play_mode" (ui_js.str full.play_mode)
+    _set_prop r.h "version" (ui_js.str full.version)
+    _set_prop r.h "release_status" (ui_js.str full.release_status)
+    _set_prop r.h "cooperative" (ui_js.str full.cooperative)
+    _set_prop r.h "notes" (ui_js.str full.notes)
+    _set_prop r.h "metadata_source" (ui_js.str full.metadata_source)
+  _set_prop r.h "metadata_has_override" (ui_js.bool false)
+  _set_prop r.h "metadata_open" (ui_js.bool false)
+  _set_prop r.h "metadata_message" (ui_js.str "Restored catalog metadata")
+  G_META_REV += 1
+  G_DETAIL_REV += 1
+  _set_prop r.h "metadata_revision" (ui_js.num (G_META_REV as f64))
+  _set_prop r.h "detail_revision" (ui_js.num (G_DETAIL_REV as f64))
+  G_CATALOG_DIRTY = true
+  ui_js.Val.Undef
+
+# ── Tags & Custom Fields ──────────────────────────────────────────────────────
+
+def gd_tag_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_TAGS.length
+    return ui_js.str G_TAGS[idx]
+  ui_js.str ""
+
+def gd_custom_field_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_FIELDS.length
+    return ui_js.str G_CUSTOM_FIELDS[idx].name
+  ui_js.str ""
+
+def gd_custom_field_value_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_CUSTOM_FIELDS.length
+    return ui_js.str G_CUSTOM_FIELDS[idx].value
+  ui_js.str ""
+
+def gd_meta_custom_field_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_DRAFT_CUSTOM_FIELDS.length
+    return ui_js.str G_DRAFT_CUSTOM_FIELDS[idx].name
+  ui_js.str ""
+
+def gd_meta_custom_field_value_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_DRAFT_CUSTOM_FIELDS.length
+    return ui_js.str G_DRAFT_CUSTOM_FIELDS[idx].value
+  ui_js.str ""
+
+def gd_add_meta_custom_field r:ui_js.HostReq -> ui_js.Val
+  G_DRAFT_CUSTOM_FIELDS.push (state_store.CustomFieldItem { name: "", value: "" })
+  G_DRAFT_CF_REV += 1
+  _set_prop r.h "metadata_custom_field_count" (ui_js.num (G_DRAFT_CUSTOM_FIELDS.length as f64))
+  _set_prop r.h "metadata_custom_field_revision" (ui_js.num (G_DRAFT_CF_REV as f64))
+  ui_js.Val.Undef
+
+def gd_update_meta_custom_field r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  nm = _arg_str r.args 1 ""
+  vl = _arg_str r.args 2 ""
+  if idx >= 0 and idx < G_DRAFT_CUSTOM_FIELDS.length
+    G_DRAFT_CUSTOM_FIELDS[idx] = state_store.CustomFieldItem { name: nm, value: vl }
+    G_DRAFT_CF_REV += 1
+    _set_prop r.h "metadata_custom_field_revision" (ui_js.num (G_DRAFT_CF_REV as f64))
+  ui_js.Val.Undef
+
+def gd_remove_meta_custom_field r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx < 0 or idx >= G_DRAFT_CUSTOM_FIELDS.length
+    return ui_js.Val.Undef
+  mut next: Array[state_store.CustomFieldItem] = []
+  mut i: i64 = 0
+  while i < G_DRAFT_CUSTOM_FIELDS.length
+    if i != idx
+      next.push G_DRAFT_CUSTOM_FIELDS[i]
+    i += 1
+  G_DRAFT_CUSTOM_FIELDS = next
+  G_DRAFT_CF_REV += 1
+  _set_prop r.h "metadata_custom_field_count" (ui_js.num (G_DRAFT_CUSTOM_FIELDS.length as f64))
+  _set_prop r.h "metadata_custom_field_revision" (ui_js.num (G_DRAFT_CF_REV as f64))
+  ui_js.Val.Undef
+
+def gd_move_meta_custom_field r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  dir = _arg_i64 r.args 1 0
+  tgt = idx + dir
+  if idx < 0 or idx >= G_DRAFT_CUSTOM_FIELDS.length or tgt < 0 or tgt >= G_DRAFT_CUSTOM_FIELDS.length or idx == tgt
+    return ui_js.Val.Undef
+  tmp = G_DRAFT_CUSTOM_FIELDS[idx]
+  G_DRAFT_CUSTOM_FIELDS[idx] = G_DRAFT_CUSTOM_FIELDS[tgt]
+  G_DRAFT_CUSTOM_FIELDS[tgt] = tmp
+  G_DRAFT_CF_REV += 1
+  _set_prop r.h "metadata_custom_field_revision" (ui_js.num (G_DRAFT_CF_REV as f64))
+  ui_js.Val.Undef
+
+# ── Session History & Emulator Lifecycle ──────────────────────────────────────
+
+def gd_session_started_epoch_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SESSIONS.length
+    return ui_js.str G_SESSIONS[idx].started_epoch
+  ui_js.str ""
+
+def gd_session_emulator_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SESSIONS.length
+    return ui_js.str G_SESSIONS[idx].emulator
+  ui_js.str ""
+
+def gd_session_duration_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SESSIONS.length
+    return ui_js.str (_format_duration G_SESSIONS[idx].duration_seconds)
+  ui_js.str ""
+
+def gd_session_outcome_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SESSIONS.length
+    return ui_js.str G_SESSIONS[idx].outcome
+  ui_js.str ""
+
+def gd_session_outcome_label_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SESSIONS.length
+    return ui_js.str G_SESSIONS[idx].outcome_label
+  ui_js.str ""
+
+def gd_report_session_history_probe r:ui_js.HostReq -> ui_js.Val
+  G_SESS_REV += 1
+  _set_prop r.h "session_history_revision" (ui_js.num (G_SESS_REV as f64))
+  ui_js.Val.Undef
+
+def note_launched_session obj:i64 pid:i64 emu_name:String -> ()
+  G_RUNNING_PID = pid
+  G_RUNNING_START_EPOCH = time_unix_secs ()
+  G_RUNNING_EMU = emu_name
+  _set_prop obj "game_running" (ui_js.bool (pid > 0))
+  _set_prop obj "session_title" (ui_js.str G_CUR_TITLE)
+  _set_prop obj "session_stopping" (ui_js.bool false)
+
+def gd_poll_emulator_session r:ui_js.HostReq -> ui_js.Val
+  if G_RUNNING_PID <= 0
+    _set_prop r.h "game_running" (ui_js.bool false)
+    return ui_js.Val.Undef
+  alive = fs.path_exists "/proc/$G_RUNNING_PID"
+  if not alive
+    now_s = time_unix_secs ()
+    dur = if now_s > G_RUNNING_START_EPOCH then (now_s - G_RUNNING_START_EPOCH) else 1
+    _ = state_store.record_game_session G_STATE_DB G_CUR_GID "$G_RUNNING_START_EPOCH" G_RUNNING_EMU dur "exited" "Exited"
+    G_RUNNING_PID = 0
+    G_SESSIONS = state_store.list_game_sessions G_STATE_DB G_CUR_GID
+    G_SESS_REV += 1
+    _set_prop r.h "game_running" (ui_js.bool false)
+    _set_prop r.h "session_stopping" (ui_js.bool false)
+    _set_prop r.h "session_count" (ui_js.num (G_SESSIONS.length as f64))
+    _set_prop r.h "session_history_revision" (ui_js.num (G_SESS_REV as f64))
+  ui_js.Val.Undef
+
+def gd_stop_emulator r:ui_js.HostReq -> ui_js.Val
+  if G_RUNNING_PID > 0
+    _set_prop r.h "session_stopping" (ui_js.bool true)
+    _ = process.kill_pid G_RUNNING_PID 15
+    now_s = time_unix_secs ()
+    dur = if now_s > G_RUNNING_START_EPOCH then (now_s - G_RUNNING_START_EPOCH) else 1
+    _ = state_store.record_game_session G_STATE_DB G_CUR_GID "$G_RUNNING_START_EPOCH" G_RUNNING_EMU dur "stopped" "Stopped"
+    G_RUNNING_PID = 0
+    G_SESSIONS = state_store.list_game_sessions G_STATE_DB G_CUR_GID
+    G_SESS_REV += 1
+    _set_prop r.h "session_count" (ui_js.num (G_SESSIONS.length as f64))
+    _set_prop r.h "session_history_revision" (ui_js.num (G_SESS_REV as f64))
+  _set_prop r.h "game_running" (ui_js.bool false)
+  _set_prop r.h "session_stopping" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def gd_acknowledge_session_exit r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "session_stopping" (ui_js.bool false)
+  _set_prop r.h "session_title" (ui_js.str "")
+  ui_js.Val.Undef
+
+def gd_cancel_launch r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "launch_busy" (ui_js.bool false)
+  _set_prop r.h "launch_status" (ui_js.str "Launch cancelled")
+  ui_js.Val.Undef
+
+def gd_begin_launch_timing r:ui_js.HostReq -> ui_js.Val
+  G_LAUNCH_START_MS = time_unix_millis ()
+  ui_js.Val.Undef
+
+def gd_note_launch_timing r:ui_js.HostReq -> ui_js.Val
+  stage = _arg_str r.args 0 ""
+  if G_LAUNCH_START_MS > 0 and (not stage.is_empty)
+    elapsed = (time_unix_millis ()) - G_LAUNCH_START_MS
+    _set_prop r.h "launch_status" (ui_js.str "$stage (${elapsed} ms)")
+  ui_js.Val.Undef
+
+def gd_configure_gamebuddy r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 false
+  exe = (_arg_str r.args 1 "").trim
+  _ = state_store.kv_set_bool G_STATE_DB "gamebuddy_enabled" en
+  _ = state_store.kv_set G_STATE_DB "gamebuddy_executable" exe
+  _set_prop r.h "gamebuddy_enabled" (ui_js.bool en)
+  _set_prop r.h "gamebuddy_executable" (ui_js.str exe)
+  ui_js.Val.Undef
+
+def gd_save_sync_target_json r:ui_js.HostReq -> ui_js.Val
+  home = env.get_env_or "HOME" "/tmp"
+  save_dir = "$home/.config/retroarch/saves"
+  rom = if G_SELECTED_LOCAL_IDX >= 0 and G_SELECTED_LOCAL_IDX < G_LOCAL_FILES.length then G_LOCAL_FILES[G_SELECTED_LOCAL_IDX].path else ""
+  emu = ui_core.peek_str r.h "emulator_name"
+  out = json.obj [
+    json.kv "game_id" G_CUR_GID,
+    json.kv "title" G_CUR_TITLE,
+    json.kv "platform" G_CUR_PLATFORM,
+    json.kv "emulator" emu,
+    json.kv "rom_path" rom,
+    json.kv "save_directory" save_dir,
+    json.kv_bool "has_local_rom" (not rom.is_empty)
+  ]
+  _set_prop r.h "launch_sync_target_json" (ui_js.str out)
+  ui_js.str out
+
+# ── Local Files & Preferences ─────────────────────────────────────────────────
+
+def gd_local_file_label_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LOCAL_FILES.length
+    return ui_js.str G_LOCAL_FILES[idx].label
+  ui_js.str ""
+
+def gd_local_file_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LOCAL_FILES.length
+    return ui_js.str (fs.basename G_LOCAL_FILES[idx].path)
+  ui_js.str ""
+
+def gd_local_file_path_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LOCAL_FILES.length
+    return ui_js.str G_LOCAL_FILES[idx].path
+  ui_js.str ""
+
+def gd_local_file_is_preferred_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LOCAL_FILES.length
+    return ui_js.bool G_LOCAL_FILES[idx].preferred
+  ui_js.bool false
+
+def gd_select_local_file r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LOCAL_FILES.length
+    G_SELECTED_LOCAL_IDX = idx
+    _sync_local_file_props r.h
+  ui_js.Val.Undef
+
+def gd_set_selected_local_file_preferred r:ui_js.HostReq -> ui_js.Val
+  if G_SELECTED_LOCAL_IDX >= 0 and G_SELECTED_LOCAL_IDX < G_LOCAL_FILES.length
+    fpath = G_LOCAL_FILES[G_SELECTED_LOCAL_IDX].path
+    _ = state_store.set_preferred_local_file G_STATE_DB G_CUR_GID fpath
+    G_LOCAL_FILES = state_store.list_local_files G_STATE_DB G_CUR_GID ""
+    _sync_local_file_props r.h
+    _set_prop r.h "local_file_preference_message" (ui_js.str "Set preferred ROM file: ${fs.basename fpath}")
+  ui_js.Val.Undef
+
+def gd_clear_local_file_preference r:ui_js.HostReq -> ui_js.Val
+  _ = state_store.clear_preferred_local_file G_STATE_DB G_CUR_GID
+  G_LOCAL_FILES = state_store.list_local_files G_STATE_DB G_CUR_GID ""
+  _sync_local_file_props r.h
+  _set_prop r.h "local_file_preference_message" (ui_js.str "Cleared preferred ROM file")
+  ui_js.Val.Undef
+
+def gd_uninstall_managed_installation r:ui_js.HostReq -> ui_js.Val
+  del_disk = _arg_bool r.args 0 false
+  if G_CUR_GID.is_empty
+    return ui_js.Val.Undef
+  removed = state_store.delete_managed_local_files G_STATE_DB G_CUR_GID del_disk
+  G_LOCAL_FILES = []
+  G_SELECTED_LOCAL_IDX = -1
+  _sync_local_file_props r.h
+  G_INST_REV += 1
+  _set_prop r.h "local" (ui_js.bool false)
+  _set_prop r.h "downloadable" (ui_js.bool true)
+  _set_prop r.h "can_launch" (ui_js.bool false)
+  _set_prop r.h "installation_revision" (ui_js.num (G_INST_REV as f64))
+  _set_prop r.h "install_management_message" (ui_js.str "Removed local installation ($removed disk file(s) deleted)")
+  G_CATALOG_DIRTY = true
+  ui_js.Val.Undef
+
+# ── Emulator Preferences & Launch Profiles ────────────────────────────────────
+
+def save_emulator_pref_for_scope obj:i64 emus:Array[db_catalog.EmulatorItem] scope:String -> ()
+  idx = (ui_core.peek_num obj "selected_emulator_option") as i64
+  if idx < 0 or idx >= emus.length
+    return ()
+  emu = emus[idx]
+  skey = if scope == "platform" then "platform:$G_CUR_PLATFORM" else "game:$G_CUR_GID"
+  old = state_store.get_emulator_pref G_STATE_DB skey
+  _ = state_store.save_emulator_pref G_STATE_DB skey emu.id old.1.extra_args old.1.command_template
+  _set_prop obj "emulator_preference_scope" (ui_js.str scope)
+  _set_prop obj "emulator_name" (ui_js.str emu.name)
+  _set_prop obj "emulator_summary" (ui_js.str "Preferred ($scope): ${emu.name}")
+  _set_prop obj "message" (ui_js.str "Saved $scope emulator preference: ${emu.name}")
+
+def clear_emulator_pref_for_scope obj:i64 scope:String -> ()
+  skey = if scope == "platform" then "platform:$G_CUR_PLATFORM" else "game:$G_CUR_GID"
+  _ = state_store.clear_emulator_pref G_STATE_DB skey
+  _set_prop obj "emulator_preference_scope" (ui_js.str "auto")
+  _set_prop obj "message" (ui_js.str "Cleared $scope emulator preference")
+
+def gd_open_launch_profile_editor r:ui_js.HostReq -> ui_js.Val
+  gp = state_store.get_emulator_pref G_STATE_DB "game:$G_CUR_GID"
+  pp = state_store.get_emulator_pref G_STATE_DB "platform:$G_CUR_PLATFORM"
+  eff_extra = if not gp.1.extra_args.is_empty then gp.1.extra_args else pp.1.extra_args
+  eff_tpl = if not gp.1.command_template.is_empty then gp.1.command_template else (if not pp.1.command_template.is_empty then pp.1.command_template else "{emulator} {extra_args} {rom}")
+  _set_prop r.h "launch_profile_scope" (ui_js.str "game")
+  _set_prop r.h "launch_profile_default_template" (ui_js.str "{emulator} {extra_args} {rom}")
+  _set_prop r.h "launch_profile_effective_template" (ui_js.str eff_tpl)
+  _set_prop r.h "launch_profile_extra_arguments" (ui_js.str eff_extra)
+  _set_prop r.h "launch_profile_command_template" (ui_js.str eff_tpl)
+  _set_prop r.h "launch_profile_inheritance" (ui_js.str (if gp.0 then "Game override" else (if pp.0 then "Inherited from $G_CUR_PLATFORM" else "Default")))
+  _set_prop r.h "launch_profile_open" (ui_js.bool true)
+  G_LP_REV += 1
+  _set_prop r.h "launch_profile_revision" (ui_js.num (G_LP_REV as f64))
+  ui_js.Val.Undef
+
+def gd_update_launch_profile_preview r:ui_js.HostReq -> ui_js.Val
+  extra = (_arg_str r.args 0 "").trim
+  tpl = (_arg_str r.args 1 "").trim
+  emu = ui_core.peek_str r.h "emulator_name"
+  rom = if G_SELECTED_LOCAL_IDX >= 0 and G_SELECTED_LOCAL_IDX < G_LOCAL_FILES.length then G_LOCAL_FILES[G_SELECTED_LOCAL_IDX].path else "${G_CUR_TITLE}.rom"
+  mut args: Array[String] = []
+  if not emu.is_empty
+    args.push emu
+  if not extra.is_empty
+    for part in (extra.split " ")
+      if not part.trim.is_empty
+        args.push part.trim
+  args.push rom
+  G_LAUNCH_PREVIEW_ARGS = args
+  G_LP_REV += 1
+  _set_prop r.h "launch_profile_preview_valid" (ui_js.bool (not emu.is_empty))
+  _set_prop r.h "launch_profile_preview_runtime" (ui_js.str emu)
+  _set_prop r.h "launch_profile_preview_message" (ui_js.str (if emu.is_empty then "Select an installed emulator to preview" else "Ready (${args.length} arguments)"))
+  _set_prop r.h "launch_profile_preview_argument_count" (ui_js.num (args.length as f64))
+  _set_prop r.h "launch_profile_preview_revision" (ui_js.num (G_LP_REV as f64))
+  if not tpl.is_empty
+    _set_prop r.h "launch_profile_effective_template" (ui_js.str tpl)
+  ui_js.Val.Undef
+
+def gd_launch_profile_preview_arg_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LAUNCH_PREVIEW_ARGS.length
+    return ui_js.str G_LAUNCH_PREVIEW_ARGS[idx]
+  ui_js.str ""
+
+# ── Display Settings, Shaders, Bezels, Translation, Arcade Blood ──────────────
+
+def gd_select_display_scope r:ui_js.HostReq -> ui_js.Val
+  sc = (_arg_str r.args 0 "game").trim
+  G_DISPLAY_SCOPE = if sc == "platform" then "platform" else "game"
+  _sync_display_props r.h
+  ui_js.Val.Undef
+
+def gd_set_display_setting r:ui_js.HostReq -> ui_js.Val
+  field = (_arg_str r.args 0 "").trim
+  val = (_arg_str r.args 1 "").trim
+  skey = if G_DISPLAY_SCOPE == "platform" then "platform:$G_CUR_PLATFORM" else "game:$G_CUR_GID"
+  mut item = state_store.get_display_setting G_STATE_DB skey
+  if field == "fullscreen"
+    item.fullscreen = val
+  elif field == "shader"
+    item.shader = val
+  elif field == "bezel"
+    item.bezel = val
+  elif field == "save_states"
+    item.save_states = val
+  _ = state_store.save_display_setting G_STATE_DB skey item
+  _sync_display_props r.h
+  ui_js.Val.Undef
+
+def gd_save_translation_opt_in r:ui_js.HostReq -> ui_js.Val
+  en = _arg_bool r.args 0 false
+  _ = state_store.save_game_translation_opt_in G_STATE_DB G_CUR_GID en
+  _set_prop r.h "translation_opted_in" (ui_js.bool en)
+  ui_js.Val.Undef
+
+def gd_save_arcade_blood r:ui_js.HostReq -> ui_js.Val
+  mode = (_arg_str r.args 0 "").trim
+  _ = state_store.save_game_arcade_blood G_STATE_DB G_CUR_GID mode
+  _set_prop r.h "arcade_blood" (ui_js.str mode)
+  ui_js.Val.Undef
+
+def gd_display_shader_preset_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num ((shader_presets ()).length as f64)
+
+def gd_display_shader_preset_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  ps = shader_presets ()
+  if idx >= 0 and idx < ps.length
+    return ui_js.str ps[idx].id
+  ui_js.str ""
+
+def gd_display_shader_preset_label_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  ps = shader_presets ()
+  if idx >= 0 and idx < ps.length
+    return ui_js.str ps[idx].label
+  ui_js.str ""
+
+def gd_display_bezel_choice_count r:ui_js.HostReq -> ui_js.Val
+  if G_BEZEL_CHOICES.length == 0
+    _rebuild_bezel_choices r.h
+  ui_js.num (G_BEZEL_CHOICES.length as f64)
+
+def gd_display_bezel_choice_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_BEZEL_CHOICES.length
+    return ui_js.str G_BEZEL_CHOICES[idx].id
+  ui_js.str ""
+
+def gd_display_bezel_choice_label_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_BEZEL_CHOICES.length
+    return ui_js.str G_BEZEL_CHOICES[idx].label
+  ui_js.str ""
+
+def gd_display_bezel_label r:ui_js.HostReq -> ui_js.Val
+  cur = ui_core.peek_str r.h "display_bezel"
+  for b in G_BEZEL_CHOICES
+    if b.id == cur
+      return ui_js.str b.label
+  ui_js.str (if cur.is_empty then "Automatic system bezel" else cur)
+
+def gd_load_bezel_choices r:ui_js.HostReq -> ui_js.Val
+  _rebuild_bezel_choices r.h
+  ui_js.Val.Undef
+
+def gd_preview_bezel r:ui_js.HostReq -> ui_js.Val
+  choice = (_arg_str r.args 0 "").trim
+  _set_prop r.h "bezel_preview_id" (ui_js.str choice)
+  mut url = ""
+  for b in G_BEZEL_CHOICES
+    if b.id == choice and (not b.path.is_empty) and (fs.path_exists b.path)
+      url = artwork.path_to_file_url b.path
+      break
+  _set_prop r.h "bezel_preview_url" (ui_js.str url)
+  _set_prop r.h "bezel_status" (ui_js.str (if url.is_empty then "Built-in bezel preset ($choice)" else ""))
+  _set_prop r.h "bezel_busy" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def gd_import_bezel r:ui_js.HostReq -> ui_js.Val
+  src = _strip_file_url (_arg_str r.args 0 "")
+  if src.is_empty or (not (fs.path_exists src))
+    _set_prop r.h "bezel_status" (ui_js.str "Bezel file not found")
+    return ui_js.Val.Undef
+  bdir = _bezels_dir ()
+  _ = fs.mkdir_p bdir
+  bn = fs.basename src
+  dst = "$bdir/$bn"
+  _ = fs.copy_file src dst
+  _rebuild_bezel_choices r.h
+  _set_prop r.h "bezel_preview_id" (ui_js.str "custom:$bn")
+  _set_prop r.h "bezel_preview_url" (ui_js.str (artwork.path_to_file_url dst))
+  _set_prop r.h "bezel_status" (ui_js.str "Imported bezel $bn")
+  ui_js.Val.Undef
+
+# ── Firmware, Media, Video Progress, Soundtrack, Manual ───────────────────────
+
+def gd_open_firmware_directory r:ui_js.HostReq -> ui_js.Val
+  fdir = _firmware_dir ()
+  _ = fs.mkdir_p fdir
+  if (env.get_env_or "LUNCHPAIL_NO_EXEC" "").is_empty
+    _ = process.spawn_detached "xdg-open" [fdir]
+  _set_prop r.h "firmware_source_summary" (ui_js.str fdir)
+  ui_js.Val.Undef
+
+def gd_import_firmware_package r:ui_js.HostReq -> ui_js.Val
+  src = _strip_file_url (_arg_str r.args 0 "")
+  if src.is_empty or (not (fs.path_exists src))
+    _set_prop r.h "firmware_package_summary" (ui_js.str "Firmware file not found")
+    return ui_js.Val.Undef
+  fdir = _firmware_dir ()
+  _ = fs.mkdir_p fdir
+  bn = fs.basename src
+  dst = "$fdir/$bn"
+  _ = fs.copy_file src dst
+  fw = db_catalog.scan_firmware_files ()
+  _sync_firmware_props r.h fw
+  _set_prop r.h "firmware_package_summary" (ui_js.str "Imported $bn to $fdir")
+  ui_js.Val.Undef
+
+def gd_download_firmware r:ui_js.HostReq -> ui_js.Val
+  fw = db_catalog.scan_firmware_files ()
+  _sync_firmware_props r.h fw
+  _set_prop r.h "firmware_setup_label" (ui_js.str "Import BIOS/firmware files into ${_firmware_dir ()}")
+  ui_js.Val.Undef
+
+def gd_sync_firmware r:ui_js.HostReq -> ui_js.Val
+  fdir = _firmware_dir ()
+  home = env.get_env_or "HOME" "/tmp"
+  ra_sys = "$home/.config/retroarch/system"
+  _ = fs.mkdir_p ra_sys
+  mut synced: i64 = 0
+  if fs.path_exists fdir
+    for entry in (fs.list_dir fdir)
+      src = "$fdir/$entry"
+      dst = "$ra_sys/$entry"
+      if fs.path_exists src and (not (fs.path_exists dst))
+        _ = fs.copy_file src dst
+        synced += 1
+  fw = db_catalog.scan_firmware_files ()
+  _sync_firmware_props r.h fw
+  _set_prop r.h "firmware_package_summary" (ui_js.str "Synced $synced firmware file(s) to RetroArch system directory")
+  ui_js.Val.Undef
+
+def gd_save_video_progress r:ui_js.HostReq -> ui_js.Val
+  pos = _arg_i64 r.args 0 0
+  dur = _arg_i64 r.args 1 0
+  _ = state_store.save_video_progress G_STATE_DB G_CUR_GID pos dur
+  _set_prop r.h "video_resume_position" (ui_js.num (pos as f64))
+  ui_js.Val.Undef
+
+def gd_reset_video_progress r:ui_js.HostReq -> ui_js.Val
+  dur = _arg_i64 r.args 0 0
+  _ = state_store.save_video_progress G_STATE_DB G_CUR_GID 0 dur
+  _set_prop r.h "video_resume_position" (ui_js.num 0.0)
+  ui_js.Val.Undef
+
+def gd_select_soundtrack r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_SOUNDTRACKS.length
+    t = G_SOUNDTRACKS[idx]
+    _set_prop r.h "soundtrack_index" (ui_js.num (idx as f64))
+    _set_prop r.h "soundtrack_url" (ui_js.str (artwork.path_to_file_url t.path))
+    _set_prop r.h "soundtrack_title" (ui_js.str t.title)
+    _set_prop r.h "soundtrack_source" (ui_js.str t.source)
+  ui_js.Val.Undef
+
+def gd_report_soundtrack_ui_probe r:ui_js.HostReq -> ui_js.Val
+  G_MEDIA_REV += 1
+  _set_prop r.h "media_revision" (ui_js.num (G_MEDIA_REV as f64))
+  ui_js.Val.Undef
+
+def gd_refresh_media r:ui_js.HostReq -> ui_js.Val
+  _scan_supplemental_media r.h
+  ui_js.Val.Undef
+
+def gd_download_manual r:ui_js.HostReq -> ui_js.Val
+  _scan_supplemental_media r.h
+  if ui_core.peek_bool r.h "manual_available"
+    _set_prop r.h "manual_download_state" (ui_js.str "ready")
+    _set_prop r.h "manual_download_message" (ui_js.str "Manual is available locally")
+  else
+    _set_prop r.h "manual_download_state" (ui_js.str "unavailable")
+    _set_prop r.h "manual_download_message" (ui_js.str "Configure EmuMovies to download PDF manuals")
+  ui_js.Val.Undef
+
+def gd_refresh_manual_download r:ui_js.HostReq -> ui_js.Val
+  _scan_supplemental_media r.h
+  ui_js.Val.Undef
+
+def gd_cancel_manual_download r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "manual_transfer_active" (ui_js.bool false)
+  _set_prop r.h "manual_action_busy" (ui_js.bool false)
+  _set_prop r.h "manual_download_state" (ui_js.str "cancelled")
+  ui_js.Val.Undef
+
+# ── Bundles, Download Candidates, Preflight & Preparation ─────────────────────
+
+def gd_load_bundle_files r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 0
+  if idx >= 0 and idx < G_BUNDLES.length
+    G_SELECTED_BUNDLE = idx
+    _set_prop r.h "selected_bundle" (ui_js.num (idx as f64))
+    _set_prop r.h "file_count" (ui_js.num (G_BUNDLES[idx].files.length as f64))
+  ui_js.Val.Undef
+
+def gd_bundle_title_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_BUNDLES.length
+    return ui_js.str G_BUNDLES[idx].title
+  ui_js.str ""
+
+def gd_bundle_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_BUNDLES.length
+    return ui_js.str G_BUNDLES[idx].detail
+  ui_js.str ""
+
+def gd_bundle_file_count_at r:ui_js.HostReq -> ui_js.Val
+  bidx = _arg_i64 r.args 0 -1
+  if bidx >= 0 and bidx < G_BUNDLES.length
+    return ui_js.num (G_BUNDLES[bidx].files.length as f64)
+  ui_js.num 0.0
+
+def gd_bundle_file_name_at r:ui_js.HostReq -> ui_js.Val
+  bidx = _arg_i64 r.args 0 -1
+  fidx = _arg_i64 r.args 1 -1
+  if bidx >= 0 and bidx < G_BUNDLES.length and fidx >= 0 and fidx < G_BUNDLES[bidx].files.length
+    return ui_js.str G_BUNDLES[bidx].files[fidx].name
+  ui_js.str ""
+
+def gd_bundle_file_size_at r:ui_js.HostReq -> ui_js.Val
+  bidx = _arg_i64 r.args 0 -1
+  fidx = _arg_i64 r.args 1 -1
+  if bidx >= 0 and bidx < G_BUNDLES.length and fidx >= 0 and fidx < G_BUNDLES[bidx].files.length
+    return ui_js.str G_BUNDLES[bidx].files[fidx].size_str
+  ui_js.str ""
+
+def gd_bundle_file_detail_at r:ui_js.HostReq -> ui_js.Val
+  bidx = _arg_i64 r.args 0 -1
+  fidx = _arg_i64 r.args 1 -1
+  if bidx >= 0 and bidx < G_BUNDLES.length and fidx >= 0 and fidx < G_BUNDLES[bidx].files.length
+    return ui_js.str G_BUNDLES[bidx].files[fidx].detail
+  ui_js.str ""
+
+def gd_download_source_count r:ui_js.HostReq -> ui_js.Val
+  ui_js.num (G_BUNDLES.length as f64)
+
+def gd_download_sources_status r:ui_js.HostReq -> ui_js.Val
+  if G_BUNDLES.length == 0
+    return ui_js.str "No torrent sources indexed for this title"
+  ui_js.str "${G_BUNDLES.length} indexed source(s) available"
+
+def gd_download_source_bundle_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_BUNDLES.length
+    return ui_js.num (idx as f64)
+  ui_js.num -1.0
+
+def gd_download_candidate_count r:ui_js.HostReq -> ui_js.Val
+  mut total: i64 = 0
+  for b in G_BUNDLES
+    total += b.files.length
+  ui_js.num (total as f64)
+
+def _candidate_at flat_idx:i64 -> (bool, i64, i64)
+  mut cur: i64 = 0
+  mut bi: i64 = 0
+  while bi < G_BUNDLES.length
+    mut fi: i64 = 0
+    while fi < G_BUNDLES[bi].files.length
+      if cur == flat_idx
+        return (true, bi, fi)
+      cur += 1
+      fi += 1
+    bi += 1
+  (false, -1, -1)
+
+def gd_download_candidate_source_at r:ui_js.HostReq -> ui_js.Val
+  loc = _candidate_at (_arg_i64 r.args 0 -1)
+  if loc.0
+    return ui_js.str G_BUNDLES[loc.1].source
+  ui_js.str ""
+
+def gd_download_candidate_name_at r:ui_js.HostReq -> ui_js.Val
+  loc = _candidate_at (_arg_i64 r.args 0 -1)
+  if loc.0
+    return ui_js.str G_BUNDLES[loc.1].files[loc.2].name
+  ui_js.str ""
+
+def gd_download_candidate_detail_at r:ui_js.HostReq -> ui_js.Val
+  loc = _candidate_at (_arg_i64 r.args 0 -1)
+  if loc.0
+    return ui_js.str G_BUNDLES[loc.1].files[loc.2].detail
+  ui_js.str ""
+
+def gd_selected_source_is_registered r:ui_js.HostReq -> ui_js.Val
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length
+    return ui_js.bool G_BUNDLES[G_SELECTED_BUNDLE].registered
+  ui_js.bool false
+
+def gd_select_download_candidate r:ui_js.HostReq -> ui_js.Val
+  loc = _candidate_at (_arg_i64 r.args 0 -1)
+  if loc.0
+    G_SELECTED_BUNDLE = loc.1
+    G_SELECTED_FILE = loc.2
+    _set_prop r.h "selected_bundle" (ui_js.num (loc.1 as f64))
+    _set_prop r.h "file_count" (ui_js.num (G_BUNDLES[loc.1].files.length as f64))
+    return ui_js.num (loc.2 as f64)
+  ui_js.num -1.0
+
+def gd_select_bundle_file r:ui_js.HostReq -> ui_js.Val
+  bidx = _arg_i64 r.args 0 -1
+  fidx = _arg_i64 r.args 1 -1
+  if bidx >= 0 and bidx < G_BUNDLES.length and fidx >= 0 and fidx < G_BUNDLES[bidx].files.length
+    G_SELECTED_BUNDLE = bidx
+    G_SELECTED_FILE = fidx
+    _set_prop r.h "selected_bundle" (ui_js.num (bidx as f64))
+    return ui_js.num (fidx as f64)
+  ui_js.num -1.0
+
+def gd_inspect_download r:ui_js.HostReq -> ui_js.Val
+  fidx = _arg_i64 r.args 0 0
+  home = env.get_env_or "HOME" "/tmp"
+  dest = state_store.kv_get G_STATE_DB "rom_directory" "$home/.local/share/lunchpail/roms"
+  free_bytes = fs.statvfs_free (if fs.path_exists dest then dest else home)
+  _set_prop r.h "download_review_index" (ui_js.num (fidx as f64))
+  _set_prop r.h "download_preflight_busy" (ui_js.bool false)
+  _set_prop r.h "download_preflight_ready" (ui_js.bool true)
+  _set_prop r.h "download_preflight_terminal" (ui_js.bool false)
+  _set_prop r.h "download_preflight_destination" (ui_js.str dest)
+  _set_prop r.h "download_preflight_storage" (ui_js.str "${_format_bytes free_bytes} free")
+  _set_prop r.h "download_preflight_mode" (ui_js.str (state_store.kv_get G_STATE_DB "file_link_mode" "hardlink"))
+  _set_prop r.h "download_preflight_action" (ui_js.str "Queue via qBittorrent")
+  _set_prop r.h "download_preflight_status" (ui_js.str "Ready to queue")
+  ui_js.Val.Undef
+
+def gd_queue_file r:ui_js.HostReq -> ui_js.Val
+  fidx = _arg_i64 r.args 0 0
+  mut fname = "${G_CUR_TITLE}.zip"
+  mut sz = "pending"
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and fidx >= 0 and fidx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    fname = G_BUNDLES[G_SELECTED_BUNDLE].files[fidx].name
+    sz = G_BUNDLES[G_SELECTED_BUNDLE].files[fidx].size_str
+  dl = db_catalog.DownloadJobItem {
+    id: "dl-${G_CUR_GID}-$fidx",
+    game_id: G_CUR_GID,
+    title: G_CUR_TITLE,
+    platform: G_CUR_PLATFORM,
+    source: "Minerva",
+    state: "queued",
+    progress: 0,
+    size_str: sz,
+    payload_file: fname
+  }
+  db_catalog.persist_download G_STATE_DB dl
+  _set_prop r.h "download_busy" (ui_js.bool false)
+  _set_prop r.h "message" (ui_js.str "Queued download: $fname")
+  ui_js.Val.Undef
+
+def gd_prepare_game r:ui_js.HostReq -> ui_js.Val
+  if G_LOCAL_FILES.length == 0
+    _set_prop r.h "prepared" (ui_js.bool false)
+    _set_prop r.h "preparation_phase" (ui_js.str "missing")
+    _set_prop r.h "prepared_summary" (ui_js.str "No local ROM file present to prepare")
+    return ui_js.Val.Undef
+  lf = G_LOCAL_FILES[if G_SELECTED_LOCAL_IDX >= 0 then G_SELECTED_LOCAL_IDX else 0]
+  _set_prop r.h "prepare_busy" (ui_js.bool false)
+  _set_prop r.h "prepared" (ui_js.bool true)
+  _set_prop r.h "preparation_phase" (ui_js.str "ready")
+  _set_prop r.h "preparation_file" (ui_js.str lf.path)
+  _set_prop r.h "prepared_summary" (ui_js.str "Ready: ${fs.basename lf.path}")
+  ui_js.Val.Undef
+
+def gd_cancel_preparation r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "prepare_busy" (ui_js.bool false)
+  _set_prop r.h "preparation_phase" (ui_js.str "cancelled")
+  ui_js.Val.Undef
+
+# ── Alternate Titles, Variants, Related Games, Bundle Files ───────────────────
+
+def gd_alt_title_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_ALT_NAMES.length
+    return ui_js.str G_ALT_NAMES[idx].name
+  ui_js.str ""
+
+def gd_alt_title_region_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_ALT_NAMES.length
+    return ui_js.str G_ALT_NAMES[idx].region
+  ui_js.str ""
+
+def gd_variant_title_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.str G_VARIANTS[idx].title
+  ui_js.str ""
+
+def gd_variant_label_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.str G_VARIANTS[idx].label
+  ui_js.str ""
+
+def gd_variant_game_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.str G_VARIANTS[idx].game_id
+  ui_js.str ""
+
+def gd_variant_database_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.num (G_VARIANTS[idx].database_id as f64)
+  ui_js.num 0.0
+
+def gd_variant_status_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.str G_VARIANTS[idx].status
+  ui_js.str ""
+
+def gd_variant_is_current_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.bool G_VARIANTS[idx].is_current
+  ui_js.bool false
+
+def gd_variant_is_local_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.bool G_VARIANTS[idx].is_local
+  ui_js.bool false
+
+def gd_variant_is_downloadable_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_VARIANTS.length
+    return ui_js.bool G_VARIANTS[idx].is_downloadable
+  ui_js.bool false
+
+def gd_related_game_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.str G_RELATED[idx].game_id
+  ui_js.str ""
+
+def gd_related_game_database_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.num (G_RELATED[idx].database_id as f64)
+  ui_js.num 0.0
+
+def gd_related_game_title_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.str G_RELATED[idx].title
+  ui_js.str ""
+
+def gd_related_game_platform_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.str G_RELATED[idx].platform
+  ui_js.str ""
+
+def gd_related_game_reason_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.str G_RELATED[idx].reason
+  ui_js.str ""
+
+def gd_related_game_is_local_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.bool G_RELATED[idx].is_local
+  ui_js.bool false
+
+def gd_related_game_is_downloadable_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_RELATED.length
+    return ui_js.bool G_RELATED[idx].is_downloadable
+  ui_js.bool false
+
+def gd_file_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and idx >= 0 and idx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    return ui_js.str G_BUNDLES[G_SELECTED_BUNDLE].files[idx].name
+  ui_js.str ""
+
+def gd_file_detail_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and idx >= 0 and idx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    return ui_js.str G_BUNDLES[G_SELECTED_BUNDLE].files[idx].detail
+  ui_js.str ""
+
+def gd_file_has_download_plan r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and idx >= 0 and idx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    return ui_js.bool G_BUNDLES[G_SELECTED_BUNDLE].files[idx].has_plan
+  ui_js.bool false
+
+def gd_file_plan_kind_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and idx >= 0 and idx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    return ui_js.str G_BUNDLES[G_SELECTED_BUNDLE].files[idx].plan_kind
+  ui_js.str ""
+
+def gd_file_plan_members_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if G_SELECTED_BUNDLE >= 0 and G_SELECTED_BUNDLE < G_BUNDLES.length and idx >= 0 and idx < G_BUNDLES[G_SELECTED_BUNDLE].files.length
+    return ui_js.str G_BUNDLES[G_SELECTED_BUNDLE].files[idx].plan_members
+  ui_js.str ""

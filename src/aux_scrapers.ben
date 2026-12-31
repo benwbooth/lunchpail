@@ -1,0 +1,1293 @@
+## Auxiliary QML models: EmuMoviesModel, IgdbModel, ScreenScraperModel,
+## SteamGridDbModel, WebArtworkModel.
+import artwork
+import aux_common
+import db_catalog
+import fs
+import http_client
+import json
+import sqlite
+import string
+import ui_core
+import ui_js
+
+## ── Shared Artwork Publication Helper ─────────────────────────────────────────
+
+struct ScraperGameItem
+  remote_id: String
+  name: String
+  detail: String
+  summary: String
+  developer: String
+  publisher: String
+  genre: String
+  release_date: String
+  rating: String
+  art_urls: Array[String]
+  art_details: Array[String]
+
+def _ext_for_sniff fmt:String -> String
+  if fmt == "png"
+    return ".png"
+  if fmt == "jpeg"
+    return ".jpg"
+  if fmt == "webp"
+    return ".webp"
+  ""
+
+def _publish_local_image database_id:i64 provider:String kind:String src_path:String -> (bool, String)
+  if database_id <= 0
+    return (false, "Select a catalog game before publishing artwork.")
+  if src_path.is_empty or (not (fs.path_exists src_path))
+    return (false, "Image file not found: $src_path")
+  fmt = artwork.sniff_image_format src_path
+  ext = _ext_for_sniff fmt
+  if ext.is_empty
+    return (false, "Unsupported or corrupted image file (expected PNG, JPEG, or WebP).")
+  ck = artwork.canonical_artwork_kind (if kind.is_empty then "box-front" else kind)
+  stem = artwork.artwork_cache_stem ck
+  root = artwork.media_root_dir ()
+  dest_dir = "$root/lb-$database_id/$provider"
+  _ = fs.mkdir_p dest_dir
+  dest_path = "$dest_dir/$stem$ext"
+  for old_ext in [".png", ".jpg", ".jpeg", ".webp"]
+    if old_ext != ext
+      op = "$dest_dir/$stem$old_ext"
+      if fs.path_exists op
+        _ = fs.remove_file op
+  match fs.copy_file src_path dest_path
+    Ok _ ->
+      artwork.invalidate_media_cache database_id
+      (true, "Published $ck artwork from $provider ($dest_path).")
+    Err _ -> (false, "Failed to write artwork to $dest_path.")
+
+def _download_and_publish url:String headers:Array[String] database_id:i64 provider:String kind:String -> (bool, String)
+  if url.trim.is_empty
+    return (false, "No artwork URL available.")
+  tmp_dir = "${aux_common.data_root_dir ()}/tmp"
+  _ = fs.mkdir_p tmp_dir
+  tmp_file = "$tmp_dir/${provider}_${database_id}_${aux_common.now_epoch_ms ()}.img"
+  mut hdrs = headers
+  hdrs.push "User-Agent: Lunchpail/1.0"
+  code = http_client.http_download url tmp_file hdrs 15000
+  if code < 200 or code >= 300 or (not (fs.path_exists tmp_file))
+    if fs.path_exists tmp_file
+      _ = fs.remove_file tmp_file
+    return (false, "Download failed (HTTP $code) from $provider.")
+  res = _publish_local_image database_id provider kind tmp_file
+  if fs.path_exists tmp_file
+    _ = fs.remove_file tmp_file
+  res
+
+def _metadata_field g:ScraperGameItem field:String -> String
+  f = field.trim.to_lower
+  if f == "title" or f == "name"
+    return g.name
+  if f == "description" or f == "summary" or f == "overview"
+    return g.summary
+  if f == "developer"
+    return g.developer
+  if f == "publisher"
+    return g.publisher
+  if f == "genre"
+    return g.genre
+  if f == "release_date" or f == "released" or f == "year"
+    return g.release_date
+  if f == "rating"
+    return g.rating
+  ""
+
+## ============================================================================
+## 1. EmuMoviesModel
+## ============================================================================
+
+struct SoundtrackItem
+  title: String
+  url: String
+  cache_path: String
+
+static mut G_EM_GAME_ID: String = ""
+static mut G_EM_PLATFORM: String = ""
+static mut G_EM_TOKEN: String = ""
+static mut G_EM_SOUNDTRACKS: Array[SoundtrackItem] = []
+static mut G_EM_CANCEL: bool = false
+
+def _em_auth_sync user:String pass:String -> (bool, String, String)
+  if user.trim.is_empty or pass.trim.is_empty
+    return (false, "", "Enter both EmuMovies username and password.")
+  body = "{\"username\":${aux_common.json_str user.trim},\"password\":${aux_common.json_str pass.trim}}"
+  resp = http_client.post "https://api.emumovies.com/api/User/authenticate" body ["Content-Type: application/json", "Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+  if resp.status >= 200 and resp.status < 300
+    tok = aux_common.json_get_str resp.body "accessToken" (aux_common.json_get_str resp.body "token" "")
+    if not tok.is_empty
+      return (true, tok, "Connected to EmuMovies as ${user.trim}.")
+    return (true, "session", "EmuMovies authentication succeeded.")
+  (false, "", "EmuMovies login failed (HTTP ${resp.status}).")
+
+def em_initialize r:ui_js.HostReq -> ui_js.Val
+  u = aux_common.kv_get "emumovies.username" ""
+  p = aux_common.kv_get "emumovies.password" ""
+  saved = (not u.is_empty) and (not p.is_empty)
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "credentials_saved" saved
+  aux_common.set_str r.h "message" (if saved then "EmuMovies credentials saved for $u." else "Sign in with your EmuMovies account.")
+  ui_js.Val.Undef
+
+def em_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  user = (aux_common.arg_str r 0 "").trim
+  pass = (aux_common.arg_str r 1 "").trim
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Testing EmuMovies credentials..."
+  work = fn () -> ()
+    res = _em_auth_sync user pass
+    if res.0
+      _ = aux_common.kv_set "emumovies.username" user
+      _ = aux_common.kv_set "emumovies.password" pass
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        G_EM_TOKEN = res.1
+        aux_common.set_bool obj "credentials_saved" true
+      aux_common.set_str obj "message" res.2
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def em_test_connection r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut user = (aux_common.arg_str r 0 "").trim
+  mut pass = (aux_common.arg_str r 1 "").trim
+  if user.is_empty
+    user = aux_common.kv_get "emumovies.username" ""
+  if pass.is_empty
+    pass = aux_common.kv_get "emumovies.password" ""
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Testing EmuMovies connection..."
+  work = fn () -> ()
+    res = _em_auth_sync user pass
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        G_EM_TOKEN = res.1
+      aux_common.set_str obj "message" res.2
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def em_clear_credentials r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "emumovies.username"
+  _ = aux_common.kv_del "emumovies.password"
+  G_EM_TOKEN = ""
+  aux_common.set_bool r.h "credentials_saved" false
+  aux_common.set_str r.h "message" "Cleared EmuMovies credentials."
+  ui_js.Val.Undef
+
+def em_begin_selection r:ui_js.HostReq -> ui_js.Val
+  db_id = aux_common.arg_int r 0 0
+  title = aux_common.arg_str r 1 ""
+  plat = aux_common.arg_str r 2 ""
+  kind = aux_common.arg_str r 3 "box-front"
+  G_EM_PLATFORM = plat
+  aux_common.set_int r.h "database_id" db_id
+  aux_common.set_str r.h "selected_game_name" title
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind kind)
+  aux_common.set_str r.h "message" "Ready to download $kind from EmuMovies for $title."
+  ui_js.Val.Undef
+
+def em_set_search_title r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "selected_game_name" (aux_common.arg_str r 0 "").trim
+  ui_js.Val.Undef
+
+def em_choose_artwork_kind r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind (aux_common.arg_str r 0 "box-front"))
+  ui_js.Val.Undef
+
+def _em_ensure_token_sync -> (bool, String, String)
+  if not G_EM_TOKEN.is_empty
+    return (true, G_EM_TOKEN, "")
+  u = aux_common.kv_get "emumovies.username" ""
+  p = aux_common.kv_get "emumovies.password" ""
+  if u.is_empty or p.is_empty
+    return (false, "", "Configure EmuMovies credentials in Settings first.")
+  _em_auth_sync u p
+
+def _em_fetch_media_async obj:i64 db_id:i64 title:String plat:String media_kind:String out_subdir:String out_ext:String -> ()
+  G_EM_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "cancel_requested" false
+  aux_common.set_int obj "transfer_progress" 10
+  aux_common.set_str obj "last_media_kind" media_kind
+  aux_common.set_str obj "message" "Searching EmuMovies ($media_kind) for $title..."
+  work = fn () -> ()
+    auth = _em_ensure_token_sync ()
+    mut ok = false
+    mut msg = auth.2
+    if auth.0 and (not G_EM_CANCEL)
+      tok = auth.1
+      q = aux_common.url_encode title
+      sys_q = aux_common.url_encode plat
+      url = "https://api.emumovies.com/api/Media/List?search=$q&system=$sys_q&mediaType=${aux_common.url_encode media_kind}"
+      resp = http_client.get url ["Authorization: Bearer $tok", "Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+      if resp.status >= 200 and resp.status < 300
+        arr = json.array_items resp.body
+        if arr.length > 0
+          first_raw = json.stringify arr[0]
+          dl_url = aux_common.json_get_str first_raw "downloadUrl" (aux_common.json_get_str first_raw "url" "")
+          if not dl_url.is_empty
+            if out_subdir == "artwork"
+              pub_res = _download_and_publish dl_url ["Authorization: Bearer $tok"] db_id "emumovies" media_kind
+              ok = pub_res.0
+              msg = pub_res.1
+            else
+              dest_dir = "${artwork.media_root_dir ()}/lb-$db_id/$out_subdir"
+              _ = fs.mkdir_p dest_dir
+              dest_path = "$dest_dir/emumovies$out_ext"
+              code = http_client.http_download dl_url dest_path ["Authorization: Bearer $tok", "User-Agent: Lunchpail/1.0"] 25000
+              if code >= 200 and code < 300 and (fs.path_exists dest_path)
+                ok = true
+                msg = "Downloaded EmuMovies $media_kind to $dest_path."
+              else
+                msg = "EmuMovies download failed (HTTP $code)."
+          else
+            msg = "No downloadable $media_kind asset returned for $title."
+        else
+          msg = "No EmuMovies $media_kind match found for $title."
+      else
+        msg = "EmuMovies API returned HTTP ${resp.status}."
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "transfer_progress" (if ok then 100 else 0)
+      if ok
+        _ = aux_common.bump_rev obj "published_revision"
+      aux_common.set_str obj "message" msg
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+
+def em_download_artwork r:ui_js.HostReq -> ui_js.Val
+  db_id = (ui_core.peek_num r.h "database_id") as i64
+  title = ui_core.peek_str r.h "selected_game_name"
+  kind = ui_core.peek_str r.h "artwork_type"
+  _em_fetch_media_async r.h db_id title G_EM_PLATFORM kind "artwork" ".png"
+  ui_js.Val.Undef
+
+def em_download_video r:ui_js.HostReq -> ui_js.Val
+  G_EM_GAME_ID = aux_common.arg_str r 0 ""
+  db_id = aux_common.arg_int r 1 0
+  title = aux_common.arg_str r 2 ""
+  plat = aux_common.arg_str r 3 ""
+  _em_fetch_media_async r.h db_id title plat "Video_MP4_HI_QUAL" "videos" ".mp4"
+  ui_js.Val.Undef
+
+def em_download_manual r:ui_js.HostReq -> ui_js.Val
+  G_EM_GAME_ID = aux_common.arg_str r 0 ""
+  db_id = aux_common.arg_int r 1 0
+  title = aux_common.arg_str r 2 ""
+  plat = aux_common.arg_str r 3 ""
+  _em_fetch_media_async r.h db_id title plat "Manual" "manuals" ".pdf"
+  ui_js.Val.Undef
+
+def em_download_theme_video r:ui_js.HostReq -> ui_js.Val
+  G_EM_GAME_ID = aux_common.arg_str r 0 ""
+  db_id = aux_common.arg_int r 1 0
+  title = aux_common.arg_str r 2 ""
+  plat = aux_common.arg_str r 3 ""
+  _em_fetch_media_async r.h db_id title plat "Video_Themes_MP4" "theme-videos" ".mp4"
+  ui_js.Val.Undef
+
+def em_download_platform_media r:ui_js.HostReq -> ui_js.Val
+  plat = aux_common.arg_str r 0 ""
+  kind = aux_common.arg_str r 1 "video"
+  _em_fetch_media_async r.h 0 plat plat kind "platform-media" ".mp4"
+  ui_js.Val.Undef
+
+def em_discover_soundtrack r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  gid = aux_common.arg_str r 0 ""
+  db_id = aux_common.arg_int r 1 0
+  title = aux_common.arg_str r 2 ""
+  plat = aux_common.arg_str r 3 ""
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "soundtrack_game_id" gid
+  cache_dir = "${artwork.media_root_dir ()}/lb-$db_id/music"
+  work = fn () -> ()
+    mut tracks: Array[SoundtrackItem] = []
+    # Check locally cached soundtrack files first
+    if fs.path_exists cache_dir
+      for entry in (fs.list_dir cache_dir)
+        lo = entry.to_lower
+        if (lo.ends_with ".mp3") or (lo.ends_with ".ogg") or (lo.ends_with ".flac") or (lo.ends_with ".wav")
+          tracks.push (SoundtrackItem { title: entry, url: "", cache_path: "$cache_dir/$entry" })
+    # Query EmuMovies Music if authenticated
+    auth = _em_ensure_token_sync ()
+    if auth.0
+      q = aux_common.url_encode title
+      resp = http_client.get "https://api.emumovies.com/api/Media/List?search=$q&system=${aux_common.url_encode plat}&mediaType=Music" ["Authorization: Bearer ${auth.1}", "Accept: application/json"] 10000
+      if resp.status >= 200 and resp.status < 300
+        for it in (json.array_items resp.body)
+          raw = json.stringify it
+          tn = aux_common.json_get_str raw "name" (aux_common.json_get_str raw "title" "")
+          tu = aux_common.json_get_str raw "downloadUrl" (aux_common.json_get_str raw "url" "")
+          if not tn.is_empty
+            tracks.push (SoundtrackItem { title: tn, url: tu, cache_path: "$cache_dir/$tn" })
+    cb = fn () -> ()
+      G_EM_SOUNDTRACKS = tracks
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "soundtrack_count" tracks.length
+      _ = aux_common.bump_rev obj "soundtrack_revision"
+      aux_common.set_str obj "message" "Found ${tracks.length} soundtrack track(s) for $title."
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def em_soundtrack_title_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_EM_SOUNDTRACKS.length then G_EM_SOUNDTRACKS[i].title else "")
+
+def em_soundtrack_cached_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_EM_SOUNDTRACKS.length
+    return ui_js.bool false
+  p = G_EM_SOUNDTRACKS[i].cache_path
+  ui_js.bool ((not p.is_empty) and (fs.path_exists p))
+
+def em_download_soundtrack r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  i = aux_common.arg_int r 0 -1
+  if i < 0 or i >= G_EM_SOUNDTRACKS.length
+    return ui_js.Val.Undef
+  tr = G_EM_SOUNDTRACKS[i]
+  if tr.url.is_empty
+    aux_common.set_str obj "message" "Track '${tr.title}' is already local or has no download URL."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    _ = fs.mkdir_p (fs.parent_dir tr.cache_path)
+    mut hdrs: Array[String] = ["User-Agent: Lunchpail/1.0"]
+    if not G_EM_TOKEN.is_empty
+      hdrs.push "Authorization: Bearer $G_EM_TOKEN"
+    code = http_client.http_download tr.url tr.cache_path hdrs 20000
+    ok = code >= 200 and code < 300 and (fs.path_exists tr.cache_path)
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      _ = aux_common.bump_rev obj "soundtrack_revision"
+      aux_common.set_str obj "message" (if ok then "Downloaded ${tr.title}." else "Soundtrack download failed (HTTP $code).")
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def em_cancel r:ui_js.HostReq -> ui_js.Val
+  G_EM_CANCEL = true
+  aux_common.set_bool r.h "cancel_requested" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Cancelled EmuMovies operation."
+  ui_js.Val.Undef
+
+## ============================================================================
+## 2. IgdbModel
+## ============================================================================
+
+static mut G_IGDB_TOKEN: String = ""
+static mut G_IGDB_GAMES: Array[ScraperGameItem] = []
+static mut G_IGDB_SEL_IDX: i64 = -1
+static mut G_IGDB_CANCEL: bool = false
+
+def _igdb_auth_sync cid:String csec:String -> (bool, String, String)
+  if cid.trim.is_empty or csec.trim.is_empty
+    return (false, "", "Enter both Twitch/IGDB Client ID and Client Secret.")
+  url = "https://id.twitch.tv/oauth2/token?client_id=${aux_common.url_encode cid.trim}&client_secret=${aux_common.url_encode csec.trim}&grant_type=client_credentials"
+  resp = http_client.post url "" ["Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+  if resp.status >= 200 and resp.status < 300
+    tok = aux_common.json_get_str resp.body "access_token" ""
+    if not tok.is_empty
+      return (true, tok, "Connected to IGDB via Twitch OAuth2.")
+  (false, "", "IGDB/Twitch OAuth failed (HTTP ${resp.status}).")
+
+def igdb_initialize r:ui_js.HostReq -> ui_js.Val
+  cid = aux_common.kv_get "igdb.client_id" ""
+  csec = aux_common.kv_get "igdb.client_secret" ""
+  saved = (not cid.is_empty) and (not csec.is_empty)
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "credentials_saved" saved
+  aux_common.set_str r.h "message" (if saved then "IGDB credentials saved." else "Configure Twitch/IGDB API credentials.")
+  ui_js.Val.Undef
+
+def igdb_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  cid = (aux_common.arg_str r 0 "").trim
+  csec = (aux_common.arg_str r 1 "").trim
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "message" "Authenticating with Twitch/IGDB..."
+  work = fn () -> ()
+    res = _igdb_auth_sync cid csec
+    if res.0
+      _ = aux_common.kv_set "igdb.client_id" cid
+      _ = aux_common.kv_set "igdb.client_secret" csec
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        G_IGDB_TOKEN = res.1
+        aux_common.set_bool obj "credentials_saved" true
+      aux_common.set_str obj "message" res.2
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def igdb_test_connection r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut cid = (aux_common.arg_str r 0 "").trim
+  mut csec = (aux_common.arg_str r 1 "").trim
+  if cid.is_empty
+    cid = aux_common.kv_get "igdb.client_id" ""
+  if csec.is_empty
+    csec = aux_common.kv_get "igdb.client_secret" ""
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _igdb_auth_sync cid csec
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        G_IGDB_TOKEN = res.1
+      aux_common.set_str obj "message" res.2
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def igdb_clear_credentials r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "igdb.client_id"
+  _ = aux_common.kv_del "igdb.client_secret"
+  G_IGDB_TOKEN = ""
+  aux_common.set_bool r.h "credentials_saved" false
+  aux_common.set_str r.h "message" "Cleared IGDB credentials."
+  ui_js.Val.Undef
+
+def igdb_begin_selection r:ui_js.HostReq -> ui_js.Val
+  db_id = aux_common.arg_int r 0 0
+  title = aux_common.arg_str r 1 ""
+  kind = aux_common.arg_str r 3 "box-front"
+  aux_common.set_int r.h "database_id" db_id
+  aux_common.set_str r.h "query" title
+  aux_common.set_str r.h "selected_game_name" title
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind kind)
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def igdb_search_games r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  if query.is_empty
+    aux_common.set_str obj "message" "Enter a search query for IGDB."
+    return ui_js.Val.Undef
+  G_IGDB_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "query" query
+  aux_common.set_str obj "message" "Searching IGDB for '$query'..."
+  cid = aux_common.kv_get "igdb.client_id" ""
+  csec = aux_common.kv_get "igdb.client_secret" ""
+  work = fn () -> ()
+    mut tok = G_IGDB_TOKEN
+    mut msg = ""
+    if tok.is_empty
+      auth = _igdb_auth_sync cid csec
+      if auth.0
+        tok = auth.1
+      else
+        msg = auth.2
+    mut games: Array[ScraperGameItem] = []
+    if (not tok.is_empty) and (not G_IGDB_CANCEL)
+      esc_q = query.replace "\"" ""
+      body = "search \"$esc_q\"; fields id,name,summary,rating,cover.image_id,screenshots.image_id,artworks.image_id; limit 15;"
+      resp = http_client.post "https://api.igdb.com/v4/games" body ["Client-ID: $cid", "Authorization: Bearer $tok", "Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+      if resp.status >= 200 and resp.status < 300
+        for it in (json.array_items resp.body)
+          raw = json.stringify it
+          gid = aux_common.json_get_str raw "id" ""
+          nm = aux_common.json_get_str raw "name" ""
+          sum = aux_common.json_get_str raw "summary" ""
+          rat = aux_common.json_get_str raw "rating" ""
+          mut urls: Array[String] = []
+          mut dets: Array[String] = []
+          match json.get raw "cover"
+            Ok cov_s ->
+              img_id = aux_common.json_get_str cov_s "image_id" ""
+              if not img_id.is_empty
+                urls.push "https://images.igdb.com/igdb/image/upload/t_cover_big/$img_id.jpg"
+                dets.push "IGDB Cover ($img_id)"
+            Err _ -> ()
+          match json.get raw "screenshots"
+            Ok ss_s ->
+              for s_it in (json.array_items ss_s)
+                iid = aux_common.json_get_str (json.stringify s_it) "image_id" ""
+                if not iid.is_empty
+                  urls.push "https://images.igdb.com/igdb/image/upload/t_screenshot_big/$iid.jpg"
+                  dets.push "IGDB Screenshot ($iid)"
+            Err _ -> ()
+          match json.get raw "artworks"
+            Ok aw_s ->
+              for a_it in (json.array_items aw_s)
+                iid = aux_common.json_get_str (json.stringify a_it) "image_id" ""
+                if not iid.is_empty
+                  urls.push "https://images.igdb.com/igdb/image/upload/t_1080p/$iid.jpg"
+                  dets.push "IGDB Artwork ($iid)"
+            Err _ -> ()
+          if not nm.is_empty
+            games.push (ScraperGameItem {
+              remote_id: gid, name: nm, detail: "IGDB #$gid · ${urls.length} artwork(s)",
+              summary: sum, developer: "", publisher: "", genre: "", release_date: "", rating: rat,
+              art_urls: urls, art_details: dets
+            })
+        msg = "Found ${games.length} IGDB game(s) for '$query'."
+      else
+        msg = "IGDB search failed (HTTP ${resp.status})."
+    cb = fn () -> ()
+      if not tok.is_empty
+        G_IGDB_TOKEN = tok
+      G_IGDB_GAMES = games
+      G_IGDB_SEL_IDX = if games.length > 0 then 0 else -1
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "game_count" games.length
+      aux_common.set_int obj "artwork_count" (if G_IGDB_SEL_IDX >= 0 then games[0].art_urls.length else 0)
+      if G_IGDB_SEL_IDX >= 0
+        aux_common.set_str obj "selected_game_name" games[0].name
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def igdb_choose_game r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_IGDB_GAMES.length
+    G_IGDB_SEL_IDX = idx
+    g = G_IGDB_GAMES[idx]
+    aux_common.set_str r.h "selected_game_name" g.name
+    aux_common.set_int r.h "artwork_count" g.art_urls.length
+    _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def igdb_choose_artwork_kind r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind (aux_common.arg_str r 0 "box-front"))
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def igdb_publish_artwork r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if G_IGDB_SEL_IDX < 0 or G_IGDB_SEL_IDX >= G_IGDB_GAMES.length
+    return ui_js.Val.Undef
+  g = G_IGDB_GAMES[G_IGDB_SEL_IDX]
+  if idx < 0 or idx >= g.art_urls.length
+    return ui_js.Val.Undef
+  url = g.art_urls[idx]
+  db_id = (ui_core.peek_num obj "database_id") as i64
+  kind = ui_core.peek_str obj "artwork_type"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _download_and_publish url [] db_id "igdb" kind
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        _ = aux_common.bump_rev obj "published_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def igdb_cancel r:ui_js.HostReq -> ui_js.Val
+  G_IGDB_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Cancelled IGDB request."
+  ui_js.Val.Undef
+
+def igdb_game_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_IGDB_GAMES.length then G_IGDB_GAMES[i].name else "")
+
+def igdb_game_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_IGDB_GAMES.length then G_IGDB_GAMES[i].detail else "")
+
+def igdb_artwork_thumbnail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if G_IGDB_SEL_IDX < 0 or G_IGDB_SEL_IDX >= G_IGDB_GAMES.length
+    return ui_js.str ""
+  urls = G_IGDB_GAMES[G_IGDB_SEL_IDX].art_urls
+  ui_js.str (if i >= 0 and i < urls.length then urls[i] else "")
+
+def igdb_artwork_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if G_IGDB_SEL_IDX < 0 or G_IGDB_SEL_IDX >= G_IGDB_GAMES.length
+    return ui_js.str ""
+  dets = G_IGDB_GAMES[G_IGDB_SEL_IDX].art_details
+  ui_js.str (if i >= 0 and i < dets.length then dets[i] else "")
+
+def igdb_selected_metadata_value r:ui_js.HostReq -> ui_js.Val
+  if G_IGDB_SEL_IDX < 0 or G_IGDB_SEL_IDX >= G_IGDB_GAMES.length
+    return ui_js.str ""
+  ui_js.str (_metadata_field G_IGDB_GAMES[G_IGDB_SEL_IDX] (aux_common.arg_str r 0 ""))
+
+## ============================================================================
+## 3. ScreenScraperModel
+## ============================================================================
+
+static mut G_SS_GAMES: Array[ScraperGameItem] = []
+static mut G_SS_SEL_IDX: i64 = -1
+static mut G_SS_CANCEL: bool = false
+
+def _ss_test_sync dev_id:String dev_pw:String uid:String upw:String -> (bool, String)
+  if dev_id.trim.is_empty or dev_pw.trim.is_empty
+    return (false, "Enter ScreenScraper developer ID and password.")
+  mut url = "https://api.screenscraper.fr/api2/ssuserInfos.php?devid=${aux_common.url_encode dev_id.trim}&devpassword=${aux_common.url_encode dev_pw.trim}&softname=Lunchpail&output=json"
+  if not uid.trim.is_empty
+    url += "&ssid=${aux_common.url_encode uid.trim}&sspassword=${aux_common.url_encode upw.trim}"
+  resp = http_client.get url ["Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+  if resp.status >= 200 and resp.status < 300 and (resp.body.contains "ssuser")
+    return (true, "Connected to ScreenScraper.")
+  (false, "ScreenScraper auth failed (HTTP ${resp.status}).")
+
+def ss_initialize r:ui_js.HostReq -> ui_js.Val
+  did = aux_common.kv_get "screenscraper.dev_id" ""
+  dpw = aux_common.kv_get "screenscraper.dev_pw" ""
+  saved = (not did.is_empty) and (not dpw.is_empty)
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "credentials_saved" saved
+  aux_common.set_str r.h "message" (if saved then "ScreenScraper credentials saved." else "Configure ScreenScraper credentials.")
+  ui_js.Val.Undef
+
+def ss_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  did = (aux_common.arg_str r 0 "").trim
+  dpw = (aux_common.arg_str r 1 "").trim
+  uid = (aux_common.arg_str r 2 "").trim
+  upw = (aux_common.arg_str r 3 "").trim
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _ss_test_sync did dpw uid upw
+    if res.0
+      _ = aux_common.kv_set "screenscraper.dev_id" did
+      _ = aux_common.kv_set "screenscraper.dev_pw" dpw
+      _ = aux_common.kv_set "screenscraper.user_id" uid
+      _ = aux_common.kv_set "screenscraper.user_pw" upw
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        aux_common.set_bool obj "credentials_saved" true
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ss_test_connection r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut did = (aux_common.arg_str r 0 "").trim
+  mut dpw = (aux_common.arg_str r 1 "").trim
+  mut uid = (aux_common.arg_str r 2 "").trim
+  mut upw = (aux_common.arg_str r 3 "").trim
+  if did.is_empty
+    did = aux_common.kv_get "screenscraper.dev_id" ""
+    dpw = aux_common.kv_get "screenscraper.dev_pw" ""
+    uid = aux_common.kv_get "screenscraper.user_id" ""
+    upw = aux_common.kv_get "screenscraper.user_pw" ""
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _ss_test_sync did dpw uid upw
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ss_clear_credentials r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "screenscraper.dev_id"
+  _ = aux_common.kv_del "screenscraper.dev_pw"
+  _ = aux_common.kv_del "screenscraper.user_id"
+  _ = aux_common.kv_del "screenscraper.user_pw"
+  aux_common.set_bool r.h "credentials_saved" false
+  aux_common.set_str r.h "message" "Cleared ScreenScraper credentials."
+  ui_js.Val.Undef
+
+def ss_begin_selection r:ui_js.HostReq -> ui_js.Val
+  db_id = aux_common.arg_int r 0 0
+  title = aux_common.arg_str r 1 ""
+  kind = aux_common.arg_str r 3 "box-front"
+  aux_common.set_int r.h "database_id" db_id
+  aux_common.set_str r.h "query" title
+  aux_common.set_str r.h "selected_game_name" title
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind kind)
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ss_search_games r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  if query.is_empty
+    aux_common.set_str obj "message" "Enter a search query for ScreenScraper."
+    return ui_js.Val.Undef
+  did = aux_common.kv_get "screenscraper.dev_id" ""
+  dpw = aux_common.kv_get "screenscraper.dev_pw" ""
+  uid = aux_common.kv_get "screenscraper.user_id" ""
+  upw = aux_common.kv_get "screenscraper.user_pw" ""
+  if did.is_empty or dpw.is_empty
+    aux_common.set_str obj "message" "Configure ScreenScraper credentials first."
+    return ui_js.Val.Undef
+  G_SS_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "query" query
+  work = fn () -> ()
+    mut url = "https://api.screenscraper.fr/api2/jeuRecherche.php?devid=${aux_common.url_encode did}&devpassword=${aux_common.url_encode dpw}&softname=Lunchpail&output=json&recherche=${aux_common.url_encode query}"
+    if not uid.is_empty
+      url += "&ssid=${aux_common.url_encode uid}&sspassword=${aux_common.url_encode upw}"
+    resp = http_client.get url ["Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+    mut games: Array[ScraperGameItem] = []
+    mut msg = ""
+    if resp.status >= 200 and resp.status < 300
+      match json.get resp.body "response"
+        Ok resp_s ->
+          match json.get resp_s "jeux"
+            Ok jeux_s ->
+              for it in (json.array_items jeux_s)
+                raw = json.stringify it
+                gid = aux_common.json_get_str raw "id" ""
+                mut nm = ""
+                match json.get raw "noms"
+                  Ok noms_s ->
+                    n_arr = json.array_items noms_s
+                    if n_arr.length > 0
+                      nm = aux_common.json_get_str (json.stringify n_arr[0]) "text" ""
+                  Err _ -> ()
+                mut urls: Array[String] = []
+                mut dets: Array[String] = []
+                match json.get raw "medias"
+                  Ok med_s ->
+                    for m_it in (json.array_items med_s)
+                      mr = json.stringify m_it
+                      mu = aux_common.json_get_str mr "url" ""
+                      mt = aux_common.json_get_str mr "type" "media"
+                      if not mu.is_empty
+                        urls.push mu
+                        dets.push "ScreenScraper ($mt)"
+                  Err _ -> ()
+                if not nm.is_empty
+                  games.push (ScraperGameItem {
+                    remote_id: gid, name: nm, detail: "ScreenScraper #$gid · ${urls.length} media",
+                    summary: "", developer: "", publisher: "", genre: "", release_date: "", rating: "",
+                    art_urls: urls, art_details: dets
+                  })
+            Err _ -> ()
+        Err _ -> ()
+      msg = "Found ${games.length} ScreenScraper game(s) for '$query'."
+    else
+      msg = "ScreenScraper search failed (HTTP ${resp.status})."
+    cb = fn () -> ()
+      G_SS_GAMES = games
+      G_SS_SEL_IDX = if games.length > 0 then 0 else -1
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "game_count" games.length
+      aux_common.set_int obj "artwork_count" (if G_SS_SEL_IDX >= 0 then games[0].art_urls.length else 0)
+      if G_SS_SEL_IDX >= 0
+        aux_common.set_str obj "selected_game_name" games[0].name
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ss_choose_game r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_SS_GAMES.length
+    G_SS_SEL_IDX = idx
+    aux_common.set_str r.h "selected_game_name" G_SS_GAMES[idx].name
+    aux_common.set_int r.h "artwork_count" G_SS_GAMES[idx].art_urls.length
+    _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ss_choose_artwork_kind r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind (aux_common.arg_str r 0 "box-front"))
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def ss_publish_artwork r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if G_SS_SEL_IDX < 0 or G_SS_SEL_IDX >= G_SS_GAMES.length
+    return ui_js.Val.Undef
+  g = G_SS_GAMES[G_SS_SEL_IDX]
+  if idx < 0 or idx >= g.art_urls.length
+    return ui_js.Val.Undef
+  url = g.art_urls[idx]
+  db_id = (ui_core.peek_num obj "database_id") as i64
+  kind = ui_core.peek_str obj "artwork_type"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _download_and_publish url [] db_id "screenscraper" kind
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        _ = aux_common.bump_rev obj "published_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def ss_cancel r:ui_js.HostReq -> ui_js.Val
+  G_SS_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Cancelled ScreenScraper request."
+  ui_js.Val.Undef
+
+def ss_game_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SS_GAMES.length then G_SS_GAMES[i].name else "")
+
+def ss_game_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SS_GAMES.length then G_SS_GAMES[i].detail else "")
+
+def ss_artwork_thumbnail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if G_SS_SEL_IDX < 0 or G_SS_SEL_IDX >= G_SS_GAMES.length
+    return ui_js.str ""
+  urls = G_SS_GAMES[G_SS_SEL_IDX].art_urls
+  ui_js.str (if i >= 0 and i < urls.length then urls[i] else "")
+
+def ss_artwork_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  if G_SS_SEL_IDX < 0 or G_SS_SEL_IDX >= G_SS_GAMES.length
+    return ui_js.str ""
+  dets = G_SS_GAMES[G_SS_SEL_IDX].art_details
+  ui_js.str (if i >= 0 and i < dets.length then dets[i] else "")
+
+def ss_selected_metadata_value r:ui_js.HostReq -> ui_js.Val
+  if G_SS_SEL_IDX < 0 or G_SS_SEL_IDX >= G_SS_GAMES.length
+    return ui_js.str ""
+  ui_js.str (_metadata_field G_SS_GAMES[G_SS_SEL_IDX] (aux_common.arg_str r 0 ""))
+
+## ============================================================================
+## 4. SteamGridDbModel
+## ============================================================================
+
+static mut G_SGDB_GAMES: Array[ScraperGameItem] = []
+static mut G_SGDB_SEL_IDX: i64 = -1
+static mut G_SGDB_URLS: Array[String] = []
+static mut G_SGDB_DETS: Array[String] = []
+static mut G_SGDB_CANCEL: bool = false
+
+def _sgdb_endpoint_for_kind kind:String -> String
+  ck = artwork.canonical_artwork_kind kind
+  if ck == "fanart" or ck == "banner"
+    return "heroes"
+  if ck == "clear-logo"
+    return "logos"
+  if ck == "icon"
+    return "icons"
+  "grids"
+
+def _sgdb_fetch_art_sync api_key:String remote_id:String kind:String -> (Array[String], Array[String])
+  ep = _sgdb_endpoint_for_kind kind
+  url = "https://www.steamgriddb.com/api/v2/$ep/game/$remote_id"
+  resp = http_client.get url ["Authorization: Bearer $api_key", "Accept: application/json", "User-Agent: Lunchpail/1.0"] 12000
+  mut urls: Array[String] = []
+  mut dets: Array[String] = []
+  if resp.status >= 200 and resp.status < 300
+    match json.get resp.body "data"
+      Ok data_s ->
+        for it in (json.array_items data_s)
+          raw = json.stringify it
+          u = aux_common.json_get_str raw "url" ""
+          w = aux_common.json_get_str raw "width" ""
+          h = aux_common.json_get_str raw "height" ""
+          if not u.is_empty
+            urls.push u
+            dets.push (if not w.is_empty then "SteamGridDB $ep (${w}x$h)" else "SteamGridDB $ep")
+      Err _ -> ()
+  (urls, dets)
+
+def sgdb_initialize r:ui_js.HostReq -> ui_js.Val
+  k = aux_common.kv_get "steamgriddb.api_key" ""
+  saved = not k.is_empty
+  aux_common.set_bool r.h "initialized" true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "api_key_saved" saved
+  aux_common.set_str r.h "message" (if saved then "SteamGridDB API key saved." else "Configure your SteamGridDB API key.")
+  ui_js.Val.Undef
+
+def sgdb_save_and_test_api_key r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  key = (aux_common.arg_str r 0 "").trim
+  if key.is_empty
+    aux_common.set_str obj "message" "Enter a SteamGridDB API key."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    resp = http_client.get "https://www.steamgriddb.com/api/v2/search/autocomplete/mario" ["Authorization: Bearer $key", "Accept: application/json"] 10000
+    ok = resp.status >= 200 and resp.status < 300
+    if ok
+      _ = aux_common.kv_set "steamgriddb.api_key" key
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if ok
+        aux_common.set_bool obj "api_key_saved" true
+      aux_common.set_str obj "message" (if ok then "SteamGridDB API key verified and saved." else "SteamGridDB rejected key (HTTP ${resp.status}).")
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def sgdb_test_connection r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  mut key = (aux_common.arg_str r 0 "").trim
+  if key.is_empty
+    key = aux_common.kv_get "steamgriddb.api_key" ""
+  if key.is_empty
+    aux_common.set_str obj "message" "No SteamGridDB API key configured."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    resp = http_client.get "https://www.steamgriddb.com/api/v2/search/autocomplete/zelda" ["Authorization: Bearer $key", "Accept: application/json"] 10000
+    ok = resp.status >= 200 and resp.status < 300
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      aux_common.set_str obj "message" (if ok then "SteamGridDB connection verified." else "SteamGridDB test failed (HTTP ${resp.status}).")
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def sgdb_clear_api_key r:ui_js.HostReq -> ui_js.Val
+  _ = aux_common.kv_del "steamgriddb.api_key"
+  aux_common.set_bool r.h "api_key_saved" false
+  aux_common.set_str r.h "message" "Cleared SteamGridDB API key."
+  ui_js.Val.Undef
+
+def sgdb_begin_selection r:ui_js.HostReq -> ui_js.Val
+  db_id = aux_common.arg_int r 0 0
+  title = aux_common.arg_str r 1 ""
+  kind = aux_common.arg_str r 3 "box-front"
+  aux_common.set_int r.h "database_id" db_id
+  aux_common.set_str r.h "query" title
+  aux_common.set_str r.h "selected_game_name" title
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind kind)
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def sgdb_search_games r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  key = aux_common.kv_get "steamgriddb.api_key" ""
+  if key.is_empty
+    aux_common.set_str obj "message" "Configure SteamGridDB API key first."
+    return ui_js.Val.Undef
+  if query.is_empty
+    return ui_js.Val.Undef
+  G_SGDB_CANCEL = false
+  kind = ui_core.peek_str obj "artwork_type"
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "query" query
+  work = fn () -> ()
+    resp = http_client.get "https://www.steamgriddb.com/api/v2/search/autocomplete/${aux_common.url_encode query}" ["Authorization: Bearer $key", "Accept: application/json"] 12000
+    mut games: Array[ScraperGameItem] = []
+    mut first_urls: Array[String] = []
+    mut first_dets: Array[String] = []
+    mut msg = ""
+    if resp.status >= 200 and resp.status < 300
+      match json.get resp.body "data"
+        Ok data_s ->
+          for it in (json.array_items data_s)
+            raw = json.stringify it
+            gid = aux_common.json_get_str raw "id" ""
+            nm = aux_common.json_get_str raw "name" ""
+            if not nm.is_empty
+              games.push (ScraperGameItem {
+                remote_id: gid, name: nm, detail: "SteamGridDB #$gid",
+                summary: "", developer: "", publisher: "", genre: "", release_date: "", rating: "",
+                art_urls: [], art_details: []
+              })
+        Err _ -> ()
+      if games.length > 0 and (not G_SGDB_CANCEL)
+        ar = _sgdb_fetch_art_sync key games[0].remote_id kind
+        first_urls = ar.0
+        first_dets = ar.1
+      msg = "Found ${games.length} SteamGridDB game(s) (${first_urls.length} artwork(s))."
+    else
+      msg = "SteamGridDB search failed (HTTP ${resp.status})."
+    cb = fn () -> ()
+      G_SGDB_GAMES = games
+      G_SGDB_SEL_IDX = if games.length > 0 then 0 else -1
+      G_SGDB_URLS = first_urls
+      G_SGDB_DETS = first_dets
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "game_count" games.length
+      aux_common.set_int obj "artwork_count" first_urls.length
+      if G_SGDB_SEL_IDX >= 0
+        aux_common.set_str obj "selected_game_name" games[0].name
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def _sgdb_reload_art obj:i64 -> ()
+  if G_SGDB_SEL_IDX < 0 or G_SGDB_SEL_IDX >= G_SGDB_GAMES.length
+    return ()
+  key = aux_common.kv_get "steamgriddb.api_key" ""
+  rid = G_SGDB_GAMES[G_SGDB_SEL_IDX].remote_id
+  kind = ui_core.peek_str obj "artwork_type"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    ar = _sgdb_fetch_art_sync key rid kind
+    cb = fn () -> ()
+      G_SGDB_URLS = ar.0
+      G_SGDB_DETS = ar.1
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "artwork_count" ar.0.length
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+
+def sgdb_choose_game r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_SGDB_GAMES.length
+    G_SGDB_SEL_IDX = idx
+    aux_common.set_str r.h "selected_game_name" G_SGDB_GAMES[idx].name
+    _sgdb_reload_art r.h
+  ui_js.Val.Undef
+
+def sgdb_choose_artwork_kind r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind (aux_common.arg_str r 0 "box-front"))
+  _sgdb_reload_art r.h
+  ui_js.Val.Undef
+
+def sgdb_publish_artwork r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 -1
+  if idx < 0 or idx >= G_SGDB_URLS.length
+    return ui_js.Val.Undef
+  url = G_SGDB_URLS[idx]
+  db_id = (ui_core.peek_num obj "database_id") as i64
+  kind = ui_core.peek_str obj "artwork_type"
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = _download_and_publish url [] db_id "steamgriddb" kind
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        _ = aux_common.bump_rev obj "published_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def sgdb_cancel r:ui_js.HostReq -> ui_js.Val
+  G_SGDB_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_str r.h "message" "Cancelled SteamGridDB request."
+  ui_js.Val.Undef
+
+def sgdb_game_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SGDB_GAMES.length then G_SGDB_GAMES[i].name else "")
+
+def sgdb_game_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SGDB_GAMES.length then G_SGDB_GAMES[i].detail else "")
+
+def sgdb_artwork_thumbnail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SGDB_URLS.length then G_SGDB_URLS[i] else "")
+
+def sgdb_artwork_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_SGDB_DETS.length then G_SGDB_DETS[i] else "")
+
+## ============================================================================
+## 5. WebArtworkModel
+## ============================================================================
+
+static mut G_WEB_GAMES: Array[ScraperGameItem] = []
+static mut G_WEB_SEL_IDX: i64 = -1
+static mut G_WEB_STAGED_PATH: String = ""
+static mut G_WEB_URLS: Array[String] = []
+static mut G_WEB_DETS: Array[String] = []
+static mut G_WEB_CANCEL: bool = false
+
+def web_art_begin_selection r:ui_js.HostReq -> ui_js.Val
+  db_id = aux_common.arg_int r 0 0
+  title = aux_common.arg_str r 1 ""
+  kind = aux_common.arg_str r 3 "box-front"
+  G_WEB_STAGED_PATH = ""
+  aux_common.set_int r.h "database_id" db_id
+  aux_common.set_str r.h "query" title
+  aux_common.set_str r.h "selected_game_name" title
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind kind)
+  aux_common.set_bool r.h "candidate_ready" false
+  aux_common.set_str r.h "candidate_url" ""
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def web_art_search_games r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  query = (aux_common.arg_str r 0 "").trim
+  cdb = aux_common.catalog_db_path ()
+  G_WEB_CANCEL = false
+  aux_common.set_bool obj "busy" true
+  aux_common.set_str obj "query" query
+  work = fn () -> ()
+    games = if (not cdb.is_empty) and (fs.path_exists cdb) then (db_catalog.query_sqlite_games cdb "" query "" "" false false "rating_desc" 15) else (db_catalog.fallback_games ())
+    mut out: Array[ScraperGameItem] = []
+    for g in games
+      if cdb.is_empty and (not query.is_empty) and (not (g.title.to_lower.contains query.to_lower))
+        continue
+      mut urls: Array[String] = []
+      mut dets: Array[String] = []
+      cands = artwork.exact_artwork_candidates g.id (artwork.stable_media_id g.launchbox_id g.id) "box-front"
+      for c in cands
+        urls.push (aux_common.path_to_file_url c.path)
+        dets.push "${c.provider} (${c.kind})"
+      out.push (ScraperGameItem {
+        remote_id: g.id, name: g.title, detail: "${g.platform} · ${g.year}",
+        summary: g.description, developer: g.developer, publisher: g.publisher,
+        genre: g.genre, release_date: g.year, rating: g.rating,
+        art_urls: urls, art_details: dets
+      })
+    cb = fn () -> ()
+      G_WEB_GAMES = out
+      G_WEB_SEL_IDX = if out.length > 0 then 0 else -1
+      if G_WEB_SEL_IDX >= 0
+        G_WEB_URLS = out[0].art_urls
+        G_WEB_DETS = out[0].art_details
+        aux_common.set_str obj "selected_game_name" out[0].name
+      else
+        G_WEB_URLS = []
+        G_WEB_DETS = []
+      aux_common.set_bool obj "busy" false
+      aux_common.set_int obj "game_count" out.length
+      aux_common.set_int obj "artwork_count" G_WEB_URLS.length
+      aux_common.set_str obj "message" "Found ${out.length} match(es) for '$query'."
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def web_art_choose_game r:ui_js.HostReq -> ui_js.Val
+  idx = aux_common.arg_int r 0 -1
+  if idx >= 0 and idx < G_WEB_GAMES.length
+    G_WEB_SEL_IDX = idx
+    G_WEB_URLS = G_WEB_GAMES[idx].art_urls
+    G_WEB_DETS = G_WEB_GAMES[idx].art_details
+    aux_common.set_str r.h "selected_game_name" G_WEB_GAMES[idx].name
+    aux_common.set_int r.h "artwork_count" G_WEB_URLS.length
+    _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def web_art_choose_artwork_kind r:ui_js.HostReq -> ui_js.Val
+  aux_common.set_str r.h "artwork_type" (artwork.canonical_artwork_kind (aux_common.arg_str r 0 "box-front"))
+  _ = aux_common.bump_rev r.h "revision"
+  ui_js.Val.Undef
+
+def web_art_review_url r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  url = (aux_common.arg_str r 0 "").trim
+  if not (url.starts_with "http://") and (not (url.starts_with "https://"))
+    aux_common.set_str obj "message" "Enter a valid http:// or https:// image URL."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  aux_common.set_bool obj "candidate_ready" false
+  aux_common.set_str obj "message" "Downloading image for preview..."
+  work = fn () -> ()
+    tmp_dir = "${aux_common.data_root_dir ()}/tmp"
+    _ = fs.mkdir_p tmp_dir
+    tmp_path = "$tmp_dir/web_review_${aux_common.now_epoch_ms ()}.img"
+    code = http_client.http_download url tmp_path ["User-Agent: Lunchpail/1.0"] 15000
+    mut ok = false
+    mut msg = "Failed to fetch image (HTTP $code)."
+    if code >= 200 and code < 300 and (fs.path_exists tmp_path)
+      fmt = artwork.sniff_image_format tmp_path
+      if not (_ext_for_sniff fmt).is_empty
+        ok = true
+        msg = "Validated $fmt image from web URL."
+      else
+        _ = fs.remove_file tmp_path
+        msg = "URL did not return a valid PNG, JPEG, or WebP image."
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if ok
+        G_WEB_STAGED_PATH = tmp_path
+        aux_common.set_bool obj "candidate_ready" true
+        aux_common.set_str obj "candidate_url" (aux_common.path_to_file_url tmp_path)
+        G_WEB_URLS = [aux_common.path_to_file_url tmp_path]
+        G_WEB_DETS = ["Reviewed Web Image"]
+        aux_common.set_int obj "artwork_count" 1
+      aux_common.set_str obj "message" msg
+      _ = aux_common.bump_rev obj "revision"
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def web_art_import_local_file r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    aux_common.set_str obj "message" "Local image file not found: $fpath"
+    return ui_js.Val.Undef
+  fmt = artwork.sniff_image_format fpath
+  if (_ext_for_sniff fmt).is_empty
+    aux_common.set_str obj "message" "File is not a valid PNG, JPEG, or WebP image."
+    return ui_js.Val.Undef
+  G_WEB_STAGED_PATH = fpath
+  furl = aux_common.path_to_file_url fpath
+  G_WEB_URLS = [furl]
+  G_WEB_DETS = ["Local $fmt (${fs.basename fpath})"]
+  aux_common.set_bool obj "candidate_ready" true
+  aux_common.set_str obj "candidate_url" furl
+  aux_common.set_int obj "artwork_count" 1
+  aux_common.set_str obj "message" "Loaded local $fmt artwork: ${fs.basename fpath}"
+  _ = aux_common.bump_rev obj "revision"
+  ui_js.Val.Undef
+
+def web_art_publish_artwork r:ui_js.HostReq -> ui_js.Val
+  obj = r.h
+  idx = aux_common.arg_int r 0 0
+  db_id = (ui_core.peek_num obj "database_id") as i64
+  kind = ui_core.peek_str obj "artwork_type"
+  mut src = G_WEB_STAGED_PATH
+  if src.is_empty and idx >= 0 and idx < G_WEB_URLS.length
+    src = aux_common.file_url_to_path G_WEB_URLS[idx]
+  if src.is_empty
+    aux_common.set_str obj "message" "Select or import an image before publishing."
+    return ui_js.Val.Undef
+  aux_common.set_bool obj "busy" true
+  work = fn () -> ()
+    res = if (src.starts_with "http://") or (src.starts_with "https://") then (_download_and_publish src [] db_id "custom" kind) else (_publish_local_image db_id "custom" kind src)
+    cb = fn () -> ()
+      aux_common.set_bool obj "busy" false
+      if res.0
+        _ = aux_common.bump_rev obj "published_revision"
+      aux_common.set_str obj "message" res.1
+    aux_common.post_ui cb
+  aux_common.spawn_bg work
+  ui_js.Val.Undef
+
+def web_art_cancel r:ui_js.HostReq -> ui_js.Val
+  G_WEB_CANCEL = true
+  aux_common.set_bool r.h "busy" false
+  aux_common.set_bool r.h "candidate_ready" false
+  aux_common.set_str r.h "message" "Cancelled web artwork selection."
+  ui_js.Val.Undef
+
+def web_art_game_name_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WEB_GAMES.length then G_WEB_GAMES[i].name else "")
+
+def web_art_game_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WEB_GAMES.length then G_WEB_GAMES[i].detail else "")
+
+def web_art_artwork_thumbnail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WEB_URLS.length then G_WEB_URLS[i] else "")
+
+def web_art_artwork_detail_at r:ui_js.HostReq -> ui_js.Val
+  i = aux_common.arg_int r 0 -1
+  ui_js.str (if i >= 0 and i < G_WEB_DETS.length then G_WEB_DETS[i] else "")

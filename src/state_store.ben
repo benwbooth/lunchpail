@@ -1,0 +1,1234 @@
+## Extended SQLite state persistence & catalog detail queries for Lunchpail.
+## Stores metadata overrides, tags, custom fields, session history, local file preferences,
+## emulator/display/game options, collection metadata/rules/ordering/presentation,
+## couch themes/settings, controller devices/profiles/mappings/calibrations, and emulator native setups.
+import db_catalog
+import fs
+import json
+import sqlite
+import string
+
+struct MetadataOverride
+  game_id: String
+  title: String
+  description: String
+  release_date: String
+  developer: String
+  publisher: String
+  genre: String
+  players: String
+  rating: String
+  esrb: String
+  release_type: String
+  sort_title: String
+  series: String
+  region: String
+  play_mode: String
+  version: String
+  release_status: String
+  cooperative: String
+  notes: String
+
+struct CustomFieldItem
+  name: String
+  value: String
+
+struct TagCountItem
+  tag: String
+  count: i64
+
+struct GameSessionItem
+  id: i64
+  game_id: String
+  started_epoch: String
+  emulator: String
+  duration_seconds: i64
+  outcome: String
+  outcome_label: String
+
+struct LocalFileItem
+  path: String
+  label: String
+  preferred: bool
+  managed: bool
+
+struct EmulatorPrefItem
+  emulator_id: String
+  extra_args: String
+  command_template: String
+
+struct DisplaySettingItem
+  fullscreen: String
+  shader: String
+  bezel: String
+  save_states: String
+
+struct CollectionMetaItem
+  collection_id: String
+  description: String
+  rule_json: String
+  rule_summary: String
+
+struct CollectionMemberMetaItem
+  collection_id: String
+  game_id: String
+  sort_order: i64
+  display_title: String
+  notes: String
+
+struct ControllerDeviceRecord
+  device_key: String
+  alias: String
+  layout_id: String
+  model_id: String
+  action: String
+  profile_id: String
+  target_id: String
+  sort_order: i64
+  calibration_json: String
+
+struct CustomControllerProfile
+  id: String
+  name: String
+  layout_id: String
+  target_id: String
+  mappings_json: String
+
+struct AlternateNameItem
+  name: String
+  region: String
+
+struct RelatedGameItem
+  game_id: String
+  database_id: i64
+  title: String
+  platform: String
+  reason: String
+  is_local: bool
+  is_downloadable: bool
+
+struct GameVariantItem
+  game_id: String
+  database_id: i64
+  title: String
+  label: String
+  status: String
+  is_current: bool
+  is_local: bool
+  is_downloadable: bool
+
+struct GameCatalogDetailRow
+  found: bool
+  game_id: String
+  title: String
+  platform: String
+  description: String
+  release_date: String
+  developer: String
+  publisher: String
+  genre: String
+  players: String
+  rating: String
+  rating_count: i64
+  esrb: String
+  release_type: String
+  sort_title: String
+  series: String
+  region: String
+  play_mode: String
+  version: String
+  release_status: String
+  cooperative: String
+  video_url: String
+  wikipedia_url: String
+  steam_app_id: i64
+  metadata_source: String
+  notes: String
+  launchbox_db_id: i64
+  minerva_torrent_file: String
+  minerva_file_name: String
+  minerva_size: i64
+
+def sql_esc s:String -> String
+  s.replace "'" "''"
+
+def _extended_schema_sql -> String
+  stmts = [
+    "CREATE TABLE IF NOT EXISTS app_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS game_metadata_overrides (game_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', release_date TEXT NOT NULL DEFAULT '', developer TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', genre TEXT NOT NULL DEFAULT '', players TEXT NOT NULL DEFAULT '', rating TEXT NOT NULL DEFAULT '', esrb TEXT NOT NULL DEFAULT '', release_type TEXT NOT NULL DEFAULT '', sort_title TEXT NOT NULL DEFAULT '', series TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', play_mode TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', release_status TEXT NOT NULL DEFAULT '', cooperative TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    "CREATE TABLE IF NOT EXISTS game_tags (game_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (game_id, tag));",
+    "CREATE TABLE IF NOT EXISTS game_custom_fields (game_id TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', PRIMARY KEY (game_id, sort_order));",
+    "CREATE TABLE IF NOT EXISTS game_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, started_epoch TEXT NOT NULL, emulator TEXT NOT NULL DEFAULT '', duration_seconds INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL DEFAULT 'exited', outcome_label TEXT NOT NULL DEFAULT 'Exited');",
+    "CREATE TABLE IF NOT EXISTS game_local_files (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, file_path TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', preferred INTEGER NOT NULL DEFAULT 0, managed INTEGER NOT NULL DEFAULT 0, UNIQUE(game_id, file_path));",
+    "CREATE TABLE IF NOT EXISTS game_video_progress (game_id TEXT PRIMARY KEY, position_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS emulator_preferences (scope_key TEXT PRIMARY KEY, emulator_id TEXT NOT NULL DEFAULT '', extra_args TEXT NOT NULL DEFAULT '', command_template TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS display_settings (scope_key TEXT PRIMARY KEY, fullscreen TEXT NOT NULL DEFAULT '', shader TEXT NOT NULL DEFAULT '', bezel TEXT NOT NULL DEFAULT '', save_states TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS game_options (game_id TEXT PRIMARY KEY, translation_opted_in INTEGER NOT NULL DEFAULT 0, arcade_blood TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS collection_meta (collection_id TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', rule_json TEXT NOT NULL DEFAULT '', rule_summary TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS collection_member_meta (collection_id TEXT NOT NULL, game_id TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, display_title TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', PRIMARY KEY (collection_id, game_id));",
+    "CREATE TABLE IF NOT EXISTS controller_devices (device_key TEXT PRIMARY KEY, alias TEXT NOT NULL DEFAULT '', layout_id TEXT NOT NULL DEFAULT '', model_id TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT 'auto', profile_id TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, calibration_json TEXT NOT NULL DEFAULT '{}');",
+    "CREATE TABLE IF NOT EXISTS controller_custom_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, layout_id TEXT NOT NULL DEFAULT 'xbox', target_id TEXT NOT NULL DEFAULT 'retroarch', mappings_json TEXT NOT NULL DEFAULT '{}');",
+    "CREATE TABLE IF NOT EXISTS controller_scoped_mappings (scope_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL DEFAULT '{}');",
+    "CREATE TABLE IF NOT EXISTS controller_native_setups (emu_key TEXT PRIMARY KEY, config_json TEXT NOT NULL DEFAULT '[]');",
+    "CREATE TABLE IF NOT EXISTS controller_arcade_setups (kind TEXT NOT NULL, setup_key TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (kind, setup_key));"
+  ]
+  stmts.join "\n"
+
+static mut G_SCHEMA_READY_PATH: String = ""
+
+def ensure_extended_schema state_db:String -> bool
+  if state_db.is_empty
+    return false
+  if G_SCHEMA_READY_PATH == state_db and (fs.path_exists state_db)
+    return true
+  _ = db_catalog.init_state_database state_db
+  mut db = sqlite.open state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.busy_timeout db 3000
+  _ = sqlite.exec db (_extended_schema_sql ())
+  _ = sqlite.exec db "ALTER TABLE game_activity ADD COLUMN play_seconds INTEGER NOT NULL DEFAULT 0"
+  sqlite.close db
+  G_SCHEMA_READY_PATH = state_db
+  true
+
+def _open_state state_db:String -> sqlite.SqliteConn
+  _ = ensure_extended_schema state_db
+  mut db = sqlite.open state_db
+  if sqlite.is_open db
+    _ = sqlite.busy_timeout db 3000
+  db
+
+# ── Key-Value settings ────────────────────────────────────────────────────────
+
+def kv_get state_db:String key:String def_val:String -> String
+  if state_db.is_empty or key.is_empty
+    return def_val
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return def_val
+  rows = sqlite.query db "SELECT v FROM app_kv WHERE k='${sql_esc key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0
+    return rows[0][0]
+  def_val
+
+def kv_set state_db:String key:String val:String -> bool
+  if state_db.is_empty or key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO app_kv (k, v) VALUES ('${sql_esc key}', '${sql_esc val}')"
+  sqlite.close db
+  true
+
+def kv_del state_db:String key:String -> bool
+  if state_db.is_empty or key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM app_kv WHERE k='${sql_esc key}'"
+  sqlite.close db
+  true
+
+def kv_get_i64 state_db:String key:String def_val:i64 -> i64
+  raw = kv_get state_db key ""
+  if raw.is_empty
+    return def_val
+  string.parse_i64 raw def_val
+
+def kv_set_i64 state_db:String key:String val:i64 -> bool
+  kv_set state_db key "$val"
+
+def kv_get_bool state_db:String key:String def_val:bool -> bool
+  raw = kv_get state_db key ""
+  if raw.is_empty
+    return def_val
+  lo = raw.to_lower
+  lo == "1" or lo == "true" or lo == "yes"
+
+def kv_set_bool state_db:String key:String val:bool -> bool
+  kv_set state_db key (if val then "1" else "0")
+
+# ── Completion state & Activity ───────────────────────────────────────────────
+
+def save_completion_state state_db:String gid:String completion:String -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  ec = sql_esc completion
+  _ = sqlite.exec db "INSERT INTO game_activity (game_id, play_count, completion) VALUES ('$eg', 0, '$ec') ON CONFLICT(game_id) DO UPDATE SET completion='$ec'"
+  sqlite.close db
+  true
+
+def load_game_activity state_db:String gid:String -> (i64, i64, String, String)
+  # Returns (play_count, play_seconds, last_played_at, completion)
+  if state_db.is_empty or gid.is_empty
+    return (0, 0, "", "")
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (0, 0, "", "")
+  rows = sqlite.query db "SELECT COALESCE(play_count,0), COALESCE(play_seconds,0), COALESCE(last_played_at,''), COALESCE(completion,'') FROM game_activity WHERE game_id='${sql_esc gid}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 4
+    pc = string.parse_i64 rows[0][0] 0
+    ps = string.parse_i64 rows[0][1] 0
+    return (pc, ps, rows[0][2], rows[0][3])
+  (0, 0, "", "")
+
+def record_game_session state_db:String gid:String started_epoch:String emulator:String duration_sec:i64 outcome:String outcome_label:String -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  _ = sqlite.exec db "INSERT INTO game_sessions (game_id, started_epoch, emulator, duration_seconds, outcome, outcome_label) VALUES ('$eg', '${sql_esc started_epoch}', '${sql_esc emulator}', $duration_sec, '${sql_esc outcome}', '${sql_esc outcome_label}')"
+  _ = sqlite.exec db "INSERT INTO game_activity (game_id, play_count, play_seconds, last_played_at, completion) VALUES ('$eg', 1, $duration_sec, CURRENT_TIMESTAMP, 'in_progress') ON CONFLICT(game_id) DO UPDATE SET play_count = play_count + 1, play_seconds = play_seconds + $duration_sec, last_played_at = CURRENT_TIMESTAMP"
+  sqlite.close db
+  true
+
+def list_game_sessions state_db:String gid:String -> Array[GameSessionItem]
+  mut out: Array[GameSessionItem] = []
+  if state_db.is_empty or gid.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, game_id, started_epoch, emulator, duration_seconds, outcome, outcome_label FROM game_sessions WHERE game_id='${sql_esc gid}' ORDER BY id DESC LIMIT 50"
+  sqlite.close db
+  for r in rows
+    if r.length >= 7
+      out.push (GameSessionItem {
+        id: string.parse_i64 r[0] 0,
+        game_id: r[1],
+        started_epoch: r[2],
+        emulator: r[3],
+        duration_seconds: string.parse_i64 r[4] 0,
+        outcome: r[5],
+        outcome_label: r[6]
+      })
+  out
+
+# ── Game Metadata Overrides ───────────────────────────────────────────────────
+
+def empty_metadata_override gid:String -> MetadataOverride
+  MetadataOverride {
+    game_id: gid, title: "", description: "", release_date: "",
+    developer: "", publisher: "", genre: "", players: "", rating: "",
+    esrb: "", release_type: "", sort_title: "", series: "", region: "",
+    play_mode: "", version: "", release_status: "", cooperative: "", notes: ""
+  }
+
+def load_metadata_override state_db:String gid:String -> (bool, MetadataOverride)
+  if state_db.is_empty or gid.is_empty
+    return (false, empty_metadata_override gid)
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (false, empty_metadata_override gid)
+  rows = sqlite.query db "SELECT game_id, title, description, release_date, developer, publisher, genre, players, rating, esrb, release_type, sort_title, series, region, play_mode, version, release_status, cooperative, notes FROM game_metadata_overrides WHERE game_id='${sql_esc gid}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 19
+    r = rows[0]
+    return (true, MetadataOverride {
+      game_id: r[0], title: r[1], description: r[2], release_date: r[3],
+      developer: r[4], publisher: r[5], genre: r[6], players: r[7], rating: r[8],
+      esrb: r[9], release_type: r[10], sort_title: r[11], series: r[12], region: r[13],
+      play_mode: r[14], version: r[15], release_status: r[16], cooperative: r[17], notes: r[18]
+    })
+  (false, empty_metadata_override gid)
+
+def save_metadata_override state_db:String m:MetadataOverride -> bool
+  if state_db.is_empty or m.game_id.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  parts = [
+    "INSERT OR REPLACE INTO game_metadata_overrides (game_id, title, description, release_date, developer, publisher, genre, players, rating, esrb, release_type, sort_title, series, region, play_mode, version, release_status, cooperative, notes, updated_at) VALUES (",
+    "'${sql_esc m.game_id}', '${sql_esc m.title}', '${sql_esc m.description}', '${sql_esc m.release_date}', ",
+    "'${sql_esc m.developer}', '${sql_esc m.publisher}', '${sql_esc m.genre}', '${sql_esc m.players}', ",
+    "'${sql_esc m.rating}', '${sql_esc m.esrb}', '${sql_esc m.release_type}', '${sql_esc m.sort_title}', ",
+    "'${sql_esc m.series}', '${sql_esc m.region}', '${sql_esc m.play_mode}', '${sql_esc m.version}', ",
+    "'${sql_esc m.release_status}', '${sql_esc m.cooperative}', '${sql_esc m.notes}', CURRENT_TIMESTAMP)"
+  ]
+  sql = parts.join ""
+  _ = sqlite.exec db sql
+  sqlite.close db
+  true
+
+def delete_metadata_override state_db:String gid:String -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM game_metadata_overrides WHERE game_id='${sql_esc gid}'"
+  sqlite.close db
+  true
+
+def apply_metadata_overrides_to_games state_db:String inout games:Array[db_catalog.GameItem] -> ()
+  if state_db.is_empty or games.length == 0
+    return ()
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return ()
+  rows = sqlite.query db "SELECT game_id, title, description, release_date, developer, publisher, genre, players, rating, esrb, release_type, region FROM game_metadata_overrides"
+  sqlite.close db
+  if rows.length == 0
+    return ()
+  mut by_id: Dict[String, Array[String]] = Dict.new ()
+  for r in rows
+    if r.length >= 12
+      by_id[r[0]] = r
+  mut i: i64 = 0
+  while i < games.length
+    mut g = games[i]
+    if by_id.contains g.id
+      r = by_id[g.id]
+      if not r[1].is_empty
+        g.title = r[1]
+      if not r[2].is_empty
+        g.description = r[2]
+      if not r[3].is_empty
+        g.year = r[3]
+      if not r[4].is_empty
+        g.developer = r[4]
+      if not r[5].is_empty
+        g.publisher = r[5]
+      if not r[6].is_empty
+        g.genre = r[6]
+      if not r[7].is_empty
+        g.players = r[7]
+      if not r[8].is_empty
+        g.rating = r[8]
+      if not r[9].is_empty
+        g.esrb = r[9]
+      if not r[10].is_empty
+        g.release_type = r[10]
+      if not r[11].is_empty
+        g.region = r[11]
+      games[i] = g
+    i += 1
+
+def apply_bulk_metadata_field state_db:String gids:Array[String] field:String val:String restore:bool -> i64
+  if state_db.is_empty or gids.length == 0
+    return 0
+  mut col = ""
+  if field == "title" or field == "description" or field == "release_date" or field == "developer" or field == "publisher" or field == "genre" or field == "players" or field == "rating" or field == "esrb" or field == "release_type" or field == "sort_title" or field == "series" or field == "region" or field == "play_mode" or field == "version" or field == "release_status" or field == "cooperative" or field == "notes"
+    col = field
+  elif field == "year"
+    col = "release_date"
+  if col.is_empty
+    return 0
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return 0
+  eff_val = if restore then "" else val.trim
+  ev = sql_esc eff_val
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  mut updated: i64 = 0
+  for gid in gids
+    if not gid.is_empty
+      eg = sql_esc gid
+      _ = sqlite.exec db "INSERT OR IGNORE INTO game_metadata_overrides (game_id) VALUES ('$eg')"
+      _ = sqlite.exec db "UPDATE game_metadata_overrides SET $col='$ev', updated_at=CURRENT_TIMESTAMP WHERE game_id='$eg'"
+      updated += 1
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  updated
+
+# ── Tags & Custom Fields ──────────────────────────────────────────────────────
+
+def parse_tag_list raw:String -> Array[String]
+  mut out: Array[String] = []
+  mut seen: Dict[String, bool] = Dict.new ()
+  norm = raw.replace ";" ","
+  for part in (norm.split ",")
+    t = part.trim
+    if not t.is_empty
+      lo = t.to_lower
+      if not (seen.contains lo)
+        seen[lo] = true
+        out.push t
+  out
+
+def get_game_tags state_db:String gid:String -> Array[String]
+  mut out: Array[String] = []
+  if state_db.is_empty or gid.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT tag FROM game_tags WHERE game_id='${sql_esc gid}' ORDER BY lower(tag) ASC"
+  sqlite.close db
+  for r in rows
+    if r.length > 0 and (not r[0].is_empty)
+      out.push r[0]
+  out
+
+def set_game_tags state_db:String gid:String tags:Array[String] -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  _ = sqlite.exec db "DELETE FROM game_tags WHERE game_id='$eg'"
+  for t in tags
+    tt = t.trim
+    if not tt.is_empty
+      _ = sqlite.exec db "INSERT OR IGNORE INTO game_tags (game_id, tag) VALUES ('$eg', '${sql_esc tt}')"
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  true
+
+def bulk_update_tags state_db:String gids:Array[String] tags:Array[String] remove:bool -> i64
+  if state_db.is_empty or gids.length == 0 or tags.length == 0
+    return 0
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return 0
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  mut count: i64 = 0
+  for gid in gids
+    if not gid.is_empty
+      eg = sql_esc gid
+      for t in tags
+        tt = t.trim
+        if not tt.is_empty
+          et = sql_esc tt
+          if remove
+            _ = sqlite.exec db "DELETE FROM game_tags WHERE game_id='$eg' AND lower(tag)=lower('$et')"
+          else
+            _ = sqlite.exec db "INSERT OR IGNORE INTO game_tags (game_id, tag) VALUES ('$eg', '$et')"
+          count += 1
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  count
+
+def list_all_tags_with_counts state_db:String -> Array[TagCountItem]
+  mut out: Array[TagCountItem] = []
+  if state_db.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT tag, COUNT(DISTINCT game_id) FROM game_tags GROUP BY lower(tag) ORDER BY lower(tag) ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2
+      out.push (TagCountItem { tag: r[0], count: string.parse_i64 r[1] 0 })
+  out
+
+def game_ids_with_tag state_db:String tag:String -> Array[String]
+  mut out: Array[String] = []
+  if state_db.is_empty or tag.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT game_id FROM game_tags WHERE lower(tag)=lower('${sql_esc tag}') ORDER BY game_id ASC"
+  sqlite.close db
+  for r in rows
+    if r.length > 0 and (not r[0].is_empty)
+      out.push r[0]
+  out
+
+def get_custom_fields state_db:String gid:String -> Array[CustomFieldItem]
+  mut out: Array[CustomFieldItem] = []
+  if state_db.is_empty or gid.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT name, value FROM game_custom_fields WHERE game_id='${sql_esc gid}' ORDER BY sort_order ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2
+      out.push (CustomFieldItem { name: r[0], value: r[1] })
+  out
+
+def save_custom_fields state_db:String gid:String fields:Array[CustomFieldItem] -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  _ = sqlite.exec db "DELETE FROM game_custom_fields WHERE game_id='$eg'"
+  mut idx: i64 = 0
+  for f in fields
+    nm = f.name.trim
+    vl = f.value.trim
+    if not nm.is_empty or not vl.is_empty
+      _ = sqlite.exec db "INSERT INTO game_custom_fields (game_id, sort_order, name, value) VALUES ('$eg', $idx, '${sql_esc nm}', '${sql_esc vl}')"
+      idx += 1
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  true
+
+# ── Local Files & Preferences ─────────────────────────────────────────────────
+
+def list_local_files state_db:String gid:String fallback_rom:String -> Array[LocalFileItem]
+  mut out: Array[LocalFileItem] = []
+  if not state_db.is_empty and (not gid.is_empty)
+    mut db = _open_state state_db
+    if sqlite.is_open db
+      rows = sqlite.query db "SELECT file_path, label, preferred, managed FROM game_local_files WHERE game_id='${sql_esc gid}' ORDER BY preferred DESC, id ASC"
+      sqlite.close db
+      for r in rows
+        if r.length >= 4 and (not r[0].is_empty)
+          lbl = if r[1].is_empty then fs.basename r[0] else r[1]
+          out.push (LocalFileItem {
+            path: r[0],
+            label: lbl,
+            preferred: r[2] != "0",
+            managed: r[3] != "0"
+          })
+  if not fallback_rom.is_empty
+    mut seen = false
+    for f in out
+      if f.path == fallback_rom
+        seen = true
+        break
+    if not seen
+      out.push (LocalFileItem {
+        path: fallback_rom,
+        label: fs.basename fallback_rom,
+        preferred: false,
+        managed: false
+      })
+  out
+
+def upsert_local_file state_db:String gid:String fpath:String label:String managed:bool -> bool
+  if state_db.is_empty or gid.is_empty or fpath.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  mg: i64 = if managed then 1 else 0
+  lbl = if label.is_empty then fs.basename fpath else label
+  _ = sqlite.exec db "INSERT INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('${sql_esc gid}', '${sql_esc fpath}', '${sql_esc lbl}', 0, $mg) ON CONFLICT(game_id, file_path) DO UPDATE SET label='${sql_esc lbl}', managed=$mg"
+  sqlite.close db
+  true
+
+def set_preferred_local_file state_db:String gid:String fpath:String -> bool
+  if state_db.is_empty or gid.is_empty or fpath.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  ep = sql_esc fpath
+  lbl = sql_esc (fs.basename fpath)
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  _ = sqlite.exec db "INSERT OR IGNORE INTO game_local_files (game_id, file_path, label, preferred, managed) VALUES ('$eg', '$ep', '$lbl', 0, 0)"
+  _ = sqlite.exec db "UPDATE game_local_files SET preferred=0 WHERE game_id='$eg'"
+  _ = sqlite.exec db "UPDATE game_local_files SET preferred=1 WHERE game_id='$eg' AND file_path='$ep'"
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  true
+
+def clear_preferred_local_file state_db:String gid:String -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "UPDATE game_local_files SET preferred=0 WHERE game_id='${sql_esc gid}'"
+  sqlite.close db
+  true
+
+def get_preferred_local_file state_db:String gid:String -> String
+  if state_db.is_empty or gid.is_empty
+    return ""
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return ""
+  rows = sqlite.query db "SELECT file_path FROM game_local_files WHERE game_id='${sql_esc gid}' AND preferred=1 LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0
+    return rows[0][0]
+  ""
+
+def delete_managed_local_files state_db:String gid:String delete_owned_disk:bool -> i64
+  if state_db.is_empty or gid.is_empty
+    return 0
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return 0
+  eg = sql_esc gid
+  rows = sqlite.query db "SELECT file_path, managed FROM game_local_files WHERE game_id='$eg'"
+  mut removed: i64 = 0
+  if delete_owned_disk
+    for r in rows
+      if r.length >= 2 and r[1] != "0" and (not r[0].is_empty)
+        if fs.path_exists r[0]
+          _ = fs.remove_file r[0]
+          removed += 1
+  _ = sqlite.exec db "DELETE FROM game_local_files WHERE game_id='$eg'"
+  _ = sqlite.exec db "DELETE FROM installed_games WHERE game_id='$eg'"
+  sqlite.close db
+  removed
+
+# ── Video Progress, Emulator Prefs, Display Settings, Game Options ────────────
+
+def get_video_progress state_db:String gid:String -> (i64, i64)
+  if state_db.is_empty or gid.is_empty
+    return (0, 0)
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (0, 0)
+  rows = sqlite.query db "SELECT position_ms, duration_ms FROM game_video_progress WHERE game_id='${sql_esc gid}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 2
+    return (string.parse_i64 rows[0][0] 0, string.parse_i64 rows[0][1] 0)
+  (0, 0)
+
+def save_video_progress state_db:String gid:String pos_ms:i64 dur_ms:i64 -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO game_video_progress (game_id, position_ms, duration_ms) VALUES ('${sql_esc gid}', $pos_ms, $dur_ms)"
+  sqlite.close db
+  true
+
+def get_emulator_pref state_db:String scope_key:String -> (bool, EmulatorPrefItem)
+  empty = EmulatorPrefItem { emulator_id: "", extra_args: "", command_template: "" }
+  if state_db.is_empty or scope_key.is_empty
+    return (false, empty)
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (false, empty)
+  rows = sqlite.query db "SELECT emulator_id, extra_args, command_template FROM emulator_preferences WHERE scope_key='${sql_esc scope_key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 3
+    return (true, EmulatorPrefItem { emulator_id: rows[0][0], extra_args: rows[0][1], command_template: rows[0][2] })
+  (false, empty)
+
+def save_emulator_pref state_db:String scope_key:String emu_id:String extra_args:String cmd_tpl:String -> bool
+  if state_db.is_empty or scope_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO emulator_preferences (scope_key, emulator_id, extra_args, command_template) VALUES ('${sql_esc scope_key}', '${sql_esc emu_id}', '${sql_esc extra_args}', '${sql_esc cmd_tpl}')"
+  sqlite.close db
+  true
+
+def clear_emulator_pref state_db:String scope_key:String -> bool
+  if state_db.is_empty or scope_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM emulator_preferences WHERE scope_key='${sql_esc scope_key}'"
+  sqlite.close db
+  true
+
+def get_display_setting state_db:String scope_key:String -> DisplaySettingItem
+  empty = DisplaySettingItem { fullscreen: "", shader: "", bezel: "", save_states: "" }
+  if state_db.is_empty or scope_key.is_empty
+    return empty
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return empty
+  rows = sqlite.query db "SELECT fullscreen, shader, bezel, save_states FROM display_settings WHERE scope_key='${sql_esc scope_key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 4
+    return DisplaySettingItem { fullscreen: rows[0][0], shader: rows[0][1], bezel: rows[0][2], save_states: rows[0][3] }
+  empty
+
+def save_display_setting state_db:String scope_key:String item:DisplaySettingItem -> bool
+  if state_db.is_empty or scope_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO display_settings (scope_key, fullscreen, shader, bezel, save_states) VALUES ('${sql_esc scope_key}', '${sql_esc item.fullscreen}', '${sql_esc item.shader}', '${sql_esc item.bezel}', '${sql_esc item.save_states}')"
+  sqlite.close db
+  true
+
+def get_game_options state_db:String gid:String -> (bool, String)
+  if state_db.is_empty or gid.is_empty
+    return (false, "")
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (false, "")
+  rows = sqlite.query db "SELECT translation_opted_in, arcade_blood FROM game_options WHERE game_id='${sql_esc gid}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 2
+    return (rows[0][0] != "0", rows[0][1])
+  (false, "")
+
+def save_game_translation_opt_in state_db:String gid:String enabled:bool -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  en: i64 = if enabled then 1 else 0
+  eg = sql_esc gid
+  _ = sqlite.exec db "INSERT INTO game_options (game_id, translation_opted_in) VALUES ('$eg', $en) ON CONFLICT(game_id) DO UPDATE SET translation_opted_in=$en"
+  sqlite.close db
+  true
+
+def save_game_arcade_blood state_db:String gid:String mode:String -> bool
+  if state_db.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  eg = sql_esc gid
+  em = sql_esc mode
+  _ = sqlite.exec db "INSERT INTO game_options (game_id, arcade_blood) VALUES ('$eg', '$em') ON CONFLICT(game_id) DO UPDATE SET arcade_blood='$em'"
+  sqlite.close db
+  true
+
+# ── Collections Extended Metadata ─────────────────────────────────────────────
+
+def get_collection_meta state_db:String cid:String -> CollectionMetaItem
+  empty = CollectionMetaItem { collection_id: cid, description: "", rule_json: "", rule_summary: "" }
+  if state_db.is_empty or cid.is_empty
+    return empty
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return empty
+  rows = sqlite.query db "SELECT collection_id, description, rule_json, rule_summary FROM collection_meta WHERE collection_id='${sql_esc cid}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 4
+    return CollectionMetaItem { collection_id: rows[0][0], description: rows[0][1], rule_json: rows[0][2], rule_summary: rows[0][3] }
+  empty
+
+def save_collection_meta state_db:String m:CollectionMetaItem -> bool
+  if state_db.is_empty or m.collection_id.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO collection_meta (collection_id, description, rule_json, rule_summary) VALUES ('${sql_esc m.collection_id}', '${sql_esc m.description}', '${sql_esc m.rule_json}', '${sql_esc m.rule_summary}')"
+  sqlite.close db
+  true
+
+def delete_collection_all state_db:String cid:String -> bool
+  if state_db.is_empty or cid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  ec = sql_esc cid
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  _ = sqlite.exec db "DELETE FROM user_collections WHERE id='$ec'"
+  _ = sqlite.exec db "DELETE FROM user_collection_games WHERE collection_id='$ec'"
+  _ = sqlite.exec db "DELETE FROM collection_meta WHERE collection_id='$ec'"
+  _ = sqlite.exec db "DELETE FROM collection_member_meta WHERE collection_id='$ec'"
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  true
+
+def save_collection_member_presentation state_db:String cid:String gid:String display_title:String notes:String -> bool
+  if state_db.is_empty or cid.is_empty or gid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  ec = sql_esc cid
+  eg = sql_esc gid
+  dt = sql_esc display_title
+  nt = sql_esc notes
+  _ = sqlite.exec db "INSERT INTO collection_member_meta (collection_id, game_id, sort_order, display_title, notes) VALUES ('$ec', '$eg', 0, '$dt', '$nt') ON CONFLICT(collection_id, game_id) DO UPDATE SET display_title='$dt', notes='$nt'"
+  sqlite.close db
+  true
+
+def get_collection_member_meta state_db:String cid:String -> Array[CollectionMemberMetaItem]
+  mut out: Array[CollectionMemberMetaItem] = []
+  if state_db.is_empty or cid.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  ec = sql_esc cid
+  rows = sqlite.query db "SELECT u.game_id, COALESCE(m.sort_order, 0), COALESCE(m.display_title, ''), COALESCE(m.notes, '') FROM user_collection_games u LEFT JOIN collection_member_meta m ON u.collection_id = m.collection_id AND u.game_id = m.game_id WHERE u.collection_id='$ec' ORDER BY COALESCE(m.sort_order, 999999) ASC, u.rowid ASC"
+  sqlite.close db
+  mut idx: i64 = 0
+  for r in rows
+    if r.length >= 4
+      out.push (CollectionMemberMetaItem {
+        collection_id: cid,
+        game_id: r[0],
+        sort_order: idx,
+        display_title: r[2],
+        notes: r[3]
+      })
+      idx += 1
+  out
+
+def save_collection_member_order state_db:String cid:String ordered_gids:Array[String] -> bool
+  if state_db.is_empty or cid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  ec = sql_esc cid
+  _ = sqlite.exec db "BEGIN IMMEDIATE"
+  mut i: i64 = 0
+  while i < ordered_gids.length
+    eg = sql_esc ordered_gids[i]
+    _ = sqlite.exec db "INSERT INTO collection_member_meta (collection_id, game_id, sort_order, display_title, notes) VALUES ('$ec', '$eg', $i, '', '') ON CONFLICT(collection_id, game_id) DO UPDATE SET sort_order=$i"
+    i += 1
+  _ = sqlite.exec db "COMMIT"
+  sqlite.close db
+  true
+
+# ── Controller Devices, Profiles, Scoped Mappings, Native Setups ──────────────
+
+def empty_controller_device key:String -> ControllerDeviceRecord
+  ControllerDeviceRecord {
+    device_key: key, alias: "", layout_id: "", model_id: "",
+    action: "auto", profile_id: "", target_id: "", sort_order: 0, calibration_json: "{}"
+  }
+
+def load_controller_device state_db:String device_key:String -> (bool, ControllerDeviceRecord)
+  if state_db.is_empty or device_key.is_empty
+    return (false, empty_controller_device device_key)
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return (false, empty_controller_device device_key)
+  rows = sqlite.query db "SELECT device_key, alias, layout_id, model_id, action, profile_id, target_id, sort_order, calibration_json FROM controller_devices WHERE device_key='${sql_esc device_key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length >= 9
+    r = rows[0]
+    return (true, ControllerDeviceRecord {
+      device_key: r[0], alias: r[1], layout_id: r[2], model_id: r[3],
+      action: r[4], profile_id: r[5], target_id: r[6],
+      sort_order: string.parse_i64 r[7] 0, calibration_json: r[8]
+    })
+  (false, empty_controller_device device_key)
+
+def list_controller_devices state_db:String -> Array[ControllerDeviceRecord]
+  mut out: Array[ControllerDeviceRecord] = []
+  if state_db.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT device_key, alias, layout_id, model_id, action, profile_id, target_id, sort_order, calibration_json FROM controller_devices ORDER BY sort_order ASC, device_key ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 9
+      out.push (ControllerDeviceRecord {
+        device_key: r[0], alias: r[1], layout_id: r[2], model_id: r[3],
+        action: r[4], profile_id: r[5], target_id: r[6],
+        sort_order: string.parse_i64 r[7] 0, calibration_json: r[8]
+      })
+  out
+
+def save_controller_device state_db:String rec:ControllerDeviceRecord -> bool
+  if state_db.is_empty or rec.device_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  parts = [
+    "INSERT OR REPLACE INTO controller_devices (device_key, alias, layout_id, model_id, action, profile_id, target_id, sort_order, calibration_json) VALUES (",
+    "'${sql_esc rec.device_key}', '${sql_esc rec.alias}', '${sql_esc rec.layout_id}', '${sql_esc rec.model_id}', ",
+    "'${sql_esc rec.action}', '${sql_esc rec.profile_id}', '${sql_esc rec.target_id}', ${rec.sort_order}, '${sql_esc rec.calibration_json}')"
+  ]
+  sql = parts.join ""
+  _ = sqlite.exec db sql
+  sqlite.close db
+  true
+
+def list_custom_controller_profiles state_db:String -> Array[CustomControllerProfile]
+  mut out: Array[CustomControllerProfile] = []
+  if state_db.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, name, layout_id, target_id, mappings_json FROM controller_custom_profiles ORDER BY name ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 5
+      out.push (CustomControllerProfile {
+        id: r[0], name: r[1], layout_id: r[2], target_id: r[3], mappings_json: r[4]
+      })
+  out
+
+def save_custom_controller_profile state_db:String p:CustomControllerProfile -> bool
+  if state_db.is_empty or p.id.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO controller_custom_profiles (id, name, layout_id, target_id, mappings_json) VALUES ('${sql_esc p.id}', '${sql_esc p.name}', '${sql_esc p.layout_id}', '${sql_esc p.target_id}', '${sql_esc p.mappings_json}')"
+  sqlite.close db
+  true
+
+def delete_custom_controller_profile state_db:String pid:String -> bool
+  if state_db.is_empty or pid.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM controller_custom_profiles WHERE id='${sql_esc pid}'"
+  sqlite.close db
+  true
+
+def get_scoped_mapping state_db:String scope_key:String -> String
+  if state_db.is_empty or scope_key.is_empty
+    return "{}"
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return "{}"
+  rows = sqlite.query db "SELECT payload_json FROM controller_scoped_mappings WHERE scope_key='${sql_esc scope_key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0 and (not rows[0][0].is_empty)
+    return rows[0][0]
+  "{}"
+
+def save_scoped_mapping state_db:String scope_key:String payload_json:String -> bool
+  if state_db.is_empty or scope_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO controller_scoped_mappings (scope_key, payload_json) VALUES ('${sql_esc scope_key}', '${sql_esc payload_json}')"
+  sqlite.close db
+  true
+
+def delete_scoped_mapping state_db:String scope_key:String -> bool
+  if state_db.is_empty or scope_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM controller_scoped_mappings WHERE scope_key='${sql_esc scope_key}'"
+  sqlite.close db
+  true
+
+def get_native_setup_json state_db:String emu_key:String -> String
+  if state_db.is_empty or emu_key.is_empty
+    return "[]"
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return "[]"
+  rows = sqlite.query db "SELECT config_json FROM controller_native_setups WHERE emu_key='${sql_esc emu_key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0 and (not rows[0][0].is_empty)
+    return rows[0][0]
+  "[]"
+
+def save_native_setup_json state_db:String emu_key:String config_json:String -> bool
+  if state_db.is_empty or emu_key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO controller_native_setups (emu_key, config_json) VALUES ('${sql_esc emu_key}', '${sql_esc config_json}')"
+  sqlite.close db
+  true
+
+def list_arcade_setups state_db:String kind:String -> Array[(String, String)]
+  mut out: Array[(String, String)] = []
+  if state_db.is_empty or kind.is_empty
+    return out
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT setup_key, config_json FROM controller_arcade_setups WHERE kind='${sql_esc kind}' ORDER BY setup_key ASC"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2
+      out.push (r[0], r[1])
+  out
+
+def get_arcade_setup state_db:String kind:String key:String -> String
+  if state_db.is_empty or kind.is_empty or key.is_empty
+    return "{}"
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return "{}"
+  rows = sqlite.query db "SELECT config_json FROM controller_arcade_setups WHERE kind='${sql_esc kind}' AND setup_key='${sql_esc key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0 and (not rows[0][0].is_empty)
+    return rows[0][0]
+  "{}"
+
+def save_arcade_setup state_db:String kind:String key:String config_json:String -> bool
+  if state_db.is_empty or kind.is_empty or key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO controller_arcade_setups (kind, setup_key, config_json) VALUES ('${sql_esc kind}', '${sql_esc key}', '${sql_esc config_json}')"
+  sqlite.close db
+  true
+
+def delete_arcade_setup state_db:String kind:String key:String -> bool
+  if state_db.is_empty or kind.is_empty or key.is_empty
+    return false
+  mut db = _open_state state_db
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM controller_arcade_setups WHERE kind='${sql_esc kind}' AND setup_key='${sql_esc key}'"
+  sqlite.close db
+  true
+
+# ── Catalog Detail Queries against games.db ───────────────────────────────────
+
+def empty_catalog_detail -> GameCatalogDetailRow
+  GameCatalogDetailRow {
+    found: false, game_id: "", title: "", platform: "", description: "",
+    release_date: "", developer: "", publisher: "", genre: "", players: "",
+    rating: "", rating_count: 0, esrb: "", release_type: "", sort_title: "",
+    series: "", region: "", play_mode: "", version: "", release_status: "",
+    cooperative: "", video_url: "", wikipedia_url: "", steam_app_id: 0,
+    metadata_source: "", notes: "", launchbox_db_id: 0,
+    minerva_torrent_file: "", minerva_file_name: "", minerva_size: 0
+  }
+
+def query_game_full_row catalog_db:String gid:String -> GameCatalogDetailRow
+  if catalog_db.is_empty or gid.is_empty or (not (fs.path_exists catalog_db))
+    return empty_catalog_detail ()
+  mut db = sqlite.open catalog_db
+  if not (sqlite.is_open db)
+    return empty_catalog_detail ()
+  parts = [
+    "SELECT g.id, COALESCE(g.title,''), COALESCE(p.name,''), COALESCE(g.description,''), ",
+    "COALESCE(g.release_date, COALESCE(CAST(g.release_year AS TEXT),'')), COALESCE(g.developer,''), ",
+    "COALESCE(g.publisher,''), COALESCE(g.genre,''), COALESCE(g.players,''), COALESCE(CAST(g.rating AS TEXT),''), ",
+    "COALESCE(g.rating_count,0), COALESCE(g.esrb,''), COALESCE(g.release_type,''), COALESCE(g.sort_title,''), ",
+    "COALESCE(g.series,''), COALESCE(g.region,''), COALESCE(g.play_mode,''), COALESCE(g.version,''), ",
+    "COALESCE(g.status,''), COALESCE(CAST(g.cooperative AS TEXT),''), COALESCE(g.video_url,''), ",
+    "COALESCE(g.wikipedia_url,''), COALESCE(g.steam_app_id,0), COALESCE(g.metadata_source,''), ",
+    "COALESCE(g.notes,''), COALESCE(g.launchbox_db_id,0), COALESCE(g.minerva_torrent_file,''), ",
+    "COALESCE(g.minerva_file_name,''), COALESCE(g.minerva_size,0) ",
+    "FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.id='${sql_esc gid}' LIMIT 1"
+  ]
+  sql = parts.join ""
+  rows = sqlite.query db sql
+  sqlite.close db
+  if rows.length == 0 or rows[0].length < 29
+    return empty_catalog_detail ()
+  r = rows[0]
+  coop_s = if r[19] == "1" then "Yes" else (if r[19] == "0" then "No" else r[19])
+  GameCatalogDetailRow {
+    found: true, game_id: r[0], title: r[1], platform: r[2], description: r[3],
+    release_date: r[4], developer: r[5], publisher: r[6], genre: r[7], players: r[8],
+    rating: r[9], rating_count: string.parse_i64 r[10] 0, esrb: r[11], release_type: r[12],
+    sort_title: r[13], series: r[14], region: r[15], play_mode: r[16], version: r[17],
+    release_status: r[18], cooperative: coop_s, video_url: r[20], wikipedia_url: r[21],
+    steam_app_id: string.parse_i64 r[22] 0, metadata_source: r[23], notes: r[24],
+    launchbox_db_id: string.parse_i64 r[25] 0, minerva_torrent_file: r[26],
+    minerva_file_name: r[27], minerva_size: string.parse_i64 r[28] 0
+  }
+
+def query_alternate_names catalog_db:String launchbox_db_id:i64 -> Array[AlternateNameItem]
+  mut out: Array[AlternateNameItem] = []
+  if catalog_db.is_empty or launchbox_db_id <= 0 or (not (fs.path_exists catalog_db))
+    return out
+  mut db = sqlite.open catalog_db
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT COALESCE(alternate_name,''), COALESCE(region,'') FROM game_alternate_names WHERE launchbox_db_id=$launchbox_db_id ORDER BY alternate_name ASC LIMIT 32"
+  sqlite.close db
+  for r in rows
+    if r.length >= 2 and (not r[0].is_empty)
+      out.push (AlternateNameItem { name: r[0], region: r[1] })
+  out
+
+def query_game_variants catalog_db:String gid:String title:String platform:String -> Array[GameVariantItem]
+  mut out: Array[GameVariantItem] = []
+  if catalog_db.is_empty or title.is_empty or (not (fs.path_exists catalog_db))
+    return out
+  mut db = sqlite.open catalog_db
+  if not (sqlite.is_open db)
+    return out
+  # Strip parenthetical region/version suffix to find sibling regional/revision releases
+  mut base_title = title.trim
+  p_idx = base_title.index_of " ("
+  if p_idx > 2
+    base_title = base_title[0:p_idx].trim
+  eb = sql_esc base_title
+  ep = sql_esc platform
+  rows = sqlite.query db "SELECT g.id, COALESCE(g.launchbox_db_id,0), g.title, COALESCE(g.region,''), COALESCE(g.version,'') FROM games g JOIN platforms p ON g.platform_id = p.id WHERE p.name='$ep' AND (g.title='$eb' OR g.title LIKE '$eb (%') ORDER BY g.title ASC LIMIT 24"
+  sqlite.close db
+  for r in rows
+    if r.length >= 5
+      lbl = if not r[3].is_empty and not r[4].is_empty then "${r[3]} · ${r[4]}" else (if not r[3].is_empty then r[3] else (if not r[4].is_empty then r[4] else "Standard"))
+      out.push (GameVariantItem {
+        game_id: r[0],
+        database_id: string.parse_i64 r[1] 0,
+        title: r[2],
+        label: lbl,
+        status: "Catalog",
+        is_current: r[0] == gid,
+        is_local: false,
+        is_downloadable: true
+      })
+  out
+
+def query_related_games catalog_db:String gid:String series:String developer:String genre:String platform:String -> Array[RelatedGameItem]
+  mut out: Array[RelatedGameItem] = []
+  if catalog_db.is_empty or (not (fs.path_exists catalog_db))
+    return out
+  mut db = sqlite.open catalog_db
+  if not (sqlite.is_open db)
+    return out
+  eg = sql_esc gid
+  if not series.is_empty
+    es = sql_esc series
+    rows = sqlite.query db "SELECT g.id, COALESCE(g.launchbox_db_id,0), g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.id != '$eg' AND g.series = '$es' ORDER BY COALESCE(g.rating,0) DESC, g.title ASC LIMIT 12"
+    for r in rows
+      if r.length >= 4
+        out.push (RelatedGameItem {
+          game_id: r[0], database_id: string.parse_i64 r[1] 0, title: r[2], platform: r[3],
+          reason: "Same series ($series)", is_local: false, is_downloadable: true
+        })
+  if out.length < 8 and (not developer.is_empty) and (not platform.is_empty)
+    ed = sql_esc developer
+    ep = sql_esc platform
+    lim = 12 - out.length
+    rows = sqlite.query db "SELECT g.id, COALESCE(g.launchbox_db_id,0), g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.id != '$eg' AND g.developer = '$ed' AND p.name = '$ep' ORDER BY COALESCE(g.rating,0) DESC, g.title ASC LIMIT $lim"
+    for r in rows
+      if r.length >= 4
+        mut dup = false
+        for ex in out
+          if ex.game_id == r[0]
+            dup = true
+            break
+        if not dup
+          out.push (RelatedGameItem {
+            game_id: r[0], database_id: string.parse_i64 r[1] 0, title: r[2], platform: r[3],
+            reason: "By $developer", is_local: false, is_downloadable: true
+          })
+  if out.length < 6 and (not genre.is_empty) and (not platform.is_empty)
+    egn = sql_esc genre
+    ep = sql_esc platform
+    lim = 10 - out.length
+    rows = sqlite.query db "SELECT g.id, COALESCE(g.launchbox_db_id,0), g.title, p.name FROM games g JOIN platforms p ON g.platform_id = p.id WHERE g.id != '$eg' AND g.genre = '$egn' AND p.name = '$ep' ORDER BY COALESCE(g.rating,0) DESC, g.title ASC LIMIT $lim"
+    for r in rows
+      if r.length >= 4
+        mut dup = false
+        for ex in out
+          if ex.game_id == r[0]
+            dup = true
+            break
+        if not dup
+          out.push (RelatedGameItem {
+            game_id: r[0], database_id: string.parse_i64 r[1] 0, title: r[2], platform: r[3],
+            reason: "$genre on $platform", is_local: false, is_downloadable: true
+          })
+  sqlite.close db
+  out

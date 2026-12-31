@@ -1,0 +1,770 @@
+## Shared utilities, SQLite schema, thread-safe UI dispatch pump, bencode parser,
+## native dialog launcher, and BuildInfo metadata for Lunchpail auxiliary QML models.
+import db_catalog
+import env
+import ffi
+import fs
+import hash
+import json
+import process
+import sqlite
+import string
+import sync
+import time
+import ui_anim
+import ui_core
+import ui_js
+import ui_scene
+
+static mut G_STATE_DB_OVERRIDE: String = ""
+static mut G_CATALOG_DB_OVERRIDE: String = ""
+static mut G_AUX_SCHEMA_PATH: String = ""
+static mut G_UI_CH: Option[Channel[fn () -> ()]] = None
+static mut G_PUMP_HOOKED: bool = false
+
+## ── Database Path & Schema Helpers ────────────────────────────────────────────
+
+def set_test_db_paths state_db:String catalog_db:String -> ()
+  G_STATE_DB_OVERRIDE = state_db
+  G_CATALOG_DB_OVERRIDE = catalog_db
+  G_AUX_SCHEMA_PATH = ""
+
+def state_db_path -> String
+  if not G_STATE_DB_OVERRIDE.is_empty
+    return G_STATE_DB_OVERRIDE
+  ev = env.get_env_or "LUNCHPAIL_STATE_DATABASE" ""
+  if not ev.is_empty
+    return ev
+  db_catalog.default_state_db_path ()
+
+def catalog_db_path -> String
+  if not G_CATALOG_DB_OVERRIDE.is_empty
+    return G_CATALOG_DB_OVERRIDE
+  db_catalog.resolve_catalog_db_path ""
+
+def data_root_dir -> String
+  ev = env.get_env_or "LUNCHPAIL_DATA_DIR" ""
+  if not ev.is_empty
+    return ev
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail"
+
+def sql_esc s:String -> String
+  s.replace "'" "''"
+
+def _aux_schema_sql -> String
+  stmts = [
+    "CREATE TABLE IF NOT EXISTS app_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS game_local_files (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, file_path TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', preferred INTEGER NOT NULL DEFAULT 0, managed INTEGER NOT NULL DEFAULT 0, UNIQUE(game_id, file_path));",
+    "CREATE TABLE IF NOT EXISTS emulator_preferences (scope_key TEXT PRIMARY KEY, emulator_id TEXT NOT NULL DEFAULT '', extra_args TEXT NOT NULL DEFAULT '', command_template TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS display_settings (scope_key TEXT PRIMARY KEY, fullscreen TEXT NOT NULL DEFAULT '', shader TEXT NOT NULL DEFAULT '', bezel TEXT NOT NULL DEFAULT '', save_states TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS local_import_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', extensions TEXT NOT NULL DEFAULT '', checksums_enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS local_import_history (id INTEGER PRIMARY KEY AUTOINCREMENT, profile_name TEXT NOT NULL DEFAULT '', directory TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'completed', summary TEXT NOT NULL DEFAULT '', batch TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', profile_index INTEGER NOT NULL DEFAULT -1);",
+    "CREATE TABLE IF NOT EXISTS local_provider_manifests (provider_id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', terms_url TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, offer_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS external_torrent_sources (info_hash TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT 'file', source_uri TEXT NOT NULL DEFAULT '', file_count INTEGER NOT NULL DEFAULT 0, total_bytes INTEGER NOT NULL DEFAULT 0, registered_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS download_job_history (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', epoch TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS collection_identity_history (id INTEGER PRIMARY KEY AUTOINCREMENT, source_game_uid TEXT NOT NULL, target_game_uid TEXT NOT NULL, file_path TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', occurred_at INTEGER NOT NULL DEFAULT 0, undone INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS library_audit_history (id INTEGER PRIMARY KEY AUTOINCREMENT, finished_at INTEGER NOT NULL, total_count INTEGER NOT NULL, issue_count INTEGER NOT NULL, summary TEXT NOT NULL, comparison TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS media_audit_recovery (id INTEGER PRIMARY KEY CHECK (id = 1), scope TEXT NOT NULL DEFAULT '', artwork_kind TEXT NOT NULL DEFAULT '', pending_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS emulator_update_pins (emulator_id TEXT PRIMARY KEY, pinned_version TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS game_mod_profiles_json (game_uid TEXT PRIMARY KEY, profile_json TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS assistant_chat_history (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS watched_torrent_archive (file_path TEXT PRIMARY KEY, info_hash TEXT NOT NULL DEFAULT '', archived_path TEXT NOT NULL DEFAULT '', archived_at INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS save_sync_manifests (scope_key TEXT PRIMARY KEY, manifest_json TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL DEFAULT 0);"
+  ]
+  stmts.join "\n"
+
+def ensure_aux_schema -> String
+  sdb = state_db_path ()
+  if sdb.is_empty
+    return ""
+  if G_AUX_SCHEMA_PATH == sdb and (fs.path_exists sdb)
+    return sdb
+  _ = db_catalog.init_state_database sdb
+  mut db = sqlite.open sdb
+  if sqlite.is_open db
+    _ = sqlite.busy_timeout db 3000
+    _ = sqlite.exec db (_aux_schema_sql ())
+    sqlite.close db
+    G_AUX_SCHEMA_PATH = sdb
+  sdb
+
+def open_aux_db -> sqlite.SqliteConn
+  sdb = ensure_aux_schema ()
+  mut db = sqlite.open sdb
+  if sqlite.is_open db
+    _ = sqlite.busy_timeout db 3000
+  db
+
+def kv_get key:String def_val:String -> String
+  mut db = open_aux_db ()
+  if not (sqlite.is_open db)
+    return def_val
+  rows = sqlite.query db "SELECT v FROM app_kv WHERE k='${sql_esc key}' LIMIT 1"
+  sqlite.close db
+  if rows.length > 0 and rows[0].length > 0
+    return rows[0][0]
+  def_val
+
+def kv_set key:String val:String -> bool
+  mut db = open_aux_db ()
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "INSERT OR REPLACE INTO app_kv (k, v) VALUES ('${sql_esc key}', '${sql_esc val}')"
+  sqlite.close db
+  true
+
+def kv_del key:String -> bool
+  mut db = open_aux_db ()
+  if not (sqlite.is_open db)
+    return false
+  _ = sqlite.exec db "DELETE FROM app_kv WHERE k='${sql_esc key}'"
+  sqlite.close db
+  true
+
+def kv_get_bool key:String def_val:bool -> bool
+  v = (kv_get key (if def_val then "1" else "0")).to_lower
+  v == "1" or v == "true"
+
+def kv_set_bool key:String val:bool -> bool
+  kv_set key (if val then "1" else "0")
+
+## ── Thread-Safe Async UI Dispatch Pump ────────────────────────────────────────
+
+def _wake_pump -> ()
+  _ = pump_aux ()
+
+def ensure_ui_pump -> ()
+  if G_UI_CH.is_none
+    ch: Channel[fn () -> ()] = channel 512
+    G_UI_CH = Some ch
+  if not G_PUMP_HOOKED
+    G_PUMP_HOOKED = true
+    ui_scene.add_wake_hook _wake_pump
+
+def post_ui f:fn () -> () -> ()
+  if G_UI_CH.is_none
+    ensure_ui_pump ()
+  if G_UI_CH.is_some
+    ch = G_UI_CH.unwrap
+    _ = ch.try_send f
+  ui_anim.wake_ui ()
+
+def spawn_bg work:fn () -> () -> ()
+  ensure_ui_pump ()
+  wf = fn () -> i64
+    work ()
+    0
+  _ = spawn wf
+
+def pump_aux -> i64
+  if G_UI_CH.is_none
+    return 0
+  ch = G_UI_CH.unwrap
+  mut count: i64 = 0
+  while count < 128
+    got = ch.try_recv
+    if got.is_none
+      break
+    cb = got.unwrap
+    cb ()
+    count += 1
+  count
+
+## ── QObject Property & Argument Helpers ───────────────────────────────────────
+
+def set_prop obj:i64 name:String val:ui_js.Val -> ()
+  if obj < 0 or (not (ui_core.alive obj))
+    return ()
+  ui_core.write_raw obj name val
+  ui_core.notify obj name
+
+def set_str obj:i64 name:String v:String -> ()
+  set_prop obj name (ui_js.str v)
+
+def set_bool obj:i64 name:String v:bool -> ()
+  set_prop obj name (ui_js.bool v)
+
+def set_int obj:i64 name:String v:i64 -> ()
+  set_prop obj name (ui_js.num (v as f64))
+
+def set_num obj:i64 name:String v:f64 -> ()
+  set_prop obj name (ui_js.num v)
+
+def bump_rev obj:i64 name:String -> i64
+  if obj < 0 or (not (ui_core.alive obj))
+    return 0
+  cur = (ui_core.peek_num obj name) as i64
+  nxt = cur + 1
+  set_int obj name nxt
+  nxt
+
+def emit_sig obj:i64 sig:String args:Array[ui_js.Val] -> ()
+  if obj < 0 or (not (ui_core.alive obj))
+    return ()
+  ui_core.emit obj sig args
+
+def arg_str r:ui_js.HostReq idx:i64 def_val:String -> String
+  if idx < 0 or idx >= r.args.length
+    return def_val
+  ui_js.to_str r.args[idx]
+
+def arg_int r:ui_js.HostReq idx:i64 def_val:i64 -> i64
+  if idx < 0 or idx >= r.args.length
+    return def_val
+  (ui_js.to_num r.args[idx]) as i64
+
+def arg_bool r:ui_js.HostReq idx:i64 def_val:bool -> bool
+  if idx < 0 or idx >= r.args.length
+    return def_val
+  ui_js.truthy r.args[idx]
+
+## ── Time, Formatting, URL & JSON Helpers ──────────────────────────────────────
+
+def now_epoch_s -> i64
+  (time.now_secs ()).value
+
+def now_epoch_ms -> i64
+  (time.now_millis ()).value
+
+def file_url_to_path raw:String -> String
+  mut s = raw.trim
+  if s.starts_with "file://"
+    s = s[7:s.length]
+  # Decode simple %20 and %XX escapes
+  mut out = ""
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    if b == 37 and i + 2 < s.length
+      h1 = _hex_val (str_byte_at s (i + 1))
+      h2 = _hex_val (str_byte_at s (i + 2))
+      if h1 >= 0 and h2 >= 0
+        out += str_from_byte ((h1 << 4) | h2)
+        i += 3
+        continue
+    out += str_from_byte b
+    i += 1
+  out
+
+def _hex_val b:i64 -> i64
+  if b >= 48 and b <= 57
+    return b - 48
+  if b >= 65 and b <= 70
+    return b - 55
+  if b >= 97 and b <= 102
+    return b - 87
+  -1
+
+def _hex_ch n:i64 -> String
+  chars = "0123456789ABCDEF"
+  i = n & 15
+  chars[i:(i + 1)]
+
+def url_encode s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  while i < s.length
+    b = (str_byte_at s i) & 255
+    ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 46 or b == 95 or b == 126
+    if ok
+      out += s[i:(i + 1)]
+    else
+      out += "%" + (_hex_ch ((b >> 4) & 15)) + (_hex_ch (b & 15))
+    i += 1
+  out
+
+def path_to_file_url p:String -> String
+  if p.is_empty
+    return ""
+  if p.starts_with "file://" or p.starts_with "http://" or p.starts_with "https://"
+    return p
+  mut out = "file://"
+  mut i: i64 = 0
+  while i < p.length
+    b = (str_byte_at p i) & 255
+    if b == 32
+      out += "%20"
+    elif b == 35
+      out += "%23"
+    elif b == 37
+      out += "%25"
+    elif b == 63
+      out += "%3F"
+    else
+      out += p[i:(i + 1)]
+    i += 1
+  out
+
+def fmt_bytes bytes:i64 -> String
+  if bytes < 0
+    return "0 B"
+  if bytes < 1024
+    return "$bytes B"
+  if bytes < 1048576
+    kb = bytes / 1024
+    return "$kb KB"
+  if bytes < 1073741824
+    mb10 = (bytes * 10) / 1048576
+    whole = mb10 / 10
+    frac = mb10 % 10
+    return "$whole.$frac MB"
+  gb100 = (bytes * 100) / 1073741824
+  whole = gb100 / 100
+  frac = gb100 % 100
+  if frac < 10
+    return "$whole.0$frac GB"
+  "$whole.$frac GB"
+
+def json_str s:String -> String
+  json.quote s
+
+def json_get_str obj_raw:String key:String def_val:String -> String
+  if obj_raw.is_empty
+    return def_val
+  match json.get obj_raw key
+    Ok v -> v
+    Err _ -> def_val
+
+def json_get_i64 obj_raw:String key:String def_val:i64 -> i64
+  s = json_get_str obj_raw key ""
+  if s.is_empty
+    return def_val
+  string.parse_i64 s def_val
+
+def json_get_bool obj_raw:String key:String def_val:bool -> bool
+  s = (json_get_str obj_raw key "").to_lower
+  if s == "true" or s == "1"
+    return true
+  if s == "false" or s == "0"
+    return false
+  def_val
+
+def file_mtime_secs path:String -> i64
+  if path.is_empty or (not (fs.path_exists path))
+    return 0
+  # Use stat via /proc or libc? stat -c %Y is fast only off UI thread; use libc stat64/stat or mtime fallback
+  # On Linux x86_64, struct stat is 144 bytes and st_mtim.tv_sec is at offset 88.
+  mut mtime: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_stat = ffi.dlsym h "stat"
+    if fn_stat != 0
+      buf = ffi.alloc 160
+      if buf != 0
+        ffi.memset buf 0 160
+        rc = (ffi.call2 fn_stat (ffi.cstr path) buf) & 4294967295
+        if rc == 0
+          mtime = ffi.read_i64 buf 88
+        ffi.free buf
+  mtime
+
+## ── Native Dialog Launcher (kdialog / zenity) ─────────────────────────────────
+
+def _build_dialog_filter filter_name:String extensions:String -> String
+  if extensions.trim.is_empty
+    return ""
+  mut parts: Array[String] = []
+  for tok in (extensions.split ",")
+    t = tok.trim.replace "*" ""
+    if not t.is_empty
+      if t.starts_with "."
+        parts.push "*$t"
+      else
+        parts.push "*.$t"
+  if parts.length == 0
+    return ""
+  globs = parts.join " "
+  if filter_name.trim.is_empty
+    return "$globs"
+  "$filter_name ($globs)"
+
+def run_native_pick_file mode:String title:String filter_name:String extensions:String default_name:String -> String
+  # Test/headless override
+  test_override = env.get_env_or "LUNCHPAIL_TEST_PICK_FILE" ""
+  if not test_override.is_empty
+    return test_override
+  mut t = title.trim
+  if t.is_empty
+    t = if mode == "save" then "Save File" else (if mode == "dir" then "Select Folder" else "Open File")
+  kd = process.which "kdialog"
+  if not kd.is_empty
+    mut args: Array[String] = ["--title", t]
+    if mode == "dir"
+      args.push "--getexistingdirectory"
+      args.push (env.get_env_or "HOME" "/")
+    elif mode == "save"
+      args.push "--getsavefilename"
+      home = env.get_env_or "HOME" "/tmp"
+      defp = if default_name.trim.is_empty then home else "$home/${default_name.trim}"
+      args.push defp
+      flt = _build_dialog_filter filter_name extensions
+      if not flt.is_empty
+        args.push flt
+    else
+      args.push "--getopenfilename"
+      args.push (env.get_env_or "HOME" "/")
+      flt = _build_dialog_filter filter_name extensions
+      if not flt.is_empty
+        args.push flt
+    match process.run_cmd kd args
+      Ok out -> return out.trim
+      Err _ -> return ""
+  zen = process.which "zenity"
+  if not zen.is_empty
+    mut args: Array[String] = ["--file-selection", "--title=$t"]
+    if mode == "dir"
+      args.push "--directory"
+    elif mode == "save"
+      args.push "--save"
+      args.push "--confirm-overwrite"
+      if not default_name.trim.is_empty
+        args.push "--filename=${default_name.trim}"
+    flt = _build_dialog_filter filter_name extensions
+    if (not flt.is_empty) and mode != "dir"
+      args.push "--file-filter=$flt"
+    match process.run_cmd zen args
+      Ok out -> return out.trim
+      Err _ -> return ""
+  ""
+
+## ── Minimal Real Bencode Parser for .torrent Metadata ─────────────────────────
+
+struct TorrentFileEntry
+  path: String
+  size: i64
+
+struct ParsedTorrent
+  valid: bool
+  error: String
+  name: String
+  info_hash: String
+  total_bytes: i64
+  files: Array[TorrentFileEntry]
+
+def _read_raw_bytes path:String max_len:i64 -> Array[i64]
+  mut out: Array[i64] = []
+  if path.is_empty or (not (fs.path_exists path))
+    return out
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_lseek = ffi.dlsym h "lseek"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd = (ffi.call2 fn_open (ffi.cstr path) 0) & 4294967295
+      if fd < 2147483648
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        if sz > 0 and sz <= max_len
+          buf = ffi.alloc sz
+          if buf != 0
+            mut off: i64 = 0
+            while off < sz
+              n = ffi.call3 fn_read fd (buf + off) (sz - off)
+              if n <= 0
+                break
+              off += n
+            mut i: i64 = 0
+            while i < off
+              out.push (ffi.read_u8 buf i)
+              i += 1
+            ffi.free buf
+        _ = ffi.call1 fn_close fd
+  out
+
+def _benc_read_str bytes:Array[i64] pos:i64 -> (bool, String, i64)
+  mut p = pos
+  if p >= bytes.length
+    return (false, "", pos)
+  mut len: i64 = 0
+  mut digits: i64 = 0
+  while p < bytes.length and bytes[p] >= 48 and bytes[p] <= 57
+    len = len * 10 + (bytes[p] - 48)
+    digits += 1
+    p += 1
+  if digits == 0 or p >= bytes.length or bytes[p] != 58
+    return (false, "", pos)
+  p += 1
+  if p + len > bytes.length
+    return (false, "", pos)
+  mut s = ""
+  mut i: i64 = 0
+  while i < len
+    b = bytes[p + i]
+    if b >= 32 and b < 127
+      s += str_from_byte b
+    elif b >= 128
+      s += str_from_byte b
+    i += 1
+  (true, s, p + len)
+
+def _benc_read_int bytes:Array[i64] pos:i64 -> (bool, i64, i64)
+  if pos >= bytes.length or bytes[pos] != 105
+    return (false, 0, pos)
+  mut p = pos + 1
+  mut neg = false
+  if p < bytes.length and bytes[p] == 45
+    neg = true
+    p += 1
+  mut v: i64 = 0
+  mut digits: i64 = 0
+  while p < bytes.length and bytes[p] >= 48 and bytes[p] <= 57
+    v = v * 10 + (bytes[p] - 48)
+    digits += 1
+    p += 1
+  if digits == 0 or p >= bytes.length or bytes[p] != 101
+    return (false, 0, pos)
+  if neg
+    v = 0 - v
+  (true, v, p + 1)
+
+def _benc_skip bytes:Array[i64] pos:i64 depth:i64 -> i64
+  if pos >= bytes.length or depth > 32
+    return -1
+  b = bytes[pos]
+  if b == 105
+    r = _benc_read_int bytes pos
+    return if r.0 then r.2 else -1
+  if b >= 48 and b <= 57
+    mut p = pos
+    mut len: i64 = 0
+    while p < bytes.length and bytes[p] >= 48 and bytes[p] <= 57
+      len = len * 10 + (bytes[p] - 48)
+      p += 1
+    if p >= bytes.length or bytes[p] != 58
+      return -1
+    nxt = p + 1 + len
+    return if nxt <= bytes.length then nxt else -1
+  if b == 108
+    mut p = pos + 1
+    while p < bytes.length and bytes[p] != 101
+      p = _benc_skip bytes p (depth + 1)
+      if p < 0
+        return -1
+    return if p < bytes.length then p + 1 else -1
+  if b == 100
+    mut p = pos + 1
+    while p < bytes.length and bytes[p] != 101
+      p = _benc_skip bytes p (depth + 1)
+      if p < 0
+        return -1
+      p = _benc_skip bytes p (depth + 1)
+      if p < 0
+        return -1
+    return if p < bytes.length then p + 1 else -1
+  -1
+
+def _sha1_slice bytes:Array[i64] start:i64 end_pos:i64 -> String
+  len = end_pos - start
+  if len <= 0
+    return ""
+  mut hex = ""
+  unsafe
+    # Try libcrypto.so.3 SHA1 first for exact BitTorrent v1 info_hash
+    mut h = ffi.dlopen "libcrypto.so.3"
+    if h == 0
+      h = ffi.dlopen "libcrypto.so"
+    if h != 0
+      fn_sha1 = ffi.dlsym h "SHA1"
+      if fn_sha1 != 0
+        in_buf = ffi.alloc len
+        out_buf = ffi.alloc 32
+        if in_buf != 0 and out_buf != 0
+          mut i: i64 = 0
+          while i < len
+            ffi.write_u8 in_buf i bytes[start + i]
+            i += 1
+          _ = ffi.call3 fn_sha1 in_buf len out_buf
+          mut j: i64 = 0
+          while j < 20
+            bv = ffi.read_u8 out_buf j
+            hex += (_hex_ch ((bv >> 4) & 15)).to_lower + (_hex_ch (bv & 15)).to_lower
+            j += 1
+        if in_buf != 0
+          ffi.free in_buf
+        if out_buf != 0
+          ffi.free out_buf
+  if hex.is_empty
+    mut s = ""
+    mut k = start
+    while k < end_pos and k < start + 4096
+      s += str_from_byte (bytes[k] & 255)
+      k += 1
+    hex = hash.ca_hash_128 s
+  hex
+
+def parse_torrent_file path:String -> ParsedTorrent
+  bytes = _read_raw_bytes path 16777216
+  if bytes.length < 10 or bytes[0] != 100
+    return ParsedTorrent { valid: false, error: "Not a valid bencoded .torrent file", name: "", info_hash: "", total_bytes: 0, files: [] }
+  mut pos: i64 = 1
+  mut info_start: i64 = -1
+  mut info_end: i64 = -1
+  while pos < bytes.length and bytes[pos] != 101
+    kr = _benc_read_str bytes pos
+    if not kr.0
+      return ParsedTorrent { valid: false, error: "Malformed torrent root dictionary", name: "", info_hash: "", total_bytes: 0, files: [] }
+    key = kr.1
+    val_start = kr.2
+    val_end = _benc_skip bytes val_start 0
+    if val_end < 0
+      return ParsedTorrent { valid: false, error: "Truncated torrent value for $key", name: "", info_hash: "", total_bytes: 0, files: [] }
+    if key == "info" and bytes[val_start] == 100
+      info_start = val_start
+      info_end = val_end
+    pos = val_end
+  if info_start < 0 or info_end <= info_start
+    return ParsedTorrent { valid: false, error: "Missing info dictionary in torrent", name: "", info_hash: "", total_bytes: 0, files: [] }
+  ih = _sha1_slice bytes info_start info_end
+  mut t_name = ""
+  mut single_len: i64 = 0
+  mut files: Array[TorrentFileEntry] = []
+  mut total_bytes: i64 = 0
+  mut ip = info_start + 1
+  while ip < info_end - 1 and bytes[ip] != 101
+    kr = _benc_read_str bytes ip
+    if not kr.0
+      break
+    ikey = kr.1
+    vs = kr.2
+    if ikey == "name"
+      sr = _benc_read_str bytes vs
+      if sr.0
+        t_name = sr.1
+        ip = sr.2
+      else
+        ip = _benc_skip bytes vs 0
+    elif ikey == "length"
+      ir = _benc_read_int bytes vs
+      if ir.0
+        single_len = ir.1
+        ip = ir.2
+      else
+        ip = _benc_skip bytes vs 0
+    elif ikey == "files" and bytes[vs] == 108
+      mut fp = vs + 1
+      while fp < info_end and bytes[fp] != 101
+        if bytes[fp] != 100
+          fp = _benc_skip bytes fp 0
+          if fp < 0
+            break
+          continue
+        mut fdp = fp + 1
+        mut flen: i64 = 0
+        mut fparts: Array[String] = []
+        while fdp < info_end and bytes[fdp] != 101
+          fkr = _benc_read_str bytes fdp
+          if not fkr.0
+            break
+          fk = fkr.1
+          fvs = fkr.2
+          if fk == "length"
+            fir = _benc_read_int bytes fvs
+            if fir.0
+              flen = fir.1
+              fdp = fir.2
+            else
+              fdp = _benc_skip bytes fvs 0
+          elif fk == "path" and bytes[fvs] == 108
+            mut pp = fvs + 1
+            while pp < info_end and bytes[pp] != 101
+              psr = _benc_read_str bytes pp
+              if psr.0
+                fparts.push psr.1
+                pp = psr.2
+              else
+                pp = _benc_skip bytes pp 0
+                if pp < 0
+                  break
+            fdp = pp + 1
+          else
+            fdp = _benc_skip bytes fvs 0
+          if fdp < 0
+            break
+        if fparts.length > 0
+          files.push (TorrentFileEntry { path: fparts.join "/", size: flen })
+          total_bytes += flen
+        fp = if fdp >= 0 and fdp < info_end then fdp + 1 else info_end
+      ip = if fp < info_end then fp + 1 else info_end
+    else
+      ip = _benc_skip bytes vs 0
+    if ip < 0
+      break
+  if files.length == 0 and (not t_name.is_empty)
+    files.push (TorrentFileEntry { path: t_name, size: single_len })
+    total_bytes = single_len
+  if t_name.is_empty
+    t_name = fs.basename path
+  ParsedTorrent { valid: true, error: "", name: t_name, info_hash: ih, total_bytes: total_bytes, files: files }
+
+def parse_magnet_uri uri:String -> ParsedTorrent
+  trimmed = uri.trim
+  if not (trimmed.starts_with "magnet:?")
+    return ParsedTorrent { valid: false, error: "Expected a magnet:? URI", name: "", info_hash: "", total_bytes: 0, files: [] }
+  q = trimmed[8:trimmed.length]
+  mut ih = ""
+  mut dn = ""
+  for part in (q.split "&")
+    if part.starts_with "xt=urn:btih:"
+      ih = part[12:part.length].trim.to_lower
+    elif part.starts_with "xt=urn%3Abtih%3A"
+      ih = part[16:part.length].trim.to_lower
+    elif part.starts_with "dn="
+      dn = file_url_to_path (part[3:part.length].replace "+" " ")
+  if ih.is_empty
+    return ParsedTorrent { valid: false, error: "Magnet URI missing xt=urn:btih:<hash>", name: "", info_hash: "", total_bytes: 0, files: [] }
+  if dn.is_empty
+    dn = "Magnet $ih"
+  ParsedTorrent { valid: true, error: "", name: dn, info_hash: ih, total_bytes: 0, files: [] }
+
+## ── BuildInfo (Real Git Hash + Binary Build Timestamp) ────────────────────────
+
+def _resolve_git_hash -> String
+  ev = env.get_env_or "LUNCHPAIL_BUILD_HASH" ""
+  if not ev.is_empty
+    return ev
+  cwd = env.current_dir ?? ""
+  roots = [cwd, "/home/ben/src/lunchpail"]
+  for root in roots
+    if root.is_empty
+      continue
+    head_path = "$root/.git/HEAD"
+    if fs.path_exists head_path
+      head_txt = ((fs.read_text head_path) ?? "").trim
+      if head_txt.starts_with "ref:"
+        ref_rel = head_txt[4:head_txt.length].trim
+        ref_path = "$root/.git/$ref_rel"
+        if fs.path_exists ref_path
+          full = ((fs.read_text ref_path) ?? "").trim
+          if full.length >= 12
+            return full[0:12]
+          if not full.is_empty
+            return full
+        packed = "$root/.git/packed-refs"
+        if fs.path_exists packed
+          for line in (((fs.read_text packed) ?? "").split "\n")
+            if line.ends_with ref_rel and line.length >= 12
+              return line[0:12]
+      elif head_txt.length >= 12
+        return head_txt[0:12]
+  # Fallback to runtime executable path hash if outside git checkout
+  exe = fs.realpath "/proc/self/exe"
+  if not exe.is_empty
+    return (hash.ca_hash_str exe)[0:12]
+  "unknown"
+
+def _resolve_built_unix -> String
+  ev = env.get_env_or "LUNCHPAIL_BUILT_UNIX" ""
+  if not ev.is_empty
+    return ev
+  mt = file_mtime_secs "/proc/self/exe"
+  if mt > 0
+    return "$mt"
+  now = now_epoch_s ()
+  "$now"
+
+def init_build_info obj:i64 -> ()
+  ui_core.write_raw obj "build_hash" (ui_js.str (_resolve_git_hash ()))
+  ui_core.write_raw obj "built_unix" (ui_js.str (_resolve_built_unix ()))

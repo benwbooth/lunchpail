@@ -1,0 +1,484 @@
+## Comprehensive repeatable BenLang unit & integration test suite for ALL 27 auxiliary QML models + BuildInfo.
+## Exercises every model via ui_core.create + ui_core.call_method against isolated /tmp state & catalog DBs.
+import aux_ai_system
+import aux_common
+import bridge_aux
+import db_catalog
+import env
+import fs
+import json
+import patching
+import sqlite
+import string
+import sync
+import ui_controls_basic
+import ui_core
+import ui_js
+
+def _wait_bg obj:i64 prop:String max_ms:i64 -> ()
+  mut waited: i64 = 0
+  while waited < max_ms
+    _ = bridge_aux.pump_aux ()
+    if not (ui_core.peek_bool obj prop)
+      return ()
+    sync.sleep_ms 15
+    waited += 15
+  _ = bridge_aux.pump_aux ()
+
+def _wait_pump ms:i64 -> ()
+  mut waited: i64 = 0
+  while waited < ms
+    _ = bridge_aux.pump_aux ()
+    sync.sleep_ms 15
+    waited += 15
+  _ = bridge_aux.pump_aux ()
+
+def _call obj:i64 name:String args:Array[ui_js.Val] -> ui_js.Val
+  ui_core.call_method obj name args
+
+def _seed_catalog_db path:String -> ()
+  mut db = sqlite.open path
+  assert (sqlite.is_open db)
+  _ = sqlite.exec db "CREATE TABLE platforms (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
+  _ = sqlite.exec db "CREATE TABLE games (id TEXT PRIMARY KEY, title TEXT NOT NULL, platform_id INTEGER NOT NULL, release_year INTEGER, developer TEXT, publisher TEXT, genre TEXT, players TEXT, rating REAL, rating_count INTEGER, region TEXT, esrb TEXT, release_type TEXT, description TEXT, libretro_crc32 TEXT, libretro_sha1 TEXT, launchbox_db_id INTEGER);"
+  _ = sqlite.exec db "INSERT INTO platforms (id, name) VALUES (1, 'Super Nintendo Entertainment System'), (2, 'Nintendo 64');"
+  _ = sqlite.exec db "INSERT INTO games VALUES ('g-smw', 'Super Mario World', 1, 1990, 'Nintendo EAD', 'Nintendo', 'Platform', '1-2', 4.9, 500, 'USA', 'E', 'Released', 'Classic SNES platformer.', 'B19ED489', '', 144);"
+  _ = sqlite.exec db "INSERT INTO games VALUES ('g-chrono', 'Chrono Trigger', 1, 1995, 'Square', 'Square', 'RPG', '1', 4.9, 600, 'USA', 'E', 'Released', 'Time-travel RPG.', '2D206BF7', '', 228);"
+  _ = sqlite.exec db "INSERT INTO games VALUES ('g-sm64', 'Super Mario 64', 2, 1996, 'Nintendo EAD', 'Nintendo', 'Platform', '1', 4.9, 550, 'USA', 'E', 'Released', '3D platforming classic.', '635A2BFF', '', 177);"
+  sqlite.close db
+
+def _write_minimal_png path:String -> ()
+  # Valid 1x1 PNG header + minimal bytes (>= 64 bytes) so artwork.sniff_image_format recognizes "png"
+  mut bytes: Array[i64] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222]
+  while bytes.length < 80
+    bytes.push 0
+  assert (patching.write_bytes path bytes)
+
+def _write_minimal_ips path:String -> ()
+  # Valid IPS patch: "PATCH", offset 0x000002, size 0x0002, bytes [0xAA, 0xBB], "EOF"
+  bytes: Array[i64] = [80, 65, 84, 67, 72, 0, 0, 2, 0, 2, 170, 187, 69, 79, 70]
+  assert (patching.write_bytes path bytes)
+
+def main -> i64
+  tmp_root = "/tmp/lunchpail_test_bridge_aux_${aux_common.now_epoch_ms ()}"
+  _ = fs.mkdir_p tmp_root
+  state_db = "$tmp_root/state.db"
+  catalog_db = "$tmp_root/catalog.db"
+  data_dir = "$tmp_root/data"
+  roms_dir = "$tmp_root/roms"
+  watched_dir = "$data_dir/watched-torrents"
+  saves_dir = "$tmp_root/saves"
+  backup_dir = "$tmp_root/save-backups"
+  sock_path = "$tmp_root/instance.sock"
+  _ = fs.mkdir_p data_dir
+  _ = fs.mkdir_p roms_dir
+  _ = fs.mkdir_p watched_dir
+  _ = fs.mkdir_p saves_dir
+  _ = fs.mkdir_p backup_dir
+  _seed_catalog_db catalog_db
+
+  env.set_var "LUNCHPAIL_DATA_DIR" data_dir
+  env.set_var "LUNCHPAIL_SAVES_DIR" saves_dir
+  env.set_var "LUNCHPAIL_OFFLINE" "1"
+  aux_common.set_test_db_paths state_db catalog_db
+  aux_ai_system.set_single_instance_socket_path sock_path
+
+  ui_controls_basic.init ()
+  bridge_aux.register_aux_models ()
+  ctx = ui_core.root_ctx ()
+
+  # 1. BuildInfo
+  bi = ui_core.create "BuildInfo" ctx -1
+  bh = ui_core.peek_str bi "build_hash"
+  bu = ui_core.peek_str bi "built_unix"
+  assert (not bh.is_empty)
+  assert (bh != "benlang")
+  assert (not bu.is_empty)
+  assert (bu != "2026")
+  print "PASS 01/28 BuildInfo (hash=$bh built_unix=$bu)"
+
+  # 2. LocalImportModel
+  _ = fs.write_text "$roms_dir/Super Mario World (USA).sfc" "SMW_ROM_PAYLOAD_BYTES_1234567890"
+  _ = fs.write_text "$roms_dir/Unknown Homebrew.sfc" "HOMEBREW_ROM_BYTES_9876543210"
+  imp = ui_core.create "LocalImportModel" ctx -1
+  _ = _call imp "initialize" []
+  assert (ui_core.peek_bool imp "initialized")
+  assert (((ui_core.peek_num imp "platform_count") as i64) >= 2)
+  _ = _call imp "choose_directory_path" [ui_js.str roms_dir]
+  assert ((ui_core.peek_str imp "directory") == roms_dir)
+  _ = _call imp "save_profile" [ui_js.str "SNES Test", ui_js.str "Super Nintendo Entertainment System", ui_js.str ".sfc", ui_js.bool true]
+  assert (((ui_core.peek_num imp "profile_count") as i64) == 1)
+  assert ((ui_js.to_str (_call imp "profile_name_at" [ui_js.num 0.0])) == "SNES Test")
+  assert (ui_js.truthy (_call imp "apply_profile" [ui_js.num 0.0]))
+  _ = _call imp "set_scan_schedule" [ui_js.str "daily"]
+  assert ((ui_core.peek_str imp "schedule_cadence") == "daily")
+  _ = _call imp "start_scan" [ui_js.str "Super Nintendo Entertainment System", ui_js.str ".sfc", ui_js.bool true]
+  _wait_bg imp "scanning" 3000
+  assert (((ui_core.peek_num imp "result_count") as i64) == 2)
+  assert (((ui_core.peek_num imp "matched_count") as i64) >= 1)
+  _ = _call imp "select_visible" [ui_js.str "all"]
+  _ = _call imp "import_selected" []
+  _wait_bg imp "importing" 3000
+  assert (((ui_core.peek_num imp "collection_revision") as i64) >= 1)
+  print "PASS 02/28 LocalImportModel (scanned & imported 2 ROMs + profile + schedule)"
+
+  # 3. CollectionIdentityModel
+  cid = ui_core.create "CollectionIdentityModel" ctx -1
+  _ = _call cid "load_game" [ui_js.str "g-smw", ui_js.str "Super Mario World", ui_js.str "Super Nintendo Entertainment System"]
+  assert (((ui_core.peek_num cid "file_count") as i64) >= 1)
+  _ = _call cid "select_all_files" []
+  _ = _call cid "search_targets" [ui_js.str "Chrono", ui_js.str "Super Nintendo Entertainment System"]
+  _wait_pump 300
+  assert (((ui_core.peek_num cid "candidate_count") as i64) >= 1)
+  assert ((ui_js.to_str (_call cid "candidate_title_at" [ui_js.num 0.0])) == "Chrono Trigger")
+  _ = _call cid "select_candidate" [ui_js.num 0.0]
+  _ = _call cid "relink_selected" []
+  assert ((ui_core.peek_str cid "last_game_uid") == "g-chrono")
+  assert (((ui_core.peek_num cid "history_count") as i64) >= 1)
+  assert (ui_js.truthy (_call cid "history_undoable_at" [ui_js.num 0.0]))
+  _ = _call cid "undo_at" [ui_js.num 0.0]
+  assert (not (ui_js.truthy (_call cid "history_undoable_at" [ui_js.num 0.0])))
+  print "PASS 03/28 CollectionIdentityModel (load, search, relink, undo)"
+
+  # 4. ExternalTorrentModel (real bencode .torrent + magnet + queue + register)
+  tor_file = "$watched_dir/snes_pack.torrent"
+  benc = "d4:infod5:filesld6:lengthi524288e4:pathl27:Super Mario World (USA).sfceed6:lengthi1048576e4:pathl24:Chrono Trigger (USA).sfceee4:name9:SNES Packee"
+  _ = fs.write_text tor_file benc
+  etor = ui_core.create "ExternalTorrentModel" ctx -1
+  _ = _call etor "begin_review" [ui_js.str "g-smw", ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "Super Nintendo Entertainment System"]
+  _ = _call etor "inspect_file" [ui_js.str (aux_common.path_to_file_url tor_file)]
+  _wait_bg etor "busy" 3000
+  assert (ui_core.peek_bool etor "ready")
+  assert ((ui_core.peek_str etor "torrent_name") == "SNES Pack")
+  assert (not (ui_core.peek_str etor "info_hash").is_empty)
+  assert (((ui_core.peek_num etor "file_count") as i64) == 2)
+  assert ((ui_js.to_str (_call etor "file_path_at" [ui_js.num 0.0])) == "Super Mario World (USA).sfc")
+  _ = _call etor "filter_files" [ui_js.str "Chrono"]
+  assert (((ui_core.peek_num etor "filtered_file_count") as i64) == 1)
+  _ = _call etor "set_platform_registration" [ui_js.bool true]
+  _ = _call etor "queue_selected" []
+  assert (not (ui_core.peek_str etor "queued_job_id").is_empty)
+  assert (((ui_core.peek_num etor "registered_revision") as i64) >= 1)
+  _ = _call etor "inspect_magnet" [ui_js.str "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&dn=Test+Pack"]
+  assert ((ui_core.peek_str etor "info_hash") == "abcdef0123456789abcdef0123456789abcdef01")
+  print "PASS 04/28 ExternalTorrentModel (bencode parse, filter, register, queue, magnet)"
+
+  # 5. WatchedTorrentModel (reads same watched_dir, sees snes_pack.torrent as registered, archives it)
+  wtor = ui_core.create "WatchedTorrentModel" ctx -1
+  _ = _call wtor "initialize" []
+  _wait_bg wtor "busy" 3000
+  assert (((ui_core.peek_num wtor "entry_count") as i64) == 1)
+  assert (((ui_core.peek_num wtor "registered_count") as i64) == 1)
+  assert ((ui_js.to_str (_call wtor "status_at" [ui_js.num 0.0])) == "registered")
+  _ = _call wtor "archive_registered_file" [ui_js.str (aux_common.path_to_file_url tor_file)]
+  _wait_bg wtor "busy" 3000
+  assert (((ui_core.peek_num wtor "entry_count") as i64) == 0)
+  assert (fs.path_exists "$watched_dir/archived/snes_pack.torrent")
+  print "PASS 05/28 WatchedTorrentModel (bencode scan, registered cross-check, archive)"
+
+  # 6. DownloadQueueModel (sees job queued by ExternalTorrentModel)
+  dlq = ui_core.create "DownloadQueueModel" ctx -1
+  _ = _call dlq "initialize" []
+  assert (((ui_core.peek_num dlq "job_count") as i64) >= 1)
+  jid = ui_js.to_str (_call dlq "job_id_at" [ui_js.num 0.0])
+  assert (not jid.is_empty)
+  assert (((ui_js.to_num (_call dlq "job_index_for_game" [ui_js.str "g-smw"])) as i64) == 0)
+  _ = _call dlq "pause_job" [ui_js.num 0.0]
+  assert ((ui_js.to_str (_call dlq "job_state_at" [ui_js.num 0.0])) == "paused")
+  assert (ui_js.truthy (_call dlq "job_can_resume" [ui_js.num 0.0]))
+  _ = _call dlq "cancel_job" [ui_js.num 0.0]
+  assert ((ui_js.to_str (_call dlq "job_state_at" [ui_js.num 0.0])) == "cancelled")
+  assert (ui_js.truthy (_call dlq "job_can_retry" [ui_js.num 0.0]))
+  _ = _call dlq "load_history" [ui_js.str jid]
+  assert (((ui_core.peek_num dlq "history_count") as i64) >= 2)
+  _ = _call dlq "retry_job" [ui_js.str jid]
+  assert ((ui_js.to_str (_call dlq "job_state_at" [ui_js.num 0.0])) == "queued")
+  _ = _call dlq "remove_job" [ui_js.str jid]
+  assert (((ui_core.peek_num dlq "job_count") as i64) == 0)
+  print "PASS 06/28 DownloadQueueModel (CRUD, pause/cancel/retry/remove, history)"
+
+  # 7. LocalProviderManifestModel
+  man_file = "$tmp_root/provider.json"
+  _ = fs.write_text man_file "{\"provider_id\":\"homebrew-hub\",\"name\":\"Homebrew Hub\",\"version\":\"2.1\",\"terms_url\":\"https://example.org/terms\",\"offers\":[{\"id\":\"1\"},{\"id\":\"2\"},{\"id\":\"3\"}]}"
+  lpm = ui_core.create "LocalProviderManifestModel" ctx -1
+  _ = _call lpm "initialize" []
+  _ = _call lpm "import_path" [ui_js.str (aux_common.path_to_file_url man_file)]
+  _wait_bg lpm "busy" 3000
+  assert (((ui_core.peek_num lpm "entry_count") as i64) == 1)
+  assert ((ui_js.to_str (_call lpm "name_at" [ui_js.num 0.0])) == "Homebrew Hub")
+  assert (((ui_js.to_num (_call lpm "offer_count_at" [ui_js.num 0.0])) as i64) == 3)
+  assert (ui_js.truthy (_call lpm "file_available_at" [ui_js.num 0.0]))
+  _ = _call lpm "remove_at" [ui_js.num 0.0]
+  assert (((ui_core.peek_num lpm "entry_count") as i64) == 0)
+  print "PASS 07/28 LocalProviderManifestModel (import, offer count, availability, remove)"
+
+  # 8. EmulatorManagerModel
+  emgr = ui_core.create "EmulatorManagerModel" ctx -1
+  _ = _call emgr "initialize" []
+  _wait_bg emgr "busy" 4000
+  assert (((ui_core.peek_num emgr "row_count") as i64) >= 5)
+  _ = _call emgr "set_platform_scope" [ui_js.str "Super Nintendo Entertainment System"]
+  assert (ui_js.truthy (_call emgr "verify_platform_scope_probe" [ui_js.str "Super Nintendo Entertainment System", ui_js.bool true]))
+  _ = _call emgr "set_default_at" [ui_js.num 0.0, ui_js.str "platform"]
+  assert (ui_js.truthy (_call emgr "default_at" [ui_js.num 0.0, ui_js.str "platform"]))
+  assert ((ui_js.to_str (_call emgr "default_summary" [ui_js.str "platform"])).starts_with "Default:")
+  _ = _call emgr "clear_default" [ui_js.str "platform"]
+  assert ((ui_js.to_str (_call emgr "default_summary" [ui_js.str "platform"])) == "Automatic default")
+  print "PASS 08/28 EmulatorManagerModel (detect, platform scope, default persistence)"
+
+  # 9. EmulatorUpdateModel
+  eupd = ui_core.create "EmulatorUpdateModel" ctx -1
+  _ = _call eupd "choose_check_policy" [ui_js.str "daily"]
+  assert ((ui_core.peek_str eupd "check_policy") == "daily")
+  _ = _call eupd "initialize" []
+  _wait_bg eupd "busy" 4000
+  assert (ui_core.peek_bool eupd "initialized")
+  if ((ui_core.peek_num eupd "row_count") as i64) > 0
+    _ = _call eupd "toggle_pin" [ui_js.num 0.0]
+    assert (ui_js.truthy (_call eupd "pinned_at" [ui_js.num 0.0]))
+  print "PASS 09/28 EmulatorUpdateModel (policy, scan, pin persistence)"
+
+  # 10. LaunchProfileManagerModel
+  lprof = ui_core.create "LaunchProfileManagerModel" ctx -1
+  _ = _call lprof "initialize" []
+  assert (((ui_core.peek_num lprof "row_count") as i64) >= 5)
+  assert (((ui_js.to_num (_call lprof "display_shader_preset_count" [])) as i64) >= 4)
+  _ = _call lprof "edit_at" [ui_js.num 1.0]
+  assert (ui_core.peek_bool lprof "editor_open")
+  _ = _call lprof "save_editor" [ui_js.str "--fullscreen --verbose", ui_js.str "", ui_js.str "on", ui_js.str "crt/crt-geom.glslp", ui_js.str "auto", ui_js.str "on"]
+  assert (((ui_core.peek_num lprof "customized_count") as i64) >= 1)
+  assert (ui_core.peek_bool lprof "launch_profile_preview_valid")
+  assert (((ui_core.peek_num lprof "launch_profile_preview_argument_count") as i64) >= 4)
+  _ = _call lprof "clear_editor" []
+  assert (((ui_core.peek_num lprof "customized_count") as i64) == 0)
+  print "PASS 10/28 LaunchProfileManagerModel (edit, save, preview args, clear)"
+
+  # 11. LibraryAuditModel (create one missing installed ROM to test missing detection & removal)
+  mut db_la = aux_common.open_aux_db ()
+  _ = sqlite.exec db_la "INSERT OR REPLACE INTO installed_games (game_id, title, platform, rom_path) VALUES ('g-missing', 'Ghost ROM', 'SNES', '$tmp_root/does_not_exist.sfc')"
+  sqlite.close db_la
+  la = ui_core.create "LibraryAuditModel" ctx -1
+  _ = _call la "start_audit" []
+  _wait_bg la "auditing" 3000
+  assert (((ui_core.peek_num la "missing_count") as i64) >= 1)
+  assert (((ui_core.peek_num la "history_count") as i64) >= 1)
+  _ = _call la "apply_filter" [ui_js.str "", ui_js.str "missing", ui_js.str "status"]
+  assert (((ui_core.peek_num la "entry_count") as i64) >= 1)
+  _ = _call la "select_visible_missing" [ui_js.bool true]
+  assert (((ui_core.peek_num la "selected_missing_count") as i64) >= 1)
+  _ = _call la "remove_selected_missing" []
+  _wait_bg la "removing" 3000
+  assert (((ui_core.peek_num la "missing_count") as i64) == 0)
+  print "PASS 11/28 LibraryAuditModel (scan, missing detection, history, remove missing)"
+
+  # 12. MediaAuditModel
+  ma = ui_core.create "MediaAuditModel" ctx -1
+  _ = _call ma "initialize" []
+  assert (ui_core.peek_bool ma "initialized")
+  _ = _call ma "start_audit" [ui_js.str "all", ui_js.str "box-front"]
+  _wait_bg ma "auditing" 3000
+  assert (((ui_core.peek_num ma "examined_count") as i64) >= 3)
+  assert (ui_js.truthy (_call ma "verify_recovery_probe" [ui_js.bool true]))
+  print "PASS 12/28 MediaAuditModel (audit coverage, filter, recovery probe)"
+
+  # 13. FirmwareAuditModel
+  fwa = ui_core.create "FirmwareAuditModel" ctx -1
+  _ = _call fwa "start_audit" []
+  _wait_bg fwa "busy" 3000
+  assert (((ui_core.peek_num fwa "entry_count") as i64) >= 4)
+  assert (not (ui_js.to_str (_call fwa "row_package_at" [ui_js.num 0.0])).is_empty)
+  print "PASS 13/28 FirmwareAuditModel (BIOS scan, SHA256 check, row getters)"
+
+  # 14-18. Scraper & Artwork Models (EmuMovies, IGDB, ScreenScraper, SteamGridDB, WebArtwork)
+  em = ui_core.create "EmuMoviesModel" ctx -1
+  _ = _call em "initialize" []
+  assert (ui_core.peek_bool em "initialized")
+  _ = _call em "begin_selection" [ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "SNES", ui_js.str "box_front"]
+  assert ((ui_core.peek_str em "artwork_type") == "box-front")
+  print "PASS 14/28 EmuMoviesModel (init, selection, canonical artwork kind)"
+
+  igdb = ui_core.create "IgdbModel" ctx -1
+  _ = _call igdb "initialize" []
+  assert (ui_core.peek_bool igdb "initialized")
+  _ = _call igdb "begin_selection" [ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "SNES", ui_js.str "screenshot"]
+  assert ((ui_core.peek_str igdb "query") == "Super Mario World")
+  print "PASS 15/28 IgdbModel (init, selection, clear)"
+
+  ss = ui_core.create "ScreenScraperModel" ctx -1
+  _ = _call ss "initialize" []
+  assert (ui_core.peek_bool ss "initialized")
+  _ = _call ss "begin_selection" [ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "SNES", ui_js.str "clear-logo"]
+  assert ((ui_core.peek_str ss "artwork_type") == "clear-logo")
+  print "PASS 16/28 ScreenScraperModel (init, selection, kind)"
+
+  sgdb = ui_core.create "SteamGridDbModel" ctx -1
+  _ = _call sgdb "initialize" []
+  assert (ui_core.peek_bool sgdb "initialized")
+  _ = _call sgdb "begin_selection" [ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "SNES", ui_js.str "fanart"]
+  assert ((ui_core.peek_str sgdb "artwork_type") == "fanart")
+  print "PASS 17/28 SteamGridDbModel (init, selection, kind)"
+
+  # WebArtworkModel full local import + magic-byte validation + publish!
+  sample_png = "$tmp_root/sample_cover.png"
+  _write_minimal_png sample_png
+  wa = ui_core.create "WebArtworkModel" ctx -1
+  _ = _call wa "begin_selection" [ui_js.num 144.0, ui_js.str "Super Mario World", ui_js.str "SNES", ui_js.str "box-front"]
+  _ = _call wa "import_local_file" [ui_js.str (aux_common.path_to_file_url sample_png)]
+  assert (ui_core.peek_bool wa "candidate_ready")
+  _ = _call wa "publish_artwork" [ui_js.num 0.0]
+  _wait_bg wa "busy" 3000
+  assert (((ui_core.peek_num wa "published_revision") as i64) >= 1)
+  print "PASS 18/28 WebArtworkModel (import PNG, sniff magic bytes, publish to media cache)"
+
+  # 19. SaveSyncModel (real local folder sync + conflict detection + resolution!)
+  _ = fs.write_text "$saves_dir/smw.srm" "LOCAL_SAVE_DATA_VERSION_1"
+  ssync = ui_core.create "SaveSyncModel" ctx -1
+  _ = _call ssync "initialize" []
+  _ = _call ssync "save_and_test_credentials" [ui_js.str "local_folder", ui_js.str "", ui_js.str "", ui_js.str "", ui_js.str "", ui_js.str backup_dir]
+  _wait_bg ssync "busy" 3000
+  assert (ui_core.peek_bool ssync "credentials_saved")
+  _ = _call ssync "set_automatic" [ui_js.bool true]
+  assert (ui_core.peek_bool ssync "automatic_enabled")
+  bloc = ui_js.to_str (_call ssync "backup_location_json" [ui_js.str "snes9x", ui_js.str "snes"])
+  assert (bloc.contains "\"configured\":true")
+  _ = _call ssync "begin_sync" [ui_js.str "snes9x", ui_js.str "snes", ui_js.str "sync"]
+  _wait_bg ssync "busy" 3000
+  assert (fs.path_exists "$backup_dir/snes9x/snes/smw.srm")
+  # Modify both sides differently to trigger a real SHA-256 conflict!
+  _ = fs.write_text "$saves_dir/smw.srm" "LOCAL_DIVERGED_SAVE_AAA"
+  _ = fs.write_text "$backup_dir/snes9x/snes/smw.srm" "REMOTE_DIVERGED_SAVE_BBB"
+  _ = _call ssync "begin_sync" [ui_js.str "snes9x", ui_js.str "snes", ui_js.str "sync"]
+  _wait_bg ssync "busy" 3000
+  assert (((ui_core.peek_num ssync "conflict_count") as i64) == 1)
+  cj = ui_js.to_str (_call ssync "conflict_json" [ui_js.num 0.0])
+  assert (cj.contains "\"key\":\"smw.srm\"")
+  _ = _call ssync "choose_conflict" [ui_js.num 0.0, ui_js.str "local"]
+  assert (((ui_core.peek_num ssync "choice_count") as i64) == 1)
+  _ = _call ssync "apply_choices" []
+  _wait_bg ssync "busy" 3000
+  assert (((ui_core.peek_num ssync "conflict_count") as i64) == 0)
+  assert (((fs.read_text "$backup_dir/snes9x/snes/smw.srm") ?? "") == "LOCAL_DIVERGED_SAVE_AAA")
+  print "PASS 19/28 SaveSyncModel (push, SHA256 conflict detection, resolution)"
+
+  # 20. GameModsModel (import IPS patch + save/import/export .cht + reorder/toggle)
+  ips_file = "$tmp_root/fix.ips"
+  _write_minimal_ips ips_file
+  cht_export = "$tmp_root/exported.cht"
+  gmods = ui_core.create "GameModsModel" ctx -1
+  _ = _call gmods "select_game" [ui_js.str "g-smw"]
+  _ = _call gmods "import_patch" [ui_js.str (aux_common.path_to_file_url ips_file)]
+  _wait_bg gmods "busy" 3000
+  pj = ui_core.peek_str gmods "profile_json"
+  assert (pj.contains "\"format\":\"IPS\"")
+  _ = _call gmods "save_cheat" [ui_js.num -1.0, ui_js.str "Infinite Lives", ui_js.str "C222-D4DD"]
+  _ = _call gmods "enable_cheats" [ui_js.bool true]
+  _ = _call gmods "export_cheats" [ui_js.str cht_export]
+  assert (fs.path_exists cht_export)
+  assert (((fs.read_text cht_export) ?? "").contains "Infinite Lives")
+  _ = _call gmods "set_base_hash" [ui_js.str "deadbeef"]
+  assert ((ui_core.peek_str gmods "profile_json").contains "\"base_sha256\":\"deadbeef\"")
+  print "PASS 20/28 GameModsModel (IPS import, cheat CRUD & .cht export, base hash)"
+
+  # 21. PatchCatalogModel (local patch catalog search + download + apply IPS to ROM!)
+  pcat_cache = "$data_dir/patch-catalog"
+  _ = fs.mkdir_p pcat_cache
+  _ = fs.copy_file ips_file "$pcat_cache/mario_fix.ips"
+  base_rom = "$tmp_root/base.sfc"
+  assert (patching.write_bytes base_rom [1, 2, 3, 4, 5, 6])
+  pcat = ui_core.create "PatchCatalogModel" ctx -1
+  _ = _call pcat "select_game" [ui_js.str "g-smw", ui_js.str "SNES"]
+  _ = _call pcat "save_plaza_key" [ui_js.str "test-key-123"]
+  _ = _call pcat "search" [ui_js.str "local", ui_js.str "mario_fix", ui_js.str "patch"]
+  _wait_bg pcat "busy" 4000
+  assert ((ui_core.peek_str pcat "results_json").contains "mario_fix.ips")
+  _ = _call pcat "show_entry" [ui_js.num 0.0]
+  assert ((ui_core.peek_str pcat "details_json").contains "mario_fix.ips")
+  _ = _call pcat "download" [ui_js.num 0.0]
+  _wait_bg pcat "busy" 3000
+  assert ((ui_core.peek_str pcat "package_json").contains "\"format\":\"IPS\"")
+  _ = _call pcat "use_variant" [ui_js.num 0.0, ui_js.str base_rom, ui_js.bool true]
+  _wait_bg pcat "applying" 3000
+  patched_bytes = patching.read_bytes "$data_dir/patched-roms/base.sfc.patched" 64
+  assert (patched_bytes.length == 6 and patched_bytes[2] == 170 and patched_bytes[3] == 187)
+  print "PASS 21/28 PatchCatalogModel (search, details, download, real IPS patch apply)"
+
+  # 22. RetroAchievementsModel
+  ra = ui_core.create "RetroAchievementsModel" ctx -1
+  _ = _call ra "choose_default" [ui_js.str "hardcore"]
+  _ = _call ra "select_game" [ui_js.str "g-smw"]
+  _ = _call ra "choose_game" [ui_js.str "softcore"]
+  _ = _call ra "refresh" []
+  assert ((ui_core.peek_str ra "default_mode") == "hardcore")
+  assert ((ui_core.peek_str ra "game_mode") == "softcore")
+  print "PASS 22/28 RetroAchievementsModel (modes persistence, catalog hash check)"
+
+  # 23. AssistantModel (config + API key + real catalog query + history persistence + clear)
+  ast = ui_core.create "AssistantModel" ctx -1
+  _ = _call ast "save_api_key" [ui_js.str "sk-test-local"]
+  assert (ui_core.peek_bool ast "key_saved")
+  _ = _call ast "ask" [ui_js.str "Super Mario World"]
+  _wait_bg ast "busy" 3000
+  assert ((ui_core.peek_str ast "result_json").contains "Super Mario World")
+  assert ((ui_core.peek_str ast "history_json").contains "Super Mario World")
+  _ = _call ast "clear" []
+  assert ((ui_core.peek_str ast "history_json") == "[]")
+  print "PASS 23/28 AssistantModel (ask, catalog reply, history persistence, clear)"
+
+  # 24. LocalAiModel (catalog, selection persistence, real hardware detection)
+  lai = ui_core.create "LocalAiModel" ctx -1
+  assert ((ui_core.peek_str lai "models_json").contains "qwen35-08b")
+  _ = _call lai "select_assistant" [ui_js.str "qwen3-4b"]
+  assert ((ui_core.peek_str lai "assistant_model") == "qwen3-4b")
+  _ = _call lai "select_compute" [ui_js.str "vulkan"]
+  assert ((ui_core.peek_str lai "compute") == "vulkan")
+  _ = _call lai "enable_hands_free" [ui_js.bool true]
+  assert (ui_core.peek_bool lai "hands_free")
+  _ = _call lai "detect_hardware" []
+  _wait_bg lai "busy" 4000
+  assert ((ui_core.peek_str lai "hardware").contains "CPU:")
+  print "PASS 24/28 LocalAiModel (catalog, prefs, real /proc hardware detection)"
+
+  # 25. CouchSpeechModel (real binary check + clean status + stop/cancel)
+  sp = ui_core.create "CouchSpeechModel" ctx -1
+  _ = _call sp "prepare" []
+  assert (not (ui_core.peek_str sp "status").is_empty)
+  _ = _call sp "cancel" []
+  assert (not (ui_core.peek_bool sp "listening"))
+  print "PASS 25/28 CouchSpeechModel (binary check, status: ${ui_core.peek_str sp "status"})"
+
+  # 26. GamepadInput (button labels + probe navigation action + nav toggle)
+  gp = ui_core.create "GamepadInput" ctx -1
+  assert ((ui_js.to_str (_call gp "button_label" [ui_js.str "confirm"])) == "A")
+  _ = _call gp "probe_navigation_action" [ui_js.str "down"]
+  assert ((ui_core.peek_str gp "navigation_action") == "down")
+  assert (((ui_core.peek_num gp "navigation_revision") as i64) >= 1)
+  print "PASS 26/28 GamepadInput (layout labels, probe navigation action)"
+
+  # 27. NativeFileDialog (test override returns file:// URL cleanly)
+  env.set_var "LUNCHPAIL_TEST_PICK_FILE" sample_png
+  nfd = ui_core.create "NativeFileDialog" ctx -1
+  picked_url = ui_js.to_str (_call nfd "pick_open_file" [ui_js.str "Pick Image", ui_js.str "PNG", ui_js.str "png"])
+  assert (picked_url.starts_with "file://")
+  assert (picked_url.ends_with "sample_cover.png")
+  save_url = ui_js.to_str (_call nfd "pick_save_file" [ui_js.str "Save Cheats", ui_js.str "CHT", ui_js.str "cht", ui_js.str "game.cht"])
+  assert (save_url.starts_with "file://")
+  print "PASS 27/28 NativeFileDialog (pick_open_file & pick_save_file)"
+
+  # 28. SingleInstance (real Unix domain socket IPC: bind, connect, send RAISE & RESTART!)
+  si = ui_core.create "SingleInstance" ctx -1
+  _wait_pump 120
+  assert (not (ui_js.truthy (_call si "take_raise_request" [])))
+  assert (aux_ai_system.send_single_instance_command sock_path "RAISE")
+  _wait_pump 150
+  assert (ui_js.truthy (_call si "take_raise_request" []))
+  assert (not (ui_js.truthy (_call si "take_raise_request" [])))
+  assert (aux_ai_system.send_single_instance_command sock_path "RESTART")
+  _wait_pump 150
+  assert (ui_js.truthy (_call si "take_restart_request" []))
+  print "PASS 28/28 SingleInstance (real AF_UNIX socket RAISE + RESTART IPC)"
+
+  _ = fs.remove_tree tmp_root
+  print "ALL 28/28 AUXILIARY MODELS PASSED END-TO-END!"
+  0
+
+exit main

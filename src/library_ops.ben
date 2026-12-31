@@ -1,0 +1,1691 @@
+## Full LibraryModel operations for Lunchpail:
+## Couch themes & settings, release region/category filtering, tags & bulk editing,
+## list column configuration & multi-value column filters, alphabet navigation,
+## hover & couch previews, conversation game matching, and full manual/smart collections CRUD + export/import.
+import artwork
+import artwork_fetcher
+import db_catalog
+import env
+import fs
+import json
+import rom_hash_scan
+import state_store
+import string
+import ui_core
+import ui_js
+
+struct CouchThemeEntry
+  id: String
+  name: String
+  author: String
+  description: String
+  background: String
+  panel: String
+  panel_raised: String
+  ink: String
+  muted: String
+  accent: String
+  accent_cool: String
+  danger: String
+  background_image: String
+  hero_scrim_percent: i64
+  card_radius: i64
+  installed: bool
+  dir_path: String
+
+struct ColumnFilterDraftRow
+  value: String
+  count: i64
+  selected: bool
+
+struct SmartRuleDraft
+  title_contains: String
+  platform: String
+  tag: String
+  availability: String
+  favorite: String
+  completion_state: String
+  content: String
+  cooperative: String
+
+struct CollectionMemberCacheEntry
+  game_id: String
+  library_title: String
+  playlist_title: String
+  notes: String
+  platform: String
+
+# ── Module state ──────────────────────────────────────────────────────────────
+
+static mut G_STATE_DB: String = ""
+static mut G_CATALOG_DB: String = ""
+static mut G_LIB_OBJ: i64 = -1
+
+# Tags & tag filter
+static mut G_TAGS: Array[state_store.TagCountItem] = []
+static mut G_ACTIVE_TAG_FILTER: String = ""
+static mut G_TAG_REV: i64 = 1
+static mut G_META_REV: i64 = 1
+static mut G_ACT_REV: i64 = 1
+
+# Release region multi-select & category modes
+static mut G_SELECTED_REGIONS: Dict[String, bool] = Dict.new ()
+static mut G_REGION_REV: i64 = 1
+static mut G_ADULT_ONLY: bool = false
+static mut G_NON_RETAIL_ONLY: bool = false
+
+# List column filters
+static mut G_LIST_FILTER_COL: String = ""
+static mut G_LIST_FILTER_SEARCH: String = ""
+static mut G_LIST_FILTER_ALL_ROWS: Array[ColumnFilterDraftRow] = []
+static mut G_LIST_FILTER_SHOWN_ROWS: Array[ColumnFilterDraftRow] = []
+static mut G_ACTIVE_COL_FILTERS: Dict[String, Array[String]] = Dict.new ()
+static mut G_LIST_FILTER_REV: i64 = 1
+
+# Couch themes & settings
+static mut G_COUCH_THEMES: Array[CouchThemeEntry] = []
+static mut G_ACTIVE_THEME_ID: String = "lunchpail-default"
+static mut G_COUCH_THEME_REV: i64 = 1
+static mut G_EMUMOVIES_CONFIGURED: bool = false
+
+# Video & preview state
+static mut G_VIDEO_STATE: Dict[String, String] = Dict.new ()
+static mut G_VIDEO_MSG: Dict[String, String] = Dict.new ()
+static mut G_COUCH_THEME_KEY: String = ""
+
+# Smart collection draft & cached collection members
+static mut G_SMART_DRAFT: SmartRuleDraft = SmartRuleDraft {
+  title_contains: "", platform: "", tag: "", availability: "",
+  favorite: "", completion_state: "", content: "", cooperative: ""
+}
+static mut G_COL_MEMBERS_CACHE: Dict[String, Array[CollectionMemberCacheEntry]] = Dict.new ()
+static mut G_COL_META_CACHE: Dict[String, state_store.CollectionMetaItem] = Dict.new ()
+
+# Visible games mirror synced from bridge.ben for O(1) alphabet/filter/conversation ops
+static mut G_VISIBLE_GAMES: Array[db_catalog.GameItem] = []
+static mut G_BASE_GAMES: Array[db_catalog.GameItem] = []
+static mut G_COLLECTIONS: Array[db_catalog.CollectionItem] = []
+static mut G_REGIONS: Array[String] = [
+  "USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada",
+  "Brazil", "Korea", "China", "France", "Germany", "Italy", "Spain",
+  "United Kingdom", "Taiwan", "Netherlands", "Unknown"
+]
+static mut G_NEEDS_RESYNC: bool = false
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _set_prop obj:i64 name:String val:ui_js.Val -> ()
+  if obj < 0 or not (ui_core.alive obj)
+    return ()
+  old = ui_core.peek obj name
+  if ui_js.truthy (ui_js.seq old val)
+    return ()
+  ui_core.write_raw obj name val
+  ui_core.notify obj name
+
+def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
+  if idx >= 0 and idx < args.length
+    return ui_js.to_str (ui_js.arg args idx)
+  def_val
+
+def _arg_i64 args:Array[ui_js.Val] idx:i64 def_val:i64 -> i64
+  if idx >= 0 and idx < args.length
+    return ui_js.to_i64 (ui_js.arg args idx)
+  def_val
+
+def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
+  if idx >= 0 and idx < args.length
+    return ui_js.truthy (ui_js.arg args idx)
+  def_val
+
+def strip_file_url raw:String -> String
+  t = raw.trim
+  if t.starts_with "file://"
+    return t[7:t.length]
+  t
+
+def configure state_db:String catalog_db:String lib_obj:i64 -> ()
+  G_STATE_DB = state_db
+  G_CATALOG_DB = catalog_db
+  G_LIB_OBJ = lib_obj
+  _ = state_store.ensure_extended_schema state_db
+
+def sync_snapshot visible:Array[db_catalog.GameItem] base_games:Array[db_catalog.GameItem] cols:Array[db_catalog.CollectionItem] -> ()
+  G_VISIBLE_GAMES = visible
+  G_BASE_GAMES = base_games
+  G_COLLECTIONS = cols
+  if G_LIB_OBJ >= 0 and ui_core.alive G_LIB_OBJ
+    _set_prop G_LIB_OBJ "alphabet_navigation_available" (ui_js.bool (G_VISIBLE_GAMES.length > 0))
+    _set_prop G_LIB_OBJ "tag_count" (ui_js.num (G_TAGS.length as f64))
+    _set_prop G_LIB_OBJ "release_region_count" (ui_js.num (G_REGIONS.length as f64))
+
+def consume_needs_resync -> bool
+  v = G_NEEDS_RESYNC
+  G_NEEDS_RESYNC = false
+  v
+
+def active_tag_filter -> String = G_ACTIVE_TAG_FILTER
+def adult_only_mode -> bool = G_ADULT_ONLY
+def non_retail_only_mode -> bool = G_NON_RETAIL_ONLY
+def regions_list -> Array[String] = G_REGIONS
+
+def region_selected name:String -> bool
+  G_SELECTED_REGIONS.contains name
+
+def selected_region_count -> i64
+  keys = G_SELECTED_REGIONS.keys
+  keys.length
+
+def game_matches_extra_filters g:db_catalog.GameItem -> bool
+  # Multi-region filter
+  if (selected_region_count ()) > 0
+    mut reg_ok = false
+    for rkey in G_SELECTED_REGIONS.keys
+      if g.region.to_lower.contains rkey.to_lower
+        reg_ok = true
+        break
+    if not reg_ok
+      return false
+  # Adult-only / non-retail-only modes
+  if G_ADULT_ONLY
+    if not ((g.esrb.contains "AO") or (g.esrb.to_lower.contains "adult"))
+      return false
+  if G_NON_RETAIL_ONLY
+    rt = g.release_type.to_lower
+    t_lo = g.title.to_lower
+    is_nr = rt == "prototype" or rt == "beta" or rt == "demo" or rt == "hack" or rt == "homebrew" or rt == "unlicensed" or (t_lo.contains "(proto") or (t_lo.contains "(beta") or (t_lo.contains "(demo")
+    if not is_nr
+      return false
+  # List column filters
+  fcols = G_ACTIVE_COL_FILTERS.keys
+  for col in fcols
+    allowed = G_ACTIVE_COL_FILTERS[col]
+    if allowed.length == 0
+      return false
+    v = _game_column_value g col
+    mut matched = false
+    for a in allowed
+      if a.to_lower == v.to_lower
+        matched = true
+        break
+    if not matched
+      return false
+  true
+
+def filter_games_by_extras games:Array[db_catalog.GameItem] -> Array[db_catalog.GameItem]
+  mut tag_allowed: Dict[String, bool] = Dict.new ()
+  has_tag = not G_ACTIVE_TAG_FILTER.is_empty
+  if has_tag
+    ids = state_store.game_ids_with_tag G_STATE_DB G_ACTIVE_TAG_FILTER
+    for id in ids
+      tag_allowed[id] = true
+  has_regions = (selected_region_count ()) > 0
+  has_col = G_ACTIVE_COL_FILTERS.keys.length > 0
+  if (not has_tag) and (not has_regions) and (not has_col) and (not G_ADULT_ONLY) and (not G_NON_RETAIL_ONLY)
+    return games
+  mut out: Array[db_catalog.GameItem] = []
+  for g in games
+    if has_tag and (not (tag_allowed.contains g.id))
+      continue
+    if game_matches_extra_filters g
+      out.push g
+  out
+
+# ── Built-in & Installed Couch Themes (matches Rust couch_theme.rs) ───────────
+
+def _builtin_couch_themes -> Array[CouchThemeEntry]
+  [
+    CouchThemeEntry {
+      id: "lunchpail-default",
+      name: "Lunchpail",
+      author: "Lunchpail",
+      description: "Warm amber highlights, deep navy surfaces, and restrained living-room contrast.",
+      background: "#080c12",
+      panel: "#101823",
+      panel_raised: "#182230",
+      ink: "#f8fafc",
+      muted: "#a4adbb",
+      accent: "#ffab52",
+      accent_cool: "#64d8c8",
+      danger: "#ff7b8a",
+      background_image: "",
+      hero_scrim_percent: 62,
+      card_radius: 16,
+      installed: false,
+      dir_path: ""
+    },
+    CouchThemeEntry {
+      id: "midnight-blue",
+      name: "Midnight Blue",
+      author: "Lunchpail",
+      description: "A cool cinema palette with crisp blue focus and quieter secondary chrome.",
+      background: "#050914",
+      panel: "#0c1426",
+      panel_raised: "#14213b",
+      ink: "#f4f8ff",
+      muted: "#96a8c4",
+      accent: "#6ca8ff",
+      accent_cool: "#70e1d1",
+      danger: "#ff8193",
+      background_image: "",
+      hero_scrim_percent: 66,
+      card_radius: 14,
+      installed: false,
+      dir_path: ""
+    },
+    CouchThemeEntry {
+      id: "arcade-afterglow",
+      name: "Arcade Afterglow",
+      author: "Lunchpail",
+      description: "Magenta and cyan accents inspired by late-night arcade marquees without sacrificing readability.",
+      background: "#100817",
+      panel: "#1a1024",
+      panel_raised: "#281635",
+      ink: "#fff7ff",
+      muted: "#c0a4c8",
+      accent: "#ff6fc8",
+      accent_cool: "#59e6e0",
+      danger: "#ff7d72",
+      background_image: "",
+      hero_scrim_percent: 68,
+      card_radius: 20,
+      installed: false,
+      dir_path: ""
+    }
+  ]
+
+def _themes_root_dir -> String
+  if not G_STATE_DB.is_empty
+    pdir = fs.parent_dir G_STATE_DB
+    if not pdir.is_empty and pdir != "."
+      return "$pdir/themes"
+  home = env.get_env_or "HOME" "/tmp"
+  "$home/.local/share/lunchpail/themes"
+
+def _load_theme_from_dir dpath:String -> (bool, CouchThemeEntry)
+  empty = _builtin_couch_themes ()[0]
+  manifest_path = "$dpath/theme.json"
+  if not (fs.path_exists manifest_path)
+    return (false, empty)
+  raw = (fs.read_text manifest_path) ?? ""
+  if raw.is_empty
+    return (false, empty)
+  tid = ((json.get raw "id") ?? "").trim
+  tname = ((json.get raw "name") ?? "").trim
+  if tid.is_empty or tname.is_empty
+    return (false, empty)
+  author = (json.get raw "author") ?? "Community"
+  desc = (json.get raw "description") ?? ""
+  pal = (json.get raw "palette") ?? raw
+  bg = (json.get pal "background") ?? "#080c12"
+  panel = (json.get pal "panel") ?? "#101823"
+  panel_r = (json.get pal "panel_raised") ?? "#182230"
+  ink = (json.get pal "ink") ?? "#f8fafc"
+  muted = (json.get pal "muted") ?? "#a4adbb"
+  accent = (json.get pal "accent") ?? "#ffab52"
+  accent_cool = (json.get pal "accent_cool") ?? "#64d8c8"
+  danger = (json.get pal "danger") ?? "#ff7b8a"
+  bg_img_rel = (json.get raw "background_image") ?? ""
+  mut bg_img_url = ""
+  if not bg_img_rel.is_empty
+    cand = "$dpath/$bg_img_rel"
+    if fs.path_exists cand
+      bg_img_url = artwork.path_to_file_url cand
+  scrim = string.parse_i64 ((json.get raw "hero_scrim_percent") ?? "62") 62
+  radius = string.parse_i64 ((json.get raw "card_radius") ?? "16") 16
+  (true, CouchThemeEntry {
+    id: tid, name: tname, author: author, description: desc,
+    background: bg, panel: panel, panel_raised: panel_r, ink: ink,
+    muted: muted, accent: accent, accent_cool: accent_cool, danger: danger,
+    background_image: bg_img_url, hero_scrim_percent: scrim, card_radius: radius,
+    installed: true, dir_path: dpath
+  })
+
+def reload_couch_themes obj:i64 -> ()
+  mut list = _builtin_couch_themes ()
+  root = _themes_root_dir ()
+  if fs.path_exists root
+    for entry in (fs.list_dir root)
+      if not (entry.starts_with ".")
+        dpath = "$root/$entry"
+        loaded = _load_theme_from_dir dpath
+        if loaded.0
+          mut dup = false
+          for ex in list
+            if ex.id == loaded.1.id
+              dup = true
+              break
+          if not dup
+            list.push loaded.1
+  G_COUCH_THEMES = list
+  saved_id = state_store.kv_get G_STATE_DB "couch_theme_id" "lunchpail-default"
+  mut sel_idx: i64 = 0
+  mut i: i64 = 0
+  while i < G_COUCH_THEMES.length
+    if G_COUCH_THEMES[i].id == saved_id
+      sel_idx = i
+      break
+    i += 1
+  _apply_couch_theme_props obj sel_idx
+
+def _apply_couch_theme_props obj:i64 idx:i64 -> ()
+  if G_COUCH_THEMES.length == 0
+    G_COUCH_THEMES = _builtin_couch_themes ()
+  safe_idx = if idx >= 0 and idx < G_COUCH_THEMES.length then idx else 0
+  t = G_COUCH_THEMES[safe_idx]
+  G_ACTIVE_THEME_ID = t.id
+  G_COUCH_THEME_REV += 1
+  _set_prop obj "couch_theme_id" (ui_js.str t.id)
+  _set_prop obj "couch_theme_name" (ui_js.str t.name)
+  _set_prop obj "couch_theme_author" (ui_js.str t.author)
+  _set_prop obj "couch_theme_description" (ui_js.str t.description)
+  _set_prop obj "couch_theme_background" (ui_js.str t.background)
+  _set_prop obj "couch_theme_panel" (ui_js.str t.panel)
+  _set_prop obj "couch_theme_panel_raised" (ui_js.str t.panel_raised)
+  _set_prop obj "couch_theme_ink" (ui_js.str t.ink)
+  _set_prop obj "couch_theme_muted" (ui_js.str t.muted)
+  _set_prop obj "couch_theme_accent" (ui_js.str t.accent)
+  _set_prop obj "couch_theme_accent_cool" (ui_js.str t.accent_cool)
+  _set_prop obj "couch_theme_danger" (ui_js.str t.danger)
+  _set_prop obj "couch_theme_background_image" (ui_js.str t.background_image)
+  _set_prop obj "couch_theme_hero_scrim_percent" (ui_js.num (t.hero_scrim_percent as f64))
+  _set_prop obj "couch_theme_card_radius" (ui_js.num (t.card_radius as f64))
+  _set_prop obj "couch_theme_count" (ui_js.num (G_COUCH_THEMES.length as f64))
+  _set_prop obj "couch_theme_revision" (ui_js.num (G_COUCH_THEME_REV as f64))
+
+def restore_persisted_library_props obj:i64 -> ()
+  sw = state_store.kv_get_i64 G_STATE_DB "sidebar_width" 260
+  dw = state_store.kv_get_i64 G_STATE_DB "details_pane_width" 420
+  cols = state_store.kv_get G_STATE_DB "list_columns" "title,platform,year,genre,rating"
+  cshelf = state_store.kv_get G_STATE_DB "couch_shelf" ""
+  cplat = state_store.kv_get G_STATE_DB "couch_platform" ""
+  cstyle = state_store.kv_get G_STATE_DB "couch_view_style" "coverflow"
+  cattract = state_store.kv_get_bool G_STATE_DB "couch_attract_enabled" false
+  cidle = state_store.kv_get_i64 G_STATE_DB "couch_attract_idle_seconds" 60
+  ccycle = state_store.kv_get_i64 G_STATE_DB "couch_attract_cycle_seconds" 10
+  cmusic = state_store.kv_get_bool G_STATE_DB "couch_music_enabled" false
+  cvol = state_store.kv_get_i64 G_STATE_DB "couch_music_volume" 60
+  G_ADULT_ONLY = state_store.kv_get_bool G_STATE_DB "adult_release_filter" false
+  G_NON_RETAIL_ONLY = state_store.kv_get_bool G_STATE_DB "non_retail_release_filter" false
+  G_EMUMOVIES_CONFIGURED = state_store.kv_get_bool G_STATE_DB "emumovies_configured" false
+  _set_prop obj "sidebar_width" (ui_js.num (sw as f64))
+  _set_prop obj "details_pane_width" (ui_js.num (dw as f64))
+  _set_prop obj "list_columns" (ui_js.str cols)
+  _set_prop obj "couch_shelf" (ui_js.str cshelf)
+  _set_prop obj "couch_platform" (ui_js.str cplat)
+  _set_prop obj "couch_view_style" (ui_js.str cstyle)
+  _set_prop obj "couch_attract_enabled" (ui_js.bool cattract)
+  _set_prop obj "couch_attract_idle_seconds" (ui_js.num (cidle as f64))
+  _set_prop obj "couch_attract_cycle_seconds" (ui_js.num (ccycle as f64))
+  _set_prop obj "couch_music_enabled" (ui_js.bool cmusic)
+  _set_prop obj "couch_music_volume" (ui_js.num (cvol as f64))
+  _set_prop obj "adult_release_filter" (ui_js.bool G_ADULT_ONLY)
+  _set_prop obj "non_retail_release_filter" (ui_js.bool G_NON_RETAIL_ONLY)
+  reload_couch_themes obj
+  reload_tags obj
+
+def reload_tags obj:i64 -> ()
+  G_TAGS = state_store.list_all_tags_with_counts G_STATE_DB
+  G_TAG_REV += 1
+  _set_prop obj "tag_count" (ui_js.num (G_TAGS.length as f64))
+  _set_prop obj "tag_revision" (ui_js.num (G_TAG_REV as f64))
+
+# ── Sidebar, Details Pane, Release Category/Regions ───────────────────────────
+
+def save_sidebar_state obj:i64 query:String width:i64 -> ()
+  mut w = width
+  if w < 180
+    w = 180
+  if w > 520
+    w = 520
+  _set_prop obj "sidebar_width" (ui_js.num (w as f64))
+  _set_prop obj "platform_search" (ui_js.str query)
+  _ = state_store.kv_set_i64 G_STATE_DB "sidebar_width" w
+  _ = state_store.kv_set G_STATE_DB "platform_search" query
+
+def save_details_pane_width obj:i64 width:i64 -> ()
+  mut w = width
+  if w < 340
+    w = 340
+  if w > 900
+    w = 900
+  _set_prop obj "details_pane_width" (ui_js.num (w as f64))
+  _ = state_store.kv_set_i64 G_STATE_DB "details_pane_width" w
+
+def release_category_mode obj:i64 category:String -> String
+  if category == "adult"
+    if G_ADULT_ONLY
+      return "only"
+    if ui_core.peek_bool obj "hide_adult"
+      return "exclude"
+    return "any"
+  if category == "non-retail"
+    if G_NON_RETAIL_ONLY
+      return "only"
+    if ui_core.peek_bool obj "hide_non_retail"
+      return "exclude"
+    return "any"
+  ""
+
+def set_release_category_mode obj:i64 inout st:db_catalog.AppState category:String mode:String -> bool
+  if mode != "any" and mode != "exclude" and mode != "only"
+    _set_prop obj "status_message" (ui_js.str "Unsupported release category filter")
+    return false
+  if category == "adult"
+    st.hide_adult = (mode == "exclude")
+    G_ADULT_ONLY = (mode == "only")
+    _set_prop obj "hide_adult" (ui_js.bool st.hide_adult)
+    _set_prop obj "adult_release_filter" (ui_js.bool G_ADULT_ONLY)
+    _ = state_store.kv_set_bool G_STATE_DB "adult_release_filter" G_ADULT_ONLY
+    db_catalog.save_state_settings st
+    G_REGION_REV += 1
+    _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
+    return true
+  if category == "non-retail"
+    st.hide_non_retail = (mode == "exclude")
+    G_NON_RETAIL_ONLY = (mode == "only")
+    _set_prop obj "hide_non_retail" (ui_js.bool st.hide_non_retail)
+    _set_prop obj "non_retail_release_filter" (ui_js.bool G_NON_RETAIL_ONLY)
+    _ = state_store.kv_set_bool G_STATE_DB "non_retail_release_filter" G_NON_RETAIL_ONLY
+    db_catalog.save_state_settings st
+    G_REGION_REV += 1
+    _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
+    return true
+  false
+
+def toggle_release_region obj:i64 r:ui_js.HostReq -> ()
+  mut reg = ""
+  raw_s = _arg_str r.args 0 ""
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_REGIONS.length and (raw_s == "$idx" or raw_s.is_empty)
+    reg = G_REGIONS[idx]
+  else
+    reg = raw_s
+  if reg.is_empty
+    return ()
+  if G_SELECTED_REGIONS.contains reg
+    G_SELECTED_REGIONS.remove reg
+  else
+    G_SELECTED_REGIONS[reg] = true
+  cnt = selected_region_count ()
+  G_REGION_REV += 1
+  _set_prop obj "selected_release_region_count" (ui_js.num ((if cnt == 0 then -1 else cnt) as f64))
+  _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
+
+def clear_release_regions obj:i64 -> ()
+  G_SELECTED_REGIONS = Dict.new ()
+  G_REGION_REV += 1
+  _set_prop obj "selected_release_region_count" (ui_js.num -1.0)
+  _set_prop obj "release_region_revision" (ui_js.num (G_REGION_REV as f64))
+
+# ── Couch Themes & Couch Settings Handlers ────────────────────────────────────
+
+def lib_couch_theme_id_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].id
+  ui_js.str ""
+
+def lib_couch_theme_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].name
+  ui_js.str ""
+
+def lib_couch_theme_author_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].author
+  ui_js.str ""
+
+def lib_couch_theme_description_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].description
+  ui_js.str ""
+
+def lib_couch_theme_bg_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].background
+  ui_js.str "#080c12"
+
+def lib_couch_theme_accent_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].accent
+  ui_js.str "#ffab52"
+
+def lib_couch_theme_ink_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].ink
+  ui_js.str "#f8fafc"
+
+def lib_couch_theme_muted_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.str G_COUCH_THEMES[idx].muted
+  ui_js.str "#a4adbb"
+
+def lib_couch_theme_installed_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_COUCH_THEMES.length
+    return ui_js.bool G_COUCH_THEMES[idx].installed
+  ui_js.bool false
+
+def lib_select_couch_theme r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx < 0 or idx >= G_COUCH_THEMES.length
+    return ui_js.bool false
+  _apply_couch_theme_props r.h idx
+  _ = state_store.kv_set G_STATE_DB "couch_theme_id" G_ACTIVE_THEME_ID
+  _set_prop r.h "couch_theme_message" (ui_js.str "Selected theme ${G_COUCH_THEMES[idx].name}")
+  ui_js.bool true
+
+def lib_install_couch_theme r:ui_js.HostReq -> ui_js.Val
+  src = strip_file_url (_arg_str r.args 0 "")
+  if src.is_empty or (not (fs.path_exists src))
+    _set_prop r.h "couch_theme_message" (ui_js.str "Theme package not found")
+    return ui_js.Val.Undef
+  mut manifest_text = ""
+  if src.ends_with ".json"
+    manifest_text = (fs.read_text src) ?? ""
+  else
+    cand = "$src/theme.json"
+    if fs.path_exists cand
+      manifest_text = (fs.read_text cand) ?? ""
+  if manifest_text.is_empty
+    _set_prop r.h "couch_theme_message" (ui_js.str "Selected theme does not contain a valid theme.json")
+    return ui_js.Val.Undef
+  tid = ((json.get manifest_text "id") ?? "").trim
+  if tid.is_empty
+    _set_prop r.h "couch_theme_message" (ui_js.str "Theme manifest is missing id")
+    return ui_js.Val.Undef
+  dest_dir = "${_themes_root_dir ()}/$tid"
+  _ = fs.mkdir_p dest_dir
+  _ = fs.write_text "$dest_dir/theme.json" manifest_text
+  reload_couch_themes r.h
+  _set_prop r.h "couch_theme_message" (ui_js.str "Installed Couch Mode theme $tid")
+  ui_js.Val.Undef
+
+def lib_remove_couch_theme r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx < 0 or idx >= G_COUCH_THEMES.length
+    return ui_js.Val.Undef
+  t = G_COUCH_THEMES[idx]
+  if not t.installed or t.dir_path.is_empty
+    _set_prop r.h "couch_theme_message" (ui_js.str "Built-in themes cannot be removed")
+    return ui_js.Val.Undef
+  if fs.path_exists "${t.dir_path}/theme.json"
+    _ = fs.remove_file "${t.dir_path}/theme.json"
+  if G_ACTIVE_THEME_ID == t.id
+    _ = state_store.kv_set G_STATE_DB "couch_theme_id" "lunchpail-default"
+  reload_couch_themes r.h
+  _set_prop r.h "couch_theme_message" (ui_js.str "Removed theme ${t.name}")
+  ui_js.Val.Undef
+
+def lib_refresh_couch_themes r:ui_js.HostReq -> ui_js.Val
+  reload_couch_themes r.h
+  ui_js.Val.Undef
+
+def lib_save_couch_state r:ui_js.HostReq -> ui_js.Val
+  shelf = _arg_str r.args 0 ""
+  plat = _arg_str r.args 1 ""
+  _set_prop r.h "couch_shelf" (ui_js.str shelf)
+  _set_prop r.h "couch_platform" (ui_js.str plat)
+  _ = state_store.kv_set G_STATE_DB "couch_shelf" shelf
+  _ = state_store.kv_set G_STATE_DB "couch_platform" plat
+  ui_js.bool true
+
+def lib_save_couch_view_style r:ui_js.HostReq -> ui_js.Val
+  style = _arg_str r.args 0 "coverflow"
+  if style != "coverflow" and style != "wheel" and style != "grid" and style != "marquee" and style != "carousel" and style != "list"
+    return ui_js.bool false
+  _set_prop r.h "couch_view_style" (ui_js.str style)
+  _ = state_store.kv_set G_STATE_DB "couch_view_style" style
+  ui_js.bool true
+
+def lib_save_couch_attract_settings r:ui_js.HostReq -> ui_js.Val
+  enabled = _arg_bool r.args 0 false
+  mut idle_s = _arg_i64 r.args 1 60
+  mut cycle_s = _arg_i64 r.args 2 10
+  if idle_s < 5
+    idle_s = 5
+  if cycle_s < 3
+    cycle_s = 3
+  _set_prop r.h "couch_attract_enabled" (ui_js.bool enabled)
+  _set_prop r.h "couch_attract_idle_seconds" (ui_js.num (idle_s as f64))
+  _set_prop r.h "couch_attract_cycle_seconds" (ui_js.num (cycle_s as f64))
+  _ = state_store.kv_set_bool G_STATE_DB "couch_attract_enabled" enabled
+  _ = state_store.kv_set_i64 G_STATE_DB "couch_attract_idle_seconds" idle_s
+  _ = state_store.kv_set_i64 G_STATE_DB "couch_attract_cycle_seconds" cycle_s
+  ui_js.bool true
+
+def lib_save_couch_audio_settings r:ui_js.HostReq -> ui_js.Val
+  enabled = _arg_bool r.args 0 false
+  mut vol = _arg_i64 r.args 1 60
+  if vol < 0
+    vol = 0
+  if vol > 100
+    vol = 100
+  _set_prop r.h "couch_music_enabled" (ui_js.bool enabled)
+  _set_prop r.h "couch_music_volume" (ui_js.num (vol as f64))
+  _ = state_store.kv_set_bool G_STATE_DB "couch_music_enabled" enabled
+  _ = state_store.kv_set_i64 G_STATE_DB "couch_music_volume" vol
+  ui_js.bool true
+
+# ── Activity, Metadata, Tags, Bulk Edits ──────────────────────────────────────
+
+def lib_refresh_activity r:ui_js.HostReq -> ui_js.Val
+  G_ACT_REV += 1
+  _set_prop r.h "activity_revision" (ui_js.num (G_ACT_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_refresh_metadata r:ui_js.HostReq -> ui_js.Val
+  reload_tags r.h
+  G_META_REV += 1
+  _set_prop r.h "metadata_revision" (ui_js.num (G_META_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_apply_bulk_metadata r:ui_js.HostReq -> ui_js.Val
+  field = _arg_str r.args 0 ""
+  val = _arg_str r.args 1 ""
+  restore = _arg_bool r.args 2 false
+  mut gids: Array[String] = []
+  for g in G_VISIBLE_GAMES
+    gids.push g.id
+  n = state_store.apply_bulk_metadata_field G_STATE_DB gids field val restore
+  G_META_REV += 1
+  _set_prop r.h "bulk_edit_busy" (ui_js.bool false)
+  _set_prop r.h "bulk_edit_message" (ui_js.str (if restore then "Restored $field for $n game(s)" else "Updated $field for $n game(s)"))
+  _set_prop r.h "metadata_revision" (ui_js.num (G_META_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_apply_bulk_tags r:ui_js.HostReq -> ui_js.Val
+  tags_raw = _arg_str r.args 0 ""
+  remove = _arg_bool r.args 1 false
+  tags = state_store.parse_tag_list tags_raw
+  mut gids: Array[String] = []
+  for g in G_VISIBLE_GAMES
+    gids.push g.id
+  n = state_store.bulk_update_tags G_STATE_DB gids tags remove
+  reload_tags r.h
+  _set_prop r.h "bulk_edit_busy" (ui_js.bool false)
+  _set_prop r.h "bulk_edit_message" (ui_js.str (if remove then "Removed tags across $n entries" else "Applied tags across $n entries"))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_select_tag_filter r:ui_js.HostReq -> ui_js.Val
+  tag = (_arg_str r.args 0 "").trim
+  G_ACTIVE_TAG_FILTER = tag
+  _set_prop r.h "tag_filter" (ui_js.str tag)
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_tag_name_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_TAGS.length
+    return ui_js.str G_TAGS[idx].tag
+  ui_js.str ""
+
+def lib_tag_game_count_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_TAGS.length
+    return ui_js.num (G_TAGS[idx].count as f64)
+  ui_js.num 0.0
+
+# ── List Columns & Multi-Value Column Filters ─────────────────────────────────
+
+def _game_column_value g:db_catalog.GameItem col:String -> String
+  if col == "title" or col == "gameTitle"
+    return g.title
+  if col == "platform" or col == "gamePlatform"
+    return g.platform
+  if col == "year" or col == "release_date" or col == "gameYear"
+    return g.year
+  if col == "developer" or col == "gameDeveloper"
+    return g.developer
+  if col == "publisher" or col == "gamePublisher"
+    return g.publisher
+  if col == "genre" or col == "gameGenre"
+    return g.genre
+  if col == "players" or col == "play_mode" or col == "gamePlayers"
+    return g.players
+  if col == "rating" or col == "gameRating"
+    return g.rating
+  if col == "esrb" or col == "gameEsrb"
+    return g.esrb
+  if col == "region" or col == "gameRegion"
+    return g.region
+  if col == "release_type" or col == "gameReleaseType"
+    return g.release_type
+  if col == "status" or col == "gameStatus"
+    return if g.installed then "Installed" else "Catalog"
+  ""
+
+def _rebuild_shown_filter_rows obj:i64 -> ()
+  q = G_LIST_FILTER_SEARCH.trim.to_lower
+  mut shown: Array[ColumnFilterDraftRow] = []
+  for row in G_LIST_FILTER_ALL_ROWS
+    if q.is_empty or (row.value.to_lower.contains q)
+      shown.push row
+  G_LIST_FILTER_SHOWN_ROWS = shown
+  G_LIST_FILTER_REV += 1
+  _set_prop obj "list_filter_value_count" (ui_js.num (G_LIST_FILTER_SHOWN_ROWS.length as f64))
+  _set_prop obj "list_filter_total_distinct" (ui_js.num (G_LIST_FILTER_ALL_ROWS.length as f64))
+  _set_prop obj "list_filter_loading" (ui_js.bool false)
+  _set_prop obj "list_filter_revision" (ui_js.num (G_LIST_FILTER_REV as f64))
+
+def lib_configure_list_columns r:ui_js.HostReq -> ui_js.Val
+  cols = (_arg_str r.args 0 "title,platform,year,genre,rating").trim
+  if not cols.is_empty
+    _set_prop r.h "list_columns" (ui_js.str cols)
+    _ = state_store.kv_set G_STATE_DB "list_columns" cols
+  ui_js.Val.Undef
+
+def lib_begin_list_column_filter r:ui_js.HostReq -> ui_js.Val
+  col = (_arg_str r.args 0 "").trim
+  G_LIST_FILTER_COL = col
+  G_LIST_FILTER_SEARCH = ""
+  _set_prop r.h "list_filter_column" (ui_js.str col)
+  mut counts: Dict[String, i64] = Dict.new ()
+  src = if G_BASE_GAMES.length > 0 then G_BASE_GAMES else G_VISIBLE_GAMES
+  for g in src
+    v = _game_column_value g col
+    lbl = if v.is_empty then "(Blank)" else v
+    if counts.contains lbl
+      counts[lbl] = counts[lbl] + 1
+    else
+      counts[lbl] = 1
+  has_existing = G_ACTIVE_COL_FILTERS.contains col
+  mut existing_set: Dict[String, bool] = Dict.new ()
+  if has_existing
+    for ev in G_ACTIVE_COL_FILTERS[col]
+      existing_set[ev] = true
+  mut all_rows: Array[ColumnFilterDraftRow] = []
+  for k in counts.keys
+    sel = if has_existing then (existing_set.contains k) else true
+    all_rows.push (ColumnFilterDraftRow { value: k, count: counts[k], selected: sel })
+  G_LIST_FILTER_ALL_ROWS = all_rows
+  _rebuild_shown_filter_rows r.h
+  ui_js.Val.Undef
+
+def lib_search_list_column_filter r:ui_js.HostReq -> ui_js.Val
+  G_LIST_FILTER_SEARCH = _arg_str r.args 0 ""
+  _rebuild_shown_filter_rows r.h
+  ui_js.Val.Undef
+
+def lib_set_list_filter_value_selected r:ui_js.HostReq -> ui_js.Val
+  val = _arg_str r.args 0 ""
+  sel = _arg_bool r.args 1 true
+  mut i: i64 = 0
+  while i < G_LIST_FILTER_ALL_ROWS.length
+    if G_LIST_FILTER_ALL_ROWS[i].value == val
+      G_LIST_FILTER_ALL_ROWS[i].selected = sel
+    i += 1
+  _rebuild_shown_filter_rows r.h
+  ui_js.Val.Undef
+
+def lib_select_all_list_filter_values r:ui_js.HostReq -> ui_js.Val
+  mut i: i64 = 0
+  while i < G_LIST_FILTER_ALL_ROWS.length
+    if G_LIST_FILTER_SEARCH.is_empty or (G_LIST_FILTER_ALL_ROWS[i].value.to_lower.contains G_LIST_FILTER_SEARCH.to_lower)
+      G_LIST_FILTER_ALL_ROWS[i].selected = true
+    i += 1
+  _rebuild_shown_filter_rows r.h
+  ui_js.Val.Undef
+
+def lib_select_no_list_filter_values r:ui_js.HostReq -> ui_js.Val
+  mut i: i64 = 0
+  while i < G_LIST_FILTER_ALL_ROWS.length
+    if G_LIST_FILTER_SEARCH.is_empty or (G_LIST_FILTER_ALL_ROWS[i].value.to_lower.contains G_LIST_FILTER_SEARCH.to_lower)
+      G_LIST_FILTER_ALL_ROWS[i].selected = false
+    i += 1
+  _rebuild_shown_filter_rows r.h
+  ui_js.Val.Undef
+
+def lib_apply_list_column_filter r:ui_js.HostReq -> ui_js.Val
+  if G_LIST_FILTER_COL.is_empty
+    return ui_js.Val.Undef
+  mut selected_vals: Array[String] = []
+  mut all_sel = true
+  for row in G_LIST_FILTER_ALL_ROWS
+    if row.selected
+      selected_vals.push (if row.value == "(Blank)" then "" else row.value)
+    else
+      all_sel = false
+  if all_sel
+    if G_ACTIVE_COL_FILTERS.contains G_LIST_FILTER_COL
+      G_ACTIVE_COL_FILTERS.remove G_LIST_FILTER_COL
+  else
+    G_ACTIVE_COL_FILTERS[G_LIST_FILTER_COL] = selected_vals
+  _set_prop r.h "list_filter_active_count" (ui_js.num (G_ACTIVE_COL_FILTERS.keys.length as f64))
+  G_LIST_FILTER_REV += 1
+  _set_prop r.h "list_filter_revision" (ui_js.num (G_LIST_FILTER_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_apply_exact_list_column_filter r:ui_js.HostReq -> ui_js.Val
+  col = (_arg_str r.args 0 "").trim
+  val = (_arg_str r.args 1 "").trim
+  if col.is_empty
+    return ui_js.Val.Undef
+  if val.is_empty
+    if G_ACTIVE_COL_FILTERS.contains col
+      G_ACTIVE_COL_FILTERS.remove col
+  else
+    G_ACTIVE_COL_FILTERS[col] = [val]
+  _set_prop r.h "list_filter_active_count" (ui_js.num (G_ACTIVE_COL_FILTERS.keys.length as f64))
+  G_LIST_FILTER_REV += 1
+  _set_prop r.h "list_filter_revision" (ui_js.num (G_LIST_FILTER_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_clear_all_list_column_filters r:ui_js.HostReq -> ui_js.Val
+  G_ACTIVE_COL_FILTERS = Dict.new ()
+  _set_prop r.h "list_filter_active_count" (ui_js.num 0.0)
+  G_LIST_FILTER_REV += 1
+  _set_prop r.h "list_filter_revision" (ui_js.num (G_LIST_FILTER_REV as f64))
+  G_NEEDS_RESYNC = true
+  ui_js.Val.Undef
+
+def lib_list_column_filter_active r:ui_js.HostReq -> ui_js.Val
+  col = (_arg_str r.args 0 "").trim
+  ui_js.bool (G_ACTIVE_COL_FILTERS.contains col)
+
+def lib_list_filter_value_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIST_FILTER_SHOWN_ROWS.length
+    return ui_js.str G_LIST_FILTER_SHOWN_ROWS[idx].value
+  ui_js.str ""
+
+def lib_list_filter_value_game_count_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIST_FILTER_SHOWN_ROWS.length
+    return ui_js.num (G_LIST_FILTER_SHOWN_ROWS[idx].count as f64)
+  ui_js.num 0.0
+
+def lib_list_filter_value_selected_at r:ui_js.HostReq -> ui_js.Val
+  idx = _arg_i64 r.args 0 -1
+  if idx >= 0 and idx < G_LIST_FILTER_SHOWN_ROWS.length
+    return ui_js.bool G_LIST_FILTER_SHOWN_ROWS[idx].selected
+  ui_js.bool false
+
+def lib_list_filter_draft_summary r:ui_js.HostReq -> ui_js.Val
+  mut sel: i64 = 0
+  for row in G_LIST_FILTER_ALL_ROWS
+    if row.selected
+      sel += 1
+  ui_js.str "$sel of ${G_LIST_FILTER_ALL_ROWS.length} selected"
+
+def lib_list_column_filter_summary r:ui_js.HostReq -> ui_js.Val
+  mut parts: Array[String] = []
+  for col in G_ACTIVE_COL_FILTERS.keys
+    vals = G_ACTIVE_COL_FILTERS[col]
+    if vals.length == 1
+      parts.push "$col: ${vals[0]}"
+    else
+      parts.push "$col: ${vals.length} values"
+  ui_js.str (parts.join " · ")
+
+# ── Alphabet Navigation ───────────────────────────────────────────────────────
+
+def _alpha_bucket_for_title t:String -> String
+  tr = t.trim
+  if tr.is_empty
+    return "#"
+  ch = tr[0:1].to_upper
+  if ch >= "A" and ch <= "Z"
+    return ch
+  "#"
+
+def lib_alphabet_target_row r:ui_js.HostReq -> ui_js.Val
+  label = (_arg_str r.args 0 "").trim.to_upper
+  if label.is_empty
+    return ui_js.num -1.0
+  mut i: i64 = 0
+  while i < G_VISIBLE_GAMES.length
+    if (_alpha_bucket_for_title G_VISIBLE_GAMES[i].title) == label
+      return ui_js.num (i as f64)
+    i += 1
+  ui_js.num -1.0
+
+def lib_alphabet_label_for_row r:ui_js.HostReq -> ui_js.Val
+  row = _arg_i64 r.args 0 -1
+  if row >= 0 and row < G_VISIBLE_GAMES.length
+    return ui_js.str (_alpha_bucket_for_title G_VISIBLE_GAMES[row].title)
+  ui_js.str ""
+
+def lib_adjacent_alphabet_row r:ui_js.HostReq -> ui_js.Val
+  cur = _arg_i64 r.args 0 0
+  dir = _arg_i64 r.args 1 1
+  n = G_VISIBLE_GAMES.length
+  if n == 0 or cur < 0 or cur >= n
+    return ui_js.num -1.0
+  cur_lbl = _alpha_bucket_for_title G_VISIBLE_GAMES[cur].title
+  if dir >= 0
+    mut i: i64 = cur + 1
+    while i < n
+      if (_alpha_bucket_for_title G_VISIBLE_GAMES[i].title) != cur_lbl
+        return ui_js.num (i as f64)
+      i += 1
+    return ui_js.num -1.0
+  mut j: i64 = cur - 1
+  while j >= 0
+    if (_alpha_bucket_for_title G_VISIBLE_GAMES[j].title) != cur_lbl
+      target_lbl = _alpha_bucket_for_title G_VISIBLE_GAMES[j].title
+      while j > 0 and (_alpha_bucket_for_title G_VISIBLE_GAMES[j - 1].title) == target_lbl
+        j -= 1
+      return ui_js.num (j as f64)
+    j -= 1
+  ui_js.num -1.0
+
+# ── Hover Preview, Couch Preview, Video & Probes ──────────────────────────────
+
+def _find_game gid:String -> (bool, db_catalog.GameItem)
+  for g in G_VISIBLE_GAMES
+    if g.id == gid
+      return (true, g)
+  for g in G_BASE_GAMES
+    if g.id == gid
+      return (true, g)
+  if not G_CATALOG_DB.is_empty
+    found = db_catalog.query_game_by_id G_CATALOG_DB gid
+    if found.length > 0
+      return (true, found[0])
+  (false, db_catalog.make_game "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" false false false "" 0)
+
+def _find_local_video_path gid:String mid:i64 -> String
+  mroot = artwork.media_root_dir ()
+  if mroot.is_empty
+    return ""
+  cands = [
+    "$mroot/games/lb-$mid/video.mp4",
+    "$mroot/games/lb-$mid/video.webm",
+    "$mroot/games/$gid/video.mp4",
+    "$mroot/games/$gid/video.webm",
+    "$mroot/videos/$mid.mp4",
+    "$mroot/videos/$gid.mp4"
+  ]
+  for c in cands
+    if fs.path_exists c
+      return c
+  ""
+
+def lib_request_hover_preview r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  if gid.is_empty
+    return ui_js.Val.Undef
+  found = _find_game gid
+  if not found.0
+    _set_prop r.h "hover_preview_game_id" (ui_js.str "")
+    _set_prop r.h "hover_preview_url" (ui_js.str "")
+    _set_prop r.h "hover_preview_loading" (ui_js.bool false)
+    return ui_js.Val.Undef
+  g = found.1
+  mid = artwork.stable_media_id g.launchbox_id g.id
+  vp = _find_local_video_path g.id mid
+  if not vp.is_empty
+    _set_prop r.h "hover_preview_game_id" (ui_js.str g.id)
+    _set_prop r.h "hover_preview_url" (ui_js.str (artwork.path_to_file_url vp))
+    _set_prop r.h "hover_preview_source" (ui_js.str "Local Video")
+    _set_prop r.h "hover_preview_message" (ui_js.str "")
+    _set_prop r.h "hover_preview_loading" (ui_js.bool false)
+    return ui_js.Val.Undef
+  # Fall back to gameplay screenshot or box-front
+  mut img = artwork.resolve_exact_artwork_path g.id mid "screenshot"
+  mut src = "Screenshot"
+  if img.is_empty
+    img = artwork.resolve_artwork_path g.id mid g.platform "box-front"
+    src = artwork.resolve_artwork_source g.id mid "box-front"
+  _set_prop r.h "hover_preview_game_id" (ui_js.str g.id)
+  _set_prop r.h "hover_preview_url" (ui_js.str (if img.is_empty then "" else artwork.path_to_file_url img))
+  _set_prop r.h "hover_preview_source" (ui_js.str src)
+  _set_prop r.h "hover_preview_message" (ui_js.str (if img.is_empty then "No preview cached" else ""))
+  _set_prop r.h "hover_preview_loading" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def lib_cancel_hover_preview r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "hover_preview_game_id" (ui_js.str "")
+  _set_prop r.h "hover_preview_url" (ui_js.str "")
+  _set_prop r.h "hover_preview_loading" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def lib_request_couch_preview r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  found = _find_game gid
+  if not found.0
+    _set_prop r.h "couch_preview_json" (ui_js.str "{}")
+    return ui_js.Val.Undef
+  g = found.1
+  mid = artwork.stable_media_id g.launchbox_id g.id
+  vp = _find_local_video_path g.id mid
+  vurl = if vp.is_empty then "" else artwork.path_to_file_url vp
+  fan = artwork.resolve_exact_artwork_path g.id mid "fanart"
+  furl = if fan.is_empty then "" else artwork.path_to_file_url fan
+  payload = json.obj [
+    json.kv "game_id" g.id,
+    json.kv "title" g.title,
+    json.kv "platform" g.platform,
+    json.kv "description" g.description,
+    json.kv "release_date" g.year,
+    json.kv "developer" g.developer,
+    json.kv "publisher" g.publisher,
+    json.kv "genre" g.genre,
+    json.kv "players" g.players,
+    json.kv "cooperative" "",
+    json.kv "rating" g.rating,
+    json.kv "video_url" vurl,
+    json.kv "theme_video_url" vurl,
+    json.kv "fanart_url" furl,
+    json.kv "soundtrack_url" "",
+    json.kv "soundtrack_title" ""
+  ]
+  _set_prop r.h "couch_preview_json" (ui_js.str payload)
+  ui_js.Val.Undef
+
+def lib_request_couch_theme r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  key = if not plat.is_empty then "platform:$plat" else "game:$gid"
+  G_COUCH_THEME_KEY = key
+  mut status_phase = "ready"
+  mut status_msg = "Theme ready"
+  if not gid.is_empty
+    found = _find_game gid
+    if found.0
+      mid = artwork.stable_media_id found.1.launchbox_id found.1.id
+      vp = _find_local_video_path found.1.id mid
+      if vp.is_empty
+        status_phase = "unavailable"
+        status_msg = "No local theme video cached for ${found.1.title}"
+  payload = json.obj [
+    json.kv "key" key,
+    json.kv "phase" status_phase,
+    json.kv_int "progress" (if status_phase == "ready" then 100 else 0),
+    json.kv "status" status_msg
+  ]
+  _set_prop r.h "couch_theme_status_json" (ui_js.str payload)
+  ui_js.Val.Undef
+
+def lib_cancel_couch_theme r:ui_js.HostReq -> ui_js.Val
+  G_COUCH_THEME_KEY = ""
+  _set_prop r.h "couch_theme_status_json" (ui_js.str (json.obj [
+    json.kv "key" "",
+    json.kv "phase" "idle",
+    json.kv_int "progress" 0,
+    json.kv "status" ""
+  ]))
+  ui_js.Val.Undef
+
+def lib_request_platform_logos r:ui_js.HostReq -> ui_js.Val
+  artwork.clear_media_cache ()
+  rev = (ui_core.peek_num r.h "media_revision") as i64
+  _set_prop r.h "media_revision" (ui_js.num ((rev + 1) as f64))
+  ui_js.Val.Undef
+
+def lib_request_game_video r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  if gid.is_empty
+    return ui_js.Val.Undef
+  found = _find_game gid
+  if found.0
+    mid = artwork.stable_media_id found.1.launchbox_id found.1.id
+    vp = _find_local_video_path found.1.id mid
+    if not vp.is_empty
+      G_VIDEO_STATE[gid] = "ready"
+      G_VIDEO_MSG[gid] = "Local video ready"
+      return ui_js.Val.Undef
+  G_VIDEO_STATE[gid] = if G_EMUMOVIES_CONFIGURED then "unavailable" else "unconfigured"
+  G_VIDEO_MSG[gid] = if G_EMUMOVIES_CONFIGURED then "No cached video found" else "Configure EmuMovies to fetch gameplay videos"
+  ui_js.Val.Undef
+
+def lib_automatic_video_state r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  if G_VIDEO_STATE.contains gid
+    return ui_js.str G_VIDEO_STATE[gid]
+  ui_js.str "idle"
+
+def lib_automatic_video_message r:ui_js.HostReq -> ui_js.Val
+  gid = (_arg_str r.args 0 "").trim
+  if G_VIDEO_MSG.contains gid
+    return ui_js.str G_VIDEO_MSG[gid]
+  ui_js.str ""
+
+def lib_set_emumovies_configured r:ui_js.HostReq -> ui_js.Val
+  cfg = _arg_bool r.args 0 false
+  G_EMUMOVIES_CONFIGURED = cfg
+  _ = state_store.kv_set_bool G_STATE_DB "emumovies_configured" cfg
+  ui_js.Val.Undef
+
+def lib_favorite_pending r:ui_js.HostReq -> ui_js.Val
+  ui_js.bool false
+
+def lib_report_hover_preview_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "hover_preview_probe" (ui_js.bool true)
+  ui_js.Val.Undef
+
+def lib_report_hover_artwork_transition_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "hover_preview_probe" (ui_js.bool true)
+  ui_js.Val.Undef
+
+def lib_report_hover_preview_ui_failure r:ui_js.HostReq -> ui_js.Val
+  detail = _arg_str r.args 0 ""
+  _set_prop r.h "hover_preview_message" (ui_js.str detail)
+  _set_prop r.h "hover_preview_loading" (ui_js.bool false)
+  ui_js.Val.Undef
+
+def lib_report_alphabet_ui_probe r:ui_js.HostReq -> ui_js.Val
+  rev = (ui_core.peek_num r.h "alphabet_revision") as i64
+  _set_prop r.h "alphabet_revision" (ui_js.num ((rev + 1) as f64))
+  ui_js.Val.Undef
+
+def lib_report_collection_presentation_ui_probe r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "collection_probe" (ui_js.bool true)
+  ui_js.Val.Undef
+
+def lib_report_library_session_restored r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "session_state_ready" (ui_js.bool true)
+  ui_js.Val.Undef
+
+def lib_report_couch_theme_ui_probe r:ui_js.HostReq -> ui_js.Val
+  G_COUCH_THEME_REV += 1
+  _set_prop r.h "couch_theme_revision" (ui_js.num (G_COUCH_THEME_REV as f64))
+  ui_js.Val.Undef
+
+def lib_shell_ready r:ui_js.HostReq -> ui_js.Val
+  _set_prop r.h "ready" (ui_js.bool true)
+  _set_prop r.h "startup_probe" (ui_js.bool true)
+  ui_js.Val.Undef
+
+# ── Conversation & Assistant Game Resolution ──────────────────────────────────
+
+def lib_conversation_games_json r:ui_js.HostReq -> ui_js.Val
+  mut rows: Array[String] = []
+  mut i: i64 = 0
+  while i < G_VISIBLE_GAMES.length and i < 64
+    g = G_VISIBLE_GAMES[i]
+    rows.push (json.obj [
+      json.kv "id" g.id,
+      json.kv "title" g.title,
+      json.kv "platform" g.platform,
+      json.kv_bool "local" g.installed,
+      json.kv_bool "downloadable" (not g.installed),
+      json.kv_bool "favorite" g.favorite
+    ])
+    i += 1
+  ui_js.str (json.arr rows)
+
+def _resolve_game_candidates title:String plat:String -> Array[db_catalog.GameItem]
+  mut cands: Array[db_catalog.GameItem] = []
+  if not G_CATALOG_DB.is_empty and (not title.trim.is_empty)
+    cands = db_catalog.query_sqlite_games G_CATALOG_DB plat title.trim "" "" false false "rating_desc" 12
+    if cands.length == 0 and (not plat.is_empty)
+      cands = db_catalog.query_sqlite_games G_CATALOG_DB "" title.trim "" "" false false "rating_desc" 12
+  if cands.length == 0
+    for g in G_VISIBLE_GAMES
+      sim = rom_hash_scan.title_similarity title g.title
+      if sim.score >= 0.55
+        cands.push g
+        if cands.length >= 12
+          break
+  cands
+
+def lib_conversation_resolve_game_json r:ui_js.HostReq -> ui_js.Val
+  title = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  cands = _resolve_game_candidates title plat
+  if cands.length == 0
+    return ui_js.str (json.obj [
+      json.kv_bool "found" false,
+      json.kv "id" "",
+      json.kv "title" "",
+      json.kv "platform" "",
+      json.kv_bool "local" false,
+      json.kv_bool "downloadable" false
+    ])
+  best = cands[0]
+  mut matches_arr: Array[String] = []
+  for c in cands
+    matches_arr.push (json.obj [
+      json.kv "id" c.id,
+      json.kv "title" c.title,
+      json.kv "platform" c.platform,
+      json.kv_bool "local" c.installed,
+      json.kv_bool "downloadable" (not c.installed)
+    ])
+  ui_js.str (json.obj [
+    json.kv_bool "found" true,
+    json.kv "id" best.id,
+    json.kv "title" best.title,
+    json.kv "platform" best.platform,
+    json.kv_bool "local" best.installed,
+    json.kv_bool "downloadable" (not best.installed),
+    "\"matches\":${json.arr matches_arr}"
+  ])
+
+def lib_conversation_match_game_json r:ui_js.HostReq -> ui_js.Val
+  title = (_arg_str r.args 0 "").trim
+  plat = (_arg_str r.args 1 "").trim
+  _hist = _arg_str r.args 2 "[]"
+  sel_id = (_arg_str r.args 3 "").trim
+  mut cands = _resolve_game_candidates title plat
+  if cands.length == 0 and (not sel_id.is_empty)
+    f = _find_game sel_id
+    if f.0
+      cands.push f.1
+  if cands.length == 0
+    return ui_js.str (json.obj [
+      json.kv_bool "matched" false,
+      json.kv_bool "found" false,
+      json.kv "id" "",
+      json.kv "title" "",
+      json.kv "platform" ""
+    ])
+  # Rank by title_similarity
+  mut best = cands[0]
+  mut best_score = (rom_hash_scan.title_similarity title best.title).score
+  for c in cands
+    sc = (rom_hash_scan.title_similarity title c.title).score
+    if sc > best_score
+      best_score = sc
+      best = c
+  ui_js.str (json.obj [
+    json.kv_bool "matched" true,
+    json.kv_bool "found" true,
+    json.kv "id" best.id,
+    json.kv "title" best.title,
+    json.kv "platform" best.platform,
+    json.kv_bool "local" best.installed,
+    json.kv_bool "downloadable" (not best.installed)
+  ])
+
+def lib_conversation_speech_hints_json r:ui_js.HostReq -> ui_js.Val
+  _hist = _arg_str r.args 0 "[]"
+  sel_id = (_arg_str r.args 1 "").trim
+  mut hints: Array[String] = []
+  mut seen: Dict[String, bool] = Dict.new ()
+  if not sel_id.is_empty
+    f = _find_game sel_id
+    if f.0 and (not f.1.title.is_empty)
+      hints.push (json.quote f.1.title)
+      seen[f.1.title] = true
+  mut i: i64 = 0
+  while i < G_VISIBLE_GAMES.length and hints.length < 32
+    t = G_VISIBLE_GAMES[i].title
+    if not t.is_empty and (not (seen.contains t))
+      hints.push (json.quote t)
+      seen[t] = true
+    i += 1
+  ui_js.str (json.arr hints)
+
+# ── Collections Extended Operations (Manual + Smart + Presentation + Export/Import)
+
+def _collection_id_by_idx idx:i64 -> String
+  if idx >= 0 and idx < G_COLLECTIONS.length
+    return G_COLLECTIONS[idx].id
+  ""
+
+def _get_col_meta cid:String -> state_store.CollectionMetaItem
+  if cid.is_empty
+    return state_store.CollectionMetaItem { collection_id: "", description: "", rule_json: "", rule_summary: "" }
+  if G_COL_META_CACHE.contains cid
+    return G_COL_META_CACHE[cid]
+  m = state_store.get_collection_meta G_STATE_DB cid
+  G_COL_META_CACHE[cid] = m
+  m
+
+def invalidate_collection_caches -> ()
+  G_COL_MEMBERS_CACHE = Dict.new ()
+  G_COL_META_CACHE = Dict.new ()
+
+def _get_col_members cid:String -> Array[CollectionMemberCacheEntry]
+  if cid.is_empty
+    return []
+  if G_COL_MEMBERS_CACHE.contains cid
+    return G_COL_MEMBERS_CACHE[cid]
+  meta_rows = state_store.get_collection_member_meta G_STATE_DB cid
+  mut out: Array[CollectionMemberCacheEntry] = []
+  for mr in meta_rows
+    fg = _find_game mr.game_id
+    lib_title = if fg.0 then fg.1.title else mr.game_id
+    plat = if fg.0 then fg.1.platform else ""
+    out.push (CollectionMemberCacheEntry {
+      game_id: mr.game_id,
+      library_title: lib_title,
+      playlist_title: mr.display_title,
+      notes: mr.notes,
+      platform: plat
+    })
+  G_COL_MEMBERS_CACHE[cid] = out
+  out
+
+def lib_collection_description_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  if cid.is_empty
+    return ui_js.str ""
+  ui_js.str (_get_col_meta cid).description
+
+def lib_collection_rule_summary_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  if cid.is_empty
+    return ui_js.str ""
+  ui_js.str (_get_col_meta cid).rule_summary
+
+def lib_collection_rule_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  field = (_arg_str r.args 1 "").trim
+  if cid.is_empty or field.is_empty
+    return ui_js.str ""
+  rj = (_get_col_meta cid).rule_json
+  if rj.is_empty
+    return ui_js.str ""
+  ui_js.str ((json.get rj field) ?? "")
+
+def lib_collection_member_game_uid_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    return ui_js.str ms[midx].game_id
+  ui_js.str ""
+
+def lib_collection_member_name_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    m = ms[midx]
+    return ui_js.str (if not m.playlist_title.is_empty then m.playlist_title else m.library_title)
+  ui_js.str ""
+
+def lib_collection_member_library_title_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    return ui_js.str ms[midx].library_title
+  ui_js.str ""
+
+def lib_collection_member_playlist_title_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    return ui_js.str ms[midx].playlist_title
+  ui_js.str ""
+
+def lib_collection_member_notes_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    return ui_js.str ms[midx].notes
+  ui_js.str ""
+
+def lib_collection_member_has_presentation_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    m = ms[midx]
+    return ui_js.bool ((not m.playlist_title.is_empty) or (not m.notes.is_empty))
+  ui_js.bool false
+
+def lib_collection_member_platform_at r:ui_js.HostReq -> ui_js.Val
+  cid = _collection_id_by_idx (_arg_i64 r.args 0 -1)
+  midx = _arg_i64 r.args 1 -1
+  ms = _get_col_members cid
+  if midx >= 0 and midx < ms.length
+    return ui_js.str ms[midx].platform
+  ui_js.str ""
+
+def _build_smart_rule_summary d:SmartRuleDraft -> String
+  mut parts: Array[String] = []
+  if not d.title_contains.is_empty
+    parts.push "title contains \"${d.title_contains}\""
+  if not d.platform.is_empty
+    parts.push "platform = ${d.platform}"
+  if not d.tag.is_empty
+    parts.push "tag = ${d.tag}"
+  if not d.availability.is_empty
+    parts.push "availability = ${d.availability}"
+  if not d.favorite.is_empty
+    parts.push "favorite = ${d.favorite}"
+  if not d.completion_state.is_empty
+    parts.push "completion = ${d.completion_state}"
+  if not d.content.is_empty
+    parts.push "content = ${d.content}"
+  if not d.cooperative.is_empty
+    parts.push "co-op = ${d.cooperative}"
+  parts.join " · "
+
+def _smart_rule_json d:SmartRuleDraft -> String
+  json.obj [
+    json.kv "title_contains" d.title_contains,
+    json.kv "platform" d.platform,
+    json.kv "tag" d.tag,
+    json.kv "availability" d.availability,
+    json.kv "favorite" d.favorite,
+    json.kv "completion_state" d.completion_state,
+    json.kv "content" d.content,
+    json.kv "cooperative" d.cooperative
+  ]
+
+def lib_set_smart_collection_rule_draft r:ui_js.HostReq -> ui_js.Val
+  d = SmartRuleDraft {
+    title_contains: (_arg_str r.args 0 "").trim,
+    platform: (_arg_str r.args 1 "").trim,
+    tag: (_arg_str r.args 2 "").trim,
+    availability: (_arg_str r.args 3 "").trim,
+    favorite: (_arg_str r.args 4 "").trim,
+    completion_state: (_arg_str r.args 5 "").trim,
+    content: (_arg_str r.args 6 "").trim,
+    cooperative: (_arg_str r.args 7 "").trim
+  }
+  G_SMART_DRAFT = d
+  has_any = (not d.title_contains.is_empty) or (not d.platform.is_empty) or (not d.tag.is_empty) or (not d.availability.is_empty) or (not d.favorite.is_empty) or (not d.completion_state.is_empty) or (not d.content.is_empty) or (not d.cooperative.is_empty)
+  ui_js.bool has_any
+
+def create_smart_collection_in_state obj:i64 inout st:db_catalog.AppState name:String desc:String -> ()
+  cid = "smart_${st.collections.length + 1}"
+  db_catalog.persist_collection st.state_db_path cid name "smart"
+  _ = state_store.save_collection_meta st.state_db_path (state_store.CollectionMetaItem {
+    collection_id: cid,
+    description: desc,
+    rule_json: _smart_rule_json G_SMART_DRAFT,
+    rule_summary: _build_smart_rule_summary G_SMART_DRAFT
+  })
+  # Populate matching games from current catalog view
+  mut matched: i64 = 0
+  for g in G_VISIBLE_GAMES
+    mut ok = true
+    if not G_SMART_DRAFT.title_contains.is_empty and (not (g.title.to_lower.contains G_SMART_DRAFT.title_contains.to_lower))
+      ok = false
+    if not G_SMART_DRAFT.platform.is_empty and g.platform != G_SMART_DRAFT.platform
+      ok = false
+    if G_SMART_DRAFT.favorite == "true" and (not g.favorite)
+      ok = false
+    if G_SMART_DRAFT.availability == "local" and (not g.installed)
+      ok = false
+    if ok
+      db_catalog.persist_collection_member st.state_db_path cid g.id true
+      st.collection_members.push "$cid|${g.id}"
+      matched += 1
+  st.collections.push (db_catalog.CollectionItem { id: cid, name: name, kind: "smart", count: matched })
+  invalidate_collection_caches ()
+  _set_prop obj "collection_message" (ui_js.str "Created smart collection $name ($matched games)")
+
+def update_collection_in_state obj:i64 inout st:db_catalog.AppState cid:String name:String desc:String is_smart:bool -> ()
+  mut i: i64 = 0
+  while i < st.collections.length
+    if st.collections[i].id == cid
+      kind = if is_smart then "smart" else st.collections[i].kind
+      st.collections[i].name = name
+      db_catalog.persist_collection st.state_db_path cid name kind
+      old_m = _get_col_meta cid
+      rj = if is_smart then (_smart_rule_json G_SMART_DRAFT) else old_m.rule_json
+      rs = if is_smart then (_build_smart_rule_summary G_SMART_DRAFT) else old_m.rule_summary
+      _ = state_store.save_collection_meta st.state_db_path (state_store.CollectionMetaItem {
+        collection_id: cid, description: desc, rule_json: rj, rule_summary: rs
+      })
+      invalidate_collection_caches ()
+      _set_prop obj "collection_message" (ui_js.str "Updated collection $name")
+      break
+    i += 1
+
+def lib_set_collection_member_presentation r:ui_js.HostReq -> ui_js.Val
+  cid = (_arg_str r.args 0 "").trim
+  gid = (_arg_str r.args 1 "").trim
+  dt = (_arg_str r.args 2 "").trim
+  nt = (_arg_str r.args 3 "").trim
+  if not cid.is_empty and (not gid.is_empty)
+    _ = state_store.save_collection_member_presentation G_STATE_DB cid gid dt nt
+    invalidate_collection_caches ()
+    rev = (ui_core.peek_num r.h "collection_revision") as i64
+    _set_prop r.h "collection_revision" (ui_js.num ((rev + 1) as f64))
+    _set_prop r.h "collection_message" (ui_js.str "Saved playlist presentation")
+  ui_js.Val.Undef
+
+def lib_move_collection_game r:ui_js.HostReq -> ui_js.Val
+  cid = (_arg_str r.args 0 "").trim
+  from_i = _arg_i64 r.args 1 -1
+  to_i = _arg_i64 r.args 2 -1
+  ms = _get_col_members cid
+  if from_i < 0 or from_i >= ms.length or to_i < 0 or to_i >= ms.length or from_i == to_i
+    return ui_js.Val.Undef
+  mut ids: Array[String] = []
+  for m in ms
+    ids.push m.game_id
+  moved = ids[from_i]
+  mut reordered: Array[String] = []
+  mut i: i64 = 0
+  while i < ids.length
+    if i != from_i
+      reordered.push ids[i]
+    i += 1
+  mut final_ids: Array[String] = []
+  mut j: i64 = 0
+  while j < reordered.length
+    if j == to_i
+      final_ids.push moved
+    final_ids.push reordered[j]
+    j += 1
+  if to_i >= reordered.length
+    final_ids.push moved
+  _ = state_store.save_collection_member_order G_STATE_DB cid final_ids
+  invalidate_collection_caches ()
+  rev = (ui_core.peek_num r.h "collection_revision") as i64
+  _set_prop r.h "collection_revision" (ui_js.num ((rev + 1) as f64))
+  ui_js.Val.Undef
+
+def bulk_set_visible_membership obj:i64 inout st:db_catalog.AppState cid:String member:bool -> ()
+  if cid.is_empty
+    return ()
+  mut changed: i64 = 0
+  for g in G_VISIBLE_GAMES
+    db_catalog.persist_collection_member st.state_db_path cid g.id member
+    key = "$cid|${g.id}"
+    if member
+      if not (db_catalog.is_in_collection st cid g.id)
+        st.collection_members.push key
+        changed += 1
+    else
+      mut next: Array[String] = []
+      for m in st.collection_members
+        if m != key
+          next.push m
+        else
+          changed += 1
+      st.collection_members = next
+  mut i: i64 = 0
+  while i < st.collections.length
+    if st.collections[i].id == cid
+      st.collections[i].count = db_catalog.collection_game_count st cid
+    i += 1
+  invalidate_collection_caches ()
+  _set_prop obj "collection_message" (ui_js.str (if member then "Added $changed visible game(s) to collection" else "Removed $changed visible game(s) from collection"))
+
+def lib_export_collection r:ui_js.HostReq -> ui_js.Val
+  cid = (_arg_str r.args 0 "").trim
+  dest = strip_file_url (_arg_str r.args 1 "")
+  if cid.is_empty or dest.is_empty
+    _set_prop r.h "collection_message" (ui_js.str "Missing collection or export path")
+    return ui_js.Val.Undef
+  mut cname = cid
+  mut ckind = "manual"
+  for c in G_COLLECTIONS
+    if c.id == cid
+      cname = c.name
+      ckind = c.kind
+      break
+  meta = _get_col_meta cid
+  ms = _get_col_members cid
+  mut mem_jsons: Array[String] = []
+  for m in ms
+    mem_jsons.push (json.obj [
+      json.kv "game_id" m.game_id,
+      json.kv "title" m.library_title,
+      json.kv "playlist_title" m.playlist_title,
+      json.kv "notes" m.notes,
+      json.kv "platform" m.platform
+    ])
+  payload = json.obj [
+    json.kv "format" "lunchpail-collection",
+    json.kv_int "schema_version" 1,
+    json.kv "id" cid,
+    json.kv "name" cname,
+    json.kv "kind" ckind,
+    json.kv "description" meta.description,
+    json.kv "rule_json" meta.rule_json,
+    json.kv "rule_summary" meta.rule_summary,
+    "\"members\":${json.arr mem_jsons}"
+  ]
+  pdir = fs.parent_dir dest
+  if not pdir.is_empty and pdir != "."
+    _ = fs.mkdir_p pdir
+  match fs.write_text dest payload
+    Ok _ -> _set_prop r.h "collection_message" (ui_js.str "Exported collection $cname (${ms.length} games)")
+    Err _ -> _set_prop r.h "collection_message" (ui_js.str "Failed to write collection export to $dest")
+  ui_js.Val.Undef
+
+def import_collection_in_state obj:i64 inout st:db_catalog.AppState src_url:String -> ()
+  src = strip_file_url src_url
+  if src.is_empty or (not (fs.path_exists src))
+    _set_prop obj "collection_message" (ui_js.str "Collection file not found")
+    return ()
+  raw = (fs.read_text src) ?? ""
+  if raw.is_empty
+    _set_prop obj "collection_message" (ui_js.str "Collection file is empty")
+    return ()
+  cname = ((json.get raw "name") ?? "Imported Collection").trim
+  ckind = ((json.get raw "kind") ?? "manual").trim
+  cdesc = (json.get raw "description") ?? ""
+  rjson = (json.get raw "rule_json") ?? ""
+  rsum = (json.get raw "rule_summary") ?? ""
+  cid = "col_imp_${st.collections.length + 1}"
+  db_catalog.persist_collection st.state_db_path cid cname ckind
+  _ = state_store.save_collection_meta st.state_db_path (state_store.CollectionMetaItem {
+    collection_id: cid, description: cdesc, rule_json: rjson, rule_summary: rsum
+  })
+  mems_raw = (json.get raw "members") ?? "[]"
+  items = json.array_items mems_raw
+  mut count: i64 = 0
+  for item in items
+    is_s = json.stringify item
+    gid = ((json.get is_s "game_id") ?? "").trim
+    if not gid.is_empty
+      db_catalog.persist_collection_member st.state_db_path cid gid true
+      st.collection_members.push "$cid|$gid"
+      pt = (json.get is_s "playlist_title") ?? ""
+      nt = (json.get is_s "notes") ?? ""
+      if not pt.is_empty or not nt.is_empty
+        _ = state_store.save_collection_member_presentation st.state_db_path cid gid pt nt
+      count += 1
+  st.collections.push (db_catalog.CollectionItem { id: cid, name: cname, kind: ckind, count: count })
+  invalidate_collection_caches ()
+  _set_prop obj "collection_message" (ui_js.str "Imported collection $cname ($count games)")

@@ -5,11 +5,18 @@ import bridge
 import cli
 import cli_modes
 import controllers
+import db_catalog
+import details_ops
 import env
+import fs
+import library_ops
 import patching
 import process
 import qml.qml_registry
 import rom_hash_scan
+import settings_native_setups
+import settings_ops
+import state_store
 import sync
 import ui_canvas
 import ui_controls_basic
@@ -172,3 +179,172 @@ test "stable_media_id_and_artwork_resolver"
   # Missing exact kind must never fall back to platform PNG
   p_missing = artwork.resolve_exact_artwork_path "" 999999999 "box-back"
   assert p_missing.is_empty
+
+test "state_store_sqlite_persistence_full"
+  tmp_db = "/tmp/lunchpail_test_state_store_${process.id ()}.db"
+  if fs.path_exists tmp_db
+    _ = fs.remove_file tmp_db
+  assert (state_store.ensure_extended_schema tmp_db)
+
+  # 1. Key-value settings (sidebar width, details pane width, couch theme, release modes)
+  assert (state_store.kv_set_i64 tmp_db "sidebar_width" 312)
+  assert (state_store.kv_set_i64 tmp_db "details_pane_width" 540)
+  assert (state_store.kv_set tmp_db "couch_theme_id" "arcade-afterglow")
+  assert (state_store.kv_set_bool tmp_db "adult_release_filter" true)
+  assert ((state_store.kv_get_i64 tmp_db "sidebar_width" 0) == 312)
+  assert ((state_store.kv_get_i64 tmp_db "details_pane_width" 0) == 540)
+  assert ((state_store.kv_get tmp_db "couch_theme_id" "") == "arcade-afterglow")
+  assert (state_store.kv_get_bool tmp_db "adult_release_filter" false)
+
+  # 2. Completion state & session history persistence
+  assert (state_store.save_completion_state tmp_db "g-smw" "completed")
+  act1 = state_store.load_game_activity tmp_db "g-smw"
+  assert (act1.3 == "completed")
+  assert (state_store.record_game_session tmp_db "g-smw" "1735600000" "retroarch" 1845 "exited" "Exited cleanly")
+  sessions = state_store.list_game_sessions tmp_db "g-smw"
+  assert (sessions.length == 1)
+  assert (sessions[0].emulator == "retroarch")
+  assert (sessions[0].duration_seconds == 1845)
+
+  # 3. Metadata overrides + bulk metadata + reset
+  mut ovr = state_store.empty_metadata_override "g-smw"
+  ovr.title = "Super Mario World (Edited)"
+  ovr.developer = "Nintendo EAD Tokyo"
+  ovr.publisher = "Nintendo Co."
+  ovr.genre = "Platformer"
+  ovr.release_date = "1990-11-21"
+  ovr.players = "1-2"
+  ovr.region = "USA"
+  ovr.notes = "100% Star Road clear"
+  assert (state_store.save_metadata_override tmp_db ovr)
+  loaded_ovr = state_store.load_metadata_override tmp_db "g-smw"
+  assert loaded_ovr.0
+  assert (loaded_ovr.1.title == "Super Mario World (Edited)")
+  assert (loaded_ovr.1.developer == "Nintendo EAD Tokyo")
+  assert (loaded_ovr.1.notes == "100% Star Road clear")
+
+  mut sample_games = db_catalog.fallback_games ()
+  state_store.apply_metadata_overrides_to_games tmp_db sample_games
+  assert (sample_games[0].title == "Super Mario World (Edited)")
+  assert (sample_games[0].developer == "Nintendo EAD Tokyo")
+
+  n_bulk = state_store.apply_bulk_metadata_field tmp_db ["g-smw", "g-chrono"] "region" "World" false
+  assert (n_bulk == 2)
+  assert ((state_store.load_metadata_override tmp_db "g-chrono").1.region == "World")
+  assert (state_store.delete_metadata_override tmp_db "g-smw")
+  assert (not (state_store.load_metadata_override tmp_db "g-smw").0)
+
+  # 4. Tags & custom fields persistence
+  assert (state_store.set_game_tags tmp_db "g-smw" ["Couch Co-op", "Classic"])
+  tags = state_store.get_game_tags tmp_db "g-smw"
+  assert (tags.length == 2)
+  _ = state_store.bulk_update_tags tmp_db ["g-chrono"] ["Classic", "RPG"] false
+  all_tags = state_store.list_all_tags_with_counts tmp_db
+  assert (all_tags.length == 3)
+  tagged_ids = state_store.game_ids_with_tag tmp_db "Classic"
+  assert (tagged_ids.length == 2)
+  assert (state_store.save_custom_fields tmp_db "g-smw" [
+    state_store.CustomFieldItem { name: "Cabinet", value: "Living Room CRT" },
+    state_store.CustomFieldItem { name: "Controller", value: "8BitDo SN30 Pro" }
+  ])
+  cfs = state_store.get_custom_fields tmp_db "g-smw"
+  assert (cfs.length == 2)
+  assert (cfs[0].name == "Cabinet")
+  assert (cfs[1].value == "8BitDo SN30 Pro")
+
+  # 5. Local file preference (no hardcoded true!)
+  assert (state_store.upsert_local_file tmp_db "g-smw" "/roms/snes/smw_usa.sfc" "SMW USA" true)
+  assert (state_store.upsert_local_file tmp_db "g-smw" "/roms/snes/smw_jp.sfc" "SMW Japan" true)
+  assert (state_store.set_preferred_local_file tmp_db "g-smw" "/roms/snes/smw_jp.sfc")
+  assert ((state_store.get_preferred_local_file tmp_db "g-smw") == "/roms/snes/smw_jp.sfc")
+  lfs = state_store.list_local_files tmp_db "g-smw" ""
+  assert (lfs.length == 2)
+  assert lfs[0].preferred
+  assert (lfs[0].path == "/roms/snes/smw_jp.sfc")
+  assert (not lfs[1].preferred)
+  assert (state_store.clear_preferred_local_file tmp_db "g-smw")
+  assert ((state_store.get_preferred_local_file tmp_db "g-smw").is_empty)
+
+  # 6. Collections metadata, presentation & ordering
+  db_catalog.persist_collection tmp_db "col_1" "SNES Favorites" "manual"
+  db_catalog.persist_collection_member tmp_db "col_1" "g-smw" true
+  db_catalog.persist_collection_member tmp_db "col_1" "g-chrono" true
+  assert (state_store.save_collection_meta tmp_db (state_store.CollectionMetaItem {
+    collection_id: "col_1", description: "Best 16-bit classics", rule_json: "", rule_summary: ""
+  }))
+  assert ((state_store.get_collection_meta tmp_db "col_1").description == "Best 16-bit classics")
+  assert (state_store.save_collection_member_presentation tmp_db "col_1" "g-smw" "SMW Showcase" "Play on CRT")
+  assert (state_store.save_collection_member_order tmp_db "col_1" ["g-chrono", "g-smw"])
+  cmeta = state_store.get_collection_member_meta tmp_db "col_1"
+  assert (cmeta.length == 2)
+  assert (cmeta[0].game_id == "g-chrono")
+  assert (cmeta[1].game_id == "g-smw")
+  assert (cmeta[1].display_title == "SMW Showcase")
+
+  # 7. Controller layouts, custom profiles, native setups & arcade setups
+  mut cdev = state_store.empty_controller_device "/dev/input/event7"
+  cdev.alias = "Brawler64 Wireless"
+  cdev.layout_id = "brawler64"
+  cdev.target_id = "retroarch"
+  assert (state_store.save_controller_device tmp_db cdev)
+  loaded_dev = state_store.load_controller_device tmp_db "/dev/input/event7"
+  assert loaded_dev.0
+  assert (loaded_dev.1.layout_id == "brawler64")
+  assert (loaded_dev.1.alias == "Brawler64 Wireless")
+  assert (state_store.save_custom_controller_profile tmp_db (state_store.CustomControllerProfile {
+    id: "p1", name: "N64 Fightpad", layout_id: "brawler64", target_id: "retroarch", mappings_json: "{\"a\":\"b\"}"
+  }))
+  cprofs = state_store.list_custom_controller_profiles tmp_db
+  assert (cprofs.length == 1)
+  assert (cprofs[0].name == "N64 Fightpad")
+  assert (state_store.save_native_setup_json tmp_db "duckstation" "[{\"emulator_id\":\"duckstation\",\"core\":\"ps1\"}]")
+  assert ((state_store.get_native_setup_json tmp_db "duckstation").contains "duckstation")
+  assert (state_store.save_arcade_setup tmp_db "mame" "sf2" "{\"key\":\"sf2\",\"players\":2}")
+  assert ((state_store.get_arcade_setup tmp_db "mame" "sf2").contains "sf2")
+
+  # 8. Bridge QObject live verification (couch themes, controller layout, metadata, completion, display)
+  ui_controls_basic.init ()
+  bridge.register_lunchpail ()
+  lib = ui_core.create "LibraryModel" (ui_core.root_ctx ()) -1
+  library_ops.configure tmp_db "" lib
+  library_ops.restore_persisted_library_props lib
+  assert ((ui_core.peek_str lib "couch_theme_id") == "arcade-afterglow")
+  assert ((ui_core.peek_num lib "couch_theme_count") >= 3.0)
+  assert ((ui_core.peek_num lib "sidebar_width") == 312.0)
+  assert ((ui_core.peek_num lib "details_pane_width") == 540.0)
+  sel_ok = ui_core.call_method lib "select_couch_theme" [ui_js.num 1.0]
+  assert (ui_js.truthy sel_ok)
+  assert ((ui_core.peek_str lib "couch_theme_id") == "midnight-blue")
+  assert ((state_store.kv_get tmp_db "couch_theme_id" "") == "midnight-blue")
+
+  set_obj = ui_core.create "SettingsModel" (ui_core.root_ctx ()) -1
+  settings_ops.init_settings_props set_obj tmp_db
+  settings_native_setups.configure tmp_db set_obj
+  settings_ops.sync_live_controllers [
+    controllers.EvdevDeviceInfo {
+      event_node: "/dev/input/event7", name: "Retro Fighters Brawler64",
+      bustype: "0003", vendor: "1234", product: "5678", version: "0100",
+      uniq: "", cap_key: "1", cap_abs: "1"
+    }
+  ]
+  lay_val = ui_core.call_method set_obj "controller_layout_at" [ui_js.num 0.0]
+  assert ((ui_js.to_str lay_val) == "brawler64")
+  rev_val = ui_core.call_method set_obj "review_duckstation_setups" [ui_js.str "[{\"emulator_id\":\"duckstation\",\"core\":\"ps1\"}]"]
+  assert ((ui_js.to_str rev_val).contains "\"setups\"")
+  st_err = ui_core.call_method set_obj "stage_duckstation_setups" [ui_js.str "[{\"emulator_id\":\"duckstation\",\"core\":\"ps1\"}]"]
+  assert ((ui_js.to_str st_err).is_empty)
+  got_ds = ui_core.call_method set_obj "duckstation_setups_json" []
+  assert ((ui_js.to_str got_ds).contains "duckstation")
+
+  gd = ui_core.create "GameDetailsModel" (ui_core.root_ctx ()) -1
+  details_ops.configure tmp_db "" gd
+  ui_core.write_raw gd "game_id" (ui_js.str "g-smw")
+  _ = ui_core.call_method gd "save_completion_state" [ui_js.str "beaten"]
+  assert ((state_store.load_game_activity tmp_db "g-smw").3 == "beaten")
+  ui_core.write_raw gd "metadata_title" (ui_js.str "SMW QObject Saved")
+  ui_core.write_raw gd "metadata_developer" (ui_js.str "Nintendo EAD")
+  ui_core.write_raw gd "metadata_notes" (ui_js.str "Saved via QObject")
+  _ = ui_core.call_method gd "save_metadata" []
+  assert ((state_store.load_metadata_override tmp_db "g-smw").1.title == "SMW QObject Saved")
+
+  _ = fs.remove_file tmp_db
