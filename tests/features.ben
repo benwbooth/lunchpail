@@ -36,32 +36,32 @@ import path
 import process
 import string
 
-def REPO_DIR -> String = "/home/ben/src/lunchpail"
+pub def REPO_DIR -> String = "/home/ben/src/lunchpail"
 
-struct CmdResult
-  rc: i64
-  stdout: String
-  stderr: String
+pub struct CmdResult
+  pub rc: i64
+  pub stdout: String
+  pub stderr: String
 
-struct ProbeResult
-  cmd: CmdResult
-  out_dir: String
-  crashes: Array[String]
-  js_errors: Array[String]
-  fatal_js_errors: Array[String]
+pub struct ProbeResult
+  pub cmd: CmdResult
+  pub out_dir: String
+  pub crashes: Array[String]
+  pub js_errors: Array[String]
+  pub fatal_js_errors: Array[String]
 
-struct TestRunner
-  passed: i64
-  failed: i64
-  total: i64
-  failures: Array[String]
+pub struct TestRunner
+  pub passed: i64
+  pub failed: i64
+  pub total: i64
+  pub failures: Array[String]
 
-def round_i64 v:f64 -> i64
+pub def round_i64 v:f64 -> i64
   if v >= 0.0
     return trunc_i64 (v + 0.5)
   trunc_i64 (v - 0.5)
 
-def fmt_secs ms:i64 -> String
+pub def fmt_secs ms:i64 -> String
   centis = if ms < 0 then 0 else (ms / 10)
   whole = centis / 100
   frac = centis % 100
@@ -69,19 +69,19 @@ def fmt_secs ms:i64 -> String
     return "${whole}.0${frac}s"
   "${whole}.${frac}s"
 
-def str_in_array xs:Array[String] needle:String -> bool
+pub def str_in_array xs:Array[String] needle:String -> bool
   for x in xs
     if x == needle
       return true
   false
 
-def i64_in_array xs:Array[i64] needle:i64 -> bool
+pub def i64_in_array xs:Array[i64] needle:i64 -> bool
   for x in xs
     if x == needle
       return true
   false
 
-def arrays_equal a:Array[String] b:Array[String] -> bool
+pub def arrays_equal a:Array[String] b:Array[String] -> bool
   if a.length != b.length
     return false
   mut i: i64 = 0
@@ -91,7 +91,7 @@ def arrays_equal a:Array[String] b:Array[String] -> bool
     i += 1
   true
 
-def is_hex_string s:String -> bool
+pub def is_hex_string s:String -> bool
   if s.is_empty
     return false
   mut i: i64 = 0
@@ -103,10 +103,10 @@ def is_hex_string s:String -> bool
     i += 1
   true
 
-def is_word_byte b:i64 -> bool
+pub def is_word_byte b:i64 -> bool
   string.is_ident_byte b
 
-def has_word_token lower:String tok:String -> bool
+pub def has_word_token lower:String tok:String -> bool
   n = lower.length
   m = tok.length
   if m == 0 or n < m
@@ -126,7 +126,7 @@ def has_word_token lower:String tok:String -> bool
     pos = at + 1
   false
 
-def has_two_word_token lower:String w1:String w2:String -> bool
+pub def has_two_word_token lower:String w1:String w2:String -> bool
   n = lower.length
   m1 = w1.length
   m2 = w2.length
@@ -154,7 +154,7 @@ def has_two_word_token lower:String w1:String w2:String -> bool
     pos = at + 1
   false
 
-def line_has_js_error line:String -> bool
+pub def line_has_js_error line:String -> bool
   low = line.string.to_ascii_lower
   if (has_word_token low "typeerror") or (has_word_token low "referenceerror")
     return true
@@ -164,7 +164,7 @@ def line_has_js_error line:String -> bool
     return true
   false
 
-def line_has_fatal_js_error line:String -> bool
+pub def line_has_fatal_js_error line:String -> bool
   low = line.string.to_ascii_lower
   if (has_two_word_token low "uncaught" "error") or (has_two_word_token low "unhandled" "js")
     return true
@@ -172,7 +172,7 @@ def line_has_fatal_js_error line:String -> bool
     return true
   false
 
-def extract_js_errors stdout:String stderr:String -> Array[String]
+pub def extract_js_errors stdout:String stderr:String -> Array[String]
   mut errs: Array[String] = []
   combined = "${stderr}\n${stdout}"
   for line in combined.lines
@@ -183,7 +183,7 @@ def extract_js_errors stdout:String stderr:String -> Array[String]
         errs.push clipped
   errs
 
-def extract_fatal_js_errors stdout:String stderr:String -> Array[String]
+pub def extract_fatal_js_errors stdout:String stderr:String -> Array[String]
   mut errs: Array[String] = []
   combined = "${stderr}\n${stdout}"
   for line in combined.lines
@@ -194,7 +194,7 @@ def extract_fatal_js_errors stdout:String stderr:String -> Array[String]
         errs.push clipped
   errs
 
-def list_crash_files crash_dir:String -> Array[String]
+pub def list_crash_files crash_dir:String -> Array[String]
   mut out: Array[String] = []
   if not (fs.path_exists crash_dir)
     return out
@@ -206,7 +206,7 @@ def list_crash_files crash_dir:String -> Array[String]
       out.push name
   out
 
-def is_valid_png file_path:String -> (bool, i64, String)
+pub def is_valid_png file_path:String -> (bool, i64, String)
   if not (path.new file_path).is_file
     return (false, 0, "file missing")
   raw = (fs.read_bytes file_path).value_or []
@@ -218,7 +218,7 @@ def is_valid_png file_path:String -> (bool, i64, String)
     return (false, sz, "invalid PNG magic bytes")
   (true, sz, "valid PNG")
 
-def resolve_binary -> String
+pub def resolve_binary -> String
   ov = (env.get_env_or "LUNCHPAIL_BIN" "").trim
   if (not ov.is_empty) and (path.new ov).is_file
     return ov
@@ -233,12 +233,12 @@ def resolve_binary -> String
       return cand
   ""
 
-def setup_isolated_dirs td:String -> ()
+pub def setup_isolated_dirs td:String -> ()
   for sub in ["xdg_config", "xdg_data", "xdg_cache", "xdg_state", "crashes"]
     _ = fs.mkdir_p "$td/$sub"
   ()
 
-def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 script_path:String out_dir:String stdin_path:String -> process.Command
+pub def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 script_path:String out_dir:String stdin_path:String -> process.Command
   setup_isolated_dirs td
   mut cmd = process.Command.new "/bin/sh"
   _ = cmd.arg "-c"
@@ -277,7 +277,7 @@ def build_isolated_cmd bin:String args:Array[String] td:String timeout_sec:i64 s
   _ = cmd.stdin 2
   cmd
 
-def exec_cmd cmd:process.Command td:String -> CmdResult
+pub def exec_cmd cmd:process.Command td:String -> CmdResult
   match cmd.status
     Ok(st) ->
       rc_val = (st.code ?? -1) as i64
@@ -287,13 +287,13 @@ def exec_cmd cmd:process.Command td:String -> CmdResult
     Err(e) ->
       CmdResult { rc: -1, stdout: "", stderr: e }
 
-def run_cli bin:String args:Array[String] td:String timeout_sec:i64=30 -> (CmdResult, Array[String])
+pub def run_cli bin:String args:Array[String] td:String timeout_sec:i64=30 -> (CmdResult, Array[String])
   cmd = build_isolated_cmd bin args td timeout_sec "" "" ""
   r = exec_cmd cmd td
   crashes = list_crash_files "$td/crashes"
   (r, crashes)
 
-def run_cli_stdin bin:String args:Array[String] stdin_text:String td:String timeout_sec:i64=30 -> (CmdResult, Array[String])
+pub def run_cli_stdin bin:String args:Array[String] stdin_text:String td:String timeout_sec:i64=30 -> (CmdResult, Array[String])
   in_path = "$td/stdin.txt"
   _ = fs.write_text in_path stdin_text
   cmd = build_isolated_cmd bin args td timeout_sec "" "" in_path
@@ -301,7 +301,7 @@ def run_cli_stdin bin:String args:Array[String] stdin_text:String td:String time
   crashes = list_crash_files "$td/crashes"
   (r, crashes)
 
-def run_probe bin:String script_lines:Array[String] td:String timeout_sec:i64=180 -> ProbeResult
+pub def run_probe bin:String script_lines:Array[String] td:String timeout_sec:i64=180 -> ProbeResult
   out_dir = "$td/uiprobe_out"
   _ = fs.mkdir_p out_dir
   spath = "$td/probe_features.txt"
@@ -315,7 +315,7 @@ def run_probe bin:String script_lines:Array[String] td:String timeout_sec:i64=18
 
 ## ── JSON Scene Tree Helpers ──────────────────────────────────────────────────
 
-def load_dump out_dir:String name:String -> json.Json
+pub def load_dump out_dir:String name:String -> json.Json
   if out_dir.is_empty
     return json.parse ""
   p = "$out_dir/$name.json"
@@ -324,14 +324,14 @@ def load_dump out_dir:String name:String -> json.Json
     return json.parse ""
   json.parse raw
 
-def walk_nodes_rec node:json.Json inout out:Array[json.Json] -> ()
+pub def walk_nodes_rec node:json.Json inout out:Array[json.Json] -> ()
   if not node.is_object
     return ()
   out.push node
   for child in (node.arr "c")
     walk_nodes_rec child out
 
-def all_nodes dump:json.Json -> Array[json.Json]
+pub def all_nodes dump:json.Json -> Array[json.Json]
   mut out: Array[json.Json] = []
   if not dump.is_array
     return out
@@ -341,7 +341,7 @@ def all_nodes dump:json.Json -> Array[json.Json]
       walk_nodes_rec root out
   out
 
-def unique_texts dump:json.Json -> Array[String]
+pub def unique_texts dump:json.Json -> Array[String]
   mut texts: Array[String] = []
   for n in (all_nodes dump)
     t = (n.s "text").trim
@@ -349,7 +349,7 @@ def unique_texts dump:json.Json -> Array[String]
       texts.push t
   texts
 
-def diff_unique_texts after_dump:json.Json before_dump:json.Json -> Array[String]
+pub def diff_unique_texts after_dump:json.Json before_dump:json.Json -> Array[String]
   before_t = unique_texts before_dump
   after_t = unique_texts after_dump
   mut added: Array[String] = []
@@ -358,7 +358,7 @@ def diff_unique_texts after_dump:json.Json before_dump:json.Json -> Array[String
       added.push t
   added
 
-def preview_list xs:Array[String] limit:i64 -> String
+pub def preview_list xs:Array[String] limit:i64 -> String
   mut parts: Array[String] = []
   mut i: i64 = 0
   while i < xs.length and i < limit
@@ -366,7 +366,7 @@ def preview_list xs:Array[String] limit:i64 -> String
     i += 1
   parts.string.join ", "
 
-def find_header_title dump:json.Json -> String
+pub def find_header_title dump:json.Json -> String
   ## Large main content heading text (px >= 24, x >= 250, 60 <= y <= 140)
   for n in (all_nodes dump)
     if (n.s "t") == "Text"
@@ -378,19 +378,19 @@ def find_header_title dump:json.Json -> String
         return (n.s "text").trim
   ""
 
-def find_grid_view dump:json.Json -> Option[json.Json]
+pub def find_grid_view dump:json.Json -> Option[json.Json]
   for n in (all_nodes dump)
     if (n.s "t") == "MomentumGridView"
       return Some n
   None
 
-def find_game_loader dump:json.Json -> Option[json.Json]
+pub def find_game_loader dump:json.Json -> Option[json.Json]
   for n in (all_nodes dump)
     if (n.s "t") == "Loader" and (n.s "id") == "gameViewLoader"
       return Some n
   None
 
-def node_subtree_has_listview root:json.Json -> bool
+pub def node_subtree_has_listview root:json.Json -> bool
   mut sub: Array[json.Json] = []
   walk_nodes_rec root sub
   for n in sub
@@ -399,7 +399,7 @@ def node_subtree_has_listview root:json.Json -> bool
       return true
   false
 
-def find_card_titles dump:json.Json -> Array[String]
+pub def find_card_titles dump:json.Json -> Array[String]
   mut titles: Array[String] = []
   for n in (all_nodes dump)
     if (n.s "t") == "Text" and (n.s "on") == "marqueeText" and (n.s "id") == "label"
@@ -408,7 +408,7 @@ def find_card_titles dump:json.Json -> Array[String]
         titles.push txt
   titles
 
-def find_header_search_field dump:json.Json -> Option[json.Json]
+pub def find_header_search_field dump:json.Json -> Option[json.Json]
   for n in (all_nodes dump)
     if (n.s "t") == "ClearableSearchField"
       y = if n.has "y" then (n.f "y") else 999.0
@@ -416,7 +416,7 @@ def find_header_search_field dump:json.Json -> Option[json.Json]
         return Some n
   None
 
-def count_first_row_card_columns dump:json.Json -> i64
+pub def count_first_row_card_columns dump:json.Json -> i64
   mut xs: Array[i64] = []
   for n in (all_nodes dump)
     if (n.s "t") == "Item" and (n.s "id") == "tile"
@@ -427,7 +427,7 @@ def count_first_row_card_columns dump:json.Json -> i64
           xs.push rx
   xs.length
 
-def record inout tr:TestRunner name:String ok:bool detail:String -> ()
+pub def record inout tr:TestRunner name:String ok:bool detail:String -> ()
   tr.total += 1
   if ok
     tr.passed += 1
@@ -437,7 +437,7 @@ def record inout tr:TestRunner name:String ok:bool detail:String -> ()
   tag = if ok then "PASS" else "FAIL"
   print "[$tag] $name: $detail"
 
-def print_summary tr:TestRunner start_ms:i64 -> i64
+pub def print_summary tr:TestRunner start_ms:i64 -> i64
   dt = fmt_secs (os_monotonic_ms - start_ms)
   print ""
   print "Elapsed: $dt"
@@ -446,7 +446,7 @@ def print_summary tr:TestRunner start_ms:i64 -> i64
     return 0
   1
 
-def main_run -> i64
+pub def main_run -> i64
   t0_ms = os_monotonic_ms
   binary = resolve_binary
   if binary.is_empty

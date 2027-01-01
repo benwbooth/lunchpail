@@ -12,16 +12,16 @@ import string
 import ui_core
 import ui_js
 
-static mut G_STATE_DB: String = ""
-static mut G_SETTINGS_OBJ: i64 = -1
-static mut G_CTRL_REV: i64 = 1
+pub static mut G_STATE_DB: String = ""
+pub static mut G_SETTINGS_OBJ: i64 = -1
+pub static mut G_CTRL_REV: i64 = 1
 
-def configure state_db:String settings_obj:i64 -> ()
+pub def configure state_db:String settings_obj:i64 -> ()
   G_STATE_DB = state_db
   G_SETTINGS_OBJ = settings_obj
   _ = state_store.ensure_extended_schema state_db
 
-def _set_prop obj:i64 name:String val:ui_js.Val -> ()
+pub def _set_prop obj:i64 name:String val:ui_js.Val -> ()
   if obj < 0 or not (ui_core.alive obj)
     return ()
   old = ui_core.peek obj name
@@ -30,31 +30,31 @@ def _set_prop obj:i64 name:String val:ui_js.Val -> ()
   ui_core.write_raw obj name val
   ui_core.notify obj name
 
-def _bump_ctrl_rev obj:i64 -> ()
+pub def _bump_ctrl_rev obj:i64 -> ()
   G_CTRL_REV += 1
   rev = (ui_core.peek_num obj "controller_revision") as i64
   next_rev = if rev >= G_CTRL_REV then rev + 1 else G_CTRL_REV
   G_CTRL_REV = next_rev
   _set_prop obj "controller_revision" (ui_js.num (next_rev as f64))
 
-def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
+pub def _arg_str args:Array[ui_js.Val] idx:i64 def_val:String -> String
   if idx >= 0 and idx < args.length
     return ui_js.to_str (ui_js.arg args idx)
   def_val
 
-def _arg_i64 args:Array[ui_js.Val] idx:i64 def_val:i64 -> i64
+pub def _arg_i64 args:Array[ui_js.Val] idx:i64 def_val:i64 -> i64
   if idx >= 0 and idx < args.length
     return ui_js.to_i64 (ui_js.arg args idx)
   def_val
 
-def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
+pub def _arg_bool args:Array[ui_js.Val] idx:i64 def_val:bool -> bool
   if idx >= 0 and idx < args.length
     return ui_js.truthy (ui_js.arg args idx)
   def_val
 
 # ── Parameterized 73-Emulator Native Setup Engine ─────────────────────────────
 
-def native_setup_stems -> Array[String]
+pub def native_setup_stems -> Array[String]
   [
     "a7800_native", "adamem_native", "amiberry_native", "aranym_native",
     "atari800_native", "atari_plus_plus_native", "azahar_native", "b2_native",
@@ -77,7 +77,7 @@ def native_setup_stems -> Array[String]
     "ymir_native", "zesarux_native"
   ]
 
-def _stem_from_key key:String -> String
+pub def _stem_from_key key:String -> String
   if key.ends_with "_setups_json"
     return key[0:key.length - 12]
   if key.starts_with "review_" and key.ends_with "_setups"
@@ -86,7 +86,7 @@ def _stem_from_key key:String -> String
     return key[6:key.length - 7]
   key
 
-def _validate_setup_json_array raw:String -> (bool, String, i64, Array[String])
+pub def _validate_setup_json_array raw:String -> (bool, String, i64, Array[String])
   t = raw.trim
   if t.is_empty
     return (false, "Configuration JSON is empty", 0, [])
@@ -116,12 +116,12 @@ def _validate_setup_json_array raw:String -> (bool, String, i64, Array[String])
     idx += 1
   (true, "", items.length, reviews)
 
-def _h_emu_setups_json r:ui_js.HostReq -> ui_js.Val
+pub def _h_emu_setups_json r:ui_js.HostReq -> ui_js.Val
   stem = _stem_from_key r.key
   raw = state_store.get_native_setup_json G_STATE_DB stem
   ui_js.str (if raw.is_empty then "[]" else raw)
 
-def _h_review_emu_setups r:ui_js.HostReq -> ui_js.Val
+pub def _h_review_emu_setups r:ui_js.HostReq -> ui_js.Val
   stem = _stem_from_key r.key
   cfg = _arg_str r.args 0 "[]"
   res = _validate_setup_json_array cfg
@@ -136,7 +136,7 @@ def _h_review_emu_setups r:ui_js.HostReq -> ui_js.Val
     "\"setups\":${json.arr res.3}"
   ])
 
-def _h_stage_emu_setups r:ui_js.HostReq -> ui_js.Val
+pub def _h_stage_emu_setups r:ui_js.HostReq -> ui_js.Val
   stem = _stem_from_key r.key
   cfg = _arg_str r.args 0 "[]"
   res = _validate_setup_json_array cfg
@@ -148,11 +148,11 @@ def _h_stage_emu_setups r:ui_js.HostReq -> ui_js.Val
 
 # ── Relative & Absolute Input Device Settings ─────────────────────────────────
 
-def set_relative_device_settings_json r:ui_js.HostReq -> ui_js.Val
+pub def set_relative_device_settings_json r:ui_js.HostReq -> ui_js.Val
   raw = state_store.kv_get G_STATE_DB "relative_device_settings_json" "[]"
   ui_js.str (if raw.is_empty then "[]" else raw)
 
-def set_stage_relative_device_settings r:ui_js.HostReq -> ui_js.Val
+pub def set_stage_relative_device_settings r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "[]").trim
   match json.try_parse cfg
     Err err -> return ui_js.str "Invalid relative device settings JSON: $err"
@@ -161,11 +161,11 @@ def set_stage_relative_device_settings r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_absolute_device_settings_json r:ui_js.HostReq -> ui_js.Val
+pub def set_absolute_device_settings_json r:ui_js.HostReq -> ui_js.Val
   raw = state_store.kv_get G_STATE_DB "absolute_device_settings_json" "[]"
   ui_js.str (if raw.is_empty then "[]" else raw)
 
-def set_stage_absolute_device_settings r:ui_js.HostReq -> ui_js.Val
+pub def set_stage_absolute_device_settings r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "[]").trim
   match json.try_parse cfg
     Err err -> return ui_js.str "Invalid absolute device settings JSON: $err"
@@ -174,7 +174,7 @@ def set_stage_absolute_device_settings r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_absolute_capture_command r:ui_js.HostReq -> ui_js.Val
+pub def set_absolute_capture_command r:ui_js.HostReq -> ui_js.Val
   req = (_arg_str r.args 0 "{}").trim
   action = (json.get req "action") ?? "status"
   dev = (json.get req "device") ?? ""
@@ -199,7 +199,7 @@ def set_absolute_capture_command r:ui_js.HostReq -> ui_js.Val
     json.kv "device" dev
   ])
 
-def set_absolute_calibration_preview_json r:ui_js.HostReq -> ui_js.Val
+pub def set_absolute_calibration_preview_json r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   raw_x = _arg_i64 r.args 1 0
   raw_y = _arg_i64 r.args 2 0
@@ -230,10 +230,10 @@ def set_absolute_calibration_preview_json r:ui_js.HostReq -> ui_js.Val
 
 # ── MAME Controller Setups & Inspection ───────────────────────────────────────
 
-def set_mame_arcade_layout r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_arcade_layout r:ui_js.HostReq -> ui_js.Val
   ui_js.str (state_store.kv_get G_STATE_DB "mame_arcade_layout" "6-button-modern")
 
-def set_choose_mame_arcade_layout r:ui_js.HostReq -> ui_js.Val
+pub def set_choose_mame_arcade_layout r:ui_js.HostReq -> ui_js.Val
   lay = (_arg_str r.args 0 "6-button-modern").trim
   if lay.is_empty
     return ui_js.str "Arcade layout cannot be empty"
@@ -241,16 +241,16 @@ def set_choose_mame_arcade_layout r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_mame_dependency_discovery r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_dependency_discovery r:ui_js.HostReq -> ui_js.Val
   ui_js.bool (state_store.kv_get_bool G_STATE_DB "mame_dependency_discovery" true)
 
-def set_choose_mame_dependency_discovery r:ui_js.HostReq -> ui_js.Val
+pub def set_choose_mame_dependency_discovery r:ui_js.HostReq -> ui_js.Val
   en = _arg_bool r.args 0 true
   _ = state_store.kv_set_bool G_STATE_DB "mame_dependency_discovery" en
   _bump_ctrl_rev r.h
   ui_js.Val.Undef
 
-def set_mame_controller_setups_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_controller_setups_json r:ui_js.HostReq -> ui_js.Val
   rows = state_store.list_arcade_setups G_STATE_DB "mame"
   mut arr: Array[String] = []
   for pair in rows
@@ -264,11 +264,11 @@ def set_mame_controller_setups_json r:ui_js.HostReq -> ui_js.Val
     ])
   ui_js.str (json.arr arr)
 
-def set_mame_controller_setup_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_controller_setup_json r:ui_js.HostReq -> ui_js.Val
   key = (_arg_str r.args 0 "").trim
   ui_js.str (state_store.get_arcade_setup G_STATE_DB "mame" key)
 
-def set_save_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
+pub def set_save_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   match json.try_parse cfg
     Err err -> return ui_js.str "Invalid MAME setup JSON: $err"
@@ -280,7 +280,7 @@ def set_save_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_remove_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
+pub def set_remove_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
   key = (_arg_str r.args 0 "").trim
   if key.is_empty
     return ui_js.str "Missing MAME setup key"
@@ -288,7 +288,7 @@ def set_remove_mame_controller_setup r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_mame_digital_channels_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_digital_channels_json r:ui_js.HostReq -> ui_js.Val
   chans = [
     "P1_JOYSTICK_UP", "P1_JOYSTICK_DOWN", "P1_JOYSTICK_LEFT", "P1_JOYSTICK_RIGHT",
     "P1_BUTTON1", "P1_BUTTON2", "P1_BUTTON3", "P1_BUTTON4", "P1_BUTTON5", "P1_BUTTON6",
@@ -304,7 +304,7 @@ def set_mame_digital_channels_json r:ui_js.HostReq -> ui_js.Val
     ])
   ui_js.str (json.arr arr)
 
-def set_mame_inspection_request_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_inspection_request_json r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   runtime = (_arg_str r.args 1 "").trim
   roots = (_arg_str r.args 2 "").trim
@@ -316,7 +316,7 @@ def set_mame_inspection_request_json r:ui_js.HostReq -> ui_js.Val
     json.kv "content" ((json.get cfg "content") ?? "")
   ])
 
-def set_begin_mame_inspection r:ui_js.HostReq -> ui_js.Val
+pub def set_begin_mame_inspection r:ui_js.HostReq -> ui_js.Val
   req = (_arg_str r.args 0 "{}").trim
   mame_bin = process.which "mame"
   _set_prop r.h "mame_inspection_busy" (ui_js.bool false)
@@ -334,12 +334,12 @@ def set_begin_mame_inspection r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "mame_inspection_result" (ui_js.str res_json)
   ui_js.str ""
 
-def set_cancel_mame_inspection r:ui_js.HostReq -> ui_js.Val
+pub def set_cancel_mame_inspection r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "mame_inspection_busy" (ui_js.bool false)
   _set_prop r.h "mame_inspection_status" (ui_js.str "Cancelled")
   ui_js.Val.Undef
 
-def set_apply_mame_inspection_json r:ui_js.HostReq -> ui_js.Val
+pub def set_apply_mame_inspection_json r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   match json.try_parse cfg
     Err err -> return ui_js.str (json.obj [json.kv "error" "Invalid JSON: $err"])
@@ -349,7 +349,7 @@ def set_apply_mame_inspection_json r:ui_js.HostReq -> ui_js.Val
     json.kv "configuration" cfg
   ])
 
-def set_mame_assignment_review_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_assignment_review_json r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   match json.try_parse cfg
     Err err -> return ui_js.str (json.obj [json.kv_bool "valid" false, json.kv "error" "Invalid JSON: $err"])
@@ -360,7 +360,7 @@ def set_mame_assignment_review_json r:ui_js.HostReq -> ui_js.Val
     "\"warnings\":[]"
   ])
 
-def set_mame_relative_plan_preview_json r:ui_js.HostReq -> ui_js.Val
+pub def set_mame_relative_plan_preview_json r:ui_js.HostReq -> ui_js.Val
   _cfg = _arg_str r.args 0 "{}"
   _asgn = _arg_str r.args 1 "{}"
   ui_js.str (json.obj [
@@ -371,7 +371,7 @@ def set_mame_relative_plan_preview_json r:ui_js.HostReq -> ui_js.Val
 
 # ── FBNeo Controller Setups & Inspection ──────────────────────────────────────
 
-def set_fbneo_controller_setups_json r:ui_js.HostReq -> ui_js.Val
+pub def set_fbneo_controller_setups_json r:ui_js.HostReq -> ui_js.Val
   rows = state_store.list_arcade_setups G_STATE_DB "fbneo"
   mut arr: Array[String] = []
   for pair in rows
@@ -385,11 +385,11 @@ def set_fbneo_controller_setups_json r:ui_js.HostReq -> ui_js.Val
     ])
   ui_js.str (json.arr arr)
 
-def set_fbneo_controller_setup_json r:ui_js.HostReq -> ui_js.Val
+pub def set_fbneo_controller_setup_json r:ui_js.HostReq -> ui_js.Val
   key = (_arg_str r.args 0 "").trim
   ui_js.str (state_store.get_arcade_setup G_STATE_DB "fbneo" key)
 
-def set_save_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
+pub def set_save_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   match json.try_parse cfg
     Err err -> return ui_js.str "Invalid FBNeo setup JSON: $err"
@@ -401,7 +401,7 @@ def set_save_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_remove_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
+pub def set_remove_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
   key = (_arg_str r.args 0 "").trim
   if key.is_empty
     return ui_js.str "Missing FBNeo setup key"
@@ -409,7 +409,7 @@ def set_remove_fbneo_controller_setup r:ui_js.HostReq -> ui_js.Val
   _bump_ctrl_rev r.h
   ui_js.str ""
 
-def set_fbneo_source_controllers_json r:ui_js.HostReq -> ui_js.Val
+pub def set_fbneo_source_controllers_json r:ui_js.HostReq -> ui_js.Val
   devs = controllers.probe_evdev_devices
   mut arr: Array[String] = []
   for d in devs
@@ -421,7 +421,7 @@ def set_fbneo_source_controllers_json r:ui_js.HostReq -> ui_js.Val
     ])
   ui_js.str (json.arr arr)
 
-def set_fbneo_device_choices_json r:ui_js.HostReq -> ui_js.Val
+pub def set_fbneo_device_choices_json r:ui_js.HostReq -> ui_js.Val
   _ctx = _arg_str r.args 0 ""
   choices = [
     ["classic", "Classic 6-Button Arcade"],
@@ -434,7 +434,7 @@ def set_fbneo_device_choices_json r:ui_js.HostReq -> ui_js.Val
     arr.push (json.obj [json.kv "id" c[0], json.kv "label" c[1]])
   ui_js.str (json.arr arr)
 
-def set_begin_fbneo_inspection r:ui_js.HostReq -> ui_js.Val
+pub def set_begin_fbneo_inspection r:ui_js.HostReq -> ui_js.Val
   _req = _arg_str r.args 0 "{}"
   _ctx = _arg_str r.args 1 ""
   _set_prop r.h "fbneo_inspection_active" (ui_js.bool false)
@@ -443,7 +443,7 @@ def set_begin_fbneo_inspection r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "fbneo_import_draft" (ui_js.str (json.obj [json.kv "core" "fbneo", json.kv "status" "ready"]))
   ui_js.str ""
 
-def set_begin_fbneo_inspection_import r:ui_js.HostReq -> ui_js.Val
+pub def set_begin_fbneo_inspection_import r:ui_js.HostReq -> ui_js.Val
   _req = _arg_str r.args 0 "{}"
   report = _arg_str r.args 1 "{}"
   _ctx = _arg_str r.args 2 ""
@@ -452,13 +452,13 @@ def set_begin_fbneo_inspection_import r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "fbneo_import_draft" (ui_js.str report)
   ui_js.str ""
 
-def set_cancel_fbneo_inspection r:ui_js.HostReq -> ui_js.Val
+pub def set_cancel_fbneo_inspection r:ui_js.HostReq -> ui_js.Val
   _set_prop r.h "fbneo_inspection_active" (ui_js.bool false)
   _set_prop r.h "fbneo_import_busy" (ui_js.bool false)
   _set_prop r.h "fbneo_import_status" (ui_js.str "Cancelled")
   ui_js.Val.Undef
 
-def set_fbneo_assignment_review_json r:ui_js.HostReq -> ui_js.Val
+pub def set_fbneo_assignment_review_json r:ui_js.HostReq -> ui_js.Val
   cfg = (_arg_str r.args 0 "{}").trim
   match json.try_parse cfg
     Err err -> return ui_js.str (json.obj [json.kv_bool "valid" false, json.kv "error" "Invalid JSON: $err"])
@@ -471,7 +471,7 @@ def set_fbneo_assignment_review_json r:ui_js.HostReq -> ui_js.Val
 
 # ── Registration of all 219 native setup triad methods + MAME/FBNeo/axis ──────
 
-def register_native_setup_methods -> ()
+pub def register_native_setup_methods -> ()
   for stem in native_setup_stems
     ui_core.native_method "SettingsModel" "${stem}_setups_json" _h_emu_setups_json
     ui_core.native_method "SettingsModel" "review_${stem}_setups" _h_review_emu_setups

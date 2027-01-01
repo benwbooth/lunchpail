@@ -7,7 +7,7 @@ import process
 import rom_hash_scan
 import string
 
-def detect_format hdr:Array[i64] -> String
+pub def detect_format hdr:Array[i64] -> String
   if hdr.length >= 5 and hdr[0] == 80 and hdr[1] == 65 and hdr[2] == 84 and hdr[3] == 67 and hdr[4] == 72
     return "IPS"
   if hdr.length >= 5 and hdr[0] == 73 and hdr[1] == 80 and hdr[2] == 83 and hdr[3] == 51 and hdr[4] == 50
@@ -22,15 +22,15 @@ def detect_format hdr:Array[i64] -> String
     return "xdelta"
   "unknown"
 
-def read_u32_le buf:Array[i64] off:i64 -> i64
+pub def read_u32_le buf:Array[i64] off:i64 -> i64
   (buf[off] & 255) | ((buf[off + 1] & 255) << 8) | ((buf[off + 2] & 255) << 16) | ((buf[off + 3] & 255) << 24)
 
-def read_u64_le buf:Array[i64] off:i64 -> i64
+pub def read_u64_le buf:Array[i64] off:i64 -> i64
   lo = read_u32_le buf off
   hi = read_u32_le buf (off + 4)
   lo | (hi << 32)
 
-def read_bytes path:String max_len:i64 -> Array[i64]
+pub def read_bytes path:String max_len:i64 -> Array[i64]
   mut out: Array[i64] = []
   if not (fs.path_exists path)
     return out
@@ -62,7 +62,7 @@ def read_bytes path:String max_len:i64 -> Array[i64]
         _ = ffi.call1 fn_close fd
   out
 
-def write_bytes path:String data:Array[i64] -> bool
+pub def write_bytes path:String data:Array[i64] -> bool
   pdir = fs.parent_dir path
   if not pdir.is_empty and pdir != "."
     _ = fs.mkdir_p pdir
@@ -97,7 +97,7 @@ def write_bytes path:String data:Array[i64] -> bool
         _ = ffi.call1 fn_close fd
   ok
 
-def read_vli pat:Array[i64] pos_in:i64 end_pos:i64 -> Array[i64]
+pub def read_vli pat:Array[i64] pos_in:i64 end_pos:i64 -> Array[i64]
   mut pos = pos_in
   mut data: i64 = 0
   mut shift: i64 = 1
@@ -111,7 +111,7 @@ def read_vli pat:Array[i64] pos_in:i64 end_pos:i64 -> Array[i64]
     data = data + shift
   [-1, pos]
 
-def apply_ips_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+pub def apply_ips_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   mut out = src
   mut pos: i64 = 5
   while pos + 3 <= pat.length
@@ -156,7 +156,7 @@ def apply_ips_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
     return "Patched cleanly via IPS -> $out_path"
   "Error: failed writing $out_path"
 
-def apply_ips32_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+pub def apply_ips32_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   mut out = src
   mut pos: i64 = 5
   while pos + 4 <= pat.length
@@ -193,7 +193,7 @@ def apply_ips32_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
     return "Patched cleanly via IPS32 -> $out_path"
   "Error: failed writing $out_path"
 
-def apply_bps_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+pub def apply_bps_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   if pat.length < 16
     return "Error: truncated BPS patch"
   end_pos = pat.length - 12
@@ -296,7 +296,7 @@ def apply_bps_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
     return "Patched cleanly via BPS -> $out_path"
   "Error: failed writing $out_path"
 
-def apply_ups_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+pub def apply_ups_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   if pat.length < 16
     return "Error: truncated UPS patch"
   end_pos = pat.length - 12
@@ -347,7 +347,7 @@ def apply_ups_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   "Error: failed writing $out_path"
 
 ## Pure-BenLang PPF (PPF10 / PPF20 / PPF30) decoder ported from lunchpail-patching/src/lib.rs.
-def apply_ppf_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
+pub def apply_ppf_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
   if pat.length < 56
     return "Error: truncated PPF patch"
   version = pat[3] - 48
@@ -425,7 +425,7 @@ def apply_ppf_bytes src:Array[i64] pat:Array[i64] out_path:String -> String
     return "Patched cleanly via PPF -> $out_path"
   "Error: failed writing $out_path"
 
-def apply_patch_file src_path:String patch_path:String out_path:String -> String
+pub def apply_patch_file src_path:String patch_path:String out_path:String -> String
   if fs.path_exists out_path
     return "Error: output already exists: $out_path"
   src = read_bytes src_path 67108864
@@ -453,11 +453,11 @@ def apply_patch_file src_path:String patch_path:String out_path:String -> String
     return "Error: xdelta3 CLI not installed on system"
   "Error: unsupported patch format ($fmt)"
 
-def apply_ips_file src_path:String patch_path:String out_path:String -> String
+pub def apply_ips_file src_path:String patch_path:String out_path:String -> String
   apply_patch_file src_path patch_path out_path
 
 @test
-def test_patch_ips_bps_ups_ppf -> ()
+pub def test_patch_ips_bps_ups_ppf -> ()
   src_f = "/tmp/lp_ut_src.rom"
   ips_f = "/tmp/lp_ut.ips"
   ips_o = "/tmp/lp_ut_ips.rom"

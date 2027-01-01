@@ -10,40 +10,40 @@ import string
 import sync
 import time
 
-struct ArtworkFetchReq
-  media_id: i64
-  launchbox_id: i64
-  game_id: String
-  title: String
-  platform: String
-  kind: String
-  force: bool
+pub struct ArtworkFetchReq
+  pub media_id: i64
+  pub launchbox_id: i64
+  pub game_id: String
+  pub title: String
+  pub platform: String
+  pub kind: String
+  pub force: bool
 
-struct ArtworkFetchDone
-  media_id: i64
-  kind: String
-  title: String
-  ok: bool
-  path: String
-  provider: String
+pub struct ArtworkFetchDone
+  pub media_id: i64
+  pub kind: String
+  pub title: String
+  pub ok: bool
+  pub path: String
+  pub provider: String
 
-static mut G_STARTED: bool = false
-static mut G_ENABLED: bool = true
-static mut G_ENABLED_CHECKED: bool = false
-static mut G_PRIO_CH: Option[Channel[ArtworkFetchReq]] = None
-static mut G_NORM_CH: Option[Channel[ArtworkFetchReq]] = None
-static mut G_DONE_CH: Option[Channel[ArtworkFetchDone]] = None
-static mut G_WORKERS: Array[Task[i64]] = []
-static mut G_INFLIGHT: Dict[String, bool] = Dict.new
-static mut G_FAILED_AT_MS: Dict[String, i64] = Dict.new
-static mut G_PENDING_COUNT: i64 = 0
-static mut G_DOWNLOADED_COUNT: i64 = 0
-static mut G_ERROR_COUNT: i64 = 0
-static mut G_ACTIVE_TITLE: String = ""
-static mut G_ACTIVE_KIND: String = ""
-static mut G_LAST_MESSAGE: String = ""
+pub static mut G_STARTED: bool = false
+pub static mut G_ENABLED: bool = true
+pub static mut G_ENABLED_CHECKED: bool = false
+pub static mut G_PRIO_CH: Option[Channel[ArtworkFetchReq]] = None
+pub static mut G_NORM_CH: Option[Channel[ArtworkFetchReq]] = None
+pub static mut G_DONE_CH: Option[Channel[ArtworkFetchDone]] = None
+pub static mut G_WORKERS: Array[Task[i64]] = []
+pub static mut G_INFLIGHT: Dict[String, bool] = Dict.new
+pub static mut G_FAILED_AT_MS: Dict[String, i64] = Dict.new
+pub static mut G_PENDING_COUNT: i64 = 0
+pub static mut G_DOWNLOADED_COUNT: i64 = 0
+pub static mut G_ERROR_COUNT: i64 = 0
+pub static mut G_ACTIVE_TITLE: String = ""
+pub static mut G_ACTIVE_KIND: String = ""
+pub static mut G_LAST_MESSAGE: String = ""
 
-def retrieval_enabled -> bool
+pub def retrieval_enabled -> bool
   if not G_ENABLED_CHECKED
     G_ENABLED_CHECKED = true
     off1 = env.get_env_or "BEN_OFFLINE" ""
@@ -55,14 +55,14 @@ def retrieval_enabled -> bool
       G_ENABLED = true
   G_ENABLED
 
-def pending_count -> i64 = G_PENDING_COUNT
-def downloaded_count -> i64 = G_DOWNLOADED_COUNT
-def error_count -> i64 = G_ERROR_COUNT
-def active_title -> String = G_ACTIVE_TITLE
-def active_kind -> String = G_ACTIVE_KIND
-def last_message -> String = G_LAST_MESSAGE
+pub def pending_count -> i64 = G_PENDING_COUNT
+pub def downloaded_count -> i64 = G_DOWNLOADED_COUNT
+pub def error_count -> i64 = G_ERROR_COUNT
+pub def active_title -> String = G_ACTIVE_TITLE
+pub def active_kind -> String = G_ACTIVE_KIND
+pub def last_message -> String = G_LAST_MESSAGE
 
-def game_images_db_path -> String
+pub def game_images_db_path -> String
   override = env.get_env_or "LUNCHPAIL_GAME_IMAGES_DB" ""
   if not override.is_empty and (fs.path_exists override)
     return override
@@ -72,7 +72,7 @@ def game_images_db_path -> String
     return p
   ""
 
-def _lb_image_types_for_kind ck:String -> Array[String]
+pub def _lb_image_types_for_kind ck:String -> Array[String]
   if ck == "box-front"
     return ["Box - Front", "Box - Front - Reconstructed", "Fanart - Box - Front"]
   if ck == "box-back"
@@ -105,7 +105,7 @@ def _lb_image_types_for_kind ck:String -> Array[String]
     return ["Screenshot - Game Over"]
   ["Box - Front"]
 
-def _libretro_segment ck:String -> String
+pub def _libretro_segment ck:String -> String
   if ck == "box-front"
     return "Named_Boxarts"
   if ck == "screenshot"
@@ -118,7 +118,7 @@ def _libretro_segment ck:String -> String
     return "Named_GameOver"
   ""
 
-def _libretro_platform platform:String -> String
+pub def _libretro_platform platform:String -> String
   if platform == "Super Nintendo Entertainment System"
     return "Nintendo - Super Nintendo Entertainment System"
   if platform == "Nintendo Entertainment System"
@@ -193,12 +193,12 @@ def _libretro_platform platform:String -> String
     return "SNK - Neo Geo"
   ""
 
-def _hex_digit v:i64 -> String
+pub def _hex_digit v:i64 -> String
   chars = "0123456789ABCDEF"
   idx = v & 15
   chars[idx:(idx + 1)]
 
-def _url_encode_seg s:String -> String
+pub def _url_encode_seg s:String -> String
   mut out = ""
   mut i: i64 = 0
   n = s.length
@@ -214,7 +214,7 @@ def _url_encode_seg s:String -> String
     i += 1
   out
 
-def _sanitize_libretro_title title:String -> String
+pub def _sanitize_libretro_title title:String -> String
   mut out = ""
   mut i: i64 = 0
   n = title.length
@@ -228,7 +228,7 @@ def _sanitize_libretro_title title:String -> String
     i += 1
   out.trim
 
-def _ext_for_fmt fmt:String -> String
+pub def _ext_for_fmt fmt:String -> String
   if fmt == "png"
     return ".png"
   if fmt == "jpeg"
@@ -237,7 +237,7 @@ def _ext_for_fmt fmt:String -> String
     return ".webp"
   ""
 
-def _download_validated url:String dest_dir:String stem:String wid:i64 seq:i64 -> (bool, String)
+pub def _download_validated url:String dest_dir:String stem:String wid:i64 seq:i64 -> (bool, String)
   _ = fs.mkdir_p dest_dir
   tmp_path = "$dest_dir/.$stem.tmp.${wid}_$seq"
   hdrs = [
@@ -270,7 +270,7 @@ def _download_validated url:String dest_dir:String stem:String wid:i64 seq:i64 -
         return (true, dest_path)
       (false, "")
 
-def _lookup_launchbox_filenames db:sqlite.SqliteConn lbid:i64 ck:String -> Array[String]
+pub def _lookup_launchbox_filenames db:sqlite.SqliteConn lbid:i64 ck:String -> Array[String]
   mut out: Array[String] = []
   if lbid <= 0 or (not (sqlite.is_open db))
     return out
@@ -286,7 +286,7 @@ def _lookup_launchbox_filenames db:sqlite.SqliteConn lbid:i64 ck:String -> Array
       break
   out
 
-def _try_fetch_one db:sqlite.SqliteConn req:ArtworkFetchReq wid:i64 seq:i64 -> (bool, String, String)
+pub def _try_fetch_one db:sqlite.SqliteConn req:ArtworkFetchReq wid:i64 seq:i64 -> (bool, String, String)
   ck = artwork.canonical_artwork_kind req.kind
   stem = artwork.artwork_cache_stem ck
   root = artwork.media_root_dir
@@ -326,7 +326,7 @@ def _try_fetch_one db:sqlite.SqliteConn req:ArtworkFetchReq wid:i64 seq:i64 -> (
 
   (false, "", "")
 
-def _worker_loop wid:i64 prio_ch:Channel[ArtworkFetchReq] norm_ch:Channel[ArtworkFetchReq] done_ch:Channel[ArtworkFetchDone] img_db_path:String -> i64
+pub def _worker_loop wid:i64 prio_ch:Channel[ArtworkFetchReq] norm_ch:Channel[ArtworkFetchReq] done_ch:Channel[ArtworkFetchDone] img_db_path:String -> i64
   mut db = sqlite.open img_db_path
   mut seq: i64 = 0
   while true
@@ -363,7 +363,7 @@ def _worker_loop wid:i64 prio_ch:Channel[ArtworkFetchReq] norm_ch:Channel[Artwor
     sqlite.close db
   0
 
-def _ensure_workers -> ()
+pub def _ensure_workers -> ()
   if G_STARTED or (not retrieval_enabled)
     return ()
   G_STARTED = true
@@ -382,11 +382,11 @@ def _ensure_workers -> ()
     G_WORKERS.push (spawn wf)
     wi += 1
 
-def _req_key media_id:i64 ck:String -> String
+pub def _req_key media_id:i64 ck:String -> String
   "$media_id|$ck"
 
 ## Enqueue a background artwork fetch (non-blocking, deduplicated, cooldown on failures unless force=true).
-def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:String kind:String priority:bool force:bool -> bool
+pub def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:String kind:String priority:bool force:bool -> bool
   if media_id <= 0 or (not retrieval_enabled)
     return false
   ck = artwork.canonical_artwork_kind kind
@@ -431,7 +431,7 @@ def enqueue media_id:i64 launchbox_id:i64 game_id:String title:String platform:S
 
 ## Drain completed fetches on the UI thread (non-blocking).
 ## Returns number of newly downloaded artworks that should bump media_revision.
-def drain_completed -> i64
+pub def drain_completed -> i64
   if G_DONE_CH.is_none
     return 0
   d_ch = G_DONE_CH.unwrap
@@ -463,7 +463,7 @@ def drain_completed -> i64
     G_ACTIVE_KIND = ""
   newly_downloaded
 
-def shutdown -> ()
+pub def shutdown -> ()
   if not G_STARTED
     return ()
   if G_PRIO_CH.is_some
@@ -475,7 +475,7 @@ def shutdown -> ()
   G_STARTED = false
 
 ## Synchronous single-item fetch helper for automated unit tests.
-def test_fetch_sync launchbox_id:i64 game_id:String title:String platform:String kind:String -> (bool, String, String)
+pub def test_fetch_sync launchbox_id:i64 game_id:String title:String platform:String kind:String -> (bool, String, String)
   http_client.init_curl
   mid = artwork.stable_media_id launchbox_id game_id
   dbp = game_images_db_path

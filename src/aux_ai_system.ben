@@ -20,18 +20,18 @@ import ui_js
 ## 1. AssistantModel
 ## ============================================================================
 
-struct ChatTurn
-  role: String
-  content: String
+pub struct ChatTurn
+  pub role: String
+  pub content: String
 
-static mut G_AST_HISTORY: Array[ChatTurn] = []
-static mut G_AST_CANCEL: bool = false
-static mut G_AST_TURN: i64 = 0
+pub static mut G_AST_HISTORY: Array[ChatTurn] = []
+pub static mut G_AST_CANCEL: bool = false
+pub static mut G_AST_TURN: i64 = 0
 
-def _ast_default_config -> String
+pub def _ast_default_config -> String
   "{\"provider\":\"builtin\",\"model\":\"qwen35-08b\",\"endpoint\":\"http://127.0.0.1:11434\",\"profiles\":{\"builtin\":{\"model\":\"qwen35-08b\",\"endpoint\":\"\"},\"ollama\":{\"model\":\"llama3.2\",\"endpoint\":\"http://127.0.0.1:11434\"},\"openai\":{\"model\":\"gpt-4o-mini\",\"endpoint\":\"https://api.openai.com/v1\"},\"anthropic\":{\"model\":\"claude-3-5-sonnet-latest\",\"endpoint\":\"https://api.anthropic.com/v1\"},\"compatible\":{\"model\":\"\",\"endpoint\":\"http://127.0.0.1:8080/v1\"}}}"
 
-def _ast_load_history -> Array[ChatTurn]
+pub def _ast_load_history -> Array[ChatTurn]
   mut out: Array[ChatTurn] = []
   mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
@@ -43,20 +43,20 @@ def _ast_load_history -> Array[ChatTurn]
       out.push (ChatTurn { role: r[0], content: r[1] })
   out
 
-def _ast_history_to_json hist:Array[ChatTurn] -> String
+pub def _ast_history_to_json hist:Array[ChatTurn] -> String
   mut items: Array[String] = []
   for h in hist
     items.push "{\"role\":${aux_common.json_str h.role},\"content\":${aux_common.json_str h.content}}"
   "[${items.join ","}]"
 
-def _ast_append_history role:String content:String -> ()
+pub def _ast_append_history role:String content:String -> ()
   mut db = aux_common.open_aux_db
   if sqlite.is_open db
     now = aux_common.now_epoch_s
     _ = sqlite.exec db "INSERT INTO assistant_chat_history (role, content, created_at) VALUES ('${aux_common.sql_esc role}', '${aux_common.sql_esc content}', $now)"
     sqlite.close db
 
-def _ast_catalog_reply question:String -> (String, String)
+pub def _ast_catalog_reply question:String -> (String, String)
   cdb = aux_common.catalog_db_path
   mut games: Array[db_catalog.GameItem] = []
   if (not cdb.is_empty) and (fs.path_exists cdb)
@@ -78,7 +78,7 @@ def _ast_catalog_reply question:String -> (String, String)
   res_json = "{\"message\":${aux_common.json_str msg},\"error\":\"\",\"games\":[${game_objs.join ","}],\"patches\":[]}"
   (msg, res_json)
 
-def init_assistant obj:i64 -> ()
+pub def init_assistant obj:i64 -> ()
   cfg = aux_common.kv_get "assistant.config_json" _ast_default_config
   key = aux_common.kv_get "assistant.api_key" ""
   G_AST_HISTORY = _ast_load_history
@@ -91,7 +91,7 @@ def init_assistant obj:i64 -> ()
   ui_core.write_raw obj "result_json" (ui_js.str "{}")
   ui_core.write_raw obj "key_saved" (ui_js.bool (not key.is_empty))
 
-def ast_ask r:ui_js.HostReq -> ui_js.Val
+pub def ast_ask r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   q = (aux_common.arg_str r 0 "").trim
   if q.is_empty
@@ -162,13 +162,13 @@ def ast_ask r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ast_cancel r:ui_js.HostReq -> ui_js.Val
+pub def ast_cancel r:ui_js.HostReq -> ui_js.Val
   G_AST_CANCEL = true
   aux_common.set_bool r.h "busy" false
   aux_common.set_str r.h "status" "Cancelled."
   ui_js.Val.Undef
 
-def ast_clear r:ui_js.HostReq -> ui_js.Val
+pub def ast_clear r:ui_js.HostReq -> ui_js.Val
   mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM assistant_chat_history"
@@ -181,16 +181,16 @@ def ast_clear r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "status" "Conversation cleared."
   ui_js.Val.Undef
 
-def ast_refresh r:ui_js.HostReq -> ui_js.Val
+pub def ast_refresh r:ui_js.HostReq -> ui_js.Val
   init_assistant r.h
   aux_common.set_bool r.h "ready" true
   ui_js.Val.Undef
 
-def ast_poll r:ui_js.HostReq -> ui_js.Val
+pub def ast_poll r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.pump_aux
   ui_js.Val.Undef
 
-def ast_configure r:ui_js.HostReq -> ui_js.Val
+pub def ast_configure r:ui_js.HostReq -> ui_js.Val
   raw = (aux_common.arg_str r 0 "").trim
   if raw.is_empty
     return ui_js.Val.Undef
@@ -200,7 +200,7 @@ def ast_configure r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "setup_status" "Saved assistant configuration."
   ui_js.Val.Undef
 
-def ast_save_api_key r:ui_js.HostReq -> ui_js.Val
+pub def ast_save_api_key r:ui_js.HostReq -> ui_js.Val
   key = (aux_common.arg_str r 0 "").trim
   if key.is_empty
     _ = aux_common.kv_del "assistant.api_key"
@@ -212,7 +212,7 @@ def ast_save_api_key r:ui_js.HostReq -> ui_js.Val
     aux_common.set_str r.h "setup_status" "Saved assistant API key."
   ui_js.Val.Undef
 
-def ast_discover_models r:ui_js.HostReq -> ui_js.Val
+pub def ast_discover_models r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "setup_busy" true
   aux_common.set_str obj "setup_status" "Discovering models..."
@@ -264,7 +264,7 @@ def ast_discover_models r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ast_complete_tool r:ui_js.HostReq -> ui_js.Val
+pub def ast_complete_tool r:ui_js.HostReq -> ui_js.Val
   tid = aux_common.arg_str r 0 ""
   res = aux_common.arg_str r 1 ""
   summary = "Tool $tid completed: $res"
@@ -280,9 +280,9 @@ def ast_complete_tool r:ui_js.HostReq -> ui_js.Val
 ## 2. LocalAiModel
 ## ============================================================================
 
-static mut G_LAI_CANCEL: bool = false
+pub static mut G_LAI_CANCEL: bool = false
 
-def _lai_catalog_json -> String
+pub def _lai_catalog_json -> String
   items = [
     "{\"id\":\"qwen35-08b\",\"name\":\"Qwen3.5 0.8B · Compact · 834 MB\",\"description\":\"Smallest local assistant for low-memory systems.\",\"assistant\":true,\"bytes\":833592096,\"license\":\"Apache-2.0\"}",
     "{\"id\":\"qwen3-4b\",\"name\":\"Qwen3 4B · Balanced · 2.5 GB\",\"description\":\"Balanced local assistant for library Q&A and recommendations.\",\"assistant\":true,\"bytes\":2500000000,\"license\":\"Apache-2.0\"}",
@@ -291,16 +291,16 @@ def _lai_catalog_json -> String
   ]
   "[${items.join ","}]"
 
-def _lai_models_dir -> String
+pub def _lai_models_dir -> String
   "${aux_common.data_root_dir}/local-ai/models"
 
-def _lai_model_installed id:String -> bool
+pub def _lai_model_installed id:String -> bool
   if id.is_empty
     return false
   p = "${_lai_models_dir}/$id"
   (fs.path_exists p) or (fs.path_exists "$p.gguf") or (fs.path_exists "$p.bin")
 
-def _lai_sync_ready obj:i64 -> ()
+pub def _lai_sync_ready obj:i64 -> ()
   am = aux_common.kv_get "local_ai.assistant_model" "qwen35-08b"
   sm = aux_common.kv_get "local_ai.speech_model" "whisper-tiny-en"
   cmp = aux_common.kv_get "local_ai.compute" "auto"
@@ -312,13 +312,13 @@ def _lai_sync_ready obj:i64 -> ()
   aux_common.set_bool obj "assistant_ready" (_lai_model_installed am)
   aux_common.set_bool obj "speech_ready" (_lai_model_installed sm)
 
-def init_local_ai obj:i64 -> ()
+pub def init_local_ai obj:i64 -> ()
   ui_core.write_raw obj "models_json" (ui_js.str _lai_catalog_json)
   ui_core.write_raw obj "hardware" (ui_js.str "CPU available. Run hardware detection to inspect GPUs and Ollama.")
   ui_core.write_raw obj "status" (ui_js.str "Ready")
   _lai_sync_ready obj
 
-def lai_select_assistant r:ui_js.HostReq -> ui_js.Val
+pub def lai_select_assistant r:ui_js.HostReq -> ui_js.Val
   id = (aux_common.arg_str r 0 "").trim
   if not id.is_empty
     _ = aux_common.kv_set "local_ai.assistant_model" id
@@ -326,7 +326,7 @@ def lai_select_assistant r:ui_js.HostReq -> ui_js.Val
     aux_common.set_str r.h "status" "Selected local assistant model: $id"
   ui_js.Val.Undef
 
-def lai_select_speech r:ui_js.HostReq -> ui_js.Val
+pub def lai_select_speech r:ui_js.HostReq -> ui_js.Val
   id = (aux_common.arg_str r 0 "").trim
   if not id.is_empty
     _ = aux_common.kv_set "local_ai.speech_model" id
@@ -334,21 +334,21 @@ def lai_select_speech r:ui_js.HostReq -> ui_js.Val
     aux_common.set_str r.h "status" "Selected local speech model: $id"
   ui_js.Val.Undef
 
-def lai_select_compute r:ui_js.HostReq -> ui_js.Val
+pub def lai_select_compute r:ui_js.HostReq -> ui_js.Val
   mode = (aux_common.arg_str r 0 "auto").trim.to_lower
   _ = aux_common.kv_set "local_ai.compute" mode
   _lai_sync_ready r.h
   aux_common.set_str r.h "status" "Compute preference set to $mode."
   ui_js.Val.Undef
 
-def lai_enable_hands_free r:ui_js.HostReq -> ui_js.Val
+pub def lai_enable_hands_free r:ui_js.HostReq -> ui_js.Val
   en = aux_common.arg_bool r 0 false
   _ = aux_common.kv_set_bool "local_ai.hands_free" en
   aux_common.set_bool r.h "hands_free" en
   aux_common.set_str r.h "status" (if en then "Hands-free wake listening enabled." else "Hands-free wake listening disabled.")
   ui_js.Val.Undef
 
-def lai_detect_hardware r:ui_js.HostReq -> ui_js.Val
+pub def lai_detect_hardware r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "status" "Detecting CPU, GPU, and local AI runtimes..."
@@ -398,7 +398,7 @@ def lai_detect_hardware r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def _lai_install_worker obj:i64 target_id:String is_assistant:bool -> ()
+pub def _lai_install_worker obj:i64 target_id:String is_assistant:bool -> ()
   G_LAI_CANCEL = false
   aux_common.set_bool obj "busy" true
   aux_common.set_num obj "progress" 0.05
@@ -436,24 +436,24 @@ def _lai_install_worker obj:i64 target_id:String is_assistant:bool -> ()
     aux_common.post_ui cb
   aux_common.spawn_bg work
 
-def lai_download_selected r:ui_js.HostReq -> ui_js.Val
+pub def lai_download_selected r:ui_js.HostReq -> ui_js.Val
   am = ui_core.peek_str r.h "assistant_model"
   _lai_install_worker r.h (if am.is_empty then "qwen35-08b" else am) true
   ui_js.Val.Undef
 
-def lai_install_for r:ui_js.HostReq -> ui_js.Val
+pub def lai_install_for r:ui_js.HostReq -> ui_js.Val
   asst = aux_common.arg_bool r 0 true
   id = if asst then (ui_core.peek_str r.h "assistant_model") else (ui_core.peek_str r.h "speech_model")
   _lai_install_worker r.h id asst
   ui_js.Val.Undef
 
-def lai_cancel r:ui_js.HostReq -> ui_js.Val
+pub def lai_cancel r:ui_js.HostReq -> ui_js.Val
   G_LAI_CANCEL = true
   aux_common.set_bool r.h "busy" false
   aux_common.set_str r.h "status" "Cancelled local AI operation."
   ui_js.Val.Undef
 
-def lai_poll r:ui_js.HostReq -> ui_js.Val
+pub def lai_poll r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.pump_aux
   ui_js.Val.Undef
 
@@ -461,10 +461,10 @@ def lai_poll r:ui_js.HostReq -> ui_js.Val
 ## 3. CouchSpeechModel
 ## ============================================================================
 
-static mut G_SP_CANCEL: bool = false
-static mut G_SP_ACTIVE: bool = false
+pub static mut G_SP_CANCEL: bool = false
+pub static mut G_SP_ACTIVE: bool = false
 
-def _speech_detect_tools -> (String, String)
+pub def _speech_detect_tools -> (String, String)
   mut rec = process.which "pw-record"
   if rec.is_empty
     rec = process.which "arecord"
@@ -475,7 +475,7 @@ def _speech_detect_tools -> (String, String)
     stt = process.which "vosk-transcriber"
   (rec, stt)
 
-def _speech_refresh_state obj:i64 -> ()
+pub def _speech_refresh_state obj:i64 -> ()
   tools = _speech_detect_tools
   has_rec = not tools.0.is_empty
   has_stt = not tools.1.is_empty
@@ -493,12 +493,12 @@ def _speech_refresh_state obj:i64 -> ()
   else
     aux_common.set_str obj "status" "Voice unavailable: no speech-to-text binary (whisper-cli/whisper/vosk) found."
 
-def speech_prepare r:ui_js.HostReq -> ui_js.Val
+pub def speech_prepare r:ui_js.HostReq -> ui_js.Val
   _speech_refresh_state r.h
   aux_common.emit_sig r.h "vocabulary_requested" []
   ui_js.Val.Undef
 
-def _speech_start_capture obj:i64 hands_free:bool -> ()
+pub def _speech_start_capture obj:i64 hands_free:bool -> ()
   tools = _speech_detect_tools
   if tools.0.is_empty or tools.1.is_empty
     _speech_refresh_state obj
@@ -558,15 +558,15 @@ def _speech_start_capture obj:i64 hands_free:bool -> ()
     aux_common.post_ui cb
   aux_common.spawn_bg work
 
-def speech_start r:ui_js.HostReq -> ui_js.Val
+pub def speech_start r:ui_js.HostReq -> ui_js.Val
   _speech_start_capture r.h false
   ui_js.Val.Undef
 
-def speech_start_hands_free r:ui_js.HostReq -> ui_js.Val
+pub def speech_start_hands_free r:ui_js.HostReq -> ui_js.Val
   _speech_start_capture r.h true
   ui_js.Val.Undef
 
-def speech_stop r:ui_js.HostReq -> ui_js.Val
+pub def speech_stop r:ui_js.HostReq -> ui_js.Val
   G_SP_CANCEL = true
   G_SP_ACTIVE = false
   aux_common.set_bool r.h "listening" false
@@ -575,7 +575,7 @@ def speech_stop r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "status" "Stopped listening."
   ui_js.Val.Undef
 
-def speech_cancel r:ui_js.HostReq -> ui_js.Val
+pub def speech_cancel r:ui_js.HostReq -> ui_js.Val
   G_SP_CANCEL = true
   G_SP_ACTIVE = false
   aux_common.set_bool r.h "listening" false
@@ -587,11 +587,11 @@ def speech_cancel r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "status" "Cancelled."
   ui_js.Val.Undef
 
-def speech_poll r:ui_js.HostReq -> ui_js.Val
+pub def speech_poll r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.pump_aux
   ui_js.Val.Undef
 
-def speech_refresh r:ui_js.HostReq -> ui_js.Val
+pub def speech_refresh r:ui_js.HostReq -> ui_js.Val
   _speech_refresh_state r.h
   ui_js.Val.Undef
 
@@ -599,11 +599,11 @@ def speech_refresh r:ui_js.HostReq -> ui_js.Val
 ## 4. GamepadInput (Real evdev probe + non-blocking background polling thread)
 ## ============================================================================
 
-static mut G_GP_OBJ: i64 = -1
-static mut G_GP_POLL_STARTED: bool = false
-static mut G_GP_NAV_ENABLED: bool = true
+pub static mut G_GP_OBJ: i64 = -1
+pub static mut G_GP_POLL_STARTED: bool = false
+pub static mut G_GP_NAV_ENABLED: bool = true
 
-def _gp_infer_layout name:String -> String
+pub def _gp_infer_layout name:String -> String
   lo = name.to_lower
   if (lo.contains "playstation") or (lo.contains "dualsense") or (lo.contains "dualshock") or (lo.contains "sony")
     return "playstation"
@@ -613,13 +613,13 @@ def _gp_infer_layout name:String -> String
     return "brawler64"
   "xbox"
 
-def _gp_is_gamepad d:controllers.EvdevDeviceInfo -> bool
+pub def _gp_is_gamepad d:controllers.EvdevDeviceInfo -> bool
   lo = d.name.to_lower
   if (lo.contains "keyboard") or (lo.contains "mouse") or (lo.contains "touchpad") or (lo.contains "power button") or (lo.contains "lid switch") or (lo.contains "video bus") or (lo.contains "audio") or (lo.contains "hdmi")
     return false
   (lo.contains "gamepad") or (lo.contains "controller") or (lo.contains "xbox") or (lo.contains "dualshock") or (lo.contains "dualsense") or (lo.contains "joystick") or (lo.contains "8bitdo") or (lo.contains "nintendo") or (lo.contains "steam") or (not d.cap_abs.is_empty)
 
-def _gp_button_label layout:String action:String -> String
+pub def _gp_button_label layout:String action:String -> String
   act = action.trim.to_lower
   lay = layout.trim.to_lower
   if act == "confirm" or act == "accept" or act == "south"
@@ -656,7 +656,7 @@ def _gp_button_label layout:String action:String -> String
     return if lay == "playstation" then "R1" else "RB"
   action
 
-def _gp_map_evdev_event ev_type:i64 ev_code:i64 ev_val:i64 -> (String, String)
+pub def _gp_map_evdev_event ev_type:i64 ev_code:i64 ev_val:i64 -> (String, String)
   # EV_KEY = 1, EV_ABS = 3
   if ev_type == 1 and ev_val == 1
     if ev_code == 304
@@ -694,7 +694,7 @@ def _gp_map_evdev_event ev_type:i64 ev_code:i64 ev_val:i64 -> (String, String)
         return ("down", "hat_down")
   ("", "")
 
-def _gp_publish_action obj:i64 action:String dev_name:String layout:String binding_json:String -> ()
+pub def _gp_publish_action obj:i64 action:String dev_name:String layout:String binding_json:String -> ()
   if obj < 0 or (not (ui_core.alive obj))
     return ()
   aux_common.set_str obj "active_device" dev_name
@@ -707,7 +707,7 @@ def _gp_publish_action obj:i64 action:String dev_name:String layout:String bindi
     aux_common.set_str obj "navigation_action" action
     _ = aux_common.bump_rev obj "navigation_revision"
 
-def _gp_start_evdev_poller obj:i64 -> ()
+pub def _gp_start_evdev_poller obj:i64 -> ()
   if G_GP_POLL_STARTED
     return ()
   G_GP_POLL_STARTED = true
@@ -792,7 +792,7 @@ def _gp_start_evdev_poller obj:i64 -> ()
       ticks += 1
   aux_common.spawn_bg work
 
-def init_gamepad obj:i64 -> ()
+pub def init_gamepad obj:i64 -> ()
   G_GP_OBJ = obj
   ui_core.write_raw obj "initialized" (ui_js.bool true)
   ui_core.write_raw obj "ready" (ui_js.bool true)
@@ -800,7 +800,7 @@ def init_gamepad obj:i64 -> ()
   ui_core.write_raw obj "navigation_enabled" (ui_js.bool true)
   ui_core.write_raw obj "status_message" (ui_js.str "Ready")
 
-def gp_initialize r:ui_js.HostReq -> ui_js.Val
+pub def gp_initialize r:ui_js.HostReq -> ui_js.Val
   G_GP_OBJ = r.h
   aux_common.set_bool r.h "initialized" true
   aux_common.set_bool r.h "ready" true
@@ -808,21 +808,21 @@ def gp_initialize r:ui_js.HostReq -> ui_js.Val
   _gp_start_evdev_poller r.h
   ui_js.Val.Undef
 
-def gp_sync_navigation_enabled r:ui_js.HostReq -> ui_js.Val
+pub def gp_sync_navigation_enabled r:ui_js.HostReq -> ui_js.Val
   G_GP_NAV_ENABLED = ui_core.peek_bool r.h "navigation_enabled"
   ui_js.Val.Undef
 
-def gp_button_label r:ui_js.HostReq -> ui_js.Val
+pub def gp_button_label r:ui_js.HostReq -> ui_js.Val
   act = aux_common.arg_str r 0 ""
   lay = ui_core.peek_str r.h "controller_layout"
   ui_js.str (_gp_button_label lay act)
 
-def gp_keyboard_handled_recently r:ui_js.HostReq -> ui_js.Val
+pub def gp_keyboard_handled_recently r:ui_js.HostReq -> ui_js.Val
   # Only suppresses duplicate HID keyboard events from Steam Controller 2
   dev = ui_core.peek_str r.h "active_device"
   ui_js.bool (dev == "Steam Controller 2 (2026)")
 
-def gp_probe_navigation_action r:ui_js.HostReq -> ui_js.Val
+pub def gp_probe_navigation_action r:ui_js.HostReq -> ui_js.Val
   act = (aux_common.arg_str r 0 "").trim.to_lower
   if act.is_empty
     return ui_js.Val.Undef
@@ -834,14 +834,14 @@ def gp_probe_navigation_action r:ui_js.HostReq -> ui_js.Val
 ## 5. NativeFileDialog
 ## ============================================================================
 
-def nfd_pick_open_file r:ui_js.HostReq -> ui_js.Val
+pub def nfd_pick_open_file r:ui_js.HostReq -> ui_js.Val
   title = aux_common.arg_str r 0 "Open File"
   flt = aux_common.arg_str r 1 ""
   exts = aux_common.arg_str r 2 ""
   picked = aux_common.run_native_pick_file "open" title flt exts ""
   ui_js.str (if picked.is_empty then "" else (aux_common.path_to_file_url picked))
 
-def nfd_pick_save_file r:ui_js.HostReq -> ui_js.Val
+pub def nfd_pick_save_file r:ui_js.HostReq -> ui_js.Val
   title = aux_common.arg_str r 0 "Save File"
   flt = aux_common.arg_str r 1 ""
   exts = aux_common.arg_str r 2 ""
@@ -853,12 +853,12 @@ def nfd_pick_save_file r:ui_js.HostReq -> ui_js.Val
 ## 6. SingleInstance (Real Unix Domain Socket IPC)
 ## ============================================================================
 
-static mut G_SI_STARTED: bool = false
-static mut G_SI_RAISE_REQ: bool = false
-static mut G_SI_RESTART_REQ: bool = false
-static mut G_SI_SOCK_PATH: String = ""
+pub static mut G_SI_STARTED: bool = false
+pub static mut G_SI_RAISE_REQ: bool = false
+pub static mut G_SI_RESTART_REQ: bool = false
+pub static mut G_SI_SOCK_PATH: String = ""
 
-def single_instance_socket_path -> String
+pub def single_instance_socket_path -> String
   if not G_SI_SOCK_PATH.is_empty
     return G_SI_SOCK_PATH
   ov = env.get_env_or "LUNCHPAIL_INSTANCE_SOCK" ""
@@ -867,11 +867,11 @@ def single_instance_socket_path -> String
   rt = env.get_env_or "XDG_RUNTIME_DIR" "/tmp"
   "$rt/lunchpail-instance.sock"
 
-def set_single_instance_socket_path p:String -> ()
+pub def set_single_instance_socket_path p:String -> ()
   G_SI_SOCK_PATH = p
   G_SI_STARTED = false
 
-def _write_sockaddr_un buf:i64 path:String -> i64
+pub def _write_sockaddr_un buf:i64 path:String -> i64
   unsafe
     ffi.memset buf 0 110
     # sun_family = AF_UNIX (1) as u16 LE
@@ -885,7 +885,7 @@ def _write_sockaddr_un buf:i64 path:String -> i64
     ffi.write_u8 buf (2 + lim) 0
     2 + lim + 1
 
-def send_single_instance_command sock_path:String cmd:String -> bool
+pub def send_single_instance_command sock_path:String cmd:String -> bool
   mut ok = false
   unsafe
     sh = ffi.dlopen ""
@@ -908,7 +908,7 @@ def send_single_instance_command sock_path:String cmd:String -> bool
         _ = ffi.call1 fn_close fd
   ok
 
-def _si_start_listener -> ()
+pub def _si_start_listener -> ()
   if G_SI_STARTED
     return ()
   G_SI_STARTED = true
@@ -968,16 +968,16 @@ def _si_start_listener -> ()
           _ = ffi.call1 fn_close sfd
   aux_common.spawn_bg work
 
-def init_single_instance obj:i64 -> ()
+pub def init_single_instance obj:i64 -> ()
   _si_start_listener
 
-def si_take_raise_request r:ui_js.HostReq -> ui_js.Val
+pub def si_take_raise_request r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.pump_aux
   v = G_SI_RAISE_REQ
   G_SI_RAISE_REQ = false
   ui_js.bool v
 
-def si_take_restart_request r:ui_js.HostReq -> ui_js.Val
+pub def si_take_restart_request r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.pump_aux
   v = G_SI_RESTART_REQ
   G_SI_RESTART_REQ = false

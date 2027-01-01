@@ -18,31 +18,31 @@ import ui_js
 ## 1. EmulatorManagerModel
 ## ============================================================================
 
-struct EmuRow
-  id: String
-  name: String
-  manager: String
-  package_id: String
-  detail: String
-  source: String
-  status: String
-  platforms: String
-  binary_path: String
-  recommended: bool
-  installed: bool
-  can_install: bool
-  can_update: bool
-  can_uninstall: bool
+pub struct EmuRow
+  pub id: String
+  pub name: String
+  pub manager: String
+  pub package_id: String
+  pub detail: String
+  pub source: String
+  pub status: String
+  pub platforms: String
+  pub binary_path: String
+  pub recommended: bool
+  pub installed: bool
+  pub can_install: bool
+  pub can_update: bool
+  pub can_uninstall: bool
 
-static mut G_EMU_ALL: Array[EmuRow] = []
-static mut G_EMU_FILTERED: Array[i64] = []
-static mut G_EMU_SEARCH: String = ""
-static mut G_EMU_STATUS: String = ""
-static mut G_EMU_PLAT_SCOPE: String = ""
-static mut G_EMU_GAME_UID: String = ""
-static mut G_EMU_GAME_TITLE: String = ""
+pub static mut G_EMU_ALL: Array[EmuRow] = []
+pub static mut G_EMU_FILTERED: Array[i64] = []
+pub static mut G_EMU_SEARCH: String = ""
+pub static mut G_EMU_STATUS: String = ""
+pub static mut G_EMU_PLAT_SCOPE: String = ""
+pub static mut G_EMU_GAME_UID: String = ""
+pub static mut G_EMU_GAME_TITLE: String = ""
 
-def _emu_flatpak_id eid:String -> String
+pub def _emu_flatpak_id eid:String -> String
   if eid == "retroarch"
     return "org.libretro.RetroArch"
   if eid == "dolphin"
@@ -59,7 +59,7 @@ def _emu_flatpak_id eid:String -> String
     return "org.mamedev.MAME"
   ""
 
-def _emu_detect_all_sync -> Array[EmuRow]
+pub def _emu_detect_all_sync -> Array[EmuRow]
   sdb = aux_common.ensure_aux_schema
   base = db_catalog.detect_system_emulators sdb
   fp_bin = process.which "flatpak"
@@ -88,7 +88,7 @@ def _emu_detect_all_sync -> Array[EmuRow]
     })
   out
 
-def _emu_scope_key scope:String -> String
+pub def _emu_scope_key scope:String -> String
   sc = scope.trim.to_lower
   if sc == "game" and (not G_EMU_GAME_UID.is_empty)
     return "game:$G_EMU_GAME_UID"
@@ -96,7 +96,7 @@ def _emu_scope_key scope:String -> String
     return "platform:$G_EMU_PLAT_SCOPE"
   "global"
 
-def _emu_get_default scope:String -> String
+pub def _emu_get_default scope:String -> String
   sk = _emu_scope_key scope
   mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
@@ -107,7 +107,7 @@ def _emu_get_default scope:String -> String
     return rows[0][0]
   ""
 
-def _emu_rebuild_filter obj:i64 -> ()
+pub def _emu_rebuild_filter obj:i64 -> ()
   q = G_EMU_SEARCH.trim.to_lower
   st = G_EMU_STATUS.trim.to_lower
   ps = G_EMU_PLAT_SCOPE.trim.to_lower
@@ -153,7 +153,7 @@ def _emu_rebuild_filter obj:i64 -> ()
   aux_common.set_str obj "context_game_title" G_EMU_GAME_TITLE
   _ = aux_common.bump_rev obj "revision"
 
-def init_emulator_manager obj:i64 -> ()
+pub def init_emulator_manager obj:i64 -> ()
   sdb = aux_common.ensure_aux_schema
   base = db_catalog.detect_system_emulators sdb
   mut rows: Array[EmuRow] = []
@@ -170,10 +170,10 @@ def init_emulator_manager obj:i64 -> ()
   G_EMU_ALL = rows
   _emu_rebuild_filter obj
 
-def emu_mgr_initialize r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_initialize r:ui_js.HostReq -> ui_js.Val
   emu_mgr_refresh r
 
-def emu_mgr_refresh r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_refresh r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
@@ -186,33 +186,33 @@ def emu_mgr_refresh r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def emu_mgr_dismiss_completed_activity r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_dismiss_completed_activity r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "recent_activity" ""
   aux_common.set_str r.h "recent_activity_detail" ""
   aux_common.set_bool r.h "recent_activity_attention" false
   ui_js.Val.Undef
 
-def emu_mgr_apply_filter r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_apply_filter r:ui_js.HostReq -> ui_js.Val
   G_EMU_SEARCH = aux_common.arg_str r 0 ""
   G_EMU_STATUS = aux_common.arg_str r 1 ""
   _emu_rebuild_filter r.h
   ui_js.Val.Undef
 
-def emu_mgr_set_platform_scope r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_set_platform_scope r:ui_js.HostReq -> ui_js.Val
   G_EMU_PLAT_SCOPE = (aux_common.arg_str r 0 "").trim
   G_EMU_GAME_UID = ""
   G_EMU_GAME_TITLE = ""
   _emu_rebuild_filter r.h
   ui_js.Val.Undef
 
-def emu_mgr_set_game_scope r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_set_game_scope r:ui_js.HostReq -> ui_js.Val
   G_EMU_PLAT_SCOPE = (aux_common.arg_str r 0 "").trim
   G_EMU_GAME_UID = (aux_common.arg_str r 1 "").trim
   G_EMU_GAME_TITLE = (aux_common.arg_str r 2 "").trim
   _emu_rebuild_filter r.h
   ui_js.Val.Undef
 
-def _emu_row_at row:i64 -> Option[EmuRow]
+pub def _emu_row_at row:i64 -> Option[EmuRow]
   if row < 0 or row >= G_EMU_FILTERED.length
     return None
   ei = G_EMU_FILTERED[row]
@@ -220,67 +220,67 @@ def _emu_row_at row:i64 -> Option[EmuRow]
     return None
   Some G_EMU_ALL[ei]
 
-def emu_mgr_name_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_name_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.name
     None -> ui_js.str ""
 
-def emu_mgr_emulator_id_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_emulator_id_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.id
     None -> ui_js.str ""
 
-def emu_mgr_manager_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_manager_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.manager
     None -> ui_js.str ""
 
-def emu_mgr_package_id_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_package_id_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.package_id
     None -> ui_js.str ""
 
-def emu_mgr_detail_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_detail_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.detail
     None -> ui_js.str ""
 
-def emu_mgr_source_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_source_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.source
     None -> ui_js.str ""
 
-def emu_mgr_status_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_status_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.status
     None -> ui_js.str ""
 
-def emu_mgr_recommended_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_recommended_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.recommended
     None -> ui_js.bool false
 
-def emu_mgr_can_install_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_can_install_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.can_install
     None -> ui_js.bool false
 
-def emu_mgr_can_update_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_can_update_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.can_update
     None -> ui_js.bool false
 
-def emu_mgr_can_uninstall_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_can_uninstall_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.can_uninstall
     None -> ui_js.bool false
 
-def emu_mgr_installed_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_installed_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.installed
     None -> ui_js.bool false
 
-def emu_mgr_default_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_default_at r:ui_js.HostReq -> ui_js.Val
   row = aux_common.arg_int r 0 -1
   scope = aux_common.arg_str r 1 "platform"
   def_id = _emu_get_default scope
@@ -288,7 +288,7 @@ def emu_mgr_default_at r:ui_js.HostReq -> ui_js.Val
     Some e -> ui_js.bool ((not def_id.is_empty) and def_id == e.id)
     None -> ui_js.bool false
 
-def emu_mgr_default_summary r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_default_summary r:ui_js.HostReq -> ui_js.Val
   scope = aux_common.arg_str r 0 "platform"
   def_id = _emu_get_default scope
   if def_id.is_empty
@@ -298,7 +298,7 @@ def emu_mgr_default_summary r:ui_js.HostReq -> ui_js.Val
       return ui_js.str "Default: ${e.name}"
   ui_js.str "Default: $def_id"
 
-def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
   row = aux_common.arg_int r 0 -1
   scope = aux_common.arg_str r 1 "platform"
   match _emu_row_at row
@@ -314,7 +314,7 @@ def emu_mgr_set_default_at r:ui_js.HostReq -> ui_js.Val
     None -> ()
   ui_js.Val.Undef
 
-def emu_mgr_clear_default r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_clear_default r:ui_js.HostReq -> ui_js.Val
   scope = aux_common.arg_str r 0 "platform"
   sk = _emu_scope_key scope
   mut db = aux_common.open_aux_db
@@ -326,22 +326,22 @@ def emu_mgr_clear_default r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" "Cleared default emulator override for $sk."
   ui_js.Val.Undef
 
-def emu_mgr_uninstall_confirmation_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_uninstall_confirmation_at r:ui_js.HostReq -> ui_js.Val
   match _emu_row_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str "Uninstall ${e.name} (${e.package_id})? Your ROMs and save files will remain untouched."
     None -> ui_js.str ""
 
-def emu_mgr_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
   dlg_vis = aux_common.arg_bool r 0 false
   ui_js.bool (dlg_vis and (ui_core.peek_bool r.h "initialized"))
 
-def emu_mgr_verify_platform_scope_probe r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_verify_platform_scope_probe r:ui_js.HostReq -> ui_js.Val
   expected = (aux_common.arg_str r 0 "").trim.to_lower
   dlg_vis = aux_common.arg_bool r 1 false
   cur = G_EMU_PLAT_SCOPE.trim.to_lower
   ui_js.bool (dlg_vis and cur == expected)
 
-def _emu_run_flatpak_op obj:i64 row:i64 verb:String args_prefix:Array[String] -> ()
+pub def _emu_run_flatpak_op obj:i64 row:i64 verb:String args_prefix:Array[String] -> ()
   match _emu_row_at row
     Some e ->
       if e.package_id.is_empty
@@ -382,15 +382,15 @@ def _emu_run_flatpak_op obj:i64 row:i64 verb:String args_prefix:Array[String] ->
       aux_common.spawn_bg work
     None -> ()
 
-def emu_mgr_install_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_install_at r:ui_js.HostReq -> ui_js.Val
   _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Install" ["install", "-y", "--user", "flathub"]
   ui_js.Val.Undef
 
-def emu_mgr_update_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_update_at r:ui_js.HostReq -> ui_js.Val
   _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Update" ["update", "-y", "--user"]
   ui_js.Val.Undef
 
-def emu_mgr_uninstall_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_mgr_uninstall_at r:ui_js.HostReq -> ui_js.Val
   _emu_run_flatpak_op r.h (aux_common.arg_int r 0 -1) "Uninstall" ["uninstall", "-y", "--user"]
   ui_js.Val.Undef
 
@@ -398,23 +398,23 @@ def emu_mgr_uninstall_at r:ui_js.HostReq -> ui_js.Val
 ## 2. EmulatorUpdateModel
 ## ============================================================================
 
-struct EmuUpdRow
-  id: String
-  name: String
-  source: String
-  package_id: String
-  version: String
-  status: String
-  status_detail: String
-  selected: bool
-  pinned: bool
-  can_pin: bool
-  actionable: bool
+pub struct EmuUpdRow
+  pub id: String
+  pub name: String
+  pub source: String
+  pub package_id: String
+  pub version: String
+  pub status: String
+  pub status_detail: String
+  pub selected: bool
+  pub pinned: bool
+  pub can_pin: bool
+  pub actionable: bool
 
-static mut G_UPD_ROWS: Array[EmuUpdRow] = []
-static mut G_UPD_CANCEL: bool = false
+pub static mut G_UPD_ROWS: Array[EmuUpdRow] = []
+pub static mut G_UPD_CANCEL: bool = false
 
-def _upd_load_pins -> Dict[String, String]
+pub def _upd_load_pins -> Dict[String, String]
   mut m: Dict[String, String] = Dict.new
   mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
@@ -426,7 +426,7 @@ def _upd_load_pins -> Dict[String, String]
       m[r[0]] = r[1]
   m
 
-def _upd_probe_version bin_path:String -> String
+pub def _upd_probe_version bin_path:String -> String
   if bin_path.is_empty
     return "unknown"
   match process.run_cmd bin_path ["--version"]
@@ -440,7 +440,7 @@ def _upd_probe_version bin_path:String -> String
       "installed"
     Err _ -> "installed"
 
-def _upd_scan_sync -> Array[EmuUpdRow]
+pub def _upd_scan_sync -> Array[EmuUpdRow]
   emus = _emu_detect_all_sync
   pins = _upd_load_pins
   fp = process.which "flatpak"
@@ -466,7 +466,7 @@ def _upd_scan_sync -> Array[EmuUpdRow]
     })
   out
 
-def _upd_sync_props obj:i64 -> ()
+pub def _upd_sync_props obj:i64 -> ()
   mut act_n: i64 = 0
   mut pin_n: i64 = 0
   mut sel_n: i64 = 0
@@ -488,10 +488,10 @@ def _upd_sync_props obj:i64 -> ()
   aux_common.set_bool obj "prompt_pending" (act_n > 0 and pol != "manual")
   _ = aux_common.bump_rev obj "revision"
 
-def emu_upd_initialize r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_initialize r:ui_js.HostReq -> ui_js.Val
   emu_upd_refresh r
 
-def emu_upd_refresh r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_refresh r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "busy" true
   aux_common.set_str obj "message" "Checking installed emulators for updates..."
@@ -506,7 +506,7 @@ def emu_upd_refresh r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def emu_upd_check_if_due r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_check_if_due r:ui_js.HostReq -> ui_js.Val
   pol = aux_common.kv_get "emulator_updates.policy" "weekly"
   if pol == "manual" or pol == "never"
     _upd_sync_props r.h
@@ -519,7 +519,7 @@ def emu_upd_check_if_due r:ui_js.HostReq -> ui_js.Val
   _upd_sync_props r.h
   ui_js.Val.Undef
 
-def emu_upd_choose_check_policy r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_choose_check_policy r:ui_js.HostReq -> ui_js.Val
   pol = (aux_common.arg_str r 0 "weekly").trim.to_lower
   _ = aux_common.kv_set "emulator_updates.policy" pol
   aux_common.set_str r.h "check_policy" pol
@@ -527,43 +527,43 @@ def emu_upd_choose_check_policy r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.bump_rev r.h "revision"
   ui_js.Val.Undef
 
-def emu_upd_dismiss_prompt r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_dismiss_prompt r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool r.h "prompt_pending" false
   ui_js.Val.Undef
 
-def emu_upd_name_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_name_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].name else "")
 
-def emu_upd_source_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_source_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].source else "")
 
-def emu_upd_version_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_version_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].version else "")
 
-def emu_upd_status_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_status_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].status else "")
 
-def emu_upd_status_detail_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_status_detail_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].status_detail else "")
 
-def emu_upd_selected_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_selected_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].selected else false)
 
-def emu_upd_pinned_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_pinned_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].pinned else false)
 
-def emu_upd_can_pin_at r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_can_pin_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.bool (if i >= 0 and i < G_UPD_ROWS.length then G_UPD_ROWS[i].can_pin else false)
 
-def emu_upd_set_selected r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_set_selected r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   sel = aux_common.arg_bool r 1 false
   if i >= 0 and i < G_UPD_ROWS.length
@@ -573,7 +573,7 @@ def emu_upd_set_selected r:ui_js.HostReq -> ui_js.Val
     _upd_sync_props r.h
   ui_js.Val.Undef
 
-def emu_upd_select_all r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_select_all r:ui_js.HostReq -> ui_js.Val
   sel = aux_common.arg_bool r 0 true
   mut i: i64 = 0
   while i < G_UPD_ROWS.length
@@ -584,7 +584,7 @@ def emu_upd_select_all r:ui_js.HostReq -> ui_js.Val
   _upd_sync_props r.h
   ui_js.Val.Undef
 
-def emu_upd_toggle_pin r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_toggle_pin r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   if i < 0 or i >= G_UPD_ROWS.length
     return ui_js.Val.Undef
@@ -605,13 +605,13 @@ def emu_upd_toggle_pin r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" (if u.pinned then "Pinned ${u.name}." else "Unpinned ${u.name}.")
   ui_js.Val.Undef
 
-def emu_upd_cancel_batch r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_cancel_batch r:ui_js.HostReq -> ui_js.Val
   G_UPD_CANCEL = true
   aux_common.set_bool r.h "cancel_requested" true
   aux_common.set_str r.h "message" "Cancelling update batch..."
   ui_js.Val.Undef
 
-def emu_upd_update_selected r:ui_js.HostReq -> ui_js.Val
+pub def emu_upd_update_selected r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   mut targets: Array[EmuUpdRow] = []
   for u in G_UPD_ROWS
@@ -651,31 +651,31 @@ def emu_upd_update_selected r:ui_js.HostReq -> ui_js.Val
 ## 3. LaunchProfileManagerModel
 ## ============================================================================
 
-struct LaunchProfileRow
-  scope_key: String
-  scope_label: String
-  emulator_name: String
-  runtime_label: String
-  default_template: String
-  extra_arguments: String
-  command_template: String
-  display_fullscreen: String
-  display_shader: String
-  display_bezel: String
-  display_save_states: String
-  customized: bool
+pub struct LaunchProfileRow
+  pub scope_key: String
+  pub scope_label: String
+  pub emulator_name: String
+  pub runtime_label: String
+  pub default_template: String
+  pub extra_arguments: String
+  pub command_template: String
+  pub display_fullscreen: String
+  pub display_shader: String
+  pub display_bezel: String
+  pub display_save_states: String
+  pub customized: bool
 
-static mut G_LP_ALL: Array[LaunchProfileRow] = []
-static mut G_LP_FILTERED: Array[i64] = []
-static mut G_LP_EDIT_IDX: i64 = -1
-static mut G_LP_SEARCH: String = ""
-static mut G_LP_SCOPE_FLT: String = ""
-static mut G_LP_CUST_FLT: String = ""
-static mut G_LP_PREVIEW_ARGS: Array[String] = []
-static mut G_LP_SHADER_IDS: Array[String] = ["auto", "none", "crt/crt-geom.glslp", "crt/crt-royale.glslp", "crt/crt-lottes.glslp", "handheld/lcd-grid-v2.glslp"]
-static mut G_LP_SHADER_LABELS: Array[String] = ["Automatic", "Off (Sharp Pixels)", "CRT Geom", "CRT Royale", "CRT Lottes", "Handheld LCD Grid"]
+pub static mut G_LP_ALL: Array[LaunchProfileRow] = []
+pub static mut G_LP_FILTERED: Array[i64] = []
+pub static mut G_LP_EDIT_IDX: i64 = -1
+pub static mut G_LP_SEARCH: String = ""
+pub static mut G_LP_SCOPE_FLT: String = ""
+pub static mut G_LP_CUST_FLT: String = ""
+pub static mut G_LP_PREVIEW_ARGS: Array[String] = []
+pub static mut G_LP_SHADER_IDS: Array[String] = ["auto", "none", "crt/crt-geom.glslp", "crt/crt-royale.glslp", "crt/crt-lottes.glslp", "handheld/lcd-grid-v2.glslp"]
+pub static mut G_LP_SHADER_LABELS: Array[String] = ["Automatic", "Off (Sharp Pixels)", "CRT Geom", "CRT Royale", "CRT Lottes", "Handheld LCD Grid"]
 
-def _lp_load_all -> Array[LaunchProfileRow]
+pub def _lp_load_all -> Array[LaunchProfileRow]
   mut emu_prefs: Dict[String, Array[String]] = Dict.new
   mut disp_prefs: Dict[String, Array[String]] = Dict.new
   mut db = aux_common.open_aux_db
@@ -737,7 +737,7 @@ def _lp_load_all -> Array[LaunchProfileRow]
     })
   out
 
-def _lp_rebuild_filter obj:i64 -> ()
+pub def _lp_rebuild_filter obj:i64 -> ()
   q = G_LP_SEARCH.trim.to_lower
   sf = G_LP_SCOPE_FLT.trim.to_lower
   cf = G_LP_CUST_FLT.trim.to_lower
@@ -773,7 +773,7 @@ def _lp_rebuild_filter obj:i64 -> ()
   aux_common.set_str obj "customization_filter" G_LP_CUST_FLT
   _ = aux_common.bump_rev obj "revision"
 
-def _lp_update_preview_internal obj:i64 extra_args:String cmd_tpl:String def_tpl:String -> ()
+pub def _lp_update_preview_internal obj:i64 extra_args:String cmd_tpl:String def_tpl:String -> ()
   tpl = if not cmd_tpl.trim.is_empty then cmd_tpl.trim else def_tpl.trim
   mut full = tpl
   if not extra_args.trim.is_empty
@@ -791,23 +791,23 @@ def _lp_update_preview_internal obj:i64 extra_args:String cmd_tpl:String def_tpl
   aux_common.set_int obj "launch_profile_preview_argument_count" parts.length
   _ = aux_common.bump_rev obj "launch_profile_preview_revision"
 
-def lp_initialize r:ui_js.HostReq -> ui_js.Val
+pub def lp_initialize r:ui_js.HostReq -> ui_js.Val
   G_LP_ALL = _lp_load_all
   _lp_rebuild_filter r.h
   aux_common.set_str r.h "message" "Loaded ${G_LP_ALL.length} launch profile(s)."
   ui_js.Val.Undef
 
-def lp_refresh r:ui_js.HostReq -> ui_js.Val
+pub def lp_refresh r:ui_js.HostReq -> ui_js.Val
   lp_initialize r
 
-def lp_apply_filter r:ui_js.HostReq -> ui_js.Val
+pub def lp_apply_filter r:ui_js.HostReq -> ui_js.Val
   G_LP_SEARCH = aux_common.arg_str r 0 ""
   G_LP_SCOPE_FLT = aux_common.arg_str r 1 ""
   G_LP_CUST_FLT = aux_common.arg_str r 2 ""
   _lp_rebuild_filter r.h
   ui_js.Val.Undef
 
-def _lp_row_at row:i64 -> Option[LaunchProfileRow]
+pub def _lp_row_at row:i64 -> Option[LaunchProfileRow]
   if row < 0 or row >= G_LP_FILTERED.length
     return None
   pi = G_LP_FILTERED[row]
@@ -815,27 +815,27 @@ def _lp_row_at row:i64 -> Option[LaunchProfileRow]
     return None
   Some G_LP_ALL[pi]
 
-def lp_scope_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_scope_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p -> ui_js.str p.scope_label
     None -> ui_js.str ""
 
-def lp_emulator_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_emulator_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p -> ui_js.str p.emulator_name
     None -> ui_js.str ""
 
-def lp_runtime_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_runtime_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p -> ui_js.str p.runtime_label
     None -> ui_js.str ""
 
-def lp_default_template_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_default_template_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p -> ui_js.str p.default_template
     None -> ui_js.str ""
 
-def lp_customization_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_customization_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p ->
       if not p.customized
@@ -852,12 +852,12 @@ def lp_customization_at r:ui_js.HostReq -> ui_js.Val
       ui_js.str (if bits.length > 0 then (bits.join " · ") else "Customized")
     None -> ui_js.str ""
 
-def lp_customized_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_customized_at r:ui_js.HostReq -> ui_js.Val
   match _lp_row_at (aux_common.arg_int r 0 -1)
     Some p -> ui_js.bool p.customized
     None -> ui_js.bool false
 
-def lp_edit_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_edit_at r:ui_js.HostReq -> ui_js.Val
   row = aux_common.arg_int r 0 -1
   if row < 0 or row >= G_LP_FILTERED.length
     return ui_js.Val.Undef
@@ -880,13 +880,13 @@ def lp_edit_at r:ui_js.HostReq -> ui_js.Val
   _lp_update_preview_internal r.h p.extra_arguments p.command_template p.default_template
   ui_js.Val.Undef
 
-def lp_close_editor r:ui_js.HostReq -> ui_js.Val
+pub def lp_close_editor r:ui_js.HostReq -> ui_js.Val
   G_LP_EDIT_IDX = -1
   aux_common.set_bool r.h "editor_open" false
   _ = aux_common.bump_rev r.h "editor_revision"
   ui_js.Val.Undef
 
-def lp_save_editor r:ui_js.HostReq -> ui_js.Val
+pub def lp_save_editor r:ui_js.HostReq -> ui_js.Val
   if G_LP_EDIT_IDX < 0 or G_LP_EDIT_IDX >= G_LP_ALL.length
     return ui_js.Val.Undef
   extra = (aux_common.arg_str r 0 "").trim
@@ -910,7 +910,7 @@ def lp_save_editor r:ui_js.HostReq -> ui_js.Val
   _lp_update_preview_internal r.h extra tpl p.default_template
   ui_js.Val.Undef
 
-def lp_clear_editor r:ui_js.HostReq -> ui_js.Val
+pub def lp_clear_editor r:ui_js.HostReq -> ui_js.Val
   if G_LP_EDIT_IDX < 0 or G_LP_EDIT_IDX >= G_LP_ALL.length
     return ui_js.Val.Undef
   p = G_LP_ALL[G_LP_EDIT_IDX]
@@ -933,37 +933,37 @@ def lp_clear_editor r:ui_js.HostReq -> ui_js.Val
   _lp_update_preview_internal r.h "" "" p.default_template
   ui_js.Val.Undef
 
-def lp_display_fullscreen_supported r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_fullscreen_supported r:ui_js.HostReq -> ui_js.Val
   ui_js.bool true
 
-def lp_display_shader_preset_supported r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_shader_preset_supported r:ui_js.HostReq -> ui_js.Val
   ui_js.bool true
 
-def lp_display_shader_preset_count r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_shader_preset_count r:ui_js.HostReq -> ui_js.Val
   ui_js.num (G_LP_SHADER_IDS.length as f64)
 
-def lp_display_shader_preset_id_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_shader_preset_id_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_LP_SHADER_IDS.length then G_LP_SHADER_IDS[i] else "")
 
-def lp_display_shader_preset_label_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_shader_preset_label_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_LP_SHADER_LABELS.length then G_LP_SHADER_LABELS[i] else "")
 
-def lp_display_bezel_supported r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_bezel_supported r:ui_js.HostReq -> ui_js.Val
   ui_js.bool true
 
-def lp_display_save_states_supported r:ui_js.HostReq -> ui_js.Val
+pub def lp_display_save_states_supported r:ui_js.HostReq -> ui_js.Val
   ui_js.bool true
 
-def lp_update_launch_profile_preview r:ui_js.HostReq -> ui_js.Val
+pub def lp_update_launch_profile_preview r:ui_js.HostReq -> ui_js.Val
   extra = aux_common.arg_str r 0 ""
   tpl = aux_common.arg_str r 1 ""
   def_tpl = ui_core.peek_str r.h "editor_default_template"
   _lp_update_preview_internal r.h extra tpl def_tpl
   ui_js.Val.Undef
 
-def lp_launch_profile_preview_argument_at r:ui_js.HostReq -> ui_js.Val
+pub def lp_launch_profile_preview_argument_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_LP_PREVIEW_ARGS.length then G_LP_PREVIEW_ARGS[i] else "")
 
@@ -971,36 +971,36 @@ def lp_launch_profile_preview_argument_at r:ui_js.HostReq -> ui_js.Val
 ## 4. LibraryAuditModel
 ## ============================================================================
 
-struct LibAuditEntry
-  game_id: String
-  title: String
-  file_name: String
-  archive_member: String
-  platform: String
-  path: String
-  root: String
-  status: String
-  status_label: String
-  detail: String
-  removable: bool
-  selected: bool
+pub struct LibAuditEntry
+  pub game_id: String
+  pub title: String
+  pub file_name: String
+  pub archive_member: String
+  pub platform: String
+  pub path: String
+  pub root: String
+  pub status: String
+  pub status_label: String
+  pub detail: String
+  pub removable: bool
+  pub selected: bool
 
-struct LibAuditHistRow
-  finished_at: i64
-  total_count: i64
-  issue_count: i64
-  summary: String
-  comparison: String
+pub struct LibAuditHistRow
+  pub finished_at: i64
+  pub total_count: i64
+  pub issue_count: i64
+  pub summary: String
+  pub comparison: String
 
-static mut G_LA_ENTRIES: Array[LibAuditEntry] = []
-static mut G_LA_FILTERED: Array[i64] = []
-static mut G_LA_HISTORY: Array[LibAuditHistRow] = []
-static mut G_LA_SEARCH: String = ""
-static mut G_LA_STATUS: String = ""
-static mut G_LA_SORT: String = "status"
-static mut G_LA_CANCEL: bool = false
+pub static mut G_LA_ENTRIES: Array[LibAuditEntry] = []
+pub static mut G_LA_FILTERED: Array[i64] = []
+pub static mut G_LA_HISTORY: Array[LibAuditHistRow] = []
+pub static mut G_LA_SEARCH: String = ""
+pub static mut G_LA_STATUS: String = ""
+pub static mut G_LA_SORT: String = "status"
+pub static mut G_LA_CANCEL: bool = false
 
-def _la_load_history -> Array[LibAuditHistRow]
+pub def _la_load_history -> Array[LibAuditHistRow]
   mut out: Array[LibAuditHistRow] = []
   mut db = aux_common.open_aux_db
   if not (sqlite.is_open db)
@@ -1015,7 +1015,7 @@ def _la_load_history -> Array[LibAuditHistRow]
       })
   out
 
-def _la_rebuild_filter obj:i64 -> ()
+pub def _la_rebuild_filter obj:i64 -> ()
   q = G_LA_SEARCH.trim.to_lower
   st = G_LA_STATUS.trim.to_lower
   mut idxs: Array[i64] = []
@@ -1075,7 +1075,7 @@ def _la_rebuild_filter obj:i64 -> ()
   aux_common.set_int obj "history_count" G_LA_HISTORY.length
   _ = aux_common.bump_rev obj "revision"
 
-def _la_scan_sync -> Array[LibAuditEntry]
+pub def _la_scan_sync -> Array[LibAuditEntry]
   mut entries: Array[LibAuditEntry] = []
   mut seen_paths: Dict[String, bool] = Dict.new
   mut seen_hashes: Dict[String, String] = Dict.new
@@ -1149,7 +1149,7 @@ def _la_scan_sync -> Array[LibAuditEntry]
         })
   entries
 
-def la_start_audit r:ui_js.HostReq -> ui_js.Val
+pub def la_start_audit r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   G_LA_CANCEL = false
   aux_common.set_bool obj "busy" true
@@ -1194,21 +1194,21 @@ def la_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def la_cancel_audit r:ui_js.HostReq -> ui_js.Val
+pub def la_cancel_audit r:ui_js.HostReq -> ui_js.Val
   G_LA_CANCEL = true
   aux_common.set_bool r.h "auditing" false
   aux_common.set_bool r.h "busy" false
   aux_common.set_str r.h "message" "Library audit cancelled."
   ui_js.Val.Undef
 
-def la_apply_filter r:ui_js.HostReq -> ui_js.Val
+pub def la_apply_filter r:ui_js.HostReq -> ui_js.Val
   G_LA_SEARCH = aux_common.arg_str r 0 ""
   G_LA_STATUS = aux_common.arg_str r 1 ""
   G_LA_SORT = aux_common.arg_str r 2 "status"
   _la_rebuild_filter r.h
   ui_js.Val.Undef
 
-def la_toggle_missing_selected r:ui_js.HostReq -> ui_js.Val
+pub def la_toggle_missing_selected r:ui_js.HostReq -> ui_js.Val
   row = aux_common.arg_int r 0 -1
   if row < 0 or row >= G_LA_FILTERED.length
     return ui_js.Val.Undef
@@ -1220,7 +1220,7 @@ def la_toggle_missing_selected r:ui_js.HostReq -> ui_js.Val
     _la_rebuild_filter r.h
   ui_js.Val.Undef
 
-def la_select_visible_missing r:ui_js.HostReq -> ui_js.Val
+pub def la_select_visible_missing r:ui_js.HostReq -> ui_js.Val
   sel = aux_common.arg_bool r 0 true
   for ei in G_LA_FILTERED
     mut e = G_LA_ENTRIES[ei]
@@ -1230,7 +1230,7 @@ def la_select_visible_missing r:ui_js.HostReq -> ui_js.Val
   _la_rebuild_filter r.h
   ui_js.Val.Undef
 
-def la_remove_selected_missing r:ui_js.HostReq -> ui_js.Val
+pub def la_remove_selected_missing r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   mut to_rm: Array[LibAuditEntry] = []
   mut keep: Array[LibAuditEntry] = []
@@ -1262,7 +1262,7 @@ def la_remove_selected_missing r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def _la_entry_at row:i64 -> Option[LibAuditEntry]
+pub def _la_entry_at row:i64 -> Option[LibAuditEntry]
   if row < 0 or row >= G_LA_FILTERED.length
     return None
   ei = G_LA_FILTERED[row]
@@ -1270,88 +1270,88 @@ def _la_entry_at row:i64 -> Option[LibAuditEntry]
     return None
   Some G_LA_ENTRIES[ei]
 
-def la_entry_title_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_title_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.title
     None -> ui_js.str ""
 
-def la_entry_file_name_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_file_name_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.file_name
     None -> ui_js.str ""
 
-def la_entry_archive_member_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_archive_member_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.archive_member
     None -> ui_js.str ""
 
-def la_entry_platform_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_platform_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.platform
     None -> ui_js.str ""
 
-def la_entry_path_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_path_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.path
     None -> ui_js.str ""
 
-def la_entry_root_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_root_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.root
     None -> ui_js.str ""
 
-def la_entry_status_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_status_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.status
     None -> ui_js.str ""
 
-def la_entry_status_label_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_status_label_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.status_label
     None -> ui_js.str ""
 
-def la_entry_detail_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_detail_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str e.detail
     None -> ui_js.str ""
 
-def la_entry_removable_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_removable_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.removable
     None -> ui_js.bool false
 
-def la_entry_selected_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_selected_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.bool e.selected
     None -> ui_js.bool false
 
-def la_entry_file_url_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_file_url_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str (aux_common.path_to_file_url e.path)
     None -> ui_js.str ""
 
-def la_entry_root_url_at r:ui_js.HostReq -> ui_js.Val
+pub def la_entry_root_url_at r:ui_js.HostReq -> ui_js.Val
   match _la_entry_at (aux_common.arg_int r 0 -1)
     Some e -> ui_js.str (aux_common.path_to_file_url e.root)
     None -> ui_js.str ""
 
-def la_history_finished_at r:ui_js.HostReq -> ui_js.Val
+pub def la_history_finished_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].finished_at else 0) as f64)
 
-def la_history_total_count_at r:ui_js.HostReq -> ui_js.Val
+pub def la_history_total_count_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].total_count else 0) as f64)
 
-def la_history_issue_count_at r:ui_js.HostReq -> ui_js.Val
+pub def la_history_issue_count_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.num ((if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].issue_count else 0) as f64)
 
-def la_history_summary_at r:ui_js.HostReq -> ui_js.Val
+pub def la_history_summary_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].summary else "")
 
-def la_history_comparison_at r:ui_js.HostReq -> ui_js.Val
+pub def la_history_comparison_at r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ui_js.str (if i >= 0 and i < G_LA_HISTORY.length then G_LA_HISTORY[i].comparison else "")
 
@@ -1359,29 +1359,29 @@ def la_history_comparison_at r:ui_js.HostReq -> ui_js.Val
 ## 5. MediaAuditModel
 ## ============================================================================
 
-struct MediaAuditRow
-  game_uid: String
-  database_id: i64
-  title: String
-  platform: String
-  is_local: bool
-  is_downloadable: bool
-  kind: String
-  kind_label: String
-  status: String
-  status_label: String
-  detail: String
-  repairable: bool
-  selected: bool
+pub struct MediaAuditRow
+  pub game_uid: String
+  pub database_id: i64
+  pub title: String
+  pub platform: String
+  pub is_local: bool
+  pub is_downloadable: bool
+  pub kind: String
+  pub kind_label: String
+  pub status: String
+  pub status_label: String
+  pub detail: String
+  pub repairable: bool
+  pub selected: bool
 
-static mut G_MA_ROWS: Array[MediaAuditRow] = []
-static mut G_MA_FILTERED: Array[i64] = []
-static mut G_MA_SEARCH: String = ""
-static mut G_MA_STATUS: String = ""
-static mut G_MA_SORT: String = "status"
-static mut G_MA_CANCEL: bool = false
+pub static mut G_MA_ROWS: Array[MediaAuditRow] = []
+pub static mut G_MA_FILTERED: Array[i64] = []
+pub static mut G_MA_SEARCH: String = ""
+pub static mut G_MA_STATUS: String = ""
+pub static mut G_MA_SORT: String = "status"
+pub static mut G_MA_CANCEL: bool = false
 
-def _ma_sync_recovery obj:i64 -> ()
+pub def _ma_sync_recovery obj:i64 -> ()
   mut avail = false
   mut cnt: i64 = 0
   mut sum = ""
@@ -1399,7 +1399,7 @@ def _ma_sync_recovery obj:i64 -> ()
   aux_common.set_int obj "recovery_count" cnt
   aux_common.set_str obj "recovery_summary" sum
 
-def _ma_rebuild_filter obj:i64 -> ()
+pub def _ma_rebuild_filter obj:i64 -> ()
   q = G_MA_SEARCH.trim.to_lower
   st = G_MA_STATUS.trim.to_lower
   mut idxs: Array[i64] = []
@@ -1441,14 +1441,14 @@ def _ma_rebuild_filter obj:i64 -> ()
   aux_common.set_int obj "entry_count" idxs.length
   _ = aux_common.bump_rev obj "revision"
 
-def ma_initialize r:ui_js.HostReq -> ui_js.Val
+pub def ma_initialize r:ui_js.HostReq -> ui_js.Val
   aux_common.set_bool r.h "initialized" true
   aux_common.set_bool r.h "busy" false
   _ma_sync_recovery r.h
   aux_common.set_str r.h "message" "Ready to audit artwork coverage."
   ui_js.Val.Undef
 
-def ma_start_audit r:ui_js.HostReq -> ui_js.Val
+pub def ma_start_audit r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   scope = (aux_common.arg_str r 0 "installed").trim.to_lower
   kind_in = (aux_common.arg_str r 1 "box-front").trim
@@ -1509,7 +1509,7 @@ def ma_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ma_cancel r:ui_js.HostReq -> ui_js.Val
+pub def ma_cancel r:ui_js.HostReq -> ui_js.Val
   G_MA_CANCEL = true
   aux_common.set_bool r.h "auditing" false
   aux_common.set_bool r.h "repairing" false
@@ -1517,14 +1517,14 @@ def ma_cancel r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" "Media audit cancelled."
   ui_js.Val.Undef
 
-def ma_apply_filter r:ui_js.HostReq -> ui_js.Val
+pub def ma_apply_filter r:ui_js.HostReq -> ui_js.Val
   G_MA_SEARCH = aux_common.arg_str r 0 ""
   G_MA_STATUS = aux_common.arg_str r 1 ""
   G_MA_SORT = aux_common.arg_str r 2 "status"
   _ma_rebuild_filter r.h
   ui_js.Val.Undef
 
-def ma_toggle_selected r:ui_js.HostReq -> ui_js.Val
+pub def ma_toggle_selected r:ui_js.HostReq -> ui_js.Val
   row = aux_common.arg_int r 0 -1
   if row >= 0 and row < G_MA_FILTERED.length
     ri = G_MA_FILTERED[row]
@@ -1535,7 +1535,7 @@ def ma_toggle_selected r:ui_js.HostReq -> ui_js.Val
       _ma_rebuild_filter r.h
   ui_js.Val.Undef
 
-def ma_select_visible r:ui_js.HostReq -> ui_js.Val
+pub def ma_select_visible r:ui_js.HostReq -> ui_js.Val
   sel = aux_common.arg_bool r 0 true
   for ri in G_MA_FILTERED
     mut item = G_MA_ROWS[ri]
@@ -1545,7 +1545,7 @@ def ma_select_visible r:ui_js.HostReq -> ui_js.Val
   _ma_rebuild_filter r.h
   ui_js.Val.Undef
 
-def ma_repair_selected r:ui_js.HostReq -> ui_js.Val
+pub def ma_repair_selected r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   mut todo: Array[MediaAuditRow] = []
   for it in G_MA_ROWS
@@ -1587,11 +1587,11 @@ def ma_repair_selected r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ma_resume_repair r:ui_js.HostReq -> ui_js.Val
+pub def ma_resume_repair r:ui_js.HostReq -> ui_js.Val
   _ma_sync_recovery r.h
   ma_repair_selected r
 
-def ma_discard_recovery r:ui_js.HostReq -> ui_js.Val
+pub def ma_discard_recovery r:ui_js.HostReq -> ui_js.Val
   mut db = aux_common.open_aux_db
   if sqlite.is_open db
     _ = sqlite.exec db "DELETE FROM media_audit_recovery WHERE id=1"
@@ -1600,7 +1600,7 @@ def ma_discard_recovery r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" "Discarded saved media repair recovery checkpoint."
   ui_js.Val.Undef
 
-def _ma_row_at row:i64 -> Option[MediaAuditRow]
+pub def _ma_row_at row:i64 -> Option[MediaAuditRow]
   if row < 0 or row >= G_MA_FILTERED.length
     return None
   ri = G_MA_FILTERED[row]
@@ -1608,71 +1608,71 @@ def _ma_row_at row:i64 -> Option[MediaAuditRow]
     return None
   Some G_MA_ROWS[ri]
 
-def ma_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.game_uid
     None -> ui_js.str ""
 
-def ma_row_database_id_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_database_id_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.num (x.database_id as f64)
     None -> ui_js.num 0.0
 
-def ma_row_title_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_title_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.title
     None -> ui_js.str ""
 
-def ma_row_platform_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_platform_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.platform
     None -> ui_js.str ""
 
-def ma_row_local_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_local_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.bool x.is_local
     None -> ui_js.bool false
 
-def ma_row_downloadable_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_downloadable_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.bool x.is_downloadable
     None -> ui_js.bool false
 
-def ma_row_kind_label_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_kind_label_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.kind_label
     None -> ui_js.str ""
 
-def ma_row_status_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_status_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.status
     None -> ui_js.str ""
 
-def ma_row_status_label_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_status_label_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.status_label
     None -> ui_js.str ""
 
-def ma_row_detail_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_detail_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.detail
     None -> ui_js.str ""
 
-def ma_row_repairable_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_repairable_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.bool x.repairable
     None -> ui_js.bool false
 
-def ma_row_selected_at r:ui_js.HostReq -> ui_js.Val
+pub def ma_row_selected_at r:ui_js.HostReq -> ui_js.Val
   match _ma_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.bool x.selected
     None -> ui_js.bool false
 
-def ma_report_ui_probe r:ui_js.HostReq -> ui_js.Val
+pub def ma_report_ui_probe r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.kv_set "media_audit.ui_probe_at" "${aux_common.now_epoch_s}"
   ui_js.Val.Undef
 
-def ma_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
+pub def ma_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
   vis = aux_common.arg_bool r 0 false
   ui_js.bool (vis and (ui_core.peek_bool r.h "initialized"))
 
@@ -1680,26 +1680,26 @@ def ma_verify_recovery_probe r:ui_js.HostReq -> ui_js.Val
 ## 6. FirmwareAuditModel
 ## ============================================================================
 
-struct FirmwareAuditRow
-  game_uid: String
-  database_id: i64
-  title: String
-  platform: String
-  emulator: String
-  package_name: String
-  source: String
-  status: String
-  status_label: String
-  detail: String
+pub struct FirmwareAuditRow
+  pub game_uid: String
+  pub database_id: i64
+  pub title: String
+  pub platform: String
+  pub emulator: String
+  pub package_name: String
+  pub source: String
+  pub status: String
+  pub status_label: String
+  pub detail: String
 
-static mut G_FW_ROWS: Array[FirmwareAuditRow] = []
-static mut G_FW_FILTERED: Array[i64] = []
-static mut G_FW_SEARCH: String = ""
-static mut G_FW_STATUS: String = ""
-static mut G_FW_SORT: String = "status"
-static mut G_FW_CANCEL: bool = false
+pub static mut G_FW_ROWS: Array[FirmwareAuditRow] = []
+pub static mut G_FW_FILTERED: Array[i64] = []
+pub static mut G_FW_SEARCH: String = ""
+pub static mut G_FW_STATUS: String = ""
+pub static mut G_FW_SORT: String = "status"
+pub static mut G_FW_CANCEL: bool = false
 
-def _fw_rebuild_filter obj:i64 -> ()
+pub def _fw_rebuild_filter obj:i64 -> ()
   q = G_FW_SEARCH.trim.to_lower
   st = G_FW_STATUS.trim.to_lower
   mut idxs: Array[i64] = []
@@ -1747,7 +1747,7 @@ def _fw_rebuild_filter obj:i64 -> ()
   aux_common.set_int obj "entry_count" idxs.length
   _ = aux_common.bump_rev obj "revision"
 
-def fw_start_audit r:ui_js.HostReq -> ui_js.Val
+pub def fw_start_audit r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   G_FW_CANCEL = false
   aux_common.set_bool obj "busy" true
@@ -1799,20 +1799,20 @@ def fw_start_audit r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def fw_cancel r:ui_js.HostReq -> ui_js.Val
+pub def fw_cancel r:ui_js.HostReq -> ui_js.Val
   G_FW_CANCEL = true
   aux_common.set_bool r.h "busy" false
   aux_common.set_str r.h "message" "Firmware audit cancelled."
   ui_js.Val.Undef
 
-def fw_apply_filter r:ui_js.HostReq -> ui_js.Val
+pub def fw_apply_filter r:ui_js.HostReq -> ui_js.Val
   G_FW_SEARCH = aux_common.arg_str r 0 ""
   G_FW_STATUS = aux_common.arg_str r 1 ""
   G_FW_SORT = aux_common.arg_str r 2 "status"
   _fw_rebuild_filter r.h
   ui_js.Val.Undef
 
-def _fw_row_at row:i64 -> Option[FirmwareAuditRow]
+pub def _fw_row_at row:i64 -> Option[FirmwareAuditRow]
   if row < 0 or row >= G_FW_FILTERED.length
     return None
   fi = G_FW_FILTERED[row]
@@ -1820,56 +1820,56 @@ def _fw_row_at row:i64 -> Option[FirmwareAuditRow]
     return None
   Some G_FW_ROWS[fi]
 
-def fw_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_game_uid_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.game_uid
     None -> ui_js.str ""
 
-def fw_row_database_id_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_database_id_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.num (x.database_id as f64)
     None -> ui_js.num 0.0
 
-def fw_row_title_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_title_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.title
     None -> ui_js.str ""
 
-def fw_row_platform_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_platform_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.platform
     None -> ui_js.str ""
 
-def fw_row_emulator_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_emulator_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.emulator
     None -> ui_js.str ""
 
-def fw_row_package_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_package_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.package_name
     None -> ui_js.str ""
 
-def fw_row_source_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_source_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.source
     None -> ui_js.str ""
 
-def fw_row_status_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_status_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.status
     None -> ui_js.str ""
 
-def fw_row_status_label_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_status_label_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.status_label
     None -> ui_js.str ""
 
-def fw_row_detail_at r:ui_js.HostReq -> ui_js.Val
+pub def fw_row_detail_at r:ui_js.HostReq -> ui_js.Val
   match _fw_row_at (aux_common.arg_int r 0 -1)
     Some x -> ui_js.str x.detail
     None -> ui_js.str ""
 
-def fw_report_ui_probe r:ui_js.HostReq -> ui_js.Val
+pub def fw_report_ui_probe r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.kv_set "firmware_audit.ui_probe_at" "${aux_common.now_epoch_s}"
   ui_js.Val.Undef

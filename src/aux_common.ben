@@ -16,20 +16,20 @@ import ui_core
 import ui_js
 import ui_scene
 
-static mut G_STATE_DB_OVERRIDE: String = ""
-static mut G_CATALOG_DB_OVERRIDE: String = ""
-static mut G_AUX_SCHEMA_PATH: String = ""
-static mut G_UI_CH: Option[Channel[fn () -> ()]] = None
-static mut G_PUMP_HOOKED: bool = false
+pub static mut G_STATE_DB_OVERRIDE: String = ""
+pub static mut G_CATALOG_DB_OVERRIDE: String = ""
+pub static mut G_AUX_SCHEMA_PATH: String = ""
+pub static mut G_UI_CH: Option[Channel[fn () -> ()]] = None
+pub static mut G_PUMP_HOOKED: bool = false
 
 ## ── Database Path & Schema Helpers ────────────────────────────────────────────
 
-def set_test_db_paths state_db:String catalog_db:String -> ()
+pub def set_test_db_paths state_db:String catalog_db:String -> ()
   G_STATE_DB_OVERRIDE = state_db
   G_CATALOG_DB_OVERRIDE = catalog_db
   G_AUX_SCHEMA_PATH = ""
 
-def state_db_path -> String
+pub def state_db_path -> String
   if not G_STATE_DB_OVERRIDE.is_empty
     return G_STATE_DB_OVERRIDE
   ev = env.get_env_or "LUNCHPAIL_STATE_DATABASE" ""
@@ -37,22 +37,22 @@ def state_db_path -> String
     return ev
   db_catalog.default_state_db_path
 
-def catalog_db_path -> String
+pub def catalog_db_path -> String
   if not G_CATALOG_DB_OVERRIDE.is_empty
     return G_CATALOG_DB_OVERRIDE
   db_catalog.resolve_catalog_db_path ""
 
-def data_root_dir -> String
+pub def data_root_dir -> String
   ev = env.get_env_or "LUNCHPAIL_DATA_DIR" ""
   if not ev.is_empty
     return ev
   home = env.get_env_or "HOME" "/tmp"
   "$home/.local/share/lunchpail"
 
-def sql_esc s:String -> String
+pub def sql_esc s:String -> String
   s.replace "'" "''"
 
-def _aux_schema_sql -> String
+pub def _aux_schema_sql -> String
   stmts = [
     "CREATE TABLE IF NOT EXISTS app_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');",
     "CREATE TABLE IF NOT EXISTS game_local_files (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, file_path TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', preferred INTEGER NOT NULL DEFAULT 0, managed INTEGER NOT NULL DEFAULT 0, UNIQUE(game_id, file_path));",
@@ -74,7 +74,7 @@ def _aux_schema_sql -> String
   ]
   stmts.join "\n"
 
-def ensure_aux_schema -> String
+pub def ensure_aux_schema -> String
   sdb = state_db_path
   if sdb.is_empty
     return ""
@@ -89,14 +89,14 @@ def ensure_aux_schema -> String
     G_AUX_SCHEMA_PATH = sdb
   sdb
 
-def open_aux_db -> sqlite.SqliteConn
+pub def open_aux_db -> sqlite.SqliteConn
   sdb = ensure_aux_schema
   mut db = sqlite.open sdb
   if sqlite.is_open db
     _ = sqlite.busy_timeout db 3000
   db
 
-def kv_get key:String def_val:String -> String
+pub def kv_get key:String def_val:String -> String
   mut db = open_aux_db
   if not (sqlite.is_open db)
     return def_val
@@ -106,7 +106,7 @@ def kv_get key:String def_val:String -> String
     return rows[0][0]
   def_val
 
-def kv_set key:String val:String -> bool
+pub def kv_set key:String val:String -> bool
   mut db = open_aux_db
   if not (sqlite.is_open db)
     return false
@@ -114,7 +114,7 @@ def kv_set key:String val:String -> bool
   sqlite.close db
   true
 
-def kv_del key:String -> bool
+pub def kv_del key:String -> bool
   mut db = open_aux_db
   if not (sqlite.is_open db)
     return false
@@ -122,19 +122,19 @@ def kv_del key:String -> bool
   sqlite.close db
   true
 
-def kv_get_bool key:String def_val:bool -> bool
+pub def kv_get_bool key:String def_val:bool -> bool
   v = (kv_get key (if def_val then "1" else "0")).to_lower
   v == "1" or v == "true"
 
-def kv_set_bool key:String val:bool -> bool
+pub def kv_set_bool key:String val:bool -> bool
   kv_set key (if val then "1" else "0")
 
 ## ── Thread-Safe Async UI Dispatch Pump ────────────────────────────────────────
 
-def _wake_pump -> ()
+pub def _wake_pump -> ()
   _ = pump_aux
 
-def ensure_ui_pump -> ()
+pub def ensure_ui_pump -> ()
   if G_UI_CH.is_none
     ch: Channel[fn () -> ()] = channel 512
     G_UI_CH = Some ch
@@ -144,7 +144,7 @@ def ensure_ui_pump -> ()
       _ = pump_aux
     ui_scene.add_wake_hook hook
 
-def post_ui f:fn () -> () -> ()
+pub def post_ui f:fn () -> () -> ()
   if G_UI_CH.is_none
     ensure_ui_pump
   if G_UI_CH.is_some
@@ -152,14 +152,14 @@ def post_ui f:fn () -> () -> ()
     _ = ch.try_send f
   ui_anim.wake_ui
 
-def spawn_bg work:fn () -> () -> ()
+pub def spawn_bg work:fn () -> () -> ()
   ensure_ui_pump
   wf = fn () -> i64
     work ()
     0
   _ = spawn wf
 
-def pump_aux -> i64
+pub def pump_aux -> i64
   if G_UI_CH.is_none
     return 0
   ch = G_UI_CH.unwrap
@@ -175,25 +175,25 @@ def pump_aux -> i64
 
 ## ── QObject Property & Argument Helpers ───────────────────────────────────────
 
-def set_prop obj:i64 name:String val:ui_js.Val -> ()
+pub def set_prop obj:i64 name:String val:ui_js.Val -> ()
   if obj < 0 or (not (ui_core.alive obj))
     return ()
   ui_core.write_raw obj name val
   ui_core.notify obj name
 
-def set_str obj:i64 name:String v:String -> ()
+pub def set_str obj:i64 name:String v:String -> ()
   set_prop obj name (ui_js.str v)
 
-def set_bool obj:i64 name:String v:bool -> ()
+pub def set_bool obj:i64 name:String v:bool -> ()
   set_prop obj name (ui_js.bool v)
 
-def set_int obj:i64 name:String v:i64 -> ()
+pub def set_int obj:i64 name:String v:i64 -> ()
   set_prop obj name (ui_js.num (v as f64))
 
-def set_num obj:i64 name:String v:f64 -> ()
+pub def set_num obj:i64 name:String v:f64 -> ()
   set_prop obj name (ui_js.num v)
 
-def bump_rev obj:i64 name:String -> i64
+pub def bump_rev obj:i64 name:String -> i64
   if obj < 0 or (not (ui_core.alive obj))
     return 0
   cur = (ui_core.peek_num obj name) as i64
@@ -201,35 +201,35 @@ def bump_rev obj:i64 name:String -> i64
   set_int obj name nxt
   nxt
 
-def emit_sig obj:i64 sig:String args:Array[ui_js.Val] -> ()
+pub def emit_sig obj:i64 sig:String args:Array[ui_js.Val] -> ()
   if obj < 0 or (not (ui_core.alive obj))
     return ()
   ui_core.emit obj sig args
 
-def arg_str r:ui_js.HostReq idx:i64 def_val:String -> String
+pub def arg_str r:ui_js.HostReq idx:i64 def_val:String -> String
   if idx < 0 or idx >= r.args.length
     return def_val
   ui_js.to_str r.args[idx]
 
-def arg_int r:ui_js.HostReq idx:i64 def_val:i64 -> i64
+pub def arg_int r:ui_js.HostReq idx:i64 def_val:i64 -> i64
   if idx < 0 or idx >= r.args.length
     return def_val
   (ui_js.to_num r.args[idx]) as i64
 
-def arg_bool r:ui_js.HostReq idx:i64 def_val:bool -> bool
+pub def arg_bool r:ui_js.HostReq idx:i64 def_val:bool -> bool
   if idx < 0 or idx >= r.args.length
     return def_val
   ui_js.truthy r.args[idx]
 
 ## ── Time, Formatting, URL & JSON Helpers ──────────────────────────────────────
 
-def now_epoch_s -> i64
+pub def now_epoch_s -> i64
   time.now_secs.value
 
-def now_epoch_ms -> i64
+pub def now_epoch_ms -> i64
   time.now_millis.value
 
-def file_url_to_path raw:String -> String
+pub def file_url_to_path raw:String -> String
   mut s = raw.trim
   if s.starts_with "file://"
     s = s[7:s.length]
@@ -249,7 +249,7 @@ def file_url_to_path raw:String -> String
     i += 1
   out
 
-def _hex_val b:i64 -> i64
+pub def _hex_val b:i64 -> i64
   if b >= 48 and b <= 57
     return b - 48
   if b >= 65 and b <= 70
@@ -258,12 +258,12 @@ def _hex_val b:i64 -> i64
     return b - 87
   -1
 
-def _hex_ch n:i64 -> String
+pub def _hex_ch n:i64 -> String
   chars = "0123456789ABCDEF"
   i = n & 15
   chars[i:(i + 1)]
 
-def url_encode s:String -> String
+pub def url_encode s:String -> String
   mut out = ""
   mut i: i64 = 0
   while i < s.length
@@ -276,7 +276,7 @@ def url_encode s:String -> String
     i += 1
   out
 
-def path_to_file_url p:String -> String
+pub def path_to_file_url p:String -> String
   if p.is_empty
     return ""
   if p.starts_with "file://" or p.starts_with "http://" or p.starts_with "https://"
@@ -298,7 +298,7 @@ def path_to_file_url p:String -> String
     i += 1
   out
 
-def fmt_bytes bytes:i64 -> String
+pub def fmt_bytes bytes:i64 -> String
   if bytes < 0
     return "0 B"
   if bytes < 1024
@@ -318,23 +318,23 @@ def fmt_bytes bytes:i64 -> String
     return "$whole.0$frac GB"
   "$whole.$frac GB"
 
-def json_str s:String -> String
+pub def json_str s:String -> String
   json.quote s
 
-def json_get_str obj_raw:String key:String def_val:String -> String
+pub def json_get_str obj_raw:String key:String def_val:String -> String
   if obj_raw.is_empty
     return def_val
   match json.get obj_raw key
     Ok v -> v
     Err _ -> def_val
 
-def json_get_i64 obj_raw:String key:String def_val:i64 -> i64
+pub def json_get_i64 obj_raw:String key:String def_val:i64 -> i64
   s = json_get_str obj_raw key ""
   if s.is_empty
     return def_val
   string.parse_i64 s def_val
 
-def json_get_bool obj_raw:String key:String def_val:bool -> bool
+pub def json_get_bool obj_raw:String key:String def_val:bool -> bool
   s = (json_get_str obj_raw key "").to_lower
   if s == "true" or s == "1"
     return true
@@ -342,7 +342,7 @@ def json_get_bool obj_raw:String key:String def_val:bool -> bool
     return false
   def_val
 
-def file_mtime_secs path:String -> i64
+pub def file_mtime_secs path:String -> i64
   if path.is_empty or (not (fs.path_exists path))
     return 0
   # Use stat via /proc or libc? stat -c %Y is fast only off UI thread; use libc stat64/stat or mtime fallback
@@ -363,7 +363,7 @@ def file_mtime_secs path:String -> i64
 
 ## ── Native Dialog Launcher (kdialog / zenity) ─────────────────────────────────
 
-def _build_dialog_filter filter_name:String extensions:String -> String
+pub def _build_dialog_filter filter_name:String extensions:String -> String
   if extensions.trim.is_empty
     return ""
   mut parts: Array[String] = []
@@ -381,7 +381,7 @@ def _build_dialog_filter filter_name:String extensions:String -> String
     return "$globs"
   "$filter_name ($globs)"
 
-def run_native_pick_file mode:String title:String filter_name:String extensions:String default_name:String -> String
+pub def run_native_pick_file mode:String title:String filter_name:String extensions:String default_name:String -> String
   # Test/headless override
   test_override = env.get_env_or "LUNCHPAIL_TEST_PICK_FILE" ""
   if not test_override.is_empty
@@ -432,19 +432,19 @@ def run_native_pick_file mode:String title:String filter_name:String extensions:
 
 ## ── Minimal Real Bencode Parser for .torrent Metadata ─────────────────────────
 
-struct TorrentFileEntry
-  path: String
-  size: i64
+pub struct TorrentFileEntry
+  pub path: String
+  pub size: i64
 
-struct ParsedTorrent
-  valid: bool
-  error: String
-  name: String
-  info_hash: String
-  total_bytes: i64
-  files: Array[TorrentFileEntry]
+pub struct ParsedTorrent
+  pub valid: bool
+  pub error: String
+  pub name: String
+  pub info_hash: String
+  pub total_bytes: i64
+  pub files: Array[TorrentFileEntry]
 
-def _read_raw_bytes path:String max_len:i64 -> Array[i64]
+pub def _read_raw_bytes path:String max_len:i64 -> Array[i64]
   mut out: Array[i64] = []
   if path.is_empty or (not (fs.path_exists path))
     return out
@@ -476,7 +476,7 @@ def _read_raw_bytes path:String max_len:i64 -> Array[i64]
         _ = ffi.call1 fn_close fd
   out
 
-def _benc_read_str bytes:Array[i64] pos:i64 -> (bool, String, i64)
+pub def _benc_read_str bytes:Array[i64] pos:i64 -> (bool, String, i64)
   mut p = pos
   if p >= bytes.length
     return (false, "", pos)
@@ -502,7 +502,7 @@ def _benc_read_str bytes:Array[i64] pos:i64 -> (bool, String, i64)
     i += 1
   (true, s, p + len)
 
-def _benc_read_int bytes:Array[i64] pos:i64 -> (bool, i64, i64)
+pub def _benc_read_int bytes:Array[i64] pos:i64 -> (bool, i64, i64)
   if pos >= bytes.length or bytes[pos] != 105
     return (false, 0, pos)
   mut p = pos + 1
@@ -522,7 +522,7 @@ def _benc_read_int bytes:Array[i64] pos:i64 -> (bool, i64, i64)
     v = 0 - v
   (true, v, p + 1)
 
-def _benc_skip bytes:Array[i64] pos:i64 depth:i64 -> i64
+pub def _benc_skip bytes:Array[i64] pos:i64 depth:i64 -> i64
   if pos >= bytes.length or depth > 32
     return -1
   b = bytes[pos]
@@ -558,7 +558,7 @@ def _benc_skip bytes:Array[i64] pos:i64 depth:i64 -> i64
     return if p < bytes.length then p + 1 else -1
   -1
 
-def _sha1_slice bytes:Array[i64] start:i64 end_pos:i64 -> String
+pub def _sha1_slice bytes:Array[i64] start:i64 end_pos:i64 -> String
   len = end_pos - start
   if len <= 0
     return ""
@@ -597,7 +597,7 @@ def _sha1_slice bytes:Array[i64] start:i64 end_pos:i64 -> String
     hex = hash.ca_hash_128 s
   hex
 
-def parse_torrent_file path:String -> ParsedTorrent
+pub def parse_torrent_file path:String -> ParsedTorrent
   bytes = _read_raw_bytes path 16777216
   if bytes.length < 10 or bytes[0] != 100
     return ParsedTorrent { valid: false, error: "Not a valid bencoded .torrent file", name: "", info_hash: "", total_bytes: 0, files: [] }
@@ -701,7 +701,7 @@ def parse_torrent_file path:String -> ParsedTorrent
     t_name = fs.basename path
   ParsedTorrent { valid: true, error: "", name: t_name, info_hash: ih, total_bytes: total_bytes, files: files }
 
-def parse_magnet_uri uri:String -> ParsedTorrent
+pub def parse_magnet_uri uri:String -> ParsedTorrent
   trimmed = uri.trim
   if not (trimmed.starts_with "magnet:?")
     return ParsedTorrent { valid: false, error: "Expected a magnet:? URI", name: "", info_hash: "", total_bytes: 0, files: [] }
@@ -723,7 +723,7 @@ def parse_magnet_uri uri:String -> ParsedTorrent
 
 ## ── BuildInfo (Real Git Hash + Binary Build Timestamp) ────────────────────────
 
-def _resolve_git_hash -> String
+pub def _resolve_git_hash -> String
   ev = env.get_env_or "LUNCHPAIL_BUILD_HASH" ""
   if not ev.is_empty
     return ev
@@ -757,7 +757,7 @@ def _resolve_git_hash -> String
     return (hash.ca_hash_str exe)[0:12]
   "unknown"
 
-def _resolve_built_unix -> String
+pub def _resolve_built_unix -> String
   ev = env.get_env_or "LUNCHPAIL_BUILT_UNIX" ""
   if not ev.is_empty
     return ev
@@ -767,6 +767,6 @@ def _resolve_built_unix -> String
   now = now_epoch_s
   "$now"
 
-def init_build_info obj:i64 -> ()
+pub def init_build_info obj:i64 -> ()
   ui_core.write_raw obj "build_hash" (ui_js.str _resolve_git_hash)
   ui_core.write_raw obj "built_unix" (ui_js.str _resolve_built_unix)

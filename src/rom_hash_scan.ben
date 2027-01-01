@@ -11,54 +11,54 @@ import hash
 import sqlite
 import string
 
-struct Similarity
-  spelling: f64
-  phonetic: f64
-  score: f64
+pub struct Similarity
+  pub spelling: f64
+  pub phonetic: f64
+  pub score: f64
 
-struct RomHashes
-  crc32: String
-  md5: String
-  sha1: String
-  sha256: String
-  byte_size: i64
-  header_stripped: i64
+pub struct RomHashes
+  pub crc32: String
+  pub md5: String
+  pub sha1: String
+  pub sha256: String
+  pub byte_size: i64
+  pub header_stripped: i64
 
-struct DatRomEntry
-  name: String
-  size: i64
-  crc32: String
-  md5: String
-  sha1: String
+pub struct DatRomEntry
+  pub name: String
+  pub size: i64
+  pub crc32: String
+  pub md5: String
+  pub sha1: String
 
-struct ScannedRom
-  path: String
-  filename: String
-  size: i64
-  crc32: String
-  md5: String
-  sha1: String
-  matched_game_id: String
-  matched_title: String
-  matched_platform: String
-  match_method: String
+pub struct ScannedRom
+  pub path: String
+  pub filename: String
+  pub size: i64
+  pub crc32: String
+  pub md5: String
+  pub sha1: String
+  pub matched_game_id: String
+  pub matched_title: String
+  pub matched_platform: String
+  pub match_method: String
 
 ## ============================================================================
 ## 1. Canonical Key Normalization & Stable IDs (ported from lunchpail-db/src/ids.rs)
 ## ============================================================================
 
-def is_alnum_byte b:i64 -> bool
+pub def is_alnum_byte b:i64 -> bool
   (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
 
-def is_digit_byte b:i64 -> bool
+pub def is_digit_byte b:i64 -> bool
   b >= 48 and b <= 57
 
-def to_lower_byte b:i64 -> i64
+pub def to_lower_byte b:i64 -> i64
   if b >= 65 and b <= 90
     return b + 32
   b
 
-def normalize_key value:String -> String
+pub def normalize_key value:String -> String
   trimmed = value.trim
   mut result = ""
   mut sep_pending = false
@@ -86,7 +86,7 @@ def normalize_key value:String -> String
     result = result[1:result.length]
   result
 
-def stable_id kind:String key:String -> String
+pub def stable_id kind:String key:String -> String
   # Deterministic namespaced ID matching lunchpail-db::ids::stable_id contract
   "$kind:${hash.ca_hash_128 "lunchpail:v5:$kind:$key"}"
 
@@ -94,7 +94,7 @@ def stable_id kind:String key:String -> String
 ## 2. Region Priority & Bitmasks (ported from lunchpail-app/src/region_priority.rs)
 ## ============================================================================
 
-def default_region_priority -> Array[String]
+pub def default_region_priority -> Array[String]
   [
     "USA", "Japan", "Asia", "World", "Europe", "Australia", "Canada", "Brazil",
     "Korea", "China", "France", "Germany", "Italy", "Spain", "United Kingdom",
@@ -104,7 +104,7 @@ def default_region_priority -> Array[String]
     "Oceania", "Unknown", ""
   ]
 
-def canonical_region region:String -> String
+pub def canonical_region region:String -> String
   lo = region.trim.to_lower
   if lo == "usa" or lo == "us" or lo == "u.s." or lo == "u.s.a." or lo == "united states" or lo == "north america"
     return "USA"
@@ -178,7 +178,7 @@ def canonical_region region:String -> String
     return "Unknown"
   ""
 
-def region_bit region:String -> i64
+pub def region_bit region:String -> i64
   canon = canonical_region region
   if canon.is_empty
     return 0
@@ -190,7 +190,7 @@ def region_bit region:String -> i64
     i += 1
   0
 
-def split_region_tokens raw:String -> Array[String]
+pub def split_region_tokens raw:String -> Array[String]
   mut out: Array[String] = []
   mut cur = ""
   mut i: i64 = 0
@@ -209,13 +209,13 @@ def split_region_tokens raw:String -> Array[String]
     out.push t_end
   out
 
-def regions_mask value:String -> i64
+pub def regions_mask value:String -> i64
   mut mask: i64 = 0
   for tok in (split_region_tokens value)
     mask = mask | (region_bit tok)
   mask
 
-def effective_region_priority custom_order:Array[String] -> Array[String]
+pub def effective_region_priority custom_order:Array[String] -> Array[String]
   mut order: Array[String] = []
   for r in custom_order
     c = canonical_region r
@@ -237,7 +237,7 @@ def effective_region_priority custom_order:Array[String] -> Array[String]
       order.push d
   order
 
-def priority_for_region region:String custom_order:Array[String] -> i64
+pub def priority_for_region region:String custom_order:Array[String] -> i64
   order = effective_region_priority custom_order
   t = region.trim
   if t.is_empty
@@ -265,7 +265,7 @@ def priority_for_region region:String custom_order:Array[String] -> i64
 ## 3. Phonetic & Damerau-Levenshtein Title Similarity (ported from title_match.rs)
 ## ============================================================================
 
-def title_words text:String -> Array[String]
+pub def title_words text:String -> Array[String]
   mut out: Array[String] = []
   mut cur = ""
   mut i: i64 = 0
@@ -282,7 +282,7 @@ def title_words text:String -> Array[String]
     out.push cur
   out
 
-def title_key text:String -> String
+pub def title_key text:String -> String
   mut out = ""
   for w in (title_words text)
     if w == "brothers"
@@ -291,7 +291,7 @@ def title_key text:String -> String
       out += w
   out
 
-def damerau_distance a:String b:String -> i64
+pub def damerau_distance a:String b:String -> i64
   na = a.length
   nb = b.length
   if na == 0
@@ -338,7 +338,7 @@ def damerau_distance a:String b:String -> i64
     i += 1
   prev[nb]
 
-def phonetic_code text:String -> String
+pub def phonetic_code text:String -> String
   mut out = ""
   mut i: i64 = 0
   n = text.length
@@ -379,7 +379,7 @@ def phonetic_code text:String -> String
     i += adv
   out
 
-def title_similarity left:String right:String -> Similarity
+pub def title_similarity left:String right:String -> Similarity
   ka = title_key left
   kb = title_key right
   if ka.is_empty or kb.is_empty
@@ -415,17 +415,17 @@ def title_similarity left:String right:String -> Similarity
 ## 4. Real ROM Hashing: Pure-BenLang IEEE 802.3 CRC32 + libcrypto.so.3 MD5/SHA1/SHA256
 ## ============================================================================
 
-def byte_to_hex b:i64 -> String
+pub def byte_to_hex b:i64 -> String
   digits = "0123456789abcdef"
   hi = (b >> 4) & 15
   lo = b & 15
   "${str_from_byte (str_byte_at digits hi)}${str_from_byte (str_byte_at digits lo)}"
 
-def u32_to_hex v:i64 -> String
+pub def u32_to_hex v:i64 -> String
   "${byte_to_hex ((v >> 24) & 255)}${byte_to_hex ((v >> 16) & 255)}${byte_to_hex ((v >> 8) & 255)}${byte_to_hex (v & 255)}"
 
 ## Pure-BenLang IEEE 802.3 CRC32 (polynomial 0xEDB88320).
-def crc32_bytes data:Array[i64] -> i64
+pub def crc32_bytes data:Array[i64] -> i64
   mut crc: i64 = 4294967295
   mut i: i64 = 0
   while i < data.length
@@ -440,7 +440,7 @@ def crc32_bytes data:Array[i64] -> i64
     i += 1
   (crc ^ 4294967295) & 4294967295
 
-def crc32_ptr ptr:i64 len:i64 -> i64
+pub def crc32_ptr ptr:i64 len:i64 -> i64
   mut crc: i64 = 4294967295
   if ptr == 0 or len <= 0
     return 0
@@ -459,10 +459,10 @@ def crc32_ptr ptr:i64 len:i64 -> i64
       i += 1
   (crc ^ 4294967295) & 4294967295
 
-def crc32_hex data:Array[i64] -> String
+pub def crc32_hex data:Array[i64] -> String
   u32_to_hex (crc32_bytes data)
 
-def open_libcrypto -> i64
+pub def open_libcrypto -> i64
   mut h: i64 = 0
   unsafe
     h = ffi.dlopen "libcrypto.so.3"
@@ -472,7 +472,7 @@ def open_libcrypto -> i64
       h = ffi.dlopen "libcrypto.so.1.1"
   h
 
-def digest_ptr_libcrypto algo:String data_ptr:i64 data_len:i64 -> String
+pub def digest_ptr_libcrypto algo:String data_ptr:i64 data_len:i64 -> String
   mut out_len: i64 = 20
   mut sym_name = "SHA1"
   if algo == "md5"
@@ -501,7 +501,7 @@ def digest_ptr_libcrypto algo:String data_ptr:i64 data_len:i64 -> String
 
 ## Computes CRC32, MD5, SHA1, and SHA256 for a file on disk.
 ## If `strip_copier_header` is true, strips 16-byte iNES ("NES\x1a") or 512-byte SNES copier headers for No-Intro DAT parity.
-def hash_rom_file path:String strip_copier_header:bool -> RomHashes
+pub def hash_rom_file path:String strip_copier_header:bool -> RomHashes
   empty = RomHashes { crc32: "", md5: "", sha1: "", sha256: "", byte_size: 0, header_stripped: 0 }
   if not (fs.path_exists path)
     return empty
@@ -554,7 +554,7 @@ def hash_rom_file path:String strip_copier_header:bool -> RomHashes
 ## 5. DAT (No-Intro / Redump / MAME XML) Parser & Recursive ROM Scanner
 ## ============================================================================
 
-def extract_xml_attr line:String attr:String -> String
+pub def extract_xml_attr line:String attr:String -> String
   needle = "$attr=\""
   n = line.length
   nl = needle.length
@@ -569,7 +569,7 @@ def extract_xml_attr line:String attr:String -> String
     i += 1
   ""
 
-def parse_dat_entries dat_text:String -> Array[DatRomEntry]
+pub def parse_dat_entries dat_text:String -> Array[DatRomEntry]
   mut out: Array[DatRomEntry] = []
   for raw_line in (dat_text.split "\n")
     t = raw_line.trim
@@ -589,7 +589,7 @@ def parse_dat_entries dat_text:String -> Array[DatRomEntry]
         })
   out
 
-def is_rom_extension fname:String -> bool
+pub def is_rom_extension fname:String -> bool
   lo = fname.to_lower
   exts = [
     ".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba",
@@ -602,7 +602,7 @@ def is_rom_extension fname:String -> bool
       return true
   false
 
-def last_dot_index s:String -> i64
+pub def last_dot_index s:String -> i64
   mut i: i64 = s.length - 1
   while i >= 0
     if (str_byte_at s i) == 46
@@ -610,10 +610,10 @@ def last_dot_index s:String -> i64
     i -= 1
   -1
 
-def sql_escape s:String -> String
+pub def sql_escape s:String -> String
   s.replace "'" "''"
 
-def collect_rom_files_rec dir:String depth:i64 inout acc:Array[String] -> ()
+pub def collect_rom_files_rec dir:String depth:i64 inout acc:Array[String] -> ()
   if depth > 4 or (not (fs.path_exists dir))
     return ()
   for entry in (fs.list_dir dir)
@@ -625,7 +625,7 @@ def collect_rom_files_rec dir:String depth:i64 inout acc:Array[String] -> ()
     elif is_rom_extension entry
       acc.push full
 
-def scan_rom_directory dir:String catalog_db:String state_db:String -> Array[ScannedRom]
+pub def scan_rom_directory dir:String catalog_db:String state_db:String -> Array[ScannedRom]
   mut results: Array[ScannedRom] = []
   if dir.is_empty or (not (fs.path_exists dir))
     return results
@@ -716,7 +716,7 @@ def scan_rom_directory dir:String catalog_db:String state_db:String -> Array[Sca
   results
 
 @test
-def test_ids_region_and_rom_hash -> ()
+pub def test_ids_region_and_rom_hash -> ()
   assert_eq (normalize_key "  Nintendo  3DS  ") "nintendo-3ds"
   assert_eq (normalize_key "MSX2+") "msx2-plus"
   assert_eq (canonical_region "North America") "USA"

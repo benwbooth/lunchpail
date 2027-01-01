@@ -7,30 +7,30 @@ import fs
 import string
 import ui_canvas
 
-struct DecodedImage
-  ok: bool
-  width: i64
-  height: i64
-  format: String
-  byte_len: i64
+pub struct DecodedImage
+  pub ok: bool
+  pub width: i64
+  pub height: i64
+  pub format: String
+  pub byte_len: i64
 
-struct ArtworkCandidate
-  path: String
-  provider: String
-  kind: String
+pub struct ArtworkCandidate
+  pub path: String
+  pub provider: String
+  pub kind: String
 
-struct CachedArtworkLookup
-  exact_cands: Array[ArtworkCandidate]
-  fallback_cands: Array[ArtworkCandidate]
+pub struct CachedArtworkLookup
+  pub exact_cands: Array[ArtworkCandidate]
+  pub fallback_cands: Array[ArtworkCandidate]
 
-static mut G_ARTWORK_CACHE: Dict[String, CachedArtworkLookup] = Dict.new
-static mut G_ASSETS_PLATFORMS_DIR: String = ""
-static mut G_ASSETS_PLATFORMS_RESOLVED: bool = false
+pub static mut G_ARTWORK_CACHE: Dict[String, CachedArtworkLookup] = Dict.new
+pub static mut G_ASSETS_PLATFORMS_DIR: String = ""
+pub static mut G_ASSETS_PLATFORMS_RESOLVED: bool = false
 
 ## Stable media ID matching original Rust crates/lunchpail-app/src/catalog.rs:34-46.
 ## Real LaunchBox IDs (> 0) pass through unchanged; rows without a LaunchBox ID get
 ## a deterministic 52-bit synthetic ID in [1 << 51, 1 << 52) using 64-bit FNV-1a over game_uid UTF-8 bytes.
-def stable_media_id launchbox_db_id:i64 game_uid:String -> i64
+pub def stable_media_id launchbox_db_id:i64 game_uid:String -> i64
   if launchbox_db_id > 0
     return launchbox_db_id
   # 0xcbf2_9ce4_8422_2325 as signed two's-complement i64 = -3750763034362895579
@@ -48,7 +48,7 @@ def stable_media_id launchbox_db_id:i64 game_uid:String -> i64
     i += 1
   synth_marker | (h & synth_mask)
 
-def open_cairo -> i64
+pub def open_cairo -> i64
   mut h: i64 = 0
   unsafe
     h = ffi.dlopen "libcairo.so.2"
@@ -56,7 +56,7 @@ def open_cairo -> i64
       h = ffi.dlopen "libcairo.so"
   h
 
-def open_turbojpeg -> i64
+pub def open_turbojpeg -> i64
   mut h: i64 = 0
   unsafe
     h = ffi.dlopen "libturbojpeg.so.0"
@@ -66,7 +66,7 @@ def open_turbojpeg -> i64
 
 ## Sniffs real image format by reading file header magic bytes (PNG, JPEG, WebP).
 ## Returns "png", "jpeg", "webp", or "" if unrecognized / empty / HTML error page.
-def sniff_image_format path:String -> String
+pub def sniff_image_format path:String -> String
   if path.is_empty or (not (fs.path_exists path))
     return ""
   mut fmt = ""
@@ -108,7 +108,7 @@ def sniff_image_format path:String -> String
         _ = ffi.call1 fn_close fd
   fmt
 
-def alpha_blend_bgra dst_px:i64 dst_off:i64 sb:i64 sg:i64 sr:i64 sa:i64 -> ()
+pub def alpha_blend_bgra dst_px:i64 dst_off:i64 sb:i64 sg:i64 sr:i64 sa:i64 -> ()
   if sa <= 0
     return ()
   unsafe
@@ -130,7 +130,7 @@ def alpha_blend_bgra dst_px:i64 dst_off:i64 sb:i64 sg:i64 sr:i64 sa:i64 -> ()
       ffi.write_u8 dst_px (dst_off + 2) or_v
       ffi.write_u8 dst_px (dst_off + 3) 255
 
-def blit_bgra_fit canvas_id:i64 src_ptr:i64 iw:i64 ih:i64 stride:i64 premul:bool lx:i64 ly:i64 lw:i64 lh:i64 -> bool
+pub def blit_bgra_fit canvas_id:i64 src_ptr:i64 iw:i64 ih:i64 stride:i64 premul:bool lx:i64 ly:i64 lw:i64 lh:i64 -> bool
   if src_ptr == 0 or iw <= 0 or ih <= 0 or lw <= 0 or lh <= 0
     return false
   px = ui_canvas.canvas_pixels_ptr canvas_id
@@ -203,7 +203,7 @@ def blit_bgra_fit canvas_id:i64 src_ptr:i64 iw:i64 ih:i64 stride:i64 premul:bool
   true
 
 ## Probes and decodes a PNG image via libcairo.so.2 FFI; if canvas_id > 0, blits into (lx, ly, lw, lh).
-def decode_and_blit_png canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
+pub def decode_and_blit_png canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
   empty_img = DecodedImage { ok: false, width: 0, height: 0, format: "png", byte_len: 0 }
   if path.is_empty or (not (fs.path_exists path))
     return empty_img
@@ -239,7 +239,7 @@ def decode_and_blit_png canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 ->
   res
 
 ## Probes and decodes a JPEG image via libturbojpeg.so.0 FFI; if canvas_id > 0, blits into (lx, ly, lw, lh).
-def decode_and_blit_jpeg canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
+pub def decode_and_blit_jpeg canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
   empty_img = DecodedImage { ok: false, width: 0, height: 0, format: "jpeg", byte_len: 0 }
   if path.is_empty or (not (fs.path_exists path))
     return empty_img
@@ -306,7 +306,7 @@ def decode_and_blit_jpeg canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -
 
 ## Unified artwork decoder: sniffs magic bytes first (handles misnamed .png/.jpg files cleanly),
 ## then dispatches PNG -> libcairo.so.2, JPEG -> libturbojpeg.so.0.
-def draw_artwork_file canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
+pub def draw_artwork_file canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> DecodedImage
   fmt = sniff_image_format path
   if fmt == "png"
     return decode_and_blit_png canvas_id path lx ly lw lh
@@ -321,7 +321,7 @@ def draw_artwork_file canvas_id:i64 path:String lx:i64 ly:i64 lw:i64 lh:i64 -> D
 
 ## ── Artwork Kind & Provider Semantics (matching original Rust media.rs) ──────
 
-def canonical_artwork_kind raw:String -> String
+pub def canonical_artwork_kind raw:String -> String
   k = raw.trim.to_lower.replace "_" "-"
   if k.is_empty or k == "box-front" or k == "boxfront" or k == "cover"
     return "box-front"
@@ -355,7 +355,7 @@ def canonical_artwork_kind raw:String -> String
     return "game-over-screen"
   "box-front"
 
-def artwork_cache_stem kind:String -> String
+pub def artwork_cache_stem kind:String -> String
   ck = canonical_artwork_kind kind
   if ck == "box-front"
     return "box-front"
@@ -389,7 +389,7 @@ def artwork_cache_stem kind:String -> String
     return "screenshot-game-over"
   "box-front"
 
-def artwork_fallback_kinds kind:String -> Array[String]
+pub def artwork_fallback_kinds kind:String -> Array[String]
   ck = canonical_artwork_kind kind
   if ck == "box-front"
     return ["box-front", "box-3d", "flyer", "screenshot", "title-screen", "clear-logo"]
@@ -423,10 +423,10 @@ def artwork_fallback_kinds kind:String -> Array[String]
     return ["game-over-screen", "title-screen", "screenshot"]
   ["box-front", "box-3d", "flyer", "screenshot", "title-screen", "clear-logo"]
 
-def provider_priority -> Array[String]
+pub def provider_priority -> Array[String]
   ["local", "launchbox", "libretro", "steamgriddb", "igdb", "minerva", "emumovies", "screenscraper", "websearch"]
 
-def provider_display_name provider:String -> String
+pub def provider_display_name provider:String -> String
   if provider == "selected"
     return "Your selection"
   if provider == "local"
@@ -451,14 +451,14 @@ def provider_display_name provider:String -> String
     return "Platform icon"
   ""
 
-def media_root_dir -> String
+pub def media_root_dir -> String
   override = env.get_env_or "LUNCHPAIL_MEDIA_DIRECTORY" ""
   if not override.is_empty
     return override
   home = env.get_env_or "HOME" "/tmp"
   "$home/.local/share/lunchpail/media"
 
-def assets_platforms_dir -> String
+pub def assets_platforms_dir -> String
   if G_ASSETS_PLATFORMS_RESOLVED
     return G_ASSETS_PLATFORMS_DIR
   G_ASSETS_PLATFORMS_RESOLVED = true
@@ -483,7 +483,7 @@ def assets_platforms_dir -> String
     return G_ASSETS_PLATFORMS_DIR
   ""
 
-def platform_png_alias platform:String -> String
+pub def platform_png_alias platform:String -> String
   if platform == "Arduboy Inc - Arduboy"
     return "Arduboy.png"
   if platform == "Atari - 8-bit Family"
@@ -527,7 +527,7 @@ def platform_png_alias platform:String -> String
   ""
 
 ## Always returns an absolute path to a platform PNG or "" if none exists.
-def resolve_platform_artwork_path platform:String -> String
+pub def resolve_platform_artwork_path platform:String -> String
   if platform.is_empty
     return ""
   pdir = assets_platforms_dir
@@ -549,13 +549,13 @@ def resolve_platform_artwork_path platform:String -> String
     return alt_p
   ""
 
-def _push_unique_cand inout out:Array[ArtworkCandidate] path:String provider:String kind:String -> ()
+pub def _push_unique_cand inout out:Array[ArtworkCandidate] path:String provider:String kind:String -> ()
   for ex in out
     if ex.path == path
       return ()
   out.push (ArtworkCandidate { path: path, provider: provider, kind: kind })
 
-def _scan_dir_for_kind base_dir:String ck:String inout out:Array[ArtworkCandidate] -> ()
+pub def _scan_dir_for_kind base_dir:String ck:String inout out:Array[ArtworkCandidate] -> ()
   if base_dir.is_empty or (not (fs.path_exists base_dir))
     return ()
   stem = artwork_cache_stem ck
@@ -575,7 +575,7 @@ def _scan_dir_for_kind base_dir:String ck:String inout out:Array[ArtworkCandidat
       _push_unique_cand out dc "local" ck
       break
 
-def _scan_exact_uncached game_id:String media_id:i64 ck:String -> Array[ArtworkCandidate]
+pub def _scan_exact_uncached game_id:String media_id:i64 ck:String -> Array[ArtworkCandidate]
   mut out: Array[ArtworkCandidate] = []
   root = media_root_dir
   if media_id > 0
@@ -608,12 +608,12 @@ def _scan_exact_uncached game_id:String media_id:i64 ck:String -> Array[ArtworkC
             _push_unique_cand out lc prov ck
   out
 
-def _cache_key media_id:i64 game_id:String ck:String -> String
+pub def _cache_key media_id:i64 game_id:String ck:String -> String
   if media_id > 0
     return "$media_id|$ck"
   "g:$game_id|$ck"
 
-def invalidate_media_cache media_id:i64 -> ()
+pub def invalidate_media_cache media_id:i64 -> ()
   if media_id <= 0
     G_ARTWORK_CACHE = Dict.new
     return ()
@@ -625,10 +625,10 @@ def invalidate_media_cache media_id:i64 -> ()
   for dk in drop
     G_ARTWORK_CACHE.delete dk
 
-def clear_media_cache -> ()
+pub def clear_media_cache -> ()
   G_ARTWORK_CACHE = Dict.new
 
-def _get_cached_lookup game_id:String media_id:i64 kind:String -> CachedArtworkLookup
+pub def _get_cached_lookup game_id:String media_id:i64 kind:String -> CachedArtworkLookup
   ck = canonical_artwork_kind kind
   key = _cache_key media_id game_id ck
   if G_ARTWORK_CACHE.contains key
@@ -647,14 +647,14 @@ def _get_cached_lookup game_id:String media_id:i64 kind:String -> CachedArtworkL
   G_ARTWORK_CACHE[key] = entry
   entry
 
-def exact_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
+pub def exact_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
   (_get_cached_lookup game_id media_id kind).exact_cands
 
-def fallback_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
+pub def fallback_artwork_candidates game_id:String media_id:i64 kind:String -> Array[ArtworkCandidate]
   (_get_cached_lookup game_id media_id kind).fallback_cands
 
 ## Thread-safe uncached exact artwork lookup (safe to call from background worker threads).
-def resolve_exact_artwork_path_uncached game_id:String media_id:i64 kind:String -> String
+pub def resolve_exact_artwork_path_uncached game_id:String media_id:i64 kind:String -> String
   ck = canonical_artwork_kind kind
   cands = _scan_exact_uncached game_id media_id ck
   if cands.length > 0
@@ -662,26 +662,26 @@ def resolve_exact_artwork_path_uncached game_id:String media_id:i64 kind:String 
   ""
 
 ## Returns exact game artwork path for (game_id, media_id, kind) or "" (never falls back to other kinds or platform PNG).
-def resolve_exact_artwork_path game_id:String media_id:i64 kind:String -> String
+pub def resolve_exact_artwork_path game_id:String media_id:i64 kind:String -> String
   cands = exact_artwork_candidates game_id media_id kind
   if cands.length > 0
     return cands[0].path
   ""
 
 ## Returns best game artwork path (requested kind -> fallback kinds -> platform PNG fallback).
-def resolve_artwork_path game_id:String media_id:i64 platform:String kind:String -> String
+pub def resolve_artwork_path game_id:String media_id:i64 platform:String kind:String -> String
   cands = fallback_artwork_candidates game_id media_id kind
   if cands.length > 0
     return cands[0].path
   resolve_platform_artwork_path platform
 
-def resolve_artwork_source game_id:String media_id:i64 kind:String -> String
+pub def resolve_artwork_source game_id:String media_id:i64 kind:String -> String
   cands = fallback_artwork_candidates game_id media_id kind
   if cands.length > 0
     return provider_display_name cands[0].provider
   ""
 
-def path_to_file_url path:String -> String
+pub def path_to_file_url path:String -> String
   if path.is_empty
     return ""
   if path.starts_with "file://"
@@ -694,9 +694,9 @@ def path_to_file_url path:String -> String
   "file://$path"
 
 ## Backward-compatible wrappers (always return absolute paths).
-def resolve_game_artwork_path_lb game_id:String launchbox_id:i64 platform:String -> String
+pub def resolve_game_artwork_path_lb game_id:String launchbox_id:i64 platform:String -> String
   mid = stable_media_id launchbox_id game_id
   resolve_artwork_path game_id mid platform "box-front"
 
-def resolve_game_artwork_path game_id:String platform:String -> String
+pub def resolve_game_artwork_path game_id:String platform:String -> String
   resolve_game_artwork_path_lb game_id 0 platform

@@ -18,30 +18,30 @@ import ui_js
 ## 1. SaveSyncModel
 ## ============================================================================
 
-struct SaveFileVer
-  exists: bool
-  path: String
-  mtime_ms: i64
-  size: i64
-  sha256: String
+pub struct SaveFileVer
+  pub exists: bool
+  pub path: String
+  pub mtime_ms: i64
+  pub size: i64
+  pub sha256: String
 
-struct SaveConflictItem
-  key: String
-  local: SaveFileVer
-  remote: SaveFileVer
-  choice: String
+pub struct SaveConflictItem
+  pub key: String
+  pub local: SaveFileVer
+  pub remote: SaveFileVer
+  pub choice: String
 
-struct RemoteDeviceHead
-  device_id: String
-  updated_unix_ms: i64
-  manifest_id: String
+pub struct RemoteDeviceHead
+  pub device_id: String
+  pub updated_unix_ms: i64
+  pub manifest_id: String
 
-static mut G_SSYNC_CONFLICTS: Array[SaveConflictItem] = []
-static mut G_SSYNC_DEVICES: Array[RemoteDeviceHead] = []
-static mut G_SSYNC_CUR_EMU: String = ""
-static mut G_SSYNC_CUR_PLAT: String = ""
+pub static mut G_SSYNC_CONFLICTS: Array[SaveConflictItem] = []
+pub static mut G_SSYNC_DEVICES: Array[RemoteDeviceHead] = []
+pub static mut G_SSYNC_CUR_EMU: String = ""
+pub static mut G_SSYNC_CUR_PLAT: String = ""
 
-def _ssync_local_save_dir emu:String plat:String -> String
+pub def _ssync_local_save_dir emu:String plat:String -> String
   home = env.get_env_or "HOME" "/tmp"
   override = env.get_env_or "LUNCHPAIL_SAVES_DIR" ""
   if not override.is_empty
@@ -56,13 +56,13 @@ def _ssync_local_save_dir emu:String plat:String -> String
       return sub
   lp
 
-def _ssync_remote_backup_dir root:String emu:String plat:String -> String
+pub def _ssync_remote_backup_dir root:String emu:String plat:String -> String
   base = if root.trim.is_empty then "${aux_common.data_root_dir}/save-backups" else root.trim
   e_slug = if emu.trim.is_empty then "default" else (rom_hash_scan.normalize_key emu)
   p_slug = if plat.trim.is_empty then "all" else (rom_hash_scan.normalize_key plat)
   "$base/$e_slug/$p_slug"
 
-def _ssync_scan_dir dir:String -> Dict[String, SaveFileVer]
+pub def _ssync_scan_dir dir:String -> Dict[String, SaveFileVer]
   mut m: Dict[String, SaveFileVer] = Dict.new
   if dir.is_empty or (not (fs.path_exists dir))
     return m
@@ -82,12 +82,12 @@ def _ssync_scan_dir dir:String -> Dict[String, SaveFileVer]
       m[entry] = SaveFileVer { exists: true, path: full, mtime_ms: mt, size: sz, sha256: sha }
   m
 
-def _ssync_ver_json v:SaveFileVer -> String
+pub def _ssync_ver_json v:SaveFileVer -> String
   if not v.exists
     return "{\"exists\":false}"
   "{\"exists\":true,\"modified_unix_ms\":${v.mtime_ms},\"size\":${v.size},\"sha256\":${aux_common.json_str v.sha256}}"
 
-def _ssync_sync_counts obj:i64 -> ()
+pub def _ssync_sync_counts obj:i64 -> ()
   mut ch_n: i64 = 0
   for c in G_SSYNC_CONFLICTS
     if not c.choice.is_empty
@@ -97,7 +97,7 @@ def _ssync_sync_counts obj:i64 -> ()
   aux_common.set_int obj "remote_device_count" G_SSYNC_DEVICES.length
   _ = aux_common.bump_rev obj "revision"
 
-def ssync_initialize r:ui_js.HostReq -> ui_js.Val
+pub def ssync_initialize r:ui_js.HostReq -> ui_js.Val
   prov = aux_common.kv_get "save_sync.provider" ""
   root = aux_common.kv_get "save_sync.local_folder_root" ""
   auto_on = aux_common.kv_get_bool "save_sync.automatic" false
@@ -114,7 +114,7 @@ def ssync_initialize r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.bump_rev r.h "revision"
   ui_js.Val.Undef
 
-def ssync_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
+pub def ssync_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   prov = (aux_common.arg_str r 0 "local_folder").trim.to_lower
   tok = (aux_common.arg_str r 1 "").trim
@@ -161,7 +161,7 @@ def ssync_save_and_test_credentials r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ssync_choose_local_folder r:ui_js.HostReq -> ui_js.Val
+pub def ssync_choose_local_folder r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   aux_common.set_bool obj "busy" true
   work = fn () -> ()
@@ -177,7 +177,7 @@ def ssync_choose_local_folder r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ssync_test_saved_connection r:ui_js.HostReq -> ui_js.Val
+pub def ssync_test_saved_connection r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   prov = aux_common.kv_get "save_sync.provider" ""
   root = aux_common.kv_get "save_sync.local_folder_root" ""
@@ -204,7 +204,7 @@ def ssync_test_saved_connection r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ssync_clear_credentials r:ui_js.HostReq -> ui_js.Val
+pub def ssync_clear_credentials r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.kv_del "save_sync.provider"
   _ = aux_common.kv_del "save_sync.access_token"
   _ = aux_common.kv_del "save_sync.refresh_token"
@@ -219,7 +219,7 @@ def ssync_clear_credentials r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.bump_rev r.h "revision"
   ui_js.Val.Undef
 
-def ssync_set_automatic r:ui_js.HostReq -> ui_js.Val
+pub def ssync_set_automatic r:ui_js.HostReq -> ui_js.Val
   en = aux_common.arg_bool r 0 false
   _ = aux_common.kv_set_bool "save_sync.automatic" en
   aux_common.set_bool r.h "automatic_enabled" en
@@ -227,7 +227,7 @@ def ssync_set_automatic r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.bump_rev r.h "revision"
   ui_js.Val.Undef
 
-def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
+pub def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   emu = (aux_common.arg_str r 0 "").trim
   plat = (aux_common.arg_str r 1 "").trim
@@ -292,14 +292,14 @@ def ssync_begin_sync r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ssync_conflict_json r:ui_js.HostReq -> ui_js.Val
+pub def ssync_conflict_json r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   if i < 0 or i >= G_SSYNC_CONFLICTS.length
     return ui_js.str "{}"
   c = G_SSYNC_CONFLICTS[i]
   ui_js.str "{\"key\":${aux_common.json_str c.key},\"local\":${_ssync_ver_json c.local},\"remote\":${_ssync_ver_json c.remote},\"choice\":${aux_common.json_str c.choice}}"
 
-def ssync_choose_conflict r:ui_js.HostReq -> ui_js.Val
+pub def ssync_choose_conflict r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   ch = (aux_common.arg_str r 1 "").trim.to_lower
   if i >= 0 and i < G_SSYNC_CONFLICTS.length
@@ -309,7 +309,7 @@ def ssync_choose_conflict r:ui_js.HostReq -> ui_js.Val
     _ssync_sync_counts r.h
   ui_js.Val.Undef
 
-def ssync_apply_choices r:ui_js.HostReq -> ui_js.Val
+pub def ssync_apply_choices r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   items = G_SSYNC_CONFLICTS
   if items.length == 0
@@ -340,21 +340,21 @@ def ssync_apply_choices r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ssync_cancel_conflicts r:ui_js.HostReq -> ui_js.Val
+pub def ssync_cancel_conflicts r:ui_js.HostReq -> ui_js.Val
   G_SSYNC_CONFLICTS = []
   aux_common.set_str r.h "status" "ready"
   aux_common.set_str r.h "message" "Cancelled save conflict resolution."
   _ssync_sync_counts r.h
   ui_js.Val.Undef
 
-def ssync_remote_device_json r:ui_js.HostReq -> ui_js.Val
+pub def ssync_remote_device_json r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   if i < 0 or i >= G_SSYNC_DEVICES.length
     return ui_js.str "{}"
   d = G_SSYNC_DEVICES[i]
   ui_js.str "{\"device_id\":${aux_common.json_str d.device_id},\"updated_unix_ms\":${d.updated_unix_ms},\"manifest_id\":${aux_common.json_str d.manifest_id}}"
 
-def ssync_backup_location_json r:ui_js.HostReq -> ui_js.Val
+pub def ssync_backup_location_json r:ui_js.HostReq -> ui_js.Val
   emu = aux_common.arg_str r 0 ""
   plat = aux_common.arg_str r 1 ""
   prov = aux_common.kv_get "save_sync.provider" ""
@@ -366,7 +366,7 @@ def ssync_backup_location_json r:ui_js.HostReq -> ui_js.Val
   loc_s = if is_loc then "true" else "false"
   ui_js.str "{\"configured\":true,\"provider\":${aux_common.json_str prov},\"local\":$loc_s,\"path\":${aux_common.json_str p}}"
 
-def ssync_choose_remote_device r:ui_js.HostReq -> ui_js.Val
+pub def ssync_choose_remote_device r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   if i >= 0 and i < G_SSYNC_DEVICES.length
     d = G_SSYNC_DEVICES[i]
@@ -376,7 +376,7 @@ def ssync_choose_remote_device r:ui_js.HostReq -> ui_js.Val
     _ = aux_common.bump_rev r.h "revision"
   ui_js.Val.Undef
 
-def ssync_cancel_remote_device_selection r:ui_js.HostReq -> ui_js.Val
+pub def ssync_cancel_remote_device_selection r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "status" "ready"
   aux_common.set_str r.h "message" "Cancelled remote device selection."
   _ = aux_common.bump_rev r.h "revision"
@@ -386,27 +386,27 @@ def ssync_cancel_remote_device_selection r:ui_js.HostReq -> ui_js.Val
 ## 2. GameModsModel
 ## ============================================================================
 
-struct ModPatchEntry
-  name: String
-  file: String
-  sha256: String
-  format: String
-  enabled: bool
-  source_url: String
-  source_name: String
+pub struct ModPatchEntry
+  pub name: String
+  pub file: String
+  pub sha256: String
+  pub format: String
+  pub enabled: bool
+  pub source_url: String
+  pub source_name: String
 
-struct ModCheatEntry
-  name: String
-  code: String
-  enabled: bool
+pub struct ModCheatEntry
+  pub name: String
+  pub code: String
+  pub enabled: bool
 
-static mut G_MOD_GAME_UID: String = ""
-static mut G_MOD_PATCHES: Array[ModPatchEntry] = []
-static mut G_MOD_CHEATS: Array[ModCheatEntry] = []
-static mut G_MOD_CHEATS_ENABLED: bool = false
-static mut G_MOD_BASE_SHA256: String = ""
+pub static mut G_MOD_GAME_UID: String = ""
+pub static mut G_MOD_PATCHES: Array[ModPatchEntry] = []
+pub static mut G_MOD_CHEATS: Array[ModCheatEntry] = []
+pub static mut G_MOD_CHEATS_ENABLED: bool = false
+pub static mut G_MOD_BASE_SHA256: String = ""
 
-def _mods_profile_to_json -> String
+pub def _mods_profile_to_json -> String
   mut p_arr: Array[String] = []
   for p in G_MOD_PATCHES
     en = if p.enabled then "true" else "false"
@@ -418,7 +418,7 @@ def _mods_profile_to_json -> String
   ce = if G_MOD_CHEATS_ENABLED then "true" else "false"
   "{\"patches\":[${p_arr.join ","}],\"cheats_enabled\":$ce,\"cheats\":[${c_arr.join ","}],\"base_sha256\":${aux_common.json_str G_MOD_BASE_SHA256}}"
 
-def _mods_parse_profile raw:String -> ()
+pub def _mods_parse_profile raw:String -> ()
   G_MOD_PATCHES = []
   G_MOD_CHEATS = []
   G_MOD_CHEATS_ENABLED = aux_common.json_get_bool raw "cheats_enabled" false
@@ -448,7 +448,7 @@ def _mods_parse_profile raw:String -> ()
         })
     Err _ -> ()
 
-def _mods_save_and_publish obj:i64 msg:String -> ()
+pub def _mods_save_and_publish obj:i64 msg:String -> ()
   pj = _mods_profile_to_json
   if not G_MOD_GAME_UID.is_empty
     mut db = aux_common.open_aux_db
@@ -460,7 +460,7 @@ def _mods_save_and_publish obj:i64 msg:String -> ()
   if not msg.is_empty
     aux_common.set_str obj "message" msg
 
-def _mods_load_for_game obj:i64 gid:String -> ()
+pub def _mods_load_for_game obj:i64 gid:String -> ()
   G_MOD_GAME_UID = gid
   mut raw = "{\"patches\":[],\"cheats_enabled\":false,\"cheats\":[],\"base_sha256\":\"\"}"
   if not gid.is_empty
@@ -474,21 +474,21 @@ def _mods_load_for_game obj:i64 gid:String -> ()
   aux_common.set_str obj "profile_json" _mods_profile_to_json
   aux_common.set_bool obj "busy" false
 
-def init_game_mods obj:i64 -> ()
+pub def init_game_mods obj:i64 -> ()
   ui_core.write_raw obj "profile_json" (ui_js.str "{\"patches\":[],\"cheats_enabled\":false,\"cheats\":[],\"base_sha256\":\"\"}")
 
-def mods_select_game r:ui_js.HostReq -> ui_js.Val
+pub def mods_select_game r:ui_js.HostReq -> ui_js.Val
   gid = (aux_common.arg_str r 0 "").trim
   _mods_load_for_game r.h gid
   aux_common.set_str r.h "message" ""
   ui_js.Val.Undef
 
-def mods_reload_profile r:ui_js.HostReq -> ui_js.Val
+pub def mods_reload_profile r:ui_js.HostReq -> ui_js.Val
   _mods_load_for_game r.h G_MOD_GAME_UID
   aux_common.set_str r.h "message" "Reloaded mod profile."
   ui_js.Val.Undef
 
-def mods_import_patch r:ui_js.HostReq -> ui_js.Val
+pub def mods_import_patch r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
   if fpath.is_empty or (not (fs.path_exists fpath))
@@ -530,7 +530,7 @@ def mods_import_patch r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def _parse_cht_lines txt:String -> Array[ModCheatEntry]
+pub def _parse_cht_lines txt:String -> Array[ModCheatEntry]
   mut out: Array[ModCheatEntry] = []
   mut descs: Dict[String, String] = Dict.new
   mut codes: Dict[String, String] = Dict.new
@@ -573,7 +573,7 @@ def _parse_cht_lines txt:String -> Array[ModCheatEntry]
     i += 1
   out
 
-def mods_import_cheats r:ui_js.HostReq -> ui_js.Val
+pub def mods_import_cheats r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
   if fpath.is_empty or (not (fs.path_exists fpath))
@@ -590,7 +590,7 @@ def mods_import_cheats r:ui_js.HostReq -> ui_js.Val
   _mods_save_and_publish obj "Imported ${parsed.length} cheat(s) from ${fs.basename fpath}."
   ui_js.Val.Undef
 
-def mods_export_cheats r:ui_js.HostReq -> ui_js.Val
+pub def mods_export_cheats r:ui_js.HostReq -> ui_js.Val
   fpath = aux_common.file_url_to_path (aux_common.arg_str r 0 "")
   if fpath.is_empty
     aux_common.set_str r.h "message" "Choose a destination path to export cheats."
@@ -611,7 +611,7 @@ def mods_export_cheats r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" "Exported ${G_MOD_CHEATS.length} cheat(s) to $fpath."
   ui_js.Val.Undef
 
-def mods_change_patch r:ui_js.HostReq -> ui_js.Val
+pub def mods_change_patch r:ui_js.HostReq -> ui_js.Val
   idx = aux_common.arg_int r 0 -1
   act = (aux_common.arg_str r 1 "").trim.to_lower
   if idx < 0 or idx >= G_MOD_PATCHES.length
@@ -643,7 +643,7 @@ def mods_change_patch r:ui_js.HostReq -> ui_js.Val
   _mods_save_and_publish r.h "Saved. Changes apply on the next launch."
   ui_js.Val.Undef
 
-def mods_change_cheat r:ui_js.HostReq -> ui_js.Val
+pub def mods_change_cheat r:ui_js.HostReq -> ui_js.Val
   idx = aux_common.arg_int r 0 -1
   act = (aux_common.arg_str r 1 "").trim.to_lower
   if idx < 0 or idx >= G_MOD_CHEATS.length
@@ -667,7 +667,7 @@ def mods_change_cheat r:ui_js.HostReq -> ui_js.Val
   _mods_save_and_publish r.h "Saved cheat list."
   ui_js.Val.Undef
 
-def mods_save_cheat r:ui_js.HostReq -> ui_js.Val
+pub def mods_save_cheat r:ui_js.HostReq -> ui_js.Val
   idx = aux_common.arg_int r 0 -1
   nm = (aux_common.arg_str r 1 "").trim
   cd = (aux_common.arg_str r 2 "").trim
@@ -684,12 +684,12 @@ def mods_save_cheat r:ui_js.HostReq -> ui_js.Val
   _mods_save_and_publish r.h "Saved cheat '$nm'."
   ui_js.Val.Undef
 
-def mods_set_base_hash r:ui_js.HostReq -> ui_js.Val
+pub def mods_set_base_hash r:ui_js.HostReq -> ui_js.Val
   G_MOD_BASE_SHA256 = (aux_common.arg_str r 0 "").trim.to_lower
   _mods_save_and_publish r.h "Updated expected base ROM SHA-256."
   ui_js.Val.Undef
 
-def mods_enable_cheats r:ui_js.HostReq -> ui_js.Val
+pub def mods_enable_cheats r:ui_js.HostReq -> ui_js.Val
   G_MOD_CHEATS_ENABLED = aux_common.arg_bool r 0 false
   _mods_save_and_publish r.h (if G_MOD_CHEATS_ENABLED then "Cheats enabled for this game." else "Cheats disabled for this game.")
   ui_js.Val.Undef
@@ -698,46 +698,46 @@ def mods_enable_cheats r:ui_js.HostReq -> ui_js.Val
 ## 3. PatchCatalogModel
 ## ============================================================================
 
-struct PatchCatEntry
-  id: String
-  provider: String
-  title: String
-  kind: String
-  description: String
-  platform: String
-  language: String
-  version: String
-  source_url: String
-  download_url: String
-  file_name: String
+pub struct PatchCatEntry
+  pub id: String
+  pub provider: String
+  pub title: String
+  pub kind: String
+  pub description: String
+  pub platform: String
+  pub language: String
+  pub version: String
+  pub source_url: String
+  pub download_url: String
+  pub file_name: String
 
-struct PatchCatVariant
-  name: String
-  format: String
-  size: i64
-  path: String
+pub struct PatchCatVariant
+  pub name: String
+  pub format: String
+  pub size: i64
+  pub path: String
 
-static mut G_PCAT_GAME: String = ""
-static mut G_PCAT_PLAT: String = ""
-static mut G_PCAT_ENTRIES: Array[PatchCatEntry] = []
-static mut G_PCAT_VARIANTS: Array[PatchCatVariant] = []
-static mut G_PCAT_CANCEL: bool = false
+pub static mut G_PCAT_GAME: String = ""
+pub static mut G_PCAT_PLAT: String = ""
+pub static mut G_PCAT_ENTRIES: Array[PatchCatEntry] = []
+pub static mut G_PCAT_VARIANTS: Array[PatchCatVariant] = []
+pub static mut G_PCAT_CANCEL: bool = false
 
-def _pcat_entry_json e:PatchCatEntry -> String
+pub def _pcat_entry_json e:PatchCatEntry -> String
   "{\"id\":${aux_common.json_str e.id},\"provider\":${aux_common.json_str e.provider},\"title\":${aux_common.json_str e.title},\"kind\":${aux_common.json_str e.kind},\"description\":${aux_common.json_str e.description},\"platform\":${aux_common.json_str e.platform},\"language\":${aux_common.json_str e.language},\"version\":${aux_common.json_str e.version},\"source_url\":${aux_common.json_str e.source_url},\"bases\":[],\"files\":[{\"name\":${aux_common.json_str e.file_name},\"size\":0,\"patches\":[]}],\"verification\":\"\"}"
 
-def _pcat_variants_json vs:Array[PatchCatVariant] -> String
+pub def _pcat_variants_json vs:Array[PatchCatVariant] -> String
   mut arr: Array[String] = []
   for v in vs
     arr.push "{\"name\":${aux_common.json_str v.name},\"format\":${aux_common.json_str v.format},\"size\":${v.size}}"
   "{\"variants\":[${arr.join ","}]}"
 
-def init_patch_catalog obj:i64 -> ()
+pub def init_patch_catalog obj:i64 -> ()
   ui_core.write_raw obj "results_json" (ui_js.str "[]")
   ui_core.write_raw obj "details_json" (ui_js.str "{}")
   ui_core.write_raw obj "package_json" (ui_js.str "{}")
 
-def pcat_select_game r:ui_js.HostReq -> ui_js.Val
+pub def pcat_select_game r:ui_js.HostReq -> ui_js.Val
   G_PCAT_GAME = (aux_common.arg_str r 0 "").trim
   G_PCAT_PLAT = (aux_common.arg_str r 1 "").trim
   G_PCAT_ENTRIES = []
@@ -748,7 +748,7 @@ def pcat_select_game r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" ""
   ui_js.Val.Undef
 
-def pcat_search r:ui_js.HostReq -> ui_js.Val
+pub def pcat_search r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   source = (aux_common.arg_str r 0 "plaza").trim.to_lower
   query = (aux_common.arg_str r 1 "").trim
@@ -843,14 +843,14 @@ def pcat_search r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def pcat_show_entry r:ui_js.HostReq -> ui_js.Val
+pub def pcat_show_entry r:ui_js.HostReq -> ui_js.Val
   i = aux_common.arg_int r 0 -1
   if i < 0 or i >= G_PCAT_ENTRIES.length
     return ui_js.Val.Undef
   aux_common.set_str r.h "details_json" (_pcat_entry_json G_PCAT_ENTRIES[i])
   ui_js.Val.Undef
 
-def pcat_download r:ui_js.HostReq -> ui_js.Val
+pub def pcat_download r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   i = aux_common.arg_int r 0 -1
   if i < 0 or i >= G_PCAT_ENTRIES.length
@@ -890,7 +890,7 @@ def pcat_download r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def pcat_use_variant r:ui_js.HostReq -> ui_js.Val
+pub def pcat_use_variant r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   idx = aux_common.arg_int r 0 -1
   rom_path = aux_common.file_url_to_path (aux_common.arg_str r 1 "")
@@ -927,7 +927,7 @@ def pcat_use_variant r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def pcat_save_plaza_key r:ui_js.HostReq -> ui_js.Val
+pub def pcat_save_plaza_key r:ui_js.HostReq -> ui_js.Val
   key = (aux_common.arg_str r 0 "").trim
   if key.is_empty
     _ = aux_common.kv_del "patch_catalog.plaza_key"
@@ -937,7 +937,7 @@ def pcat_save_plaza_key r:ui_js.HostReq -> ui_js.Val
     aux_common.set_str r.h "message" "Saved Romhack Plaza API key."
   ui_js.Val.Undef
 
-def pcat_cancel r:ui_js.HostReq -> ui_js.Val
+pub def pcat_cancel r:ui_js.HostReq -> ui_js.Val
   G_PCAT_CANCEL = true
   aux_common.set_bool r.h "busy" false
   aux_common.set_bool r.h "applying" false
@@ -948,9 +948,9 @@ def pcat_cancel r:ui_js.HostReq -> ui_js.Val
 ## 4. RetroAchievementsModel
 ## ============================================================================
 
-static mut G_RA_GAME_UID: String = ""
+pub static mut G_RA_GAME_UID: String = ""
 
-def _ra_sync_state obj:i64 -> ()
+pub def _ra_sync_state obj:i64 -> ()
   user = aux_common.kv_get "retroachievements.username" ""
   def_mode = aux_common.kv_get "retroachievements.default_mode" "off"
   mut g_mode = "default"
@@ -961,13 +961,13 @@ def _ra_sync_state obj:i64 -> ()
   aux_common.set_str obj "game_mode" g_mode
   aux_common.set_bool obj "busy" false
 
-def ra_refresh r:ui_js.HostReq -> ui_js.Val
+pub def ra_refresh r:ui_js.HostReq -> ui_js.Val
   _ra_sync_state r.h
   user = ui_core.peek_str r.h "username"
   aux_common.set_str r.h "message" (if user.is_empty then "Sign in with RetroAchievements to track achievements." else "Signed in as $user.")
   ui_js.Val.Undef
 
-def ra_select_game r:ui_js.HostReq -> ui_js.Val
+pub def ra_select_game r:ui_js.HostReq -> ui_js.Val
   G_RA_GAME_UID = (aux_common.arg_str r 0 "").trim
   _ra_sync_state r.h
   if not G_RA_GAME_UID.is_empty
@@ -979,14 +979,14 @@ def ra_select_game r:ui_js.HostReq -> ui_js.Val
       aux_common.set_str r.h "message" h_msg
   ui_js.Val.Undef
 
-def ra_choose_default r:ui_js.HostReq -> ui_js.Val
+pub def ra_choose_default r:ui_js.HostReq -> ui_js.Val
   mode = (aux_common.arg_str r 0 "off").trim.to_lower
   _ = aux_common.kv_set "retroachievements.default_mode" mode
   aux_common.set_str r.h "default_mode" mode
   aux_common.set_str r.h "message" "Default RetroAchievements mode set to $mode."
   ui_js.Val.Undef
 
-def ra_choose_game r:ui_js.HostReq -> ui_js.Val
+pub def ra_choose_game r:ui_js.HostReq -> ui_js.Val
   mode = (aux_common.arg_str r 0 "default").trim.to_lower
   if not G_RA_GAME_UID.is_empty
     if mode == "default" or mode.is_empty
@@ -997,7 +997,7 @@ def ra_choose_game r:ui_js.HostReq -> ui_js.Val
   aux_common.set_str r.h "message" "Game RetroAchievements mode set to $mode."
   ui_js.Val.Undef
 
-def ra_sign_in r:ui_js.HostReq -> ui_js.Val
+pub def ra_sign_in r:ui_js.HostReq -> ui_js.Val
   obj = r.h
   user = (aux_common.arg_str r 0 "").trim
   pass = (aux_common.arg_str r 1 "").trim
@@ -1034,7 +1034,7 @@ def ra_sign_in r:ui_js.HostReq -> ui_js.Val
   aux_common.spawn_bg work
   ui_js.Val.Undef
 
-def ra_sign_out r:ui_js.HostReq -> ui_js.Val
+pub def ra_sign_out r:ui_js.HostReq -> ui_js.Val
   _ = aux_common.kv_del "retroachievements.username"
   _ = aux_common.kv_del "retroachievements.token"
   aux_common.set_str r.h "username" ""
