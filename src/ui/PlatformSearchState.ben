@@ -2,191 +2,151 @@
 import ui_core
 import ui_items
 import ui_js
+import ui_qml
 
-pub def _q_env_root -> Arc[ui_js.JsObj]
-  ui_js.new_obj
 
-pub def _q_env_new _q_p:Arc[ui_js.JsObj] -> Arc[ui_js.JsObj]
-  _q_e = ui_js.new_obj
-  ui_js.obj_put _q_e "@p" (ui_js.Val.Obj _q_p)
-  _q_e
-
-pub def _q_env_get _q_ctx:i64 _q_scope:i64 _q_env:Arc[ui_js.JsObj] _q_k:String -> ui_js.Val
-  mut _q_cur = _q_env
-  while true
-    if _q_cur.vals.contains _q_k
-      return _q_cur.vals[_q_k]
-    if _q_cur.vals.contains "@p"
-      _q_cur = ui_js.obj_ptr _q_cur.vals["@p"]
-    else
-      break
-  ui_core.lookup _q_ctx _q_scope _q_k
-
-pub def _q_env_set _q_ctx:i64 _q_scope:i64 _q_env:Arc[ui_js.JsObj] _q_k:String _q_v:ui_js.Val -> ui_js.Val
-  mut _q_cur = _q_env
-  while true
-    if _q_cur.vals.contains _q_k
-      _q_cur.vals[_q_k] = _q_v
-      return _q_v
-    if _q_cur.vals.contains "@p"
-      _q_cur = ui_js.obj_ptr _q_cur.vals["@p"]
-    else
-      break
-  ui_core.lookup_assign _q_ctx _q_scope _q_k _q_v
-
-pub def _q_env_call _q_ctx:i64 _q_scope:i64 _q_env:Arc[ui_js.JsObj] _q_k:String _q_args:Array[ui_js.Val] -> ui_js.Val
-  mut _q_cur = _q_env
-  while true
-    if _q_cur.vals.contains _q_k
-      return ui_js.call _q_cur.vals[_q_k] _q_args
-    if _q_cur.vals.contains "@p"
-      _q_cur = ui_js.obj_ptr _q_cur.vals["@p"]
-    else
-      break
-  ui_core.lookup_call _q_ctx _q_scope _q_k _q_args
-
-pub def _q_try_1 _q_ctx:i64 _q_scope:i64 _q_env:Arc[ui_js.JsObj] -> ui_js.Val
-  ui_js.obj_put _q_env "parsed" (ui_js.call_method (_q_env_get _q_ctx _q_scope _q_env "JSON") "parse" [(_q_env_get _q_ctx _q_scope _q_env "serialized")])
-  mut _q_t4 = (_q_env_get _q_ctx _q_scope _q_env "parsed")
+pub def _q_try_1 qmlContext:i64 scopeObject:i64 locals:Arc[ui_js.JsObj] -> ui_js.Val
+  ui_js.obj_put locals "parsed" (ui_js.call_method (ui_qml.env_get qmlContext scopeObject locals "JSON") "parse" [(ui_qml.env_get qmlContext scopeObject locals "serialized")])
+  mut _q_t4 = (ui_qml.env_get qmlContext scopeObject locals "parsed")
   if ui_js.truthy _q_t4
-    mut _q_t5 = _q_env_get _q_ctx _q_scope _q_env "parsed"
+    mut _q_t5 = ui_qml.env_get qmlContext scopeObject locals "parsed"
     if ui_js.throwing
       _ = ui_js.catch_value
       _q_t5 = ui_js.Val.Undef
     _q_t4 = (ui_js.seq (ui_js.typeof _q_t5) (ui_js.str "object"))
   mut _q_t3 = _q_t4
   if ui_js.truthy _q_t3
-    _q_t3 = (ui_js.lnot (ui_js.call_method (_q_env_get _q_ctx _q_scope _q_env "Array") "isArray" [(_q_env_get _q_ctx _q_scope _q_env "parsed")]))
+    _q_t3 = (ui_js.lnot (ui_js.call_method (ui_qml.env_get qmlContext scopeObject locals "Array") "isArray" [(ui_qml.env_get qmlContext scopeObject locals "parsed")]))
   if ui_js.truthy _q_t3
-    for _q_t6 in ui_js.for_in_keys (_q_env_get _q_ctx _q_scope _q_env "parsed")
-      ui_js.obj_put _q_env "key" _q_t6
-      mut _q_t7 = (ui_js.call_method (ui_js.get (ui_js.get (_q_env_get _q_ctx _q_scope _q_env "Object") "prototype") "hasOwnProperty") "call" [(_q_env_get _q_ctx _q_scope _q_env "parsed"), (_q_env_get _q_ctx _q_scope _q_env "key")])
+    for _q_t6 in ui_js.for_in_keys (ui_qml.env_get qmlContext scopeObject locals "parsed")
+      ui_js.obj_put locals "key" _q_t6
+      mut _q_t7 = (ui_js.call_method (ui_js.get (ui_js.get (ui_qml.env_get qmlContext scopeObject locals "Object") "prototype") "hasOwnProperty") "call" [(ui_qml.env_get qmlContext scopeObject locals "parsed"), (ui_qml.env_get qmlContext scopeObject locals "key")])
       if ui_js.truthy _q_t7
-        _q_t7 = (ui_js.seq (ui_js.typeof (ui_js.get_idx (_q_env_get _q_ctx _q_scope _q_env "parsed") (_q_env_get _q_ctx _q_scope _q_env "key"))) (ui_js.str "string"))
+        _q_t7 = (ui_js.seq (ui_js.typeof (ui_js.get_idx (ui_qml.env_get qmlContext scopeObject locals "parsed") (ui_qml.env_get qmlContext scopeObject locals "key"))) (ui_js.str "string"))
       if ui_js.truthy _q_t7
-        _ = (ui_js.set_idx (_q_env_get _q_ctx _q_scope _q_env "restored") (_q_env_get _q_ctx _q_scope _q_env "key") (ui_js.get_idx (_q_env_get _q_ctx _q_scope _q_env "parsed") (_q_env_get _q_ctx _q_scope _q_env "key")))
-    _ = (_q_env_set _q_ctx _q_scope _q_env "valid" (ui_js.bool true))
-  ui_js.obj_put _q_env "@try_ft" (ui_js.bool true)
+        _ = (ui_js.set_idx (ui_qml.env_get qmlContext scopeObject locals "restored") (ui_qml.env_get qmlContext scopeObject locals "key") (ui_js.get_idx (ui_qml.env_get qmlContext scopeObject locals "parsed") (ui_qml.env_get qmlContext scopeObject locals "key")))
+    _ = (ui_qml.env_set qmlContext scopeObject locals "valid" (ui_js.bool true))
+  ui_js.obj_put locals "@try_ft" (ui_js.bool true)
   ui_js.Val.Undef
 
-pub def _q_hdl_0 _q_ctx:i64 _q_scope:i64 _q_args:Array[ui_js.Val] -> ui_js.Val
-  _q_env = _q_env_root
-  ui_js.obj_put _q_env "serialized" (ui_js.arg _q_args 0)
-  ui_js.obj_put _q_env "platform" (ui_js.arg _q_args 1)
-  ui_js.obj_put _q_env "legacyText" (ui_js.arg _q_args 2)
+pub def handle_initialize_0 qmlContext:i64 scopeObject:i64 arguments:Array[ui_js.Val] -> ui_js.Val
+  locals = ui_qml.env_root
+  ui_js.obj_put locals "serialized" (ui_js.arg arguments 0)
+  ui_js.obj_put locals "platform" (ui_js.arg arguments 1)
+  ui_js.obj_put locals "legacyText" (ui_js.arg arguments 2)
   _q_t0 = ui_js.new_obj
-  ui_js.obj_put _q_env "restored" (ui_js.Val.Obj _q_t0)
-  ui_js.obj_put _q_env "valid" (ui_js.bool false)
-  mut _q_t2 = _q_env_get _q_ctx _q_scope _q_env "serialized"
+  ui_js.obj_put locals "restored" (ui_js.Val.Obj _q_t0)
+  ui_js.obj_put locals "valid" (ui_js.bool false)
+  mut _q_t2 = ui_qml.env_get qmlContext scopeObject locals "serialized"
   if ui_js.throwing
     _ = ui_js.catch_value
     _q_t2 = ui_js.Val.Undef
   mut _q_t1 = (ui_js.seq (ui_js.typeof _q_t2) (ui_js.str "string"))
   if ui_js.truthy _q_t1
-    _q_t1 = (ui_js.gt (ui_js.get (_q_env_get _q_ctx _q_scope _q_env "serialized") "length") (ui_js.num 0.0))
+    _q_t1 = (ui_js.gt (ui_js.get (ui_qml.env_get qmlContext scopeObject locals "serialized") "length") (ui_js.num 0.0))
   if ui_js.truthy _q_t1
-    ui_js.obj_put _q_env "@try_ft" (ui_js.bool false)
-    _q_t8 = _q_try_1 _q_ctx _q_scope _q_env
+    ui_js.obj_put locals "@try_ft" (ui_js.bool false)
+    _q_t8 = _q_try_1 qmlContext scopeObject locals
     mut _q_t9 = false
     if ui_js.throwing
       _q_t10 = ui_js.catch_value
-      ui_js.obj_put _q_env "error" _q_t10
-    elif not (ui_js.truthy (ui_js.obj_get _q_env "@try_ft"))
+      ui_js.obj_put locals "error" _q_t10
+    elif not (ui_js.truthy (ui_js.obj_get locals "@try_ft"))
       _q_t9 = true
     if _q_t9
       return _q_t8
-  mut _q_t12 = (ui_js.lnot (_q_env_get _q_ctx _q_scope _q_env "valid"))
+  mut _q_t12 = (ui_js.lnot (ui_qml.env_get qmlContext scopeObject locals "valid"))
   if ui_js.truthy _q_t12
-    mut _q_t13 = _q_env_get _q_ctx _q_scope _q_env "legacyText"
+    mut _q_t13 = ui_qml.env_get qmlContext scopeObject locals "legacyText"
     if ui_js.throwing
       _ = ui_js.catch_value
       _q_t13 = ui_js.Val.Undef
     _q_t12 = (ui_js.seq (ui_js.typeof _q_t13) (ui_js.str "string"))
   mut _q_t11 = _q_t12
   if ui_js.truthy _q_t11
-    _q_t11 = (ui_js.gt (ui_js.get (_q_env_get _q_ctx _q_scope _q_env "legacyText") "length") (ui_js.num 0.0))
+    _q_t11 = (ui_js.gt (ui_js.get (ui_qml.env_get qmlContext scopeObject locals "legacyText") "length") (ui_js.num 0.0))
   if ui_js.truthy _q_t11
-    _ = (ui_js.set_idx (_q_env_get _q_ctx _q_scope _q_env "restored") (_q_env_get _q_ctx _q_scope _q_env "platform") (_q_env_get _q_ctx _q_scope _q_env "legacyText"))
-  _ = (_q_env_set _q_ctx _q_scope _q_env "searches" (_q_env_get _q_ctx _q_scope _q_env "restored"))
-  _ = (_q_env_set _q_ctx _q_scope _q_env "currentPlatform" (_q_env_get _q_ctx _q_scope _q_env "platform"))
-  _ = (_q_env_set _q_ctx _q_scope _q_env "initialized" (ui_js.bool true))
-  return (_q_env_call _q_ctx _q_scope _q_env "textFor" [(_q_env_get _q_ctx _q_scope _q_env "platform")])
+    _ = (ui_js.set_idx (ui_qml.env_get qmlContext scopeObject locals "restored") (ui_qml.env_get qmlContext scopeObject locals "platform") (ui_qml.env_get qmlContext scopeObject locals "legacyText"))
+  _ = (ui_qml.env_set qmlContext scopeObject locals "searches" (ui_qml.env_get qmlContext scopeObject locals "restored"))
+  _ = (ui_qml.env_set qmlContext scopeObject locals "currentPlatform" (ui_qml.env_get qmlContext scopeObject locals "platform"))
+  _ = (ui_qml.env_set qmlContext scopeObject locals "initialized" (ui_js.bool true))
+  return (ui_qml.env_call qmlContext scopeObject locals "textFor" [(ui_qml.env_get qmlContext scopeObject locals "platform")])
   ui_js.Val.Undef
 
-pub def _q_hdl_2 _q_ctx:i64 _q_scope:i64 _q_args:Array[ui_js.Val] -> ui_js.Val
-  _q_env = _q_env_root
-  ui_js.obj_put _q_env "platform" (ui_js.arg _q_args 0)
-  ui_js.obj_put _q_env "text" (ui_js.get_idx (_q_env_get _q_ctx _q_scope _q_env "searches") (_q_env_get _q_ctx _q_scope _q_env "platform"))
-  mut _q_t14 = _q_env_get _q_ctx _q_scope _q_env "text"
+pub def handle_textFor_2 qmlContext:i64 scopeObject:i64 arguments:Array[ui_js.Val] -> ui_js.Val
+  locals = ui_qml.env_root
+  ui_js.obj_put locals "platform" (ui_js.arg arguments 0)
+  ui_js.obj_put locals "text" (ui_js.get_idx (ui_qml.env_get qmlContext scopeObject locals "searches") (ui_qml.env_get qmlContext scopeObject locals "platform"))
+  mut _q_t14 = ui_qml.env_get qmlContext scopeObject locals "text"
   if ui_js.throwing
     _ = ui_js.catch_value
     _q_t14 = ui_js.Val.Undef
   mut _q_t15 = ui_js.Val.Undef
   if ui_js.truthy (ui_js.seq (ui_js.typeof _q_t14) (ui_js.str "string"))
-    _q_t15 = (_q_env_get _q_ctx _q_scope _q_env "text")
+    _q_t15 = (ui_qml.env_get qmlContext scopeObject locals "text")
   else
     _q_t15 = (ui_js.str "")
   return _q_t15
   ui_js.Val.Undef
 
-pub def _q_hdl_3 _q_ctx:i64 _q_scope:i64 _q_args:Array[ui_js.Val] -> ui_js.Val
-  _q_env = _q_env_root
-  ui_js.obj_put _q_env "text" (ui_js.arg _q_args 0)
-  if ui_js.truthy (ui_js.lnot (_q_env_get _q_ctx _q_scope _q_env "initialized"))
+pub def handle_update_3 qmlContext:i64 scopeObject:i64 arguments:Array[ui_js.Val] -> ui_js.Val
+  locals = ui_qml.env_root
+  ui_js.obj_put locals "text" (ui_js.arg arguments 0)
+  if ui_js.truthy (ui_js.lnot (ui_qml.env_get qmlContext scopeObject locals "initialized"))
     return ui_js.Val.Undef
   _q_t16 = ui_js.new_obj
-  ui_js.obj_put _q_env "next" (ui_js.Val.Obj _q_t16)
-  for _q_t17 in ui_js.for_in_keys (_q_env_get _q_ctx _q_scope _q_env "searches")
-    ui_js.obj_put _q_env "key" _q_t17
-    if ui_js.truthy (ui_js.call_method (ui_js.get (ui_js.get (_q_env_get _q_ctx _q_scope _q_env "Object") "prototype") "hasOwnProperty") "call" [(_q_env_get _q_ctx _q_scope _q_env "searches"), (_q_env_get _q_ctx _q_scope _q_env "key")])
-      _ = (ui_js.set_idx (_q_env_get _q_ctx _q_scope _q_env "next") (_q_env_get _q_ctx _q_scope _q_env "key") (ui_js.get_idx (_q_env_get _q_ctx _q_scope _q_env "searches") (_q_env_get _q_ctx _q_scope _q_env "key")))
-  _ = (ui_js.set_idx (_q_env_get _q_ctx _q_scope _q_env "next") (_q_env_get _q_ctx _q_scope _q_env "currentPlatform") (_q_env_get _q_ctx _q_scope _q_env "text"))
-  _ = (_q_env_set _q_ctx _q_scope _q_env "searches" (_q_env_get _q_ctx _q_scope _q_env "next"))
+  ui_js.obj_put locals "next" (ui_js.Val.Obj _q_t16)
+  for _q_t17 in ui_js.for_in_keys (ui_qml.env_get qmlContext scopeObject locals "searches")
+    ui_js.obj_put locals "key" _q_t17
+    if ui_js.truthy (ui_js.call_method (ui_js.get (ui_js.get (ui_qml.env_get qmlContext scopeObject locals "Object") "prototype") "hasOwnProperty") "call" [(ui_qml.env_get qmlContext scopeObject locals "searches"), (ui_qml.env_get qmlContext scopeObject locals "key")])
+      _ = (ui_js.set_idx (ui_qml.env_get qmlContext scopeObject locals "next") (ui_qml.env_get qmlContext scopeObject locals "key") (ui_js.get_idx (ui_qml.env_get qmlContext scopeObject locals "searches") (ui_qml.env_get qmlContext scopeObject locals "key")))
+  _ = (ui_js.set_idx (ui_qml.env_get qmlContext scopeObject locals "next") (ui_qml.env_get qmlContext scopeObject locals "currentPlatform") (ui_qml.env_get qmlContext scopeObject locals "text"))
+  _ = (ui_qml.env_set qmlContext scopeObject locals "searches" (ui_qml.env_get qmlContext scopeObject locals "next"))
   ui_js.Val.Undef
 
-pub def _q_hdl_4 _q_ctx:i64 _q_scope:i64 _q_args:Array[ui_js.Val] -> ui_js.Val
-  _q_env = _q_env_root
-  ui_js.obj_put _q_env "platform" (ui_js.arg _q_args 0)
-  ui_js.obj_put _q_env "visibleText" (ui_js.arg _q_args 1)
-  mut _q_t18 = (ui_js.lnot (_q_env_get _q_ctx _q_scope _q_env "initialized"))
+pub def handle_switchTo_4 qmlContext:i64 scopeObject:i64 arguments:Array[ui_js.Val] -> ui_js.Val
+  locals = ui_qml.env_root
+  ui_js.obj_put locals "platform" (ui_js.arg arguments 0)
+  ui_js.obj_put locals "visibleText" (ui_js.arg arguments 1)
+  mut _q_t18 = (ui_js.lnot (ui_qml.env_get qmlContext scopeObject locals "initialized"))
   if not (ui_js.truthy _q_t18)
-    _q_t18 = (ui_js.seq (_q_env_get _q_ctx _q_scope _q_env "platform") (_q_env_get _q_ctx _q_scope _q_env "currentPlatform"))
+    _q_t18 = (ui_js.seq (ui_qml.env_get qmlContext scopeObject locals "platform") (ui_qml.env_get qmlContext scopeObject locals "currentPlatform"))
   if ui_js.truthy _q_t18
-    return (_q_env_get _q_ctx _q_scope _q_env "visibleText")
-  _ = (_q_env_call _q_ctx _q_scope _q_env "update" [(_q_env_get _q_ctx _q_scope _q_env "visibleText")])
-  _ = (_q_env_set _q_ctx _q_scope _q_env "currentPlatform" (_q_env_get _q_ctx _q_scope _q_env "platform"))
-  return (_q_env_call _q_ctx _q_scope _q_env "textFor" [(_q_env_get _q_ctx _q_scope _q_env "platform")])
+    return (ui_qml.env_get qmlContext scopeObject locals "visibleText")
+  _ = (ui_qml.env_call qmlContext scopeObject locals "update" [(ui_qml.env_get qmlContext scopeObject locals "visibleText")])
+  _ = (ui_qml.env_set qmlContext scopeObject locals "currentPlatform" (ui_qml.env_get qmlContext scopeObject locals "platform"))
+  return (ui_qml.env_call qmlContext scopeObject locals "textFor" [(ui_qml.env_get qmlContext scopeObject locals "platform")])
   ui_js.Val.Undef
 
-pub def _q_hdl_5 _q_ctx:i64 _q_scope:i64 _q_args:Array[ui_js.Val] -> ui_js.Val
-  _q_env = _q_env_root
-  return (ui_js.call_method (_q_env_get _q_ctx _q_scope _q_env "JSON") "stringify" [(_q_env_get _q_ctx _q_scope _q_env "searches")])
+pub def handle_serialized_5 qmlContext:i64 scopeObject:i64 arguments:Array[ui_js.Val] -> ui_js.Val
+  locals = ui_qml.env_root
+  return (ui_js.call_method (ui_qml.env_get qmlContext scopeObject locals "JSON") "stringify" [(ui_qml.env_get qmlContext scopeObject locals "searches")])
   ui_js.Val.Undef
 
-pub def _q_bind_6 _q_ctx:i64 _q_scope:i64 -> ui_js.Val
-  _q_env = _q_env_root
+pub def bind_searches_6 qmlContext:i64 scopeObject:i64 -> ui_js.Val
+  locals = ui_qml.env_root
   _q_t19 = ui_js.new_obj
   (ui_js.Val.Obj _q_t19)
 
-pub def build_PlatformSearchState _q_req:ui_core.BuildReq -> i64
-  _q_ctx = ui_core.ctx_new _q_req.ctx
-  _q_o0 = ui_core.begin_root "PlatformSearchState" "QtObject" _q_req
-  ui_core.set_ctx_root _q_ctx _q_o0
-  ui_core.set_id _q_ctx "state" _q_o0
-  _ = ui_core.declare _q_o0 "initialized" "bool" (ui_js.bool false)
-  _ = ui_core.declare _q_o0 "currentPlatform" "string" (ui_js.str "")
-  _ = ui_core.declare _q_o0 "searches" "var" (ui_js.Val.Undef)
-  ui_core.declare_method _q_o0 "initialize" (fn (_q_call:ui_js.Call) -> ui_js.Val = _q_hdl_0 _q_ctx _q_o0 _q_call.args)
-  ui_core.declare_method _q_o0 "textFor" (fn (_q_call:ui_js.Call) -> ui_js.Val = _q_hdl_2 _q_ctx _q_o0 _q_call.args)
-  ui_core.declare_method _q_o0 "update" (fn (_q_call:ui_js.Call) -> ui_js.Val = _q_hdl_3 _q_ctx _q_o0 _q_call.args)
-  ui_core.declare_method _q_o0 "switchTo" (fn (_q_call:ui_js.Call) -> ui_js.Val = _q_hdl_4 _q_ctx _q_o0 _q_call.args)
-  ui_core.declare_method _q_o0 "serialized" (fn (_q_call:ui_js.Call) -> ui_js.Val = _q_hdl_5 _q_ctx _q_o0 _q_call.args)
+pub def build_PlatformSearchState buildRequest:ui_core.BuildReq -> i64
+  qmlContext = ui_core.ctx_new buildRequest.ctx
+  item_PlatformSearchState_0 = ui_core.begin_root "PlatformSearchState" "QtObject" buildRequest
+  ui_core.set_ctx_root qmlContext item_PlatformSearchState_0
+  ui_core.set_id qmlContext "state" item_PlatformSearchState_0
+  _ = ui_core.declare item_PlatformSearchState_0 "initialized" "bool" (ui_js.bool false)
+  _ = ui_core.declare item_PlatformSearchState_0 "currentPlatform" "string" (ui_js.str "")
+  _ = ui_core.declare item_PlatformSearchState_0 "searches" "var" (ui_js.Val.Undef)
+  ui_core.declare_method item_PlatformSearchState_0 "initialize" (fn (invocation:ui_js.Call) -> ui_js.Val = handle_initialize_0 qmlContext item_PlatformSearchState_0 invocation.args)
+  ui_core.declare_method item_PlatformSearchState_0 "textFor" (fn (invocation:ui_js.Call) -> ui_js.Val = handle_textFor_2 qmlContext item_PlatformSearchState_0 invocation.args)
+  ui_core.declare_method item_PlatformSearchState_0 "update" (fn (invocation:ui_js.Call) -> ui_js.Val = handle_update_3 qmlContext item_PlatformSearchState_0 invocation.args)
+  ui_core.declare_method item_PlatformSearchState_0 "switchTo" (fn (invocation:ui_js.Call) -> ui_js.Val = handle_switchTo_4 qmlContext item_PlatformSearchState_0 invocation.args)
+  ui_core.declare_method item_PlatformSearchState_0 "serialized" (fn (invocation:ui_js.Call) -> ui_js.Val = handle_serialized_5 qmlContext item_PlatformSearchState_0 invocation.args)
   ui_core.defer_bindings_begin
-  ui_core.set_value _q_o0 "initialized" (ui_js.bool false)
-  ui_core.set_value _q_o0 "currentPlatform" (ui_js.str "")
-  ui_core.bind _q_o0 "searches" (fn () -> ui_js.Val = _q_bind_6 _q_ctx _q_o0)
+  ui_core.set_value item_PlatformSearchState_0 "initialized" (ui_js.bool false)
+  ui_core.set_value item_PlatformSearchState_0 "currentPlatform" (ui_js.str "")
+  ui_core.bind item_PlatformSearchState_0 "searches" (fn () -> ui_js.Val = bind_searches_6 qmlContext item_PlatformSearchState_0)
   ui_core.defer_bindings_end
-  _q_o0
+  item_PlatformSearchState_0
 
 pub def register -> ()
   ui_items.init
