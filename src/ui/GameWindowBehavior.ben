@@ -1,65 +1,66 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, lookup, truthy, seq, get, undefined, assign
+from ui_values import bool, call_method, lnot, obj_put, num, invoke
 
 
-pub def syncWindowState context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t0 = (dataValue.lookup context scopeObject locals "gameRunning")
-  if dataValue.truthy _q_t0
-    _q_t0 = (dataValue.lookup context scopeObject locals "minimizeEnabled")
-  if dataValue.truthy _q_t0
-    mut _q_t1 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "applicationWindow") "visibility") (dataValue.get (dataValue.lookup context scopeObject locals "Window") "Minimized"))
-    if not (dataValue.truthy _q_t1)
-      _q_t1 = (dataValue.lookup context scopeObject locals "minimizedForRunningGame")
-    if dataValue.truthy _q_t1
-      return dataValue.undefined
-    _ = (dataValue.assign context scopeObject locals "visibilityBeforeGameMinimize" (dataValue.get (dataValue.lookup context scopeObject locals "applicationWindow") "visibility"))
-    _ = (dataValue.assign context scopeObject locals "minimizedForRunningGame" (dataValue.bool true))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "applicationWindow") "showMinimized" [])
-    return dataValue.undefined
-  mut _q_t2 = (dataValue.lookup context scopeObject locals "gameRunning")
-  if not (dataValue.truthy _q_t2)
-    _q_t2 = (dataValue.lnot (dataValue.lookup context scopeObject locals "minimizedForRunningGame"))
-  if dataValue.truthy _q_t2
-    return dataValue.undefined
-  dataValue.obj_put locals "previousVisibility" (dataValue.lookup context scopeObject locals "visibilityBeforeGameMinimize")
-  _ = (dataValue.assign context scopeObject locals "minimizedForRunningGame" (dataValue.bool false))
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "previousVisibility") (dataValue.get (dataValue.lookup context scopeObject locals "Window") "FullScreen"))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "applicationWindow") "showFullScreen" [])
+pub def syncWindowState context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  mut value0 = (lookup context scopeObject locals "gameRunning")
+  if truthy value0
+    value0 = (lookup context scopeObject locals "minimizeEnabled")
+  if truthy value0
+    mut value1 = (seq (get (lookup context scopeObject locals "applicationWindow") "visibility") (get (lookup context scopeObject locals "Window") "Minimized"))
+    if not (truthy value1)
+      value1 = (lookup context scopeObject locals "minimizedForRunningGame")
+    if truthy value1
+      return undefined
+    assign context scopeObject locals "visibilityBeforeGameMinimize" (get (lookup context scopeObject locals "applicationWindow") "visibility")
+    assign context scopeObject locals "minimizedForRunningGame" (bool true)
+    call_method (lookup context scopeObject locals "applicationWindow") "showMinimized" []
+    return undefined
+  mut value2 = (lookup context scopeObject locals "gameRunning")
+  if not (truthy value2)
+    value2 = (lnot (lookup context scopeObject locals "minimizedForRunningGame"))
+  if truthy value2
+    return undefined
+  obj_put locals "previousVisibility" (lookup context scopeObject locals "visibilityBeforeGameMinimize")
+  assign context scopeObject locals "minimizedForRunningGame" (bool false)
+  if truthy (seq (lookup context scopeObject locals "previousVisibility") (get (lookup context scopeObject locals "Window") "FullScreen"))
+    call_method (lookup context scopeObject locals "applicationWindow") "showFullScreen" []
   else
-    if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "previousVisibility") (dataValue.get (dataValue.lookup context scopeObject locals "Window") "Maximized"))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "applicationWindow") "showMaximized" [])
+    if truthy (seq (lookup context scopeObject locals "previousVisibility") (get (lookup context scopeObject locals "Window") "Maximized"))
+      call_method (lookup context scopeObject locals "applicationWindow") "showMaximized" []
     else
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "applicationWindow") "showNormal" [])
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "applicationWindow") "requestActivate" [])
-  dataValue.undefined
+      call_method (lookup context scopeObject locals "applicationWindow") "showNormal" []
+  call_method (lookup context scopeObject locals "applicationWindow") "requestActivate" []
+  undefined
 
 pub def build_GameWindowBehavior buildRequest:ui_core.BuildReq -> i64
   ui.mount "GameWindowBehavior" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "QtObject"
-    ui.id "root"
-    ui.property "applicationWindow" "var" (dataValue.undefined)
-    ui.property "gameRunning" "bool" (dataValue.bool false)
-    ui.property "minimizeEnabled" "bool" (dataValue.bool false)
-    ui.property "minimizedForRunningGame" "bool" (dataValue.bool false)
-    ui.property "visibilityBeforeGameMinimize" "int" (dataValue.num 0.0)
+  QtObject
+    @id root
+    @property applicationWindow: var = (undefined)
+    @property gameRunning: bool = (bool false)
+    @property minimizeEnabled: bool = (bool false)
+    @property minimizedForRunningGame: bool = (bool false)
+    @property visibilityBeforeGameMinimize: int = (num 0.0)
     ui.method "syncWindowState" syncWindowState
-    ui.flag "gameRunning" false
-    ui.flag "minimizeEnabled" false
-    ui.flag "minimizedForRunningGame" false
-    ui.live "visibilityBeforeGameMinimize" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Window") "Windowed")
+    gameRunning: false
+    minimizeEnabled: false
+    minimizedForRunningGame: false
+    visibilityBeforeGameMinimize: get (ui.lookup s "Window") "Windowed"
     ui.on "gameRunningChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "syncWindowState" [])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "syncWindowState" []
+      undefined
     ui.on "minimizeEnabledChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "syncWindowState" [])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "syncWindowState" []
+      undefined
 
 pub def register -> ()
   ui_items.init

@@ -1,215 +1,217 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, call_method, lookup, new_regexp, str
+from ui_values import undefined, Object, childScope, truthy, lnot, add, get, set
+from ui_values import bool, num, to_num, seq, sne, lt, assign, fun
+from ui_values import Call
 
 
-pub def normalized context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "text" (dataValue.arg arguments 0)
-  return (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "text") "toLowerCase" []) "replace" [(dataValue.new_regexp "[^a-z0-9]" "g"), (dataValue.str "")])
-  dataValue.undefined
+pub def normalized context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "text" (arg arguments 0)
+  return (call_method (call_method (lookup context scopeObject locals "text") "toLowerCase" []) "replace" [(new_regexp "[^a-z0-9]" "g"), (str "")])
+  undefined
 
-pub def probe_captureCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "image" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject locals "image") "saveToFile" [(dataValue.add (dataValue.add (dataValue.add (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "argumentValue" [(dataValue.str "--screenshot-output")]) (dataValue.str "-")) (dataValue.lookup context scopeObject locals "suffix")) (dataValue.str ".png"))]))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Could not save screenshot")])
-    return dataValue.undefined
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.str "LUNCHPAIL_CONVERSATION_CAPTURE ") (dataValue.lookup context scopeObject locals "suffix"))])
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "capturing" (dataValue.bool false))
-  _q_t2 = (dataValue.lookup context scopeObject locals "probe")
-  _q_t0 = dataValue.num (dataValue.to_num (dataValue.get _q_t2 "step"))
-  _q_t1 = dataValue.add _q_t0 (dataValue.num 1.0)
-  _ = dataValue.set _q_t2 "step" _q_t1
-  _ = _q_t0
-  dataValue.undefined
+pub def probe_captureCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "image" (arg arguments 0)
+  if truthy (lnot (call_method (lookup context scopeObject locals "image") "saveToFile" [(add (add (add (call_method (get (lookup context scopeObject locals "probe") "app") "argumentValue" [(str "--screenshot-output")]) (str "-")) (lookup context scopeObject locals "suffix")) (str ".png"))]))
+    call_method (lookup context scopeObject locals "probe") "fail" [(str "Could not save screenshot")]
+    return undefined
+  call_method (lookup context scopeObject locals "console") "log" [(add (str "LUNCHPAIL_CONVERSATION_CAPTURE ") (lookup context scopeObject locals "suffix"))]
+  set (lookup context scopeObject locals "probe") "capturing" (bool false)
+  value2 = (lookup context scopeObject locals "probe")
+  value0 = num (to_num (get value2 "step"))
+  value1 = add value0 (num 1.0)
+  set value2 "step" value1
+  undefined
 
-pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "speech") "listening")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Microphone opened during a typed test")])
-    return dataValue.undefined
-  mut _q_t5 = (dataValue.get (dataValue.lookup context scopeObject locals "probe") "capturing")
-  if not (dataValue.truthy _q_t5)
-    _q_t5 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "ready"))
-  mut _q_t4 = _q_t5
-  if not (dataValue.truthy _q_t4)
-    _q_t4 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "loading")
-  mut _q_t3 = _q_t4
-  if not (dataValue.truthy _q_t3)
-    _q_t3 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "filtering")
-  if dataValue.truthy _q_t3
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 0.0))
-    dataValue.obj_put locals "config" (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "config_json")])
-    mut _q_t7 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "config") "provider") (dataValue.str "ollama"))
-    if not (dataValue.truthy _q_t7)
-      _q_t7 = (dataValue.lnot (dataValue.call_method (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "config") "profiles") "ollama") "endpoint") "startsWith" [(dataValue.str "http://127.0.0.1:")]))
-    mut _q_t6 = _q_t7
-    if not (dataValue.truthy _q_t6)
-      _q_t6 = (dataValue.get (dataValue.lookup context scopeObject locals "config") "spoken_replies")
-    if dataValue.truthy _q_t6
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Requires an isolated, silent local-fixture provider profile")])
-      return dataValue.undefined
-    _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "enterCouchMode" [])
-    _ = (dataValue.set (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "visibility" (dataValue.num 2.0))
-    _ = (dataValue.set (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "width" (dataValue.num 1920.0))
-    _ = (dataValue.set (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "height" (dataValue.num 1080.0))
-    _q_t10 = (dataValue.lookup context scopeObject locals "probe")
-    _q_t8 = dataValue.num (dataValue.to_num (dataValue.get _q_t10 "step"))
-    _q_t9 = dataValue.add _q_t8 (dataValue.num 1.0)
-    _ = dataValue.set _q_t10 "step" _q_t9
-    _ = _q_t8
+pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (get (get (lookup context scopeObject locals "probe") "speech") "listening")
+    call_method (lookup context scopeObject locals "probe") "fail" [(str "Microphone opened during a typed test")]
+    return undefined
+  mut value5 = (get (lookup context scopeObject locals "probe") "capturing")
+  if not (truthy value5)
+    value5 = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready"))
+  mut value4 = value5
+  if not (truthy value4)
+    value4 = (get (get (lookup context scopeObject locals "probe") "library") "loading")
+  mut value3 = value4
+  if not (truthy value3)
+    value3 = (get (get (lookup context scopeObject locals "probe") "library") "filtering")
+  if truthy value3
+    return undefined
+  if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 0.0))
+    obj_put locals "config" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "config_json")])
+    mut value7 = (sne (get (lookup context scopeObject locals "config") "provider") (str "ollama"))
+    if not (truthy value7)
+      value7 = (lnot (call_method (get (get (get (lookup context scopeObject locals "config") "profiles") "ollama") "endpoint") "startsWith" [(str "http://127.0.0.1:")]))
+    mut value6 = value7
+    if not (truthy value6)
+      value6 = (get (lookup context scopeObject locals "config") "spoken_replies")
+    if truthy value6
+      call_method (lookup context scopeObject locals "probe") "fail" [(str "Requires an isolated, silent local-fixture provider profile")]
+      return undefined
+    call_method (get (lookup context scopeObject locals "probe") "app") "enterCouchMode" []
+    set (get (lookup context scopeObject locals "probe") "app") "visibility" (num 2.0)
+    set (get (lookup context scopeObject locals "probe") "app") "width" (num 1920.0)
+    set (get (lookup context scopeObject locals "probe") "app") "height" (num 1080.0)
+    value10 = (lookup context scopeObject locals "probe")
+    value8 = num (to_num (get value10 "step"))
+    value9 = add value8 (num 1.0)
+    set value10 "step" value9
+    value8
   else
-    if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 1.0))
-      mut _q_t11 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "inputEnabled"))
-      if not (dataValue.truthy _q_t11)
-        _q_t11 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "visible"))
-      if dataValue.truthy _q_t11
-        return dataValue.undefined
-      _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "openSearch" [(dataValue.str "search for super mario bros"), (dataValue.bool false)])
-      if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "searchPanel") "askMode"))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Conversation is not the default")])
-        return dataValue.undefined
-      _ = (dataValue.call_method (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "searchPanel") "submit" [])
-      _q_t14 = (dataValue.lookup context scopeObject locals "probe")
-      _q_t12 = dataValue.num (dataValue.to_num (dataValue.get _q_t14 "step"))
-      _q_t13 = dataValue.add _q_t12 (dataValue.num 1.0)
-      _ = dataValue.set _q_t14 "step" _q_t13
-      _ = _q_t12
+    if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 1.0))
+      mut value11 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "inputEnabled"))
+      if not (truthy value11)
+        value11 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "visible"))
+      if truthy value11
+        return undefined
+      call_method (get (lookup context scopeObject locals "probe") "view") "openSearch" [(str "search for super mario bros"), (bool false)]
+      if truthy (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "searchPanel") "askMode"))
+        call_method (lookup context scopeObject locals "probe") "fail" [(str "Conversation is not the default")]
+        return undefined
+      call_method (get (get (lookup context scopeObject locals "probe") "view") "searchPanel") "submit" []
+      value14 = (lookup context scopeObject locals "probe")
+      value12 = num (to_num (get value14 "step"))
+      value13 = add value12 (num 1.0)
+      set value14 "step" value13
+      value12
     else
-      if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 2.0))
-        if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "busy")
-          return dataValue.undefined
-        dataValue.obj_put locals "result" (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "result_json")])
-        mut _q_t15 = (dataValue.get (dataValue.lookup context scopeObject locals "result") "error")
-        if not (dataValue.truthy _q_t15)
-          _q_t15 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "result") "message"))
-        if dataValue.truthy _q_t15
-          mut _q_t16 = (dataValue.get (dataValue.lookup context scopeObject locals "result") "message")
-          if not (dataValue.truthy _q_t16)
-            _q_t16 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "status")
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [_q_t16])
-          return dataValue.undefined
-        mut _q_t17 = (dataValue.sne (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "normalized" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "searchText")]) (dataValue.str "supermariobros"))
-        if not (dataValue.truthy _q_t17)
-          _q_t17 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "filtered_count") (dataValue.num 1.0))
-        if dataValue.truthy _q_t17
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.add (dataValue.add (dataValue.add (dataValue.str "Agent did not update the real browser: query=") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "searchText")) (dataValue.str " reply=")) (dataValue.get (dataValue.lookup context scopeObject locals "result") "message"))])
-          return dataValue.undefined
-        if dataValue.truthy (dataValue.sne (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "history_json")]) "length") (dataValue.num 2.0))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Missing player/assistant transcript")])
-          return dataValue.undefined
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.get (dataValue.lookup context scopeObject locals "probe") "view"), (dataValue.str "search-captions-1080p")])
+      if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 2.0))
+        if truthy (get (get (lookup context scopeObject locals "probe") "assistant") "busy")
+          return undefined
+        obj_put locals "result" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "result_json")])
+        mut value15 = (get (lookup context scopeObject locals "result") "error")
+        if not (truthy value15)
+          value15 = (lnot (get (lookup context scopeObject locals "result") "message"))
+        if truthy value15
+          mut value16 = (get (lookup context scopeObject locals "result") "message")
+          if not (truthy value16)
+            value16 = (get (get (lookup context scopeObject locals "probe") "assistant") "status")
+          call_method (lookup context scopeObject locals "probe") "fail" [value16]
+          return undefined
+        mut value17 = (sne (call_method (lookup context scopeObject locals "probe") "normalized" [(get (get (lookup context scopeObject locals "probe") "view") "searchText")]) (str "supermariobros"))
+        if not (truthy value17)
+          value17 = (lt (get (get (lookup context scopeObject locals "probe") "library") "filtered_count") (num 1.0))
+        if truthy value17
+          call_method (lookup context scopeObject locals "probe") "fail" [(add (add (add (str "Agent did not update the real browser: query=") (get (get (lookup context scopeObject locals "probe") "view") "searchText")) (str " reply=")) (get (lookup context scopeObject locals "result") "message"))]
+          return undefined
+        if truthy (sne (get (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "history_json")]) "length") (num 2.0))
+          call_method (lookup context scopeObject locals "probe") "fail" [(str "Missing player/assistant transcript")]
+          return undefined
+        call_method (lookup context scopeObject locals "probe") "capture" [(get (lookup context scopeObject locals "probe") "view"), (str "search-captions-1080p")]
       else
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 3.0))
-          _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "openSearch" [(dataValue.str "what game is selected? Please quote its complete exact title."), (dataValue.bool false)])
-          _ = (dataValue.call_method (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "searchPanel") "submit" [])
-          _q_t20 = (dataValue.lookup context scopeObject locals "probe")
-          _q_t18 = dataValue.num (dataValue.to_num (dataValue.get _q_t20 "step"))
-          _q_t19 = dataValue.add _q_t18 (dataValue.num 1.0)
-          _ = dataValue.set _q_t20 "step" _q_t19
-          _ = _q_t18
+        if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 3.0))
+          call_method (get (lookup context scopeObject locals "probe") "view") "openSearch" [(str "what game is selected? Please quote its complete exact title."), (bool false)]
+          call_method (get (get (lookup context scopeObject locals "probe") "view") "searchPanel") "submit" []
+          value20 = (lookup context scopeObject locals "probe")
+          value18 = num (to_num (get value20 "step"))
+          value19 = add value18 (num 1.0)
+          set value20 "step" value19
+          value18
         else
-          if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 4.0))
-            if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "busy")
-              return dataValue.undefined
-            dataValue.obj_put locals "result" (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "result_json")])
-            mut _q_t21 = (dataValue.get (dataValue.lookup context scopeObject locals "result") "error")
-            if not (dataValue.truthy _q_t21)
-              _q_t21 = (dataValue.lnot (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "normalized" [(dataValue.get (dataValue.lookup context scopeObject locals "result") "message")]) "includes" [(dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "normalized" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "selectedTitle")])]))
-            if dataValue.truthy _q_t21
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.add (dataValue.add (dataValue.add (dataValue.str "Follow-up lost the real selection: selected=") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "selectedTitle")) (dataValue.str " reply=")) (dataValue.get (dataValue.lookup context scopeObject locals "result") "message"))])
-              return dataValue.undefined
-            if dataValue.truthy (dataValue.sne (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "history_json")]) "length") (dataValue.num 4.0))
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Follow-up lost conversation history")])
-              return dataValue.undefined
-            _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.get (dataValue.lookup context scopeObject locals "probe") "view"), (dataValue.str "conversation-1080p")])
+          if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 4.0))
+            if truthy (get (get (lookup context scopeObject locals "probe") "assistant") "busy")
+              return undefined
+            obj_put locals "result" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "result_json")])
+            mut value21 = (get (lookup context scopeObject locals "result") "error")
+            if not (truthy value21)
+              value21 = (lnot (call_method (call_method (lookup context scopeObject locals "probe") "normalized" [(get (lookup context scopeObject locals "result") "message")]) "includes" [(call_method (lookup context scopeObject locals "probe") "normalized" [(get (get (lookup context scopeObject locals "probe") "view") "selectedTitle")])]))
+            if truthy value21
+              call_method (lookup context scopeObject locals "probe") "fail" [(add (add (add (str "Follow-up lost the real selection: selected=") (get (get (lookup context scopeObject locals "probe") "view") "selectedTitle")) (str " reply=")) (get (lookup context scopeObject locals "result") "message"))]
+              return undefined
+            if truthy (sne (get (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "history_json")]) "length") (num 4.0))
+              call_method (lookup context scopeObject locals "probe") "fail" [(str "Follow-up lost conversation history")]
+              return undefined
+            call_method (lookup context scopeObject locals "probe") "capture" [(get (lookup context scopeObject locals "probe") "view"), (str "conversation-1080p")]
           else
-            if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 5.0))
-              _ = (dataValue.set (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "width" (dataValue.num 1280.0))
-              _ = (dataValue.set (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "height" (dataValue.num 720.0))
-              _q_t24 = (dataValue.lookup context scopeObject locals "probe")
-              _q_t22 = dataValue.num (dataValue.to_num (dataValue.get _q_t24 "step"))
-              _q_t23 = dataValue.add _q_t22 (dataValue.num 1.0)
-              _ = dataValue.set _q_t24 "step" _q_t23
-              _ = _q_t22
+            if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 5.0))
+              set (get (lookup context scopeObject locals "probe") "app") "width" (num 1280.0)
+              set (get (lookup context scopeObject locals "probe") "app") "height" (num 720.0)
+              value24 = (lookup context scopeObject locals "probe")
+              value22 = num (to_num (get value24 "step"))
+              value23 = add value22 (num 1.0)
+              set value24 "step" value23
+              value22
             else
-              if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 6.0))
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.get (dataValue.lookup context scopeObject locals "probe") "view"), (dataValue.str "conversation-720p")])
+              if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 6.0))
+                call_method (lookup context scopeObject locals "probe") "capture" [(get (lookup context scopeObject locals "probe") "view"), (str "conversation-720p")]
               else
-                if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 7.0))
-                  _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "closeSearch" [])
-                  _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "openSettingsFor" [(dataValue.str "local-ai")])
-                  _q_t27 = (dataValue.lookup context scopeObject locals "probe")
-                  _q_t25 = dataValue.num (dataValue.to_num (dataValue.get _q_t27 "step"))
-                  _q_t26 = dataValue.add _q_t25 (dataValue.num 1.0)
-                  _ = dataValue.set _q_t27 "step" _q_t26
-                  _ = _q_t25
+                if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 7.0))
+                  call_method (get (lookup context scopeObject locals "probe") "view") "closeSearch" []
+                  call_method (get (lookup context scopeObject locals "probe") "app") "openSettingsFor" [(str "local-ai")]
+                  value27 = (lookup context scopeObject locals "probe")
+                  value25 = num (to_num (get value27 "step"))
+                  value26 = add value25 (num 1.0)
+                  set value27 "step" value26
+                  value25
                 else
-                  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 8.0))
-                    _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "positionRequestedSettingsSection" [])
-                    _q_t30 = (dataValue.lookup context scopeObject locals "probe")
-                    _q_t28 = dataValue.num (dataValue.to_num (dataValue.get _q_t30 "step"))
-                    _q_t29 = dataValue.add _q_t28 (dataValue.num 1.0)
-                    _ = dataValue.set _q_t30 "step" _q_t29
-                    _ = _q_t28
+                  if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 8.0))
+                    call_method (get (lookup context scopeObject locals "probe") "app") "positionRequestedSettingsSection" []
+                    value30 = (lookup context scopeObject locals "probe")
+                    value28 = num (to_num (get value30 "step"))
+                    value29 = add value28 (num 1.0)
+                    set value30 "step" value29
+                    value28
                   else
-                    if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 9.0))
-                      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "settingsDialog") "header"), (dataValue.str "settings-header")])
+                    if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 9.0))
+                      call_method (lookup context scopeObject locals "probe") "capture" [(get (get (lookup context scopeObject locals "probe") "settingsDialog") "header"), (str "settings-header")]
                     else
-                      if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step") (dataValue.num 10.0))
-                        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "settingsDialog") "contentItem"), (dataValue.str "settings")])
+                      if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 10.0))
+                        call_method (lookup context scopeObject locals "probe") "capture" [(get (get (lookup context scopeObject locals "probe") "settingsDialog") "contentItem"), (str "settings")]
                       else
-                        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_CONVERSATION_READY provider=ollama model=") (dataValue.get (dataValue.get (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "assistant") "config_json")]) "profiles") "ollama") "model")) (dataValue.str " transport=real-http navigation=real followup=verified microphone=off launches=blocked"))])
-                        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "quit" [])
-  dataValue.undefined
+                        call_method (lookup context scopeObject locals "console") "log" [(add (add (str "LUNCHPAIL_CONVERSATION_READY provider=ollama model=") (get (get (get (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "config_json")]) "profiles") "ollama") "model")) (str " transport=real-http navigation=real followup=verified microphone=off launches=blocked"))]
+                        call_method (lookup context scopeObject locals "Qt") "quit" []
+  undefined
 
 pub def build_ConversationProbe buildRequest:ui_core.BuildReq -> i64
   ui.mount "ConversationProbe" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "probe"
-    ui.property "app" "var" (dataValue.undefined)
-    ui.property "view" "var" (dataValue.undefined)
-    ui.property "library" "var" (dataValue.undefined)
-    ui.property "assistant" "var" (dataValue.undefined)
-    ui.property "speech" "var" (dataValue.undefined)
-    ui.property "settingsDialog" "var" (dataValue.undefined)
-    ui.property "step" "int" (dataValue.num 0.0)
-    ui.property "capturing" "bool" (dataValue.bool false)
+  Item
+    @id probe
+    @property app: var = (undefined)
+    @property view: var = (undefined)
+    @property library: var = (undefined)
+    @property assistant: var = (undefined)
+    @property speech: var = (undefined)
+    @property settingsDialog: var = (undefined)
+    @property step: int = (num 0.0)
+    @property capturing: bool = (bool false)
     ui.method "normalized" normalized
     ui.method "fail" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "reason" (dataValue.arg arguments 0)
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "error" [(dataValue.add (dataValue.str "LUNCHPAIL_CONVERSATION_FAILED ") (dataValue.lookup context scopeObject locals "reason"))])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "exit" [(dataValue.num 2.0)])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "reason" (arg arguments 0)
+      call_method (lookup context scopeObject locals "console") "error" [(add (str "LUNCHPAIL_CONVERSATION_FAILED ") (lookup context scopeObject locals "reason"))]
+      call_method (lookup context scopeObject locals "Qt") "exit" [(num 2.0)]
+      undefined
     ui.method "capture" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "item" (dataValue.arg arguments 0)
-      dataValue.obj_put locals "suffix" (dataValue.arg arguments 1)
-      _ = (dataValue.assign context scopeObject locals "capturing" (dataValue.bool true))
-      dataValue.obj_put locals "started" (dataValue.call_method (dataValue.lookup context scopeObject locals "item") "grabToImage" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = probe_captureCallback context scopeObject locals invocation.args))])
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "started"))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.add (dataValue.str "Could not capture ") (dataValue.lookup context scopeObject locals "suffix"))])
-      dataValue.undefined
-    ui.num "step" 0.0
-    ui.flag "capturing" false
-    ui.Widget "Timer"
-      ui.num "interval" 250.0
-      ui.flag "repeat" true
-      ui.flag "running" true
+      locals = rootScope
+      obj_put locals "item" (arg arguments 0)
+      obj_put locals "suffix" (arg arguments 1)
+      assign context scopeObject locals "capturing" (bool true)
+      obj_put locals "started" (call_method (lookup context scopeObject locals "item") "grabToImage" [(fun "" (fn (invocation:Call) -> Value = probe_captureCallback context scopeObject locals invocation.args))])
+      if truthy (lnot (lookup context scopeObject locals "started"))
+        call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Could not capture ") (lookup context scopeObject locals "suffix"))]
+      undefined
+    step: 0.0
+    capturing: false
+    Timer
+      interval: 250.0
+      repeat: true
+      running: true
       ui.on "triggered" Timer_triggered
-    ui.Widget "Timer"
-      ui.num "interval" 90000.0
-      ui.flag "running" true
+    Timer
+      interval: 90000.0
+      running: true
       ui.on "triggered" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.add (dataValue.str "Timeout at step ") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "step"))])
-        dataValue.undefined
+        locals = rootScope
+        call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Timeout at step ") (get (lookup context scopeObject locals "probe") "step"))]
+        undefined
 
 pub def register -> ()
   ui_items.init

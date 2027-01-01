@@ -1,520 +1,446 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, lnot, invoke, lookup, truthy
+from ui_values import lt, num, str, call_method, div, mod, add, undefined
+from ui_values import Object, childScope, get, bool, new_obj, object, color, seq
+from ui_values import gt, sub, set
 
 
-pub def formatTime context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "milliseconds" (dataValue.arg arguments 0)
-  mut _q_t0 = (dataValue.lnot (dataValue.invoke context scopeObject locals "isFinite" [(dataValue.lookup context scopeObject locals "milliseconds")]))
-  if not (dataValue.truthy _q_t0)
-    _q_t0 = (dataValue.lt (dataValue.lookup context scopeObject locals "milliseconds") (dataValue.num 0.0))
-  if dataValue.truthy _q_t0
-    return (dataValue.str "0:00")
-  dataValue.obj_put locals "seconds" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.div (dataValue.lookup context scopeObject locals "milliseconds") (dataValue.num 1000.0))])
-  dataValue.obj_put locals "minutes" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.div (dataValue.lookup context scopeObject locals "seconds") (dataValue.num 60.0))])
-  dataValue.obj_put locals "remainder" (dataValue.mod (dataValue.lookup context scopeObject locals "seconds") (dataValue.num 60.0))
-  mut _q_t1 = dataValue.undefined
-  if dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "remainder") (dataValue.num 10.0))
-    _q_t1 = (dataValue.str "0")
-  else
-    _q_t1 = (dataValue.str "")
-  return (dataValue.add (dataValue.add (dataValue.add (dataValue.lookup context scopeObject locals "minutes") (dataValue.str ":")) _q_t1) (dataValue.lookup context scopeObject locals "remainder"))
-  dataValue.undefined
+pub def formatTime context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "milliseconds" (arg arguments 0)
+  mut value0 = (lnot (invoke context scopeObject locals "isFinite" [(lookup context scopeObject locals "milliseconds")]))
+  if not (truthy value0)
+    value0 = (lt (lookup context scopeObject locals "milliseconds") (num 0.0))
+  if truthy value0
+    return (str "0:00")
+  obj_put locals "seconds" (call_method (lookup context scopeObject locals "Math") "floor" [(div (lookup context scopeObject locals "milliseconds") (num 1000.0))])
+  obj_put locals "minutes" (call_method (lookup context scopeObject locals "Math") "floor" [(div (lookup context scopeObject locals "seconds") (num 60.0))])
+  obj_put locals "remainder" (mod (lookup context scopeObject locals "seconds") (num 60.0))
+  value1 = if truthy (lt (lookup context scopeObject locals "remainder") (num 10.0)) then (str "0") else (str "")
+  return (add (add (add (lookup context scopeObject locals "minutes") (str ":")) value1) (lookup context scopeObject locals "remainder"))
+  undefined
 
-pub def trackRow_trackCachedCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  _ = (dataValue.get (dataValue.lookup context scopeObject locals "card") "providerRevision")
-  return (dataValue.call_method (dataValue.lookup context scopeObject locals "emuMoviesModel") "soundtrack_cached_at" [(dataValue.lookup context scopeObject locals "index")])
-  dataValue.undefined
+pub def trackRow_trackCachedCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  get (lookup context scopeObject locals "card") "providerRevision"
+  return (call_method (lookup context scopeObject locals "emuMoviesModel") "soundtrack_cached_at" [(lookup context scopeObject locals "index")])
+  undefined
 
 pub def buildRectangle_delegate buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Rectangle"
-    ui.id "trackRow"
-    ui.property "index" "int" (dataValue.num 0.0)
-    ui.readonly "trackCached" "bool" (dataValue.bool false)
+  Rectangle
+    @id trackRow
+    @property index: int = (num 0.0)
+    @readonly trackCached: bool = (bool false)
     ui.bind "trackCached" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
+      locals = rootScope
       (trackRow_trackCachedCallback context scopeObject locals [])
-    ui.Attached "Layout"
-      ui.flag "fillWidth" true
-    ui.Attached "Layout"
-      ui.num "preferredHeight" 38.0
-    ui.num "radius" 6.0
-    ui.text "color" "#101721"
-    ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "line") "border"
-    ui.Widget "RowLayout"
-      ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-      ui.value "leftMargin" (dataValue.num 9.0) "anchors"
-      ui.value "rightMargin" (dataValue.num 6.0) "anchors"
-      ui.num "spacing" 8.0
-      ui.Widget "Text"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          (dataValue.call_method (ui.lookup s "emuMoviesModel") "soundtrack_title_at" [(ui.lookup s "index")])
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "ink")
-        ui.value "pixelSize" (dataValue.num 9.0) "font"
-        ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-        ui.Attached "ToolTip"
-          ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "trackHover") "containsMouse")
-        ui.Attached "ToolTip"
-          ui.live "text" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "text")
-        ui.Widget "MouseArea"
-          ui.id "trackHover"
-          ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-          ui.flag "hoverEnabled" true
-          ui.live "acceptedButtons" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "NoButton")
-      ui.Widget "Text"
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "trackRow") "trackCached")
-        ui.text "text" "CACHED"
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "accentCool")
-        ui.value "pixelSize" (dataValue.num 7.0) "font"
-        ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
-      ui.Widget "LbButton"
-        ui.Attached "Layout"
-          ui.num "preferredWidth" 78.0
-        ui.Attached "Layout"
-          ui.num "preferredHeight" 28.0
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t9 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "trackRow") "trackCached")
-            _q_t9 = (dataValue.str "Ready")
-          else
-            _q_t9 = (dataValue.str "Download")
-          _q_t9
-        ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-          mut _q_t10 = (dataValue.lnot (dataValue.get (ui.lookup s "emuMoviesModel") "busy"))
-          if dataValue.truthy _q_t10
-            _q_t10 = (dataValue.lnot (dataValue.get (ui.lookup s "trackRow") "trackCached"))
-          _q_t10
-        ui.Attached "Accessible"
-          ui.live "name" fn (s:ui.Scope) -> ui.Value
-            (dataValue.add (dataValue.add (ui.lookup s "text") (dataValue.str " ")) (dataValue.call_method (ui.lookup s "emuMoviesModel") "soundtrack_title_at" [(ui.lookup s "index")]))
-        ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "emuMoviesModel") "download_soundtrack" [(ui.lookup s "index")]))
+    @attached Layout
+      fillWidth: true
+    @attached Layout
+      preferredHeight: 38.0
+    radius: 6.0
+    color: "#101721"
+    border.color: get (ui.lookup s "card") "line"
+    RowLayout
+      anchors.fill: ui.lookup s "parent"
+      ui.value "leftMargin" (num 9.0) "anchors"
+      ui.value "rightMargin" (num 6.0) "anchors"
+      spacing: 8.0
+      Text
+        @attached Layout
+          fillWidth: true
+        text:
+          (call_method (ui.lookup s "emuMoviesModel") "soundtrack_title_at" [(ui.lookup s "index")])
+        color: get (ui.lookup s "card") "ink"
+        ui.value "pixelSize" (num 9.0) "font"
+        elide: get (ui.lookup s "Text") "ElideRight"
+        @attached ToolTip
+          visible: get (ui.lookup s "trackHover") "containsMouse"
+        @attached ToolTip
+          text: ui.lookup s "text"
+        MouseArea
+          @id trackHover
+          anchors.fill: ui.lookup s "parent"
+          hoverEnabled: true
+          acceptedButtons: get (ui.lookup s "Qt") "NoButton"
+      Text
+        visible: get (ui.lookup s "trackRow") "trackCached"
+        text: "CACHED"
+        color: get (ui.lookup s "card") "accentCool"
+        ui.value "pixelSize" (num 7.0) "font"
+        font.weight: get (ui.lookup s "Font") "Bold"
+      LbButton
+        @attached Layout
+          preferredWidth: 78.0
+        @attached Layout
+          preferredHeight: 28.0
+        text:
+          value9 = if truthy (get (ui.lookup s "trackRow") "trackCached") then (str "Ready") else (str "Download")
+          value9
+        enabled:
+          mut value10 = (lnot (get (ui.lookup s "emuMoviesModel") "busy"))
+          if truthy value10
+            value10 = (lnot (get (ui.lookup s "trackRow") "trackCached"))
+          value10
+        @attached Accessible
+          name:
+            (add (add (ui.lookup s "text") (str " ")) (call_method (ui.lookup s "emuMoviesModel") "soundtrack_title_at" [(ui.lookup s "index")]))
+        ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "emuMoviesModel") "download_soundtrack" [(ui.lookup s "index")]))
 
-pub def card_border_color context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t15 = (dataValue.lookup context scopeObject locals "detailsModel")
-  if dataValue.truthy _q_t15
-    _q_t15 = (dataValue.get (dataValue.lookup context scopeObject locals "detailsModel") "soundtrack_available")
-  mut _q_t16 = dataValue.undefined
-  if dataValue.truthy _q_t15
-    _q_t16 = (dataValue.str "#38556b")
-  else
-    _q_t16 = (dataValue.lookup context scopeObject locals "line")
-  _q_t16
+pub def card_border_color context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value15 = (lookup context scopeObject locals "detailsModel")
+  if truthy value15
+    value15 = (get (lookup context scopeObject locals "detailsModel") "soundtrack_available")
+  value16 = if truthy value15 then (str "#38556b") else (lookup context scopeObject locals "line")
+  value16
 
-pub def Text_font_features context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  _q_t65 = dataValue.new_obj
-  dataValue.obj_put _q_t65 "tnum" (dataValue.num 1.0)
-  (dataValue.object _q_t65)
+pub def Text_font_features context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value65 = new_obj
+  obj_put value65 "tnum" (num 1.0)
+  (object value65)
 
-pub def Text_font_features2 context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  _q_t72 = dataValue.new_obj
-  dataValue.obj_put _q_t72 "tnum" (dataValue.num 1.0)
-  (dataValue.object _q_t72)
+pub def Text_font_features2 context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value72 = new_obj
+  obj_put value72 "tnum" (num 1.0)
+  (object value72)
 
 pub def build_GameSoundtrackCard buildRequest:ui_core.BuildReq -> i64
   ui.mount "GameSoundtrackCard" buildRequest view2
 
 def view2 -> ui.Entry
-  ui.Widget "Rectangle"
-    ui.id "card"
-    ui.property "detailsModel" "var" (dataValue.undefined)
-    ui.property "emuMoviesModel" "var" (dataValue.undefined)
-    ui.property "mediaPlayer" "var" (dataValue.undefined)
-    ui.property "gameId" "string" (dataValue.str "")
-    ui.property "databaseId" "int" (dataValue.num 0.0)
-    ui.property "gameTitle" "string" (dataValue.str "")
-    ui.property "platform" "string" (dataValue.str "")
-    ui.property "accent" "color" (dataValue.color 0)
-    ui.property "accentCool" "color" (dataValue.color 0)
-    ui.property "ink" "color" (dataValue.color 0)
-    ui.property "muted" "color" (dataValue.color 0)
-    ui.property "line" "color" (dataValue.color 0)
-    ui.readonly "providerRevision" "int" (dataValue.num 0.0)
-    ui.readonly "discoveryMatchesGame" "bool" (dataValue.bool false)
+  Rectangle
+    @id card
+    @property detailsModel: var = (undefined)
+    @property emuMoviesModel: var = (undefined)
+    @property mediaPlayer: var = (undefined)
+    @property gameId: string = (str "")
+    @property databaseId: int = (num 0.0)
+    @property gameTitle: string = (str "")
+    @property platform: string = (str "")
+    @property accent: color = (color 0)
+    @property accentCool: color = (color 0)
+    @property ink: color = (color 0)
+    @property muted: color = (color 0)
+    @property line: color = (color 0)
+    @readonly providerRevision: int = (num 0.0)
+    @readonly discoveryMatchesGame: bool = (bool false)
     ui.signal "settingsRequested" []
     ui.method "formatTime" formatTime
     ui.factoryId "trackRow" "Rectangle" buildRectangle_delegate
-    ui.text "gameId" ""
-    ui.num "databaseId" 0.0
-    ui.text "gameTitle" ""
-    ui.text "platform" ""
-    ui.text "accent" "#f4a340"
-    ui.text "accentCool" "#62c8f2"
-    ui.text "ink" "#eef2f7"
-    ui.text "muted" "#8b96a8"
-    ui.text "line" "#354155"
-    ui.live "providerRevision" fn (s:ui.Scope) -> ui.Value
-      mut _q_t12 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "emuMoviesModel")
-        _q_t12 = (dataValue.add (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_revision") (dataValue.get (ui.lookup s "emuMoviesModel") "published_revision"))
-      else
-        _q_t12 = (dataValue.num 0.0)
-      _q_t12
-    ui.live "discoveryMatchesGame" fn (s:ui.Scope) -> ui.Value
-      mut _q_t13 = (ui.lookup s "emuMoviesModel")
-      if dataValue.truthy _q_t13
-        _q_t13 = (dataValue.seq (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_game_id") (ui.lookup s "gameId"))
-      _q_t13
-    ui.explicit "width"
-    ui.live "width" fn (s:ui.Scope) -> ui.Value
-      mut _q_t14 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "parent")
-        _q_t14 = (dataValue.get (ui.lookup s "parent") "width")
-      else
-        _q_t14 = (ui.lookup s "implicitWidth")
-      _q_t14
-    ui.live "implicitHeight" fn (s:ui.Scope) -> ui.Value
-      (dataValue.add (dataValue.get (ui.lookup s "content") "implicitHeight") (dataValue.num 20.0))
-    ui.num "radius" 8.0
-    ui.text "color" "#151f2c"
+    gameId: ""
+    databaseId: 0.0
+    gameTitle: ""
+    platform: ""
+    accent: "#f4a340"
+    accentCool: "#62c8f2"
+    ink: "#eef2f7"
+    muted: "#8b96a8"
+    line: "#354155"
+    providerRevision:
+      value12 = if truthy (ui.lookup s "emuMoviesModel") then (add (get (ui.lookup s "emuMoviesModel") "soundtrack_revision") (get (ui.lookup s "emuMoviesModel") "published_revision")) else (num 0.0)
+      value12
+    discoveryMatchesGame:
+      mut value13 = (ui.lookup s "emuMoviesModel")
+      if truthy value13
+        value13 = (seq (get (ui.lookup s "emuMoviesModel") "soundtrack_game_id") (ui.lookup s "gameId"))
+      value13
+    width:
+      value14 = if truthy (ui.lookup s "parent") then (get (ui.lookup s "parent") "width") else (ui.lookup s "implicitWidth")
+      value14
+    implicitHeight:
+      (add (get (ui.lookup s "content") "implicitHeight") (num 20.0))
+    radius: 8.0
+    color: "#151f2c"
     ui.bind "color" card_border_color "border"
-    ui.Widget "ColumnLayout"
-      ui.id "content"
-      ui.live "left" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "left") "anchors"
-      ui.live "right" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "right") "anchors"
-      ui.live "top" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "top") "anchors"
-      ui.value "margins" (dataValue.num 10.0) "anchors"
-      ui.num "spacing" 8.0
-      ui.Widget "RowLayout"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.num "spacing" 10.0
-        ui.Widget "Column"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.num "spacing" 3.0
-          ui.Widget "Text"
-            ui.text "text" "GAME MUSIC"
-            ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "ink")
-            ui.value "pixelSize" (dataValue.num 10.0) "font"
-            ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
-          ui.Widget "Text"
-            ui.live "text" fn (s:ui.Scope) -> ui.Value
-              mut _q_t19 = (ui.lookup s "detailsModel")
-              if dataValue.truthy _q_t19
-                _q_t19 = (dataValue.get (ui.lookup s "detailsModel") "soundtrack_available")
-              mut _q_t20 = dataValue.undefined
-              if dataValue.truthy _q_t19
-                _q_t20 = (dataValue.add (dataValue.add (dataValue.get (ui.lookup s "detailsModel") "soundtrack_count") (dataValue.str " CACHED · ")) (dataValue.call_method (dataValue.get (ui.lookup s "detailsModel") "soundtrack_source") "toUpperCase" []))
+    ColumnLayout
+      @id content
+      anchors.left: get (ui.lookup s "parent") "left"
+      anchors.right: get (ui.lookup s "parent") "right"
+      anchors.top: get (ui.lookup s "parent") "top"
+      ui.value "margins" (num 10.0) "anchors"
+      spacing: 8.0
+      RowLayout
+        @attached Layout
+          fillWidth: true
+        spacing: 10.0
+        Column
+          @attached Layout
+            fillWidth: true
+          spacing: 3.0
+          Text
+            text: "GAME MUSIC"
+            color: get (ui.lookup s "card") "ink"
+            ui.value "pixelSize" (num 10.0) "font"
+            font.weight: get (ui.lookup s "Font") "Bold"
+          Text
+            text:
+              mut value19 = (ui.lookup s "detailsModel")
+              if truthy value19
+                value19 = (get (ui.lookup s "detailsModel") "soundtrack_available")
+              mut value20 = undefined
+              if truthy value19
+                value20 = (add (add (get (ui.lookup s "detailsModel") "soundtrack_count") (str " CACHED · ")) (call_method (get (ui.lookup s "detailsModel") "soundtrack_source") "toUpperCase" []))
               else
-                mut _q_t21 = (dataValue.get (ui.lookup s "card") "discoveryMatchesGame")
-                if dataValue.truthy _q_t21
-                  _q_t21 = (dataValue.gt (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_count") (dataValue.num 0.0))
-                mut _q_t22 = dataValue.undefined
-                if dataValue.truthy _q_t21
-                  _q_t22 = (dataValue.add (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_count") (dataValue.str " FOUND · EMUMOVIES"))
-                else
-                  _q_t22 = (dataValue.str "OPTIONAL · EMUMOVIES HYPERAUDIO")
-                _q_t20 = _q_t22
-              _q_t20
-            ui.live "color" fn (s:ui.Scope) -> ui.Value
-              mut _q_t23 = (ui.lookup s "detailsModel")
-              if dataValue.truthy _q_t23
-                _q_t23 = (dataValue.get (ui.lookup s "detailsModel") "soundtrack_available")
-              mut _q_t24 = dataValue.undefined
-              if dataValue.truthy _q_t23
-                _q_t24 = (dataValue.get (ui.lookup s "card") "accentCool")
-              else
-                _q_t24 = (dataValue.get (ui.lookup s "card") "muted")
-              _q_t24
-            ui.value "pixelSize" (dataValue.num 7.0) "font"
-            ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
-            ui.value "letterSpacing" (dataValue.num 0.5) "font"
-        ui.Widget "BusyIndicator"
-          ui.Attached "Layout"
-            ui.num "preferredWidth" 26.0
-          ui.Attached "Layout"
-            ui.num "preferredHeight" 26.0
-          ui.live "running" fn (s:ui.Scope) -> ui.Value
-            mut _q_t28 = (ui.lookup s "emuMoviesModel")
-            if dataValue.truthy _q_t28
-              _q_t28 = (dataValue.get (ui.lookup s "emuMoviesModel") "busy")
-            mut _q_t27 = _q_t28
-            if dataValue.truthy _q_t27
-              _q_t27 = (dataValue.seq (dataValue.get (ui.lookup s "emuMoviesModel") "last_media_kind") (dataValue.str "soundtrack"))
-            _q_t27
-          ui.live "visible" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "running")
-        ui.Widget "LbButton"
-          ui.id "discoverButton"
-          ui.Attached "Layout"
-            ui.num "preferredWidth" 94.0
-          ui.Attached "Layout"
-            ui.num "preferredHeight" 32.0
-          ui.live "highlighted" (fn (s:ui.Scope) -> ui.Value = dataValue.seq (ui.lookup s "text") (dataValue.str "Find music"))
-          ui.value "pixelSize" (dataValue.num 8.0) "font"
-          ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
-          ui.live "text" fn (s:ui.Scope) -> ui.Value
-            mut _q_t32 = (ui.lookup s "emuMoviesModel")
-            if dataValue.truthy _q_t32
-              _q_t32 = (dataValue.get (ui.lookup s "emuMoviesModel") "busy")
-            mut _q_t31 = _q_t32
-            if dataValue.truthy _q_t31
-              _q_t31 = (dataValue.seq (dataValue.get (ui.lookup s "emuMoviesModel") "last_media_kind") (dataValue.str "soundtrack"))
-            mut _q_t33 = dataValue.undefined
-            if dataValue.truthy _q_t31
-              _q_t33 = (dataValue.str "Cancel")
+                mut value21 = (get (ui.lookup s "card") "discoveryMatchesGame")
+                if truthy value21
+                  value21 = (gt (get (ui.lookup s "emuMoviesModel") "soundtrack_count") (num 0.0))
+                value22 = if truthy value21 then (add (get (ui.lookup s "emuMoviesModel") "soundtrack_count") (str " FOUND · EMUMOVIES")) else (str "OPTIONAL · EMUMOVIES HYPERAUDIO")
+                value20 = value22
+              value20
+            color:
+              mut value23 = (ui.lookup s "detailsModel")
+              if truthy value23
+                value23 = (get (ui.lookup s "detailsModel") "soundtrack_available")
+              value24 = if truthy value23 then (get (ui.lookup s "card") "accentCool") else (get (ui.lookup s "card") "muted")
+              value24
+            ui.value "pixelSize" (num 7.0) "font"
+            font.weight: get (ui.lookup s "Font") "Bold"
+            ui.value "letterSpacing" (num 0.5) "font"
+        BusyIndicator
+          @attached Layout
+            preferredWidth: 26.0
+          @attached Layout
+            preferredHeight: 26.0
+          running:
+            mut value28 = (ui.lookup s "emuMoviesModel")
+            if truthy value28
+              value28 = (get (ui.lookup s "emuMoviesModel") "busy")
+            mut value27 = value28
+            if truthy value27
+              value27 = (seq (get (ui.lookup s "emuMoviesModel") "last_media_kind") (str "soundtrack"))
+            value27
+          visible: ui.lookup s "running"
+        LbButton
+          @id discoverButton
+          @attached Layout
+            preferredWidth: 94.0
+          @attached Layout
+            preferredHeight: 32.0
+          highlighted: seq (ui.lookup s "text") (str "Find music")
+          ui.value "pixelSize" (num 8.0) "font"
+          font.weight: get (ui.lookup s "Font") "Bold"
+          text:
+            mut value32 = (ui.lookup s "emuMoviesModel")
+            if truthy value32
+              value32 = (get (ui.lookup s "emuMoviesModel") "busy")
+            mut value31 = value32
+            if truthy value31
+              value31 = (seq (get (ui.lookup s "emuMoviesModel") "last_media_kind") (str "soundtrack"))
+            mut value33 = undefined
+            if truthy value31
+              value33 = (str "Cancel")
             else
-              mut _q_t34 = (ui.lookup s "emuMoviesModel")
-              if dataValue.truthy _q_t34
-                _q_t34 = (dataValue.get (ui.lookup s "emuMoviesModel") "credentials_saved")
-              mut _q_t35 = dataValue.undefined
-              if dataValue.truthy _q_t34
-                _q_t35 = (dataValue.str "Find music")
+              mut value34 = (ui.lookup s "emuMoviesModel")
+              if truthy value34
+                value34 = (get (ui.lookup s "emuMoviesModel") "credentials_saved")
+              value35 = if truthy value34 then (str "Find music") else (str "Set up")
+              value33 = value35
+            value33
+          enabled: ui.lookup s "emuMoviesModel"
+          @attached Accessible
+            name:
+              mut value37 = undefined
+              if truthy (seq (ui.lookup s "text") (str "Set up"))
+                value37 = (str "Set up EmuMovies game music")
               else
-                _q_t35 = (dataValue.str "Set up")
-              _q_t33 = _q_t35
-            _q_t33
-          ui.live "enabled" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "emuMoviesModel")
-          ui.Attached "Accessible"
-            ui.live "name" fn (s:ui.Scope) -> ui.Value
-              mut _q_t37 = dataValue.undefined
-              if dataValue.truthy (dataValue.seq (ui.lookup s "text") (dataValue.str "Set up"))
-                _q_t37 = (dataValue.str "Set up EmuMovies game music")
-              else
-                mut _q_t38 = dataValue.undefined
-                if dataValue.truthy (dataValue.seq (ui.lookup s "text") (dataValue.str "Cancel"))
-                  _q_t38 = (dataValue.str "Cancel EmuMovies game music operation")
-                else
-                  _q_t38 = (dataValue.str "Find EmuMovies game music")
-                _q_t37 = _q_t38
-              _q_t37
+                value38 = if truthy (seq (ui.lookup s "text") (str "Cancel")) then (str "Cancel EmuMovies game music operation") else (str "Find EmuMovies game music")
+                value37 = value38
+              value37
           ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-            locals = dataValue.rootScope
-            if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "emuMoviesModel") "credentials_saved"))
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "card") "settingsRequested" [])
+            locals = rootScope
+            if truthy (lnot (get (lookup context scopeObject locals "emuMoviesModel") "credentials_saved"))
+              call_method (lookup context scopeObject locals "card") "settingsRequested" []
             else
-              mut _q_t39 = (dataValue.get (dataValue.lookup context scopeObject locals "emuMoviesModel") "busy")
-              if dataValue.truthy _q_t39
-                _q_t39 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "emuMoviesModel") "last_media_kind") (dataValue.str "soundtrack"))
-              if dataValue.truthy _q_t39
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "emuMoviesModel") "cancel" [])
+              mut value39 = (get (lookup context scopeObject locals "emuMoviesModel") "busy")
+              if truthy value39
+                value39 = (seq (get (lookup context scopeObject locals "emuMoviesModel") "last_media_kind") (str "soundtrack"))
+              if truthy value39
+                call_method (lookup context scopeObject locals "emuMoviesModel") "cancel" []
               else
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "emuMoviesModel") "discover_soundtrack" [(dataValue.get (dataValue.lookup context scopeObject locals "card") "gameId"), (dataValue.get (dataValue.lookup context scopeObject locals "card") "databaseId"), (dataValue.get (dataValue.lookup context scopeObject locals "card") "gameTitle"), (dataValue.get (dataValue.lookup context scopeObject locals "card") "platform")])
-            dataValue.undefined
-      ui.Widget "ColumnLayout"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t41 = (ui.lookup s "detailsModel")
-          if dataValue.truthy _q_t41
-            _q_t41 = (dataValue.get (ui.lookup s "detailsModel") "soundtrack_available")
-          _q_t41
-        ui.num "spacing" 6.0
-        ui.Widget "RowLayout"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.num "spacing" 8.0
-          ui.Widget "LbButton"
-            ui.Attached "Layout"
-              ui.num "preferredWidth" 34.0
-            ui.Attached "Layout"
-              ui.num "preferredHeight" 30.0
-            ui.text "text" "‹"
-            ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-              mut _q_t45 = (ui.lookup s "detailsModel")
-              if dataValue.truthy _q_t45
-                _q_t45 = (dataValue.gt (dataValue.get (ui.lookup s "detailsModel") "soundtrack_index") (dataValue.num 0.0))
-              _q_t45
-            ui.Attached "Accessible"
-              ui.text "name" "Previous soundtrack track"
+                call_method (lookup context scopeObject locals "emuMoviesModel") "discover_soundtrack" [(get (lookup context scopeObject locals "card") "gameId"), (get (lookup context scopeObject locals "card") "databaseId"), (get (lookup context scopeObject locals "card") "gameTitle"), (get (lookup context scopeObject locals "card") "platform")]
+            undefined
+      ColumnLayout
+        @attached Layout
+          fillWidth: true
+        visible:
+          mut value41 = (ui.lookup s "detailsModel")
+          if truthy value41
+            value41 = (get (ui.lookup s "detailsModel") "soundtrack_available")
+          value41
+        spacing: 6.0
+        RowLayout
+          @attached Layout
+            fillWidth: true
+          spacing: 8.0
+          LbButton
+            @attached Layout
+              preferredWidth: 34.0
+            @attached Layout
+              preferredHeight: 30.0
+            text: "‹"
+            enabled:
+              mut value45 = (ui.lookup s "detailsModel")
+              if truthy value45
+                value45 = (gt (get (ui.lookup s "detailsModel") "soundtrack_index") (num 0.0))
+              value45
+            @attached Accessible
+              name: "Previous soundtrack track"
             ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-              locals = dataValue.rootScope
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "mediaPlayer") "stop" [])
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "detailsModel") "select_soundtrack" [(dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "detailsModel") "soundtrack_index") (dataValue.num 1.0))])
-              dataValue.undefined
-          ui.Widget "LbRoundButton"
-            ui.id "playButton"
-            ui.Attached "Layout"
-              ui.num "preferredWidth" 42.0
-            ui.Attached "Layout"
-              ui.num "preferredHeight" 34.0
-            ui.flag "highlighted" true
-            ui.live "text" fn (s:ui.Scope) -> ui.Value
-              mut _q_t49 = (ui.lookup s "mediaPlayer")
-              if dataValue.truthy _q_t49
-                _q_t49 = (dataValue.seq (dataValue.get (ui.lookup s "mediaPlayer") "playbackState") (dataValue.get (ui.lookup s "MediaPlayer") "PlayingState"))
-              mut _q_t50 = dataValue.undefined
-              if dataValue.truthy _q_t49
-                _q_t50 = (dataValue.str "Ⅱ")
-              else
-                _q_t50 = (dataValue.str "▶")
-              _q_t50
-            ui.Attached "Accessible"
-              ui.live "name" fn (s:ui.Scope) -> ui.Value
-                mut _q_t52 = dataValue.undefined
-                if dataValue.truthy (dataValue.seq (ui.lookup s "text") (dataValue.str "Ⅱ"))
-                  _q_t52 = (dataValue.str "Pause game music")
-                else
-                  _q_t52 = (dataValue.str "Play game music")
-                _q_t52
-            ui.value "pixelSize" (dataValue.num 11.0) "font"
-            ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
+              locals = rootScope
+              call_method (lookup context scopeObject locals "mediaPlayer") "stop" []
+              call_method (lookup context scopeObject locals "detailsModel") "select_soundtrack" [(sub (get (lookup context scopeObject locals "detailsModel") "soundtrack_index") (num 1.0))]
+              undefined
+          LbRoundButton
+            @id playButton
+            @attached Layout
+              preferredWidth: 42.0
+            @attached Layout
+              preferredHeight: 34.0
+            highlighted: true
+            text:
+              mut value49 = (ui.lookup s "mediaPlayer")
+              if truthy value49
+                value49 = (seq (get (ui.lookup s "mediaPlayer") "playbackState") (get (ui.lookup s "MediaPlayer") "PlayingState"))
+              value50 = if truthy value49 then (str "Ⅱ") else (str "▶")
+              value50
+            @attached Accessible
+              name:
+                value52 = if truthy (seq (ui.lookup s "text") (str "Ⅱ")) then (str "Pause game music") else (str "Play game music")
+                value52
+            ui.value "pixelSize" (num 11.0) "font"
+            font.weight: get (ui.lookup s "Font") "Bold"
             ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-              locals = dataValue.rootScope
-              if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "playbackState") (dataValue.get (dataValue.lookup context scopeObject locals "MediaPlayer") "PlayingState"))
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "mediaPlayer") "pause" [])
+              locals = rootScope
+              if truthy (seq (get (lookup context scopeObject locals "mediaPlayer") "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState"))
+                call_method (lookup context scopeObject locals "mediaPlayer") "pause" []
               else
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "mediaPlayer") "play" [])
-              dataValue.undefined
-          ui.Widget "LbButton"
-            ui.Attached "Layout"
-              ui.num "preferredWidth" 34.0
-            ui.Attached "Layout"
-              ui.num "preferredHeight" 30.0
-            ui.text "text" "›"
-            ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-              mut _q_t55 = (ui.lookup s "detailsModel")
-              if dataValue.truthy _q_t55
-                _q_t55 = (dataValue.lt (dataValue.add (dataValue.get (ui.lookup s "detailsModel") "soundtrack_index") (dataValue.num 1.0)) (dataValue.get (ui.lookup s "detailsModel") "soundtrack_count"))
-              _q_t55
-            ui.Attached "Accessible"
-              ui.text "name" "Next soundtrack track"
+                call_method (lookup context scopeObject locals "mediaPlayer") "play" []
+              undefined
+          LbButton
+            @attached Layout
+              preferredWidth: 34.0
+            @attached Layout
+              preferredHeight: 30.0
+            text: "›"
+            enabled:
+              mut value55 = (ui.lookup s "detailsModel")
+              if truthy value55
+                value55 = (lt (add (get (ui.lookup s "detailsModel") "soundtrack_index") (num 1.0)) (get (ui.lookup s "detailsModel") "soundtrack_count"))
+              value55
+            @attached Accessible
+              name: "Next soundtrack track"
             ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-              locals = dataValue.rootScope
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "mediaPlayer") "stop" [])
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "detailsModel") "select_soundtrack" [(dataValue.add (dataValue.get (dataValue.lookup context scopeObject locals "detailsModel") "soundtrack_index") (dataValue.num 1.0))])
-              dataValue.undefined
-          ui.Widget "ColumnLayout"
-            ui.Attached "Layout"
-              ui.flag "fillWidth" true
-            ui.num "spacing" 2.0
-            ui.Widget "Text"
-              ui.Attached "Layout"
-                ui.flag "fillWidth" true
-              ui.live "text" fn (s:ui.Scope) -> ui.Value
-                mut _q_t59 = dataValue.undefined
-                if dataValue.truthy (ui.lookup s "detailsModel")
-                  _q_t59 = (dataValue.get (ui.lookup s "detailsModel") "soundtrack_title")
-                else
-                  _q_t59 = (dataValue.str "")
-                _q_t59
-              ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "ink")
-              ui.value "pixelSize" (dataValue.num 10.0) "font"
-              ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "DemiBold") "font"
-              ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-              ui.Attached "ToolTip"
-                ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "soundtrackTitleHover") "containsMouse")
-              ui.Attached "ToolTip"
-                ui.live "text" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "text")
-              ui.Widget "MouseArea"
-                ui.id "soundtrackTitleHover"
-                ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-                ui.flag "hoverEnabled" true
-                ui.live "acceptedButtons" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "NoButton")
-            ui.Widget "Text"
-              ui.live "text" fn (s:ui.Scope) -> ui.Value
-                mut _q_t62 = dataValue.undefined
-                if dataValue.truthy (ui.lookup s "detailsModel")
-                  _q_t62 = (dataValue.add (dataValue.add (dataValue.add (dataValue.str "TRACK ") (dataValue.add (dataValue.get (ui.lookup s "detailsModel") "soundtrack_index") (dataValue.num 1.0))) (dataValue.str " OF ")) (dataValue.get (ui.lookup s "detailsModel") "soundtrack_count"))
-                else
-                  _q_t62 = (dataValue.str "")
-                _q_t62
-              ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "muted")
-              ui.value "pixelSize" (dataValue.num 7.0) "font"
-              ui.live "weight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "Bold") "font"
-              ui.value "letterSpacing" (dataValue.num 0.5) "font"
-        ui.Widget "RowLayout"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.num "spacing" 8.0
-          ui.Widget "Text"
-            ui.live "text" fn (s:ui.Scope) -> ui.Value
-              mut _q_t64 = dataValue.undefined
-              if dataValue.truthy (ui.lookup s "mediaPlayer")
-                _q_t64 = (dataValue.get (ui.lookup s "mediaPlayer") "position")
-              else
-                _q_t64 = (dataValue.num 0.0)
-              (dataValue.call_method (ui.lookup s "card") "formatTime" [_q_t64])
-            ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "muted")
-            ui.value "pixelSize" (dataValue.num 8.0) "font"
+              locals = rootScope
+              call_method (lookup context scopeObject locals "mediaPlayer") "stop" []
+              call_method (lookup context scopeObject locals "detailsModel") "select_soundtrack" [(add (get (lookup context scopeObject locals "detailsModel") "soundtrack_index") (num 1.0))]
+              undefined
+          ColumnLayout
+            @attached Layout
+              fillWidth: true
+            spacing: 2.0
+            Text
+              @attached Layout
+                fillWidth: true
+              text:
+                value59 = if truthy (ui.lookup s "detailsModel") then (get (ui.lookup s "detailsModel") "soundtrack_title") else (str "")
+                value59
+              color: get (ui.lookup s "card") "ink"
+              ui.value "pixelSize" (num 10.0) "font"
+              font.weight: get (ui.lookup s "Font") "DemiBold"
+              elide: get (ui.lookup s "Text") "ElideRight"
+              @attached ToolTip
+                visible: get (ui.lookup s "soundtrackTitleHover") "containsMouse"
+              @attached ToolTip
+                text: ui.lookup s "text"
+              MouseArea
+                @id soundtrackTitleHover
+                anchors.fill: ui.lookup s "parent"
+                hoverEnabled: true
+                acceptedButtons: get (ui.lookup s "Qt") "NoButton"
+            Text
+              text:
+                value62 = if truthy (ui.lookup s "detailsModel") then (add (add (add (str "TRACK ") (add (get (ui.lookup s "detailsModel") "soundtrack_index") (num 1.0))) (str " OF ")) (get (ui.lookup s "detailsModel") "soundtrack_count")) else (str "")
+                value62
+              color: get (ui.lookup s "card") "muted"
+              ui.value "pixelSize" (num 7.0) "font"
+              font.weight: get (ui.lookup s "Font") "Bold"
+              ui.value "letterSpacing" (num 0.5) "font"
+        RowLayout
+          @attached Layout
+            fillWidth: true
+          spacing: 8.0
+          Text
+            text:
+              value64 = if truthy (ui.lookup s "mediaPlayer") then (get (ui.lookup s "mediaPlayer") "position") else (num 0.0)
+              (call_method (ui.lookup s "card") "formatTime" [value64])
+            color: get (ui.lookup s "card") "muted"
+            ui.value "pixelSize" (num 8.0) "font"
             ui.bind "features" Text_font_features "font"
-          ui.Widget "LbSlider"
-            ui.Attached "Layout"
-              ui.flag "fillWidth" true
-            ui.num "from" 0.0
-            ui.live "to" fn (s:ui.Scope) -> ui.Value
-              mut _q_t67 = dataValue.undefined
-              if dataValue.truthy (ui.lookup s "mediaPlayer")
-                _q_t67 = (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.get (ui.lookup s "mediaPlayer") "duration")])
-              else
-                _q_t67 = (dataValue.num 1.0)
-              _q_t67
-            ui.live "value" fn (s:ui.Scope) -> ui.Value
-              mut _q_t68 = dataValue.undefined
-              if dataValue.truthy (ui.lookup s "mediaPlayer")
-                _q_t68 = (dataValue.get (ui.lookup s "mediaPlayer") "position")
-              else
-                _q_t68 = (dataValue.num 0.0)
-              _q_t68
-            ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-              mut _q_t69 = (ui.lookup s "mediaPlayer")
-              if dataValue.truthy _q_t69
-                _q_t69 = (dataValue.get (ui.lookup s "mediaPlayer") "seekable")
-              _q_t69
-            ui.Attached "Accessible"
-              ui.text "name" "Game music position"
-            ui.action "moved" (fn (s:ui.Scope) -> ui.Value = (dataValue.set (ui.lookup s "mediaPlayer") "position" (ui.lookup s "value")))
-          ui.Widget "Text"
-            ui.live "text" fn (s:ui.Scope) -> ui.Value
-              mut _q_t71 = dataValue.undefined
-              if dataValue.truthy (ui.lookup s "mediaPlayer")
-                _q_t71 = (dataValue.get (ui.lookup s "mediaPlayer") "duration")
-              else
-                _q_t71 = (dataValue.num 0.0)
-              (dataValue.call_method (ui.lookup s "card") "formatTime" [_q_t71])
-            ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "muted")
-            ui.value "pixelSize" (dataValue.num 8.0) "font"
+          LbSlider
+            @attached Layout
+              fillWidth: true
+            from: 0.0
+            to:
+              value67 = if truthy (ui.lookup s "mediaPlayer") then (call_method (ui.lookup s "Math") "max" [(num 1.0), (get (ui.lookup s "mediaPlayer") "duration")]) else (num 1.0)
+              value67
+            value:
+              value68 = if truthy (ui.lookup s "mediaPlayer") then (get (ui.lookup s "mediaPlayer") "position") else (num 0.0)
+              value68
+            enabled:
+              mut value69 = (ui.lookup s "mediaPlayer")
+              if truthy value69
+                value69 = (get (ui.lookup s "mediaPlayer") "seekable")
+              value69
+            @attached Accessible
+              name: "Game music position"
+            ui.action "moved" (fn (s:ui.Scope) -> ui.Value = (set (ui.lookup s "mediaPlayer") "position" (ui.lookup s "value")))
+          Text
+            text:
+              value71 = if truthy (ui.lookup s "mediaPlayer") then (get (ui.lookup s "mediaPlayer") "duration") else (num 0.0)
+              (call_method (ui.lookup s "card") "formatTime" [value71])
+            color: get (ui.lookup s "card") "muted"
+            ui.value "pixelSize" (num 8.0) "font"
             ui.bind "features" Text_font_features2 "font"
-      ui.Widget "ColumnLayout"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t74 = (dataValue.get (ui.lookup s "card") "discoveryMatchesGame")
-          if dataValue.truthy _q_t74
-            _q_t74 = (dataValue.gt (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_count") (dataValue.num 0.0))
-          _q_t74
-        ui.num "spacing" 5.0
-        ui.Widget "Repeater"
-          ui.live "model" fn (s:ui.Scope) -> ui.Value
-            mut _q_t75 = dataValue.undefined
-            if dataValue.truthy (ui.lookup s "emuMoviesModel")
-              _q_t75 = (dataValue.get (ui.lookup s "emuMoviesModel") "soundtrack_count")
-            else
-              _q_t75 = (dataValue.num 0.0)
-            _q_t75
+      ColumnLayout
+        @attached Layout
+          fillWidth: true
+        visible:
+          mut value74 = (get (ui.lookup s "card") "discoveryMatchesGame")
+          if truthy value74
+            value74 = (gt (get (ui.lookup s "emuMoviesModel") "soundtrack_count") (num 0.0))
+          value74
+        spacing: 5.0
+        Repeater
+          model:
+            value75 = if truthy (ui.lookup s "emuMoviesModel") then (get (ui.lookup s "emuMoviesModel") "soundtrack_count") else (num 0.0)
+            value75
           ui.delegate "delegate" "Rectangle" buildRectangle_delegate
-      ui.Widget "InlineProgressBar"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t78 = (ui.lookup s "emuMoviesModel")
-          if dataValue.truthy _q_t78
-            _q_t78 = (dataValue.get (ui.lookup s "emuMoviesModel") "busy")
-          mut _q_t77 = _q_t78
-          if dataValue.truthy _q_t77
-            _q_t77 = (dataValue.seq (dataValue.get (ui.lookup s "emuMoviesModel") "last_media_kind") (dataValue.str "soundtrack"))
-          _q_t77
-        ui.num "from" 0.0
-        ui.num "to" 100.0
-        ui.live "value" fn (s:ui.Scope) -> ui.Value
-          mut _q_t79 = dataValue.undefined
-          if dataValue.truthy (ui.lookup s "emuMoviesModel")
-            _q_t79 = (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 0.0), (dataValue.get (ui.lookup s "emuMoviesModel") "transfer_progress")])
-          else
-            _q_t79 = (dataValue.num 0.0)
-          _q_t79
-        ui.live "fillColor" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "card") "accentCool")
-        ui.text "trackColor" "#303b4d"
+      InlineProgressBar
+        @attached Layout
+          fillWidth: true
+        visible:
+          mut value78 = (ui.lookup s "emuMoviesModel")
+          if truthy value78
+            value78 = (get (ui.lookup s "emuMoviesModel") "busy")
+          mut value77 = value78
+          if truthy value77
+            value77 = (seq (get (ui.lookup s "emuMoviesModel") "last_media_kind") (str "soundtrack"))
+          value77
+        from: 0.0
+        to: 100.0
+        value:
+          value79 = if truthy (ui.lookup s "emuMoviesModel") then (call_method (ui.lookup s "Math") "max" [(num 0.0), (get (ui.lookup s "emuMoviesModel") "transfer_progress")]) else (num 0.0)
+          value79
+        fillColor: get (ui.lookup s "card") "accentCool"
+        trackColor: "#303b4d"
 
 pub def register -> ()
   ui_items.init

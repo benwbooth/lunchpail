@@ -1,581 +1,470 @@
+from ui_values import orDefault
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, truthy, lookup, call_method, undefined, get, assign
+from ui_values import bool, lnot, invoke, str, num, set, obj_put, arg
+from ui_values import get_idx, seq, new_regexp, sub, mod, add, Object, childScope
+from ui_values import new_obj, object, band, bor, gt, ge, arr, color
+from ui_values import nullValue, fun, Call
 
 
-pub def microphone context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "microphoneController")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "microphoneController") "toggleHandsFree" [])
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "speechOutput")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speechOutput") "stop" [])
-  mut _q_t2 = (dataValue.lookup context scopeObject locals "assistant")
-  if dataValue.truthy _q_t2
-    _q_t2 = (dataValue.get (dataValue.lookup context scopeObject locals "assistant") "busy")
-  if dataValue.truthy _q_t2
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "assistant") "cancel" [])
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "speech") "hands_free")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speech") "cancel" [])
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "speech") "busy")
-    mut _q_t3 = (dataValue.lookup context scopeObject locals "acceptingVoice")
-    if dataValue.truthy _q_t3
-      _q_t3 = (dataValue.get (dataValue.lookup context scopeObject locals "speech") "listening")
-    if dataValue.truthy _q_t3
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speech") "stop" [])
+pub def microphone context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lookup context scopeObject locals "microphoneController")
+    call_method (lookup context scopeObject locals "microphoneController") "toggleHandsFree" []
+    return undefined
+  if truthy (lookup context scopeObject locals "speechOutput")
+    call_method (lookup context scopeObject locals "speechOutput") "stop" []
+  mut value2 = (lookup context scopeObject locals "assistant")
+  if truthy value2
+    value2 = (get (lookup context scopeObject locals "assistant") "busy")
+  if truthy value2
+    call_method (lookup context scopeObject locals "assistant") "cancel" []
+  if truthy (get (lookup context scopeObject locals "speech") "hands_free")
+    call_method (lookup context scopeObject locals "speech") "cancel" []
+  if truthy (get (lookup context scopeObject locals "speech") "busy")
+    mut value3 = (lookup context scopeObject locals "acceptingVoice")
+    if truthy value3
+      value3 = (get (lookup context scopeObject locals "speech") "listening")
+    if truthy value3
+      call_method (lookup context scopeObject locals "speech") "stop" []
     else
-      _ = (dataValue.assign context scopeObject locals "acceptingVoice" (dataValue.bool false))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speech") "cancel" [])
+      assign context scopeObject locals "acceptingVoice" (bool false)
+      call_method (lookup context scopeObject locals "speech") "cancel" []
   else
-    if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "speech") "ready"))
-      _ = (dataValue.invoke context scopeObject locals "installationRequested" [(dataValue.bool false)])
+    if truthy (lnot (get (lookup context scopeObject locals "speech") "ready"))
+      invoke context scopeObject locals "installationRequested" [(bool false)]
     else
-      _ = (dataValue.assign context scopeObject locals "acceptingVoice" (dataValue.bool true))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speech") "start" [])
-  dataValue.undefined
+      assign context scopeObject locals "acceptingVoice" (bool true)
+      call_method (lookup context scopeObject locals "speech") "start" []
+  undefined
 
-pub def toggleMode context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "conversationOnly")
-    return dataValue.undefined
-  _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-  _ = (dataValue.assign context scopeObject locals "preservedRequest" (dataValue.str ""))
-  mut _q_t5 = (dataValue.lookup context scopeObject locals "assistant")
-  if dataValue.truthy _q_t5
-    _q_t5 = (dataValue.get (dataValue.lookup context scopeObject locals "assistant") "busy")
-  if dataValue.truthy _q_t5
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "assistant") "cancel" [])
-  _ = (dataValue.assign context scopeObject locals "askMode" (dataValue.lnot (dataValue.lookup context scopeObject locals "askMode")))
-  _ = (dataValue.assign context scopeObject locals "controllerIndex" (dataValue.num 0.0))
-  mut _q_t6 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "askMode")
-    _q_t6 = (dataValue.str "")
+pub def toggleMode context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lookup context scopeObject locals "conversationOnly")
+    return undefined
+  invoke context scopeObject locals "cancelVoice" []
+  assign context scopeObject locals "preservedRequest" (str "")
+  mut value5 = (lookup context scopeObject locals "assistant")
+  if truthy value5
+    value5 = (get (lookup context scopeObject locals "assistant") "busy")
+  if truthy value5
+    call_method (lookup context scopeObject locals "assistant") "cancel" []
+  assign context scopeObject locals "askMode" (lnot (lookup context scopeObject locals "askMode"))
+  assign context scopeObject locals "controllerIndex" (num 0.0)
+  value6 = if truthy (lookup context scopeObject locals "askMode") then (str "") else (lookup context scopeObject locals "query")
+  set (lookup context scopeObject locals "field") "text" value6
+  call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
+  undefined
+
+pub def submit context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lnot (lookup context scopeObject locals "askMode"))
+    invoke context scopeObject locals "close" []
+    return undefined
+  mut value7 = (lnot (lookup context scopeObject locals "assistant"))
+  if not (truthy value7)
+    value7 = (lnot (get (lookup context scopeObject locals "assistant") "ready"))
+  if truthy value7
+    assign context scopeObject locals "preservedRequest" (get (lookup context scopeObject locals "field") "text")
+    invoke context scopeObject locals "installationRequested" [(bool true)]
+    return undefined
+  if truthy (get (lookup context scopeObject locals "assistant") "busy")
+    call_method (lookup context scopeObject locals "assistant") "cancel" []
   else
-    _q_t6 = (dataValue.lookup context scopeObject locals "query")
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" _q_t6)
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "forceActiveFocus" [])
-  dataValue.undefined
+    invoke context scopeObject locals "cancelVoice" []
+    if truthy (lookup context scopeObject locals "speechOutput")
+      call_method (lookup context scopeObject locals "speechOutput") "stop" []
+    call_method (lookup context scopeObject locals "assistant") "ask" [(get (lookup context scopeObject locals "field") "text")]
+    assign context scopeObject locals "preservedRequest" (str "")
+    set (lookup context scopeObject locals "field") "text" (str "")
+  undefined
 
-pub def submit context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "askMode"))
-    _ = (dataValue.invoke context scopeObject locals "close" [])
-    return dataValue.undefined
-  mut _q_t7 = (dataValue.lnot (dataValue.lookup context scopeObject locals "assistant"))
-  if not (dataValue.truthy _q_t7)
-    _q_t7 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "assistant") "ready"))
-  if dataValue.truthy _q_t7
-    _ = (dataValue.assign context scopeObject locals "preservedRequest" (dataValue.get (dataValue.lookup context scopeObject locals "field") "text"))
-    _ = (dataValue.invoke context scopeObject locals "installationRequested" [(dataValue.bool true)])
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "assistant") "busy")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "assistant") "cancel" [])
+pub def chooseRow context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "index" (arg arguments 0)
+  obj_put locals "row" (get_idx (lookup context scopeObject locals "resultRows") (lookup context scopeObject locals "index"))
+  if truthy (lnot (lookup context scopeObject locals "row"))
+    return undefined
+  if truthy (seq (get (lookup context scopeObject locals "row") "kind") (str "game"))
+    invoke context scopeObject locals "close" []
+    invoke context scopeObject locals "gameChosen" [(get (lookup context scopeObject locals "row") "data")]
   else
-    _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-    if dataValue.truthy (dataValue.lookup context scopeObject locals "speechOutput")
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speechOutput") "stop" [])
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "assistant") "ask" [(dataValue.get (dataValue.lookup context scopeObject locals "field") "text")])
-    _ = (dataValue.assign context scopeObject locals "preservedRequest" (dataValue.str ""))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" (dataValue.str ""))
-  dataValue.undefined
+    value8 = orDefault (get (get (lookup context scopeObject locals "row") "data") "source_url") (str "")
+    if truthy (call_method (new_regexp "^https?:\\/\\/" "i") "test" [value8])
+      call_method (lookup context scopeObject locals "Qt") "openUrlExternally" [(get (get (lookup context scopeObject locals "row") "data") "source_url")]
+  undefined
 
-pub def chooseRow context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "index" (dataValue.arg arguments 0)
-  dataValue.obj_put locals "row" (dataValue.get_idx (dataValue.lookup context scopeObject locals "resultRows") (dataValue.lookup context scopeObject locals "index"))
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "row"))
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "row") "kind") (dataValue.str "game"))
-    _ = (dataValue.invoke context scopeObject locals "close" [])
-    _ = (dataValue.invoke context scopeObject locals "gameChosen" [(dataValue.get (dataValue.lookup context scopeObject locals "row") "data")])
-  else
-    mut _q_t8 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "row") "data") "source_url")
-    if not (dataValue.truthy _q_t8)
-      _q_t8 = (dataValue.str "")
-    if dataValue.truthy (dataValue.call_method (dataValue.new_regexp "^https?:\\/\\/" "i") "test" [_q_t8])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "openUrlExternally" [(dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "row") "data") "source_url")])
-  dataValue.undefined
+pub def handleNavigation context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "action" (arg arguments 0)
+  if truthy (seq (lookup context scopeObject locals "action") (str "back"))
+    invoke context scopeObject locals "close" []
+    return (bool true)
+  mut value10 = (seq (lookup context scopeObject locals "action") (str "details"))
+  if not (truthy value10)
+    value10 = (seq (lookup context scopeObject locals "action") (str "menu"))
+  if truthy value10
+    invoke context scopeObject locals "microphone" []
+    return (bool true)
+  mut value13 = (seq (lookup context scopeObject locals "action") (str "left"))
+  if not (truthy value13)
+    value13 = (seq (lookup context scopeObject locals "action") (str "up"))
+  mut value12 = value13
+  if not (truthy value12)
+    value12 = (seq (lookup context scopeObject locals "action") (str "right"))
+  mut value11 = value12
+  if not (truthy value11)
+    value11 = (seq (lookup context scopeObject locals "action") (str "down"))
+  if truthy value11
+    mut value14 = (seq (lookup context scopeObject locals "action") (str "left"))
+    if not (truthy value14)
+      value14 = (seq (lookup context scopeObject locals "action") (str "up"))
+    value15 = if truthy value14 then (sub (lookup context scopeObject locals "actionCount") (num 1.0)) else (num 1.0)
+    assign context scopeObject locals "controllerIndex" (mod (add (lookup context scopeObject locals "controllerIndex") value15) (lookup context scopeObject locals "actionCount"))
+    invoke context scopeObject locals "feedbackRequested" [(str "move")]
+    return (bool true)
+  if truthy (seq (lookup context scopeObject locals "action") (str "accept"))
+    invoke context scopeObject locals "activate" [(lookup context scopeObject locals "controllerIndex")]
+    return (bool true)
+  return (bool true)
+  undefined
 
-pub def handleNavigation context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "action" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "back"))
-    _ = (dataValue.invoke context scopeObject locals "close" [])
-    return (dataValue.bool true)
-  mut _q_t10 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "details"))
-  if not (dataValue.truthy _q_t10)
-    _q_t10 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "menu"))
-  if dataValue.truthy _q_t10
-    _ = (dataValue.invoke context scopeObject locals "microphone" [])
-    return (dataValue.bool true)
-  mut _q_t13 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "left"))
-  if not (dataValue.truthy _q_t13)
-    _q_t13 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "up"))
-  mut _q_t12 = _q_t13
-  if not (dataValue.truthy _q_t12)
-    _q_t12 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "right"))
-  mut _q_t11 = _q_t12
-  if not (dataValue.truthy _q_t11)
-    _q_t11 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "down"))
-  if dataValue.truthy _q_t11
-    mut _q_t14 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "left"))
-    if not (dataValue.truthy _q_t14)
-      _q_t14 = (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "up"))
-    mut _q_t15 = dataValue.undefined
-    if dataValue.truthy _q_t14
-      _q_t15 = (dataValue.sub (dataValue.lookup context scopeObject locals "actionCount") (dataValue.num 1.0))
-    else
-      _q_t15 = (dataValue.num 1.0)
-    _ = (dataValue.assign context scopeObject locals "controllerIndex" (dataValue.mod (dataValue.add (dataValue.lookup context scopeObject locals "controllerIndex") _q_t15) (dataValue.lookup context scopeObject locals "actionCount")))
-    _ = (dataValue.invoke context scopeObject locals "feedbackRequested" [(dataValue.str "move")])
-    return (dataValue.bool true)
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "action") (dataValue.str "accept"))
-    _ = (dataValue.invoke context scopeObject locals "activate" [(dataValue.lookup context scopeObject locals "controllerIndex")])
-    return (dataValue.bool true)
-  return (dataValue.bool true)
-  dataValue.undefined
+pub def Rectangle_border_color context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value32 = if truthy (get (lookup context scopeObject locals "action") "highlighted") then (get (lookup context scopeObject locals "search") "accentColor") else (str "#667487")
+  value32
 
-pub def Rectangle_border_color context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t32 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "action") "highlighted")
-    _q_t32 = (dataValue.get (dataValue.lookup context scopeObject locals "search") "accentColor")
-  else
-    _q_t32 = (dataValue.str "#667487")
-  _q_t32
+pub def Rectangle_border_width context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value33 = if truthy (get (lookup context scopeObject locals "action") "activeFocus") then (num 3.0) else (num 1.0)
+  value33
 
-pub def Rectangle_border_width context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t33 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "action") "activeFocus")
-    _q_t33 = (dataValue.num 3.0)
-  else
-    _q_t33 = (dataValue.num 1.0)
-  _q_t33
-
-pub def Text_font_pixelSize context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t35 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t35 = (dataValue.num 12.0)
-  else
-    _q_t35 = (dataValue.num 18.0)
-  _q_t35
+pub def Text_font_pixelSize context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value35 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 12.0) else (num 18.0)
+  value35
 
 pub def buildButton_delegate buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Button"
-    ui.id "action"
-    ui.property "index" "int" (dataValue.num 0.0)
-    ui.live "objectName" (fn (s:ui.Scope) -> ui.Value = dataValue.add (dataValue.str "couchSearchAction") (ui.lookup s "index"))
-    ui.Attached "Layout"
-      ui.flag "fillWidth" true
-    ui.Attached "Layout"
-      ui.live "preferredHeight" fn (s:ui.Scope) -> ui.Value
-        mut _q_t18 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "search") "compact")
-          _q_t18 = (dataValue.num 40.0)
-        else
-          _q_t18 = (dataValue.num 54.0)
-        _q_t18
-    ui.Attached "Layout"
-      ui.num "minimumWidth" 0.0
-    ui.live "text" fn (s:ui.Scope) -> ui.Value
-      (dataValue.get_idx (dataValue.get (ui.lookup s "actions") "labels") (ui.lookup s "index"))
-    ui.value "pixelSize" (dataValue.num 18.0) "font"
-    ui.live "highlighted" fn (s:ui.Scope) -> ui.Value
-      mut _q_t20 = (dataValue.seq (dataValue.get (ui.lookup s "search") "controllerIndex") (ui.lookup s "index"))
-      if not (dataValue.truthy _q_t20)
-        mut _q_t22 = (dataValue.seq (ui.lookup s "index") (dataValue.num 0.0))
-        if dataValue.truthy _q_t22
-          _q_t22 = (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "search") "microphoneController")))
-        mut _q_t21 = _q_t22
-        if dataValue.truthy _q_t21
-          _q_t21 = (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "microphoneEnabled")
-        _q_t20 = _q_t21
-      _q_t20
-    ui.Attached "ToolTip"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        mut _q_t25 = (ui.lookup s "hovered")
-        if dataValue.truthy _q_t25
-          _q_t25 = (dataValue.seq (ui.lookup s "index") (dataValue.num 0.0))
-        mut _q_t24 = _q_t25
-        if dataValue.truthy _q_t24
-          _q_t24 = (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "search") "microphoneController")))
-        _q_t24
-    ui.Attached "ToolTip"
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t27 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "search") "microphoneController")
-          _q_t27 = (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "handsFreeHint")
-        else
-          _q_t27 = (dataValue.str "")
-        _q_t27
-    ui.Attached "Accessible"
-      ui.live "name" fn (s:ui.Scope) -> ui.Value
-        mut _q_t29 = (dataValue.seq (ui.lookup s "index") (dataValue.num 0.0))
-        if dataValue.truthy _q_t29
-          _q_t29 = (dataValue.get (ui.lookup s "search") "microphoneController")
-        mut _q_t30 = dataValue.undefined
-        if dataValue.truthy _q_t29
-          _q_t30 = (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "handsFreeHint")
-        else
-          _q_t30 = (ui.lookup s "text")
-        _q_t30
+  Button
+    @id action
+    @property index: int = (num 0.0)
+    objectName: add (str "couchSearchAction") (ui.lookup s "index")
+    @attached Layout
+      fillWidth: true
+    @attached Layout
+      preferredHeight:
+        value18 = if truthy (get (ui.lookup s "search") "compact") then (num 40.0) else (num 54.0)
+        value18
+    @attached Layout
+      minimumWidth: 0.0
+    text:
+      (get_idx (get (ui.lookup s "actions") "labels") (ui.lookup s "index"))
+    ui.value "pixelSize" (num 18.0) "font"
+    highlighted:
+      mut value20 = (seq (get (ui.lookup s "search") "controllerIndex") (ui.lookup s "index"))
+      if not (truthy value20)
+        mut value22 = (seq (ui.lookup s "index") (num 0.0))
+        if truthy value22
+          value22 = (lnot (lnot (get (ui.lookup s "search") "microphoneController")))
+        mut value21 = value22
+        if truthy value21
+          value21 = (get (get (ui.lookup s "search") "microphoneController") "microphoneEnabled")
+        value20 = value21
+      value20
+    @attached ToolTip
+      visible:
+        mut value25 = (ui.lookup s "hovered")
+        if truthy value25
+          value25 = (seq (ui.lookup s "index") (num 0.0))
+        mut value24 = value25
+        if truthy value24
+          value24 = (lnot (lnot (get (ui.lookup s "search") "microphoneController")))
+        value24
+    @attached ToolTip
+      text:
+        value27 = if truthy (get (ui.lookup s "search") "microphoneController") then (get (get (ui.lookup s "search") "microphoneController") "handsFreeHint") else (str "")
+        value27
+    @attached Accessible
+      name:
+        mut value29 = (seq (ui.lookup s "index") (num 0.0))
+        if truthy value29
+          value29 = (get (ui.lookup s "search") "microphoneController")
+        value30 = if truthy value29 then (get (get (ui.lookup s "search") "microphoneController") "handsFreeHint") else (ui.lookup s "text")
+        value30
     ui.reference "background" 1
     ui.reference "contentItem" 2
     ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "search") "controllerIndex" (dataValue.lookup context scopeObject locals "index"))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "activate" [(dataValue.lookup context scopeObject locals "index")])
-      dataValue.undefined
-    ui.Widget "Rectangle"
-      ui.num "radius" 10.0
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t31 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "action") "highlighted")
-          _q_t31 = (dataValue.get (ui.lookup s "search") "accentColor")
-        else
-          _q_t31 = (dataValue.str "#243345")
-        _q_t31
+      locals = rootScope
+      set (lookup context scopeObject locals "search") "controllerIndex" (lookup context scopeObject locals "index")
+      call_method (lookup context scopeObject locals "search") "activate" [(lookup context scopeObject locals "index")]
+      undefined
+    Rectangle
+      radius: 10.0
+      color:
+        value31 = if truthy (get (ui.lookup s "action") "highlighted") then (get (ui.lookup s "search") "accentColor") else (str "#243345")
+        value31
       ui.bind "color" Rectangle_border_color "border"
       ui.bind "width" Rectangle_border_width "border"
-    ui.Widget "Text"
-      ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "action") "text")
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t34 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "action") "highlighted")
-          _q_t34 = (dataValue.str "#101720")
-        else
-          _q_t34 = (dataValue.get (ui.lookup s "search") "inkColor")
-        _q_t34
+    Text
+      text: get (ui.lookup s "action") "text"
+      color:
+        value34 = if truthy (get (ui.lookup s "action") "highlighted") then (str "#101720") else (get (ui.lookup s "search") "inkColor")
+        value34
       ui.bind "pixelSize" Text_font_pixelSize "font"
-      ui.value "bold" (dataValue.bool true) "font"
-      ui.live "horizontalAlignment" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "AlignHCenter")
-      ui.live "verticalAlignment" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "AlignVCenter")
-      ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
+      ui.value "bold" (bool true) "font"
+      horizontalAlignment: get (ui.lookup s "Text") "AlignHCenter"
+      verticalAlignment: get (ui.lookup s "Text") "AlignVCenter"
+      elide: get (ui.lookup s "Text") "ElideRight"
 
-pub def transcript_revealLatestCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "transcript") "followTail")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "transcript") "forceLayout" [])
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "transcript") "positionViewAtEnd" [])
-  dataValue.undefined
+pub def transcript_revealLatestCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  if truthy (get (lookup context scopeObject locals "transcript") "followTail")
+    call_method (lookup context scopeObject locals "transcript") "forceLayout" []
+    call_method (lookup context scopeObject locals "transcript") "positionViewAtEnd" []
+  undefined
 
-pub def message_font_pixelSize context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t38 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t38 = (dataValue.num 15.0)
-  else
-    _q_t38 = (dataValue.num 18.0)
-  _q_t38
+pub def message_font_pixelSize context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value38 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 15.0) else (num 18.0)
+  value38
 
 pub def buildRectangle_delegate buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view2
 
 def view2 -> ui.Entry
-  ui.Widget "Rectangle"
-    ui.id "bubble"
-    ui.property "modelData" "var" (dataValue.undefined)
-    ui.explicit "width"
-    ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "transcript") "width")
-    ui.explicit "height"
-    ui.live "height" fn (s:ui.Scope) -> ui.Value
-      (dataValue.add (dataValue.get (ui.lookup s "message") "implicitHeight") (dataValue.num 22.0))
-    ui.num "radius" 10.0
-    ui.live "color" fn (s:ui.Scope) -> ui.Value
-      mut _q_t36 = dataValue.undefined
-      if dataValue.truthy (dataValue.seq (dataValue.get (ui.lookup s "modelData") "role") (dataValue.str "user"))
-        _q_t36 = (dataValue.str "#27384b")
-      else
-        _q_t36 = (dataValue.str "#162a28")
-      _q_t36
-    ui.Widget "Text"
-      ui.id "message"
-      ui.live "left" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "left") "anchors"
-      ui.live "right" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "right") "anchors"
-      ui.live "top" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "top") "anchors"
-      ui.value "margins" (dataValue.num 11.0) "anchors"
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t37 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.get (ui.lookup s "bubble") "modelData") "role") (dataValue.str "user"))
-          _q_t37 = (dataValue.str "You: ")
-        else
-          _q_t37 = (dataValue.str "Lunchpail: ")
-        (dataValue.add _q_t37 (dataValue.get (dataValue.get (ui.lookup s "bubble") "modelData") "content"))
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
+  Rectangle
+    @id bubble
+    @property modelData: var = (undefined)
+    width: get (ui.lookup s "transcript") "width"
+    height:
+      (add (get (ui.lookup s "message") "implicitHeight") (num 22.0))
+    radius: 10.0
+    color:
+      value36 = if truthy (seq (get (ui.lookup s "modelData") "role") (str "user")) then (str "#27384b") else (str "#162a28")
+      value36
+    Text
+      @id message
+      anchors.left: get (ui.lookup s "parent") "left"
+      anchors.right: get (ui.lookup s "parent") "right"
+      anchors.top: get (ui.lookup s "parent") "top"
+      ui.value "margins" (num 11.0) "anchors"
+      text:
+        value37 = if truthy (seq (get (get (ui.lookup s "bubble") "modelData") "role") (str "user")) then (str "You: ") else (str "Lunchpail: ")
+        (add value37 (get (get (ui.lookup s "bubble") "modelData") "content"))
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
       ui.bind "pixelSize" message_font_pixelSize "font"
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t39 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.get (ui.lookup s "bubble") "modelData") "role") (dataValue.str "user"))
-          _q_t39 = (dataValue.get (ui.lookup s "search") "accentColor")
-        else
-          _q_t39 = (dataValue.get (ui.lookup s "search") "inkColor")
-        _q_t39
+      color:
+        value39 = if truthy (seq (get (get (ui.lookup s "bubble") "modelData") "role") (str "user")) then (get (ui.lookup s "search") "accentColor") else (get (ui.lookup s "search") "inkColor")
+        value39
 
-pub def resultText_value_text context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t40 = dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "kind") (dataValue.str "game"))
-    mut _q_t41 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "local")
-      _q_t41 = (dataValue.str " · Installed")
-    else
-      _q_t41 = (dataValue.str "")
-    _q_t40 = (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "title") (dataValue.str " · ")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "platform")) (dataValue.str "\n")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "genre")) (dataValue.str " · ")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "year")) (dataValue.str " · Rating ")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "rating")) _q_t41) (dataValue.str "\nOpen game details"))
+pub def resultText_value_text context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value40 = undefined
+  if truthy (seq (get (get (lookup context scopeObject locals "resultButton") "modelData") "kind") (str "game"))
+    value41 = if truthy (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "local") then (str " · Installed") else (str "")
+    value40 = (add (add (add (add (add (add (add (add (add (add (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title") (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "platform")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "genre")) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "year")) (str " · Rating ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "rating")) value41) (str "\nOpen game details"))
   else
-    mut _q_t42 = (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "language")
-    if not (dataValue.truthy _q_t42)
-      _q_t42 = (dataValue.str "Language unknown")
-    _q_t40 = (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "Patch candidate: ") (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "title")) (dataValue.str "\n")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "provider")) (dataValue.str " · ")) _q_t42) (dataValue.str " · ")) (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "resultButton") "modelData") "data") "compatibility")) (dataValue.str "\nOpen provider source"))
-  _q_t40
+    value42 = orDefault (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "language") (str "Language unknown")
+    value40 = (add (add (add (add (add (add (add (add (str "Patch candidate: ") (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "provider")) (str " · ")) value42) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "compatibility")) (str "\nOpen provider source"))
+  value40
 
 pub def buildButton_delegate2 buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view3
 
 def view3 -> ui.Entry
-  ui.Widget "Button"
-    ui.id "resultButton"
-    ui.property "modelData" "var" (dataValue.undefined)
-    ui.property "index" "int" (dataValue.num 0.0)
-    ui.explicit "width"
-    ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "results") "width")
-    ui.explicit "height"
-    ui.live "height" fn (s:ui.Scope) -> ui.Value
-      (dataValue.add (dataValue.get (ui.lookup s "resultText") "implicitHeight") (dataValue.num 24.0))
-    ui.live "highlighted" fn (s:ui.Scope) -> ui.Value
-      (dataValue.seq (dataValue.get (ui.lookup s "search") "controllerIndex") (dataValue.add (dataValue.get (ui.lookup s "search") "baseActionCount") (ui.lookup s "index")))
+  Button
+    @id resultButton
+    @property modelData: var = (undefined)
+    @property index: int = (num 0.0)
+    width: get (ui.lookup s "results") "width"
+    height:
+      (add (get (ui.lookup s "resultText") "implicitHeight") (num 24.0))
+    highlighted:
+      (seq (get (ui.lookup s "search") "controllerIndex") (add (get (ui.lookup s "search") "baseActionCount") (ui.lookup s "index")))
     ui.reference "contentItem" 1
     ui.reference "background" 2
-    ui.Attached "Accessible"
-      ui.live "name" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "resultText") "text")
-    ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "search") "chooseRow" [(ui.lookup s "index")]))
-    ui.Widget "Text"
-      ui.id "resultText"
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
+    @attached Accessible
+      name: get (ui.lookup s "resultText") "text"
+    ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "search") "chooseRow" [(ui.lookup s "index")]))
+    Text
+      @id resultText
+      textFormat: get (ui.lookup s "Text") "PlainText"
       ui.bind "text" resultText_value_text
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t43 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "resultButton") "highlighted")
-          _q_t43 = (dataValue.str "#101720")
-        else
-          _q_t43 = (dataValue.get (ui.lookup s "search") "inkColor")
-        _q_t43
-      ui.value "pixelSize" (dataValue.num 15.0) "font"
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Rectangle"
-      ui.num "radius" 10.0
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t44 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "resultButton") "highlighted")
-          _q_t44 = (dataValue.get (ui.lookup s "search") "accentColor")
-        else
-          _q_t44 = (dataValue.str "#243345")
-        _q_t44
-      ui.value "color" (dataValue.str "#667487") "border"
+      color:
+        value43 = if truthy (get (ui.lookup s "resultButton") "highlighted") then (str "#101720") else (get (ui.lookup s "search") "inkColor")
+        value43
+      ui.value "pixelSize" (num 15.0) "font"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Rectangle
+      radius: 10.0
+      color:
+        value44 = if truthy (get (ui.lookup s "resultButton") "highlighted") then (get (ui.lookup s "search") "accentColor") else (str "#243345")
+        value44
+      ui.value "color" (str "#667487") "border"
 
-pub def search_resultRowsCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "g" (dataValue.arg arguments 0)
-  _q_t52 = dataValue.new_obj
-  dataValue.obj_put _q_t52 "kind" (dataValue.str "game")
-  dataValue.obj_put _q_t52 "data" (dataValue.lookup context scopeObject locals "g")
-  (dataValue.object _q_t52)
+pub def search_resultRowsCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "g" (arg arguments 0)
+  value52 = new_obj
+  obj_put value52 "kind" (str "game")
+  obj_put value52 "data" (lookup context scopeObject locals "g")
+  (object value52)
 
-pub def search_resultRowsCallback2 context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "p" (dataValue.arg arguments 0)
-  _q_t54 = dataValue.new_obj
-  dataValue.obj_put _q_t54 "kind" (dataValue.str "patch")
-  dataValue.obj_put _q_t54 "data" (dataValue.lookup context scopeObject locals "p")
-  (dataValue.object _q_t54)
+pub def search_resultRowsCallback2 context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "p" (arg arguments 0)
+  value54 = new_obj
+  obj_put value54 "kind" (str "patch")
+  obj_put value54 "data" (lookup context scopeObject locals "p")
+  (object value54)
 
-pub def search_answerChangedCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "results") "positionViewAtBeginning" [])
-  dataValue.undefined
+pub def search_answerChangedCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  call_method (lookup context scopeObject locals "results") "positionViewAtBeginning" []
+  undefined
 
-pub def search_pressed context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "event" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_F2"))
-    _ = (dataValue.invoke context scopeObject locals "microphone" [])
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
+pub def search_pressed context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "event" (arg arguments 0)
+  if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_F2"))
+    invoke context scopeObject locals "microphone" []
+    set (lookup context scopeObject locals "event") "accepted" (bool true)
   else
-    mut _q_t61 = (dataValue.lnot (dataValue.band (dataValue.get (dataValue.lookup context scopeObject locals "event") "modifiers") (dataValue.bor (dataValue.bor (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "ControlModifier") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "AltModifier")) (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "MetaModifier"))))
-    if dataValue.truthy _q_t61
-      _q_t61 = (dataValue.gt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "event") "text") "length") (dataValue.num 0.0))
-    mut _q_t60 = _q_t61
-    if dataValue.truthy _q_t60
-      _q_t60 = (dataValue.ge (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "event") "text") "charCodeAt" [(dataValue.num 0.0)]) (dataValue.num 32.0))
-    if dataValue.truthy _q_t60
-      _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "forceActiveFocus" [])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "insert" [(dataValue.get (dataValue.lookup context scopeObject locals "field") "cursorPosition"), (dataValue.get (dataValue.lookup context scopeObject locals "event") "text")])
-      _ = (dataValue.invoke context scopeObject locals "edit" [(dataValue.get (dataValue.lookup context scopeObject locals "field") "text")])
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
-  dataValue.undefined
+    mut value61 = (lnot (band (get (lookup context scopeObject locals "event") "modifiers") (bor (bor (get (lookup context scopeObject locals "Qt") "ControlModifier") (get (lookup context scopeObject locals "Qt") "AltModifier")) (get (lookup context scopeObject locals "Qt") "MetaModifier"))))
+    if truthy value61
+      value61 = (gt (get (get (lookup context scopeObject locals "event") "text") "length") (num 0.0))
+    mut value60 = value61
+    if truthy value60
+      value60 = (ge (call_method (get (lookup context scopeObject locals "event") "text") "charCodeAt" [(num 0.0)]) (num 32.0))
+    if truthy value60
+      invoke context scopeObject locals "cancelVoice" []
+      call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
+      call_method (lookup context scopeObject locals "field") "insert" [(get (lookup context scopeObject locals "field") "cursorPosition"), (get (lookup context scopeObject locals "event") "text")]
+      invoke context scopeObject locals "edit" [(get (lookup context scopeObject locals "field") "text")]
+      set (lookup context scopeObject locals "event") "accepted" (bool true)
+  undefined
 
-pub def Rectangle_border_width2 context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t69 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t69 = (dataValue.num 0.0)
-  else
-    _q_t69 = (dataValue.num 2.0)
-  _q_t69
+pub def Rectangle_border_width2 context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value69 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 0.0) else (num 2.0)
+  value69
 
-pub def ColumnLayout_anchors_margins context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t70 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t70 = (dataValue.num 16.0)
-  else
-    _q_t70 = (dataValue.num 26.0)
-  _q_t70
+pub def ColumnLayout_anchors_margins context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value70 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 16.0) else (num 26.0)
+  value70
 
-pub def Text_font_pixelSize2 context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t73 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t73 = (dataValue.num 14.0)
-  else
-    _q_t73 = (dataValue.num 20.0)
-  _q_t73
+pub def Text_font_pixelSize2 context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value73 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 14.0) else (num 20.0)
+  value73
 
-pub def field_font_pixelSize context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t78 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t78 = (dataValue.num 16.0)
-  else
-    _q_t78 = (dataValue.num 28.0)
-  _q_t78
+pub def field_font_pixelSize context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value78 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 16.0) else (num 28.0)
+  value78
 
-pub def actions_value_labels context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t86 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "microphoneController")
-    _q_t86 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "microphoneController") "handsFreeLabel")
+pub def actions_value_labels context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value86 = undefined
+  if truthy (get (lookup context scopeObject locals "search") "microphoneController")
+    value86 = (get (get (lookup context scopeObject locals "search") "microphoneController") "handsFreeLabel")
   else
-    mut _q_t87 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "hands_free")
-      _q_t87 = (dataValue.str "Speak · F2")
+    mut value87 = undefined
+    if truthy (get (get (lookup context scopeObject locals "search") "speech") "hands_free")
+      value87 = (str "Speak · F2")
     else
-      mut _q_t88 = dataValue.undefined
-      if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "busy")
-        mut _q_t89 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "acceptingVoice")
-          mut _q_t90 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "listening")
-            _q_t90 = (dataValue.str "Stop microphone")
-          else
-            _q_t90 = (dataValue.str "Cancel transcription")
-          _q_t89 = _q_t90
+      mut value88 = undefined
+      if truthy (get (get (lookup context scopeObject locals "search") "speech") "busy")
+        mut value89 = undefined
+        if truthy (get (lookup context scopeObject locals "search") "acceptingVoice")
+          value90 = if truthy (get (get (lookup context scopeObject locals "search") "speech") "listening") then (str "Stop microphone") else (str "Cancel transcription")
+          value89 = value90
         else
-          _q_t89 = (dataValue.str "Cancel download")
-        _q_t88 = _q_t89
+          value89 = (str "Cancel download")
+        value88 = value89
       else
-        mut _q_t91 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "ready")
-          _q_t91 = (dataValue.str "Speak · F2")
+        mut value91 = undefined
+        if truthy (get (get (lookup context scopeObject locals "search") "speech") "ready")
+          value91 = (str "Speak · F2")
         else
-          mut _q_t92 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-            _q_t92 = (dataValue.str "Set up voice")
-          else
-            _q_t92 = (dataValue.str "Download speech model")
-          _q_t91 = _q_t92
-        _q_t88 = _q_t91
-      _q_t87 = _q_t88
-    _q_t86 = _q_t87
-  mut _q_t93 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "askMode")
-    mut _q_t94 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-      _q_t94 = (dataValue.str "New chat")
-    else
-      _q_t94 = (dataValue.str "New conversation")
-    _q_t93 = _q_t94
+          value92 = if truthy (get (lookup context scopeObject locals "search") "compact") then (str "Set up voice") else (str "Download speech model")
+          value91 = value92
+        value88 = value91
+      value87 = value88
+    value86 = value87
+  mut value93 = undefined
+  if truthy (get (lookup context scopeObject locals "search") "askMode")
+    value94 = if truthy (get (lookup context scopeObject locals "search") "compact") then (str "New chat") else (str "New conversation")
+    value93 = value94
   else
-    _q_t93 = (dataValue.str "Clear search")
-  mut _q_t95 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "askMode")
-    mut _q_t96 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "assistant"))
-    if not (dataValue.truthy _q_t96)
-      _q_t96 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "assistant") "ready"))
-    mut _q_t97 = dataValue.undefined
-    if dataValue.truthy _q_t96
-      _q_t97 = (dataValue.str "Set up assistant")
+    value93 = (str "Clear search")
+  mut value95 = undefined
+  if truthy (get (lookup context scopeObject locals "search") "askMode")
+    mut value96 = (lnot (get (lookup context scopeObject locals "search") "assistant"))
+    if not (truthy value96)
+      value96 = (lnot (get (get (lookup context scopeObject locals "search") "assistant") "ready"))
+    mut value97 = undefined
+    if truthy value96
+      value97 = (str "Set up assistant")
     else
-      mut _q_t98 = dataValue.undefined
-      if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "assistant") "busy")
-        _q_t98 = (dataValue.str "Cancel answer")
-      else
-        _q_t98 = (dataValue.str "Send")
-      _q_t97 = _q_t98
-    _q_t95 = _q_t97
+      value98 = if truthy (get (get (lookup context scopeObject locals "search") "assistant") "busy") then (str "Cancel answer") else (str "Send")
+      value97 = value98
+    value95 = value97
   else
-    _q_t95 = (dataValue.str "Browse results")
-  mut _q_t99 = (dataValue.get (dataValue.lookup context scopeObject locals "search") "assistant")
-  if dataValue.truthy _q_t99
-    _q_t99 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "conversationOnly"))
-  mut _q_t100 = dataValue.undefined
-  if dataValue.truthy _q_t99
-    mut _q_t101 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "askMode")
-      _q_t101 = (dataValue.str "Search titles")
-    else
-      _q_t101 = (dataValue.str "Assistant")
-    _q_t100 = (dataValue.arr [_q_t101])
+    value95 = (str "Browse results")
+  mut value99 = (get (lookup context scopeObject locals "search") "assistant")
+  if truthy value99
+    value99 = (lnot (get (lookup context scopeObject locals "search") "conversationOnly"))
+  mut value100 = undefined
+  if truthy value99
+    value101 = if truthy (get (lookup context scopeObject locals "search") "askMode") then (str "Search titles") else (str "Assistant")
+    value100 = (arr [value101])
   else
-    _q_t100 = (dataValue.arr [])
-  (dataValue.call_method (dataValue.arr [_q_t86, _q_t93, _q_t95]) "concat" [_q_t100])
+    value100 = (arr [])
+  (call_method (arr [value86, value93, value95]) "concat" [value100])
 
-pub def Text_font_pixelSize3 context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t108 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "compact")
-    _q_t108 = (dataValue.num 12.0)
-  else
-    _q_t108 = (dataValue.num 15.0)
-  _q_t108
+pub def Text_font_pixelSize3 context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value108 = if truthy (get (lookup context scopeObject locals "search") "compact") then (num 12.0) else (num 15.0)
+  value108
 
 pub def build_CouchSearchOverlay buildRequest:ui_core.BuildReq -> i64
   ui.mount "CouchSearchOverlay" buildRequest view4
 
 def view4 -> ui.Entry
-  ui.Widget "FocusScope"
-    ui.id "search"
-    ui.property "speech" "var" (dataValue.undefined)
-    ui.property "assistant" "var" (dataValue.undefined)
-    ui.property "speechOutput" "var" (dataValue.undefined)
-    ui.property "microphoneController" "var" (dataValue.undefined)
-    ui.property "microphoneButton" "var" (dataValue.undefined)
-    ui.property "askMode" "bool" (dataValue.bool false)
-    ui.property "compact" "bool" (dataValue.bool false)
-    ui.property "conversationOnly" "bool" (dataValue.bool false)
-    ui.property "query" "string" (dataValue.str "")
-    ui.property "resultCount" "int" (dataValue.num 0.0)
-    ui.property "panelColor" "color" (dataValue.color 0)
-    ui.property "inkColor" "color" (dataValue.color 0)
-    ui.property "mutedColor" "color" (dataValue.color 0)
-    ui.property "accentColor" "color" (dataValue.color 0)
-    ui.property "controllerIndex" "int" (dataValue.num 0.0)
-    ui.property "acceptingVoice" "bool" (dataValue.bool false)
-    ui.property "preservedRequest" "string" (dataValue.str "")
-    ui.readonly "answer" "var" (dataValue.undefined)
-    ui.readonly "conversation" "var" (dataValue.undefined)
-    ui.readonly "resultRows" "var" (dataValue.undefined)
-    ui.readonly "baseActionCount" "int" (dataValue.num 0.0)
-    ui.readonly "actionCount" "int" (dataValue.num 0.0)
-    ui.readonly "microphoneBusy" "bool" (dataValue.bool false)
-    ui.readonly "inputFocused" "bool" (dataValue.bool false)
+  FocusScope
+    @id search
+    @property speech: var = (undefined)
+    @property assistant: var = (undefined)
+    @property speechOutput: var = (undefined)
+    @property microphoneController: var = (undefined)
+    @property microphoneButton: var = (undefined)
+    @property askMode: bool = (bool false)
+    @property compact: bool = (bool false)
+    @property conversationOnly: bool = (bool false)
+    @property query: string = (str "")
+    @property resultCount: int = (num 0.0)
+    @property panelColor: color = (color 0)
+    @property inkColor: color = (color 0)
+    @property mutedColor: color = (color 0)
+    @property accentColor: color = (color 0)
+    @property controllerIndex: int = (num 0.0)
+    @property acceptingVoice: bool = (bool false)
+    @property preservedRequest: string = (str "")
+    @readonly answer: var = (undefined)
+    @readonly conversation: var = (undefined)
+    @readonly resultRows: var = (undefined)
+    @readonly baseActionCount: int = (num 0.0)
+    @readonly actionCount: int = (num 0.0)
+    @readonly microphoneBusy: bool = (bool false)
+    @readonly inputFocused: bool = (bool false)
     ui.signal "queryEdited" ["text"]
     ui.signal "closeRequested" []
     ui.signal "feedbackRequested" ["kind"]
@@ -583,530 +472,466 @@ def view4 -> ui.Entry
     ui.signal "installationRequested" ["assistantModel"]
     ui.signal "gameChosen" ["game"]
     ui.method "open" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "initialText" (dataValue.arg arguments 0)
-      _ = (dataValue.assign context scopeObject locals "controllerIndex" (dataValue.num 0.0))
-      mut _q_t0 = (dataValue.lookup context scopeObject locals "preservedRequest")
-      if not (dataValue.truthy _q_t0)
-        _q_t0 = (dataValue.lookup context scopeObject locals "initialText")
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" _q_t0)
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "cursorPosition" (dataValue.get (dataValue.lookup context scopeObject locals "field") "length"))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "forceActiveFocus" [])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "initialText" (arg arguments 0)
+      assign context scopeObject locals "controllerIndex" (num 0.0)
+      mut value0 = (lookup context scopeObject locals "preservedRequest")
+      if not (truthy value0)
+        value0 = (lookup context scopeObject locals "initialText")
+      set (lookup context scopeObject locals "field") "text" value0
+      set (lookup context scopeObject locals "field") "cursorPosition" (get (lookup context scopeObject locals "field") "length")
+      call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
+      undefined
     ui.method "preserveRequest" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "text" (dataValue.arg arguments 0)
-      _ = (dataValue.assign context scopeObject locals "preservedRequest" (dataValue.lookup context scopeObject locals "text"))
-      _ = (dataValue.invoke context scopeObject locals "open" [(dataValue.lookup context scopeObject locals "text")])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "text" (arg arguments 0)
+      assign context scopeObject locals "preservedRequest" (lookup context scopeObject locals "text")
+      invoke context scopeObject locals "open" [(lookup context scopeObject locals "text")]
+      undefined
     ui.method "focusInput" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "forceActiveFocus" [])
-      dataValue.undefined
+      locals = rootScope
+      call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
+      undefined
     ui.method "edit" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "text" (dataValue.arg arguments 0)
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "askMode"))
-        _ = (dataValue.invoke context scopeObject locals "queryEdited" [(dataValue.lookup context scopeObject locals "text")])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "text" (arg arguments 0)
+      if truthy (lnot (lookup context scopeObject locals "askMode"))
+        invoke context scopeObject locals "queryEdited" [(lookup context scopeObject locals "text")]
+      undefined
     ui.method "cancelVoice" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "wasAcceptingVoice" (dataValue.lookup context scopeObject locals "acceptingVoice")
-      _ = (dataValue.assign context scopeObject locals "acceptingVoice" (dataValue.bool false))
-      mut _q_t1 = (dataValue.lookup context scopeObject locals "wasAcceptingVoice")
-      if dataValue.truthy _q_t1
-        _q_t1 = (dataValue.get (dataValue.lookup context scopeObject locals "speech") "busy")
-      if dataValue.truthy _q_t1
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "speech") "cancel" [])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "wasAcceptingVoice" (lookup context scopeObject locals "acceptingVoice")
+      assign context scopeObject locals "acceptingVoice" (bool false)
+      mut value1 = (lookup context scopeObject locals "wasAcceptingVoice")
+      if truthy value1
+        value1 = (get (lookup context scopeObject locals "speech") "busy")
+      if truthy value1
+        call_method (lookup context scopeObject locals "speech") "cancel" []
+      undefined
     ui.method "close" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-      _ = (dataValue.invoke context scopeObject locals "feedbackRequested" [(dataValue.str "back")])
-      _ = (dataValue.invoke context scopeObject locals "closeRequested" [])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "cancelVoice" []
+      invoke context scopeObject locals "feedbackRequested" [(str "back")]
+      invoke context scopeObject locals "closeRequested" []
+      undefined
     ui.method "microphone" microphone
     ui.method "clear" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-      _ = (dataValue.assign context scopeObject locals "preservedRequest" (dataValue.str ""))
-      mut _q_t4 = (dataValue.lookup context scopeObject locals "askMode")
-      if dataValue.truthy _q_t4
-        _q_t4 = (dataValue.lookup context scopeObject locals "assistant")
-      if dataValue.truthy _q_t4
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "assistant") "clear" [])
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" (dataValue.str ""))
-      _ = (dataValue.invoke context scopeObject locals "edit" [(dataValue.str "")])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "field") "forceActiveFocus" [])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "cancelVoice" []
+      assign context scopeObject locals "preservedRequest" (str "")
+      mut value4 = (lookup context scopeObject locals "askMode")
+      if truthy value4
+        value4 = (lookup context scopeObject locals "assistant")
+      if truthy value4
+        call_method (lookup context scopeObject locals "assistant") "clear" []
+      set (lookup context scopeObject locals "field") "text" (str "")
+      invoke context scopeObject locals "edit" [(str "")]
+      call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
+      undefined
     ui.method "toggleMode" toggleMode
     ui.method "submit" submit
     ui.method "chooseRow" chooseRow
     ui.method "activate" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "index" (dataValue.arg arguments 0)
-      if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "index") (dataValue.num 0.0))
-        _ = (dataValue.invoke context scopeObject locals "microphone" [])
+      locals = rootScope
+      obj_put locals "index" (arg arguments 0)
+      if truthy (seq (lookup context scopeObject locals "index") (num 0.0))
+        invoke context scopeObject locals "microphone" []
       else
-        if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "index") (dataValue.num 1.0))
-          _ = (dataValue.invoke context scopeObject locals "clear" [])
+        if truthy (seq (lookup context scopeObject locals "index") (num 1.0))
+          invoke context scopeObject locals "clear" []
         else
-          if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "index") (dataValue.num 2.0))
-            _ = (dataValue.invoke context scopeObject locals "submit" [])
+          if truthy (seq (lookup context scopeObject locals "index") (num 2.0))
+            invoke context scopeObject locals "submit" []
           else
-            mut _q_t9 = (dataValue.seq (dataValue.lookup context scopeObject locals "index") (dataValue.num 3.0))
-            if dataValue.truthy _q_t9
-              _q_t9 = (dataValue.lookup context scopeObject locals "assistant")
-            if dataValue.truthy _q_t9
-              _ = (dataValue.invoke context scopeObject locals "toggleMode" [])
+            mut value9 = (seq (lookup context scopeObject locals "index") (num 3.0))
+            if truthy value9
+              value9 = (lookup context scopeObject locals "assistant")
+            if truthy value9
+              invoke context scopeObject locals "toggleMode" []
             else
-              _ = (dataValue.invoke context scopeObject locals "chooseRow" [(dataValue.sub (dataValue.lookup context scopeObject locals "index") (dataValue.lookup context scopeObject locals "baseActionCount"))])
-      dataValue.undefined
+              invoke context scopeObject locals "chooseRow" [(sub (lookup context scopeObject locals "index") (lookup context scopeObject locals "baseActionCount"))]
+      undefined
     ui.method "handleNavigation" handleNavigation
     ui.factoryId "action" "Button" buildButton_delegate
     ui.factoryId "bubble" "Rectangle" buildRectangle_delegate
     ui.factoryId "resultButton" "Button" buildButton_delegate2
-    ui.value "assistant" (dataValue.nullValue)
-    ui.value "speechOutput" (dataValue.nullValue)
-    ui.value "microphoneController" (dataValue.nullValue)
-    ui.value "microphoneButton" (dataValue.nullValue)
-    ui.flag "askMode" false
-    ui.flag "compact" false
-    ui.flag "conversationOnly" false
-    ui.text "query" ""
-    ui.num "resultCount" 0.0
-    ui.text "panelColor" "#172230"
-    ui.text "inkColor" "#f2f5fa"
-    ui.text "mutedColor" "#acb6c6"
-    ui.text "accentColor" "#eec270"
-    ui.num "controllerIndex" 0.0
-    ui.flag "acceptingVoice" false
-    ui.text "preservedRequest" ""
-    ui.live "answer" fn (s:ui.Scope) -> ui.Value
-      mut _q_t46 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "assistant")
-        mut _q_t47 = (dataValue.get (ui.lookup s "assistant") "result_json")
-        if not (dataValue.truthy _q_t47)
-          _q_t47 = (dataValue.str "{}")
-        _q_t46 = (dataValue.call_method (ui.lookup s "JSON") "parse" [_q_t47])
+    ui.value "assistant" (nullValue)
+    ui.value "speechOutput" (nullValue)
+    ui.value "microphoneController" (nullValue)
+    ui.value "microphoneButton" (nullValue)
+    askMode: false
+    compact: false
+    conversationOnly: false
+    query: ""
+    resultCount: 0.0
+    panelColor: "#172230"
+    inkColor: "#f2f5fa"
+    mutedColor: "#acb6c6"
+    accentColor: "#eec270"
+    controllerIndex: 0.0
+    acceptingVoice: false
+    preservedRequest: ""
+    answer:
+      mut value46 = undefined
+      if truthy (ui.lookup s "assistant")
+        value47 = orDefault (get (ui.lookup s "assistant") "result_json") (str "{}")
+        value46 = (call_method (ui.lookup s "JSON") "parse" [value47])
       else
-        _q_t48 = dataValue.new_obj
-        _q_t46 = (dataValue.object _q_t48)
-      _q_t46
-    ui.live "conversation" fn (s:ui.Scope) -> ui.Value
-      mut _q_t49 = (ui.lookup s "assistant")
-      if dataValue.truthy _q_t49
-        _q_t49 = (dataValue.get (ui.lookup s "assistant") "history_json")
-      mut _q_t50 = dataValue.undefined
-      if dataValue.truthy _q_t49
-        _q_t50 = (dataValue.call_method (ui.lookup s "JSON") "parse" [(dataValue.get (ui.lookup s "assistant") "history_json")])
-      else
-        _q_t50 = (dataValue.arr [])
-      _q_t50
+        value48 = new_obj
+        value46 = (object value48)
+      value46
+    conversation:
+      mut value49 = (ui.lookup s "assistant")
+      if truthy value49
+        value49 = (get (ui.lookup s "assistant") "history_json")
+      value50 = if truthy value49 then (call_method (ui.lookup s "JSON") "parse" [(get (ui.lookup s "assistant") "history_json")]) else (arr [])
+      value50
     ui.bind "resultRows" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
-      mut _q_t51 = (dataValue.get (dataValue.lookup context scopeObject locals "answer") "games")
-      if not (dataValue.truthy _q_t51)
-        _q_t51 = (dataValue.arr [])
-      mut _q_t53 = (dataValue.get (dataValue.lookup context scopeObject locals "answer") "patches")
-      if not (dataValue.truthy _q_t53)
-        _q_t53 = (dataValue.arr [])
-      (dataValue.call_method (dataValue.call_method _q_t51 "map" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = search_resultRowsCallback context scopeObject locals invocation.args))]) "concat" [(dataValue.call_method _q_t53 "map" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = search_resultRowsCallback2 context scopeObject locals invocation.args))])])
-    ui.live "baseActionCount" fn (s:ui.Scope) -> ui.Value
-      mut _q_t55 = (ui.lookup s "assistant")
-      if dataValue.truthy _q_t55
-        _q_t55 = (dataValue.lnot (ui.lookup s "conversationOnly"))
-      mut _q_t56 = dataValue.undefined
-      if dataValue.truthy _q_t55
-        _q_t56 = (dataValue.num 4.0)
-      else
-        _q_t56 = (dataValue.num 3.0)
-      _q_t56
-    ui.live "actionCount" fn (s:ui.Scope) -> ui.Value
-      mut _q_t57 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "askMode")
-        _q_t57 = (dataValue.get (ui.lookup s "resultRows") "length")
-      else
-        _q_t57 = (dataValue.num 0.0)
-      (dataValue.add (ui.lookup s "baseActionCount") _q_t57)
-    ui.live "microphoneBusy" fn (s:ui.Scope) -> ui.Value
-      mut _q_t58 = (ui.lookup s "acceptingVoice")
-      if dataValue.truthy _q_t58
-        _q_t58 = (dataValue.get (ui.lookup s "speech") "busy")
-      _q_t58
-    ui.live "inputFocused" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "field") "activeFocus")
+      locals = rootScope
+      mut value51 = (get (lookup context scopeObject locals "answer") "games")
+      if not (truthy value51)
+        value51 = (arr [])
+      mut value53 = (get (lookup context scopeObject locals "answer") "patches")
+      if not (truthy value53)
+        value53 = (arr [])
+      (call_method (call_method value51 "map" [(fun "" (fn (invocation:Call) -> Value = search_resultRowsCallback context scopeObject locals invocation.args))]) "concat" [(call_method value53 "map" [(fun "" (fn (invocation:Call) -> Value = search_resultRowsCallback2 context scopeObject locals invocation.args))])])
+    baseActionCount:
+      mut value55 = (ui.lookup s "assistant")
+      if truthy value55
+        value55 = (lnot (ui.lookup s "conversationOnly"))
+      value56 = if truthy value55 then (num 4.0) else (num 3.0)
+      value56
+    actionCount:
+      value57 = if truthy (ui.lookup s "askMode") then (get (ui.lookup s "resultRows") "length") else (num 0.0)
+      (add (ui.lookup s "baseActionCount") value57)
+    microphoneBusy:
+      mut value58 = (ui.lookup s "acceptingVoice")
+      if truthy value58
+        value58 = (get (ui.lookup s "speech") "busy")
+      value58
+    inputFocused: get (ui.lookup s "field") "activeFocus"
     ui.on "answerChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "callLater" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = search_answerChangedCallback context scopeObject locals invocation.args))])
-      dataValue.undefined
+      locals = rootScope
+      call_method (lookup context scopeObject locals "Qt") "callLater" [(fun "" (fn (invocation:Call) -> Value = search_answerChangedCallback context scopeObject locals invocation.args))]
+      undefined
     ui.on "controllerIndexChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.ge (dataValue.lookup context scopeObject locals "controllerIndex") (dataValue.lookup context scopeObject locals "baseActionCount"))
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "results") "currentIndex" (dataValue.sub (dataValue.lookup context scopeObject locals "controllerIndex") (dataValue.lookup context scopeObject locals "baseActionCount")))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "results") "positionViewAtIndex" [(dataValue.get (dataValue.lookup context scopeObject locals "results") "currentIndex"), (dataValue.get (dataValue.lookup context scopeObject locals "ListView") "Contain")])
-      dataValue.undefined
+      locals = rootScope
+      if truthy (ge (lookup context scopeObject locals "controllerIndex") (lookup context scopeObject locals "baseActionCount"))
+        set (lookup context scopeObject locals "results") "currentIndex" (sub (lookup context scopeObject locals "controllerIndex") (lookup context scopeObject locals "baseActionCount"))
+        call_method (lookup context scopeObject locals "results") "positionViewAtIndex" [(get (lookup context scopeObject locals "results") "currentIndex"), (get (lookup context scopeObject locals "ListView") "Contain")]
+      undefined
     ui.on "visibleChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "visible"))
-        _ = (dataValue.invoke context scopeObject locals "cancelVoice" [])
-      dataValue.undefined
-    ui.Attached "Keys"
+      locals = rootScope
+      if truthy (lnot (lookup context scopeObject locals "visible"))
+        invoke context scopeObject locals "cancelVoice" []
+      undefined
+    @attached Keys
       ui.on "escapePressed" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        dataValue.obj_put locals "event" (dataValue.arg arguments 0)
-        _ = (dataValue.invoke context scopeObject locals "close" [])
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
-        dataValue.undefined
-    ui.Attached "Keys"
+        locals = rootScope
+        obj_put locals "event" (arg arguments 0)
+        invoke context scopeObject locals "close" []
+        set (lookup context scopeObject locals "event") "accepted" (bool true)
+        undefined
+    @attached Keys
       ui.on "pressed" search_pressed
-    ui.Widget "MicrophoneActivity"
-      ui.id "microphoneActivity"
-      ui.live "speech" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "speech")
-    ui.Widget "Connections"
-      ui.live "target" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "speech")
-      ui.flag "ignoreUnknownSignals" true
-      ui.connection "transcriptChanged" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        mut _q_t64 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "visible"))
-        if not (dataValue.truthy _q_t64)
-          _q_t64 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "acceptingVoice"))
-        mut _q_t63 = _q_t64
-        if not (dataValue.truthy _q_t63)
-          _q_t63 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "transcript") "length"))
-        if dataValue.truthy _q_t63
-          return dataValue.undefined
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "search") "speech") "transcript"))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "edit" [(dataValue.get (dataValue.lookup context scopeObject locals "field") "text")])
-        dataValue.undefined
-      ui.connection "completed" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        dataValue.obj_put locals "text" (dataValue.arg arguments 0)
-        mut _q_t65 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "visible"))
-        if not (dataValue.truthy _q_t65)
-          _q_t65 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "search") "acceptingVoice"))
-        if dataValue.truthy _q_t65
-          return dataValue.undefined
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "search") "acceptingVoice" (dataValue.bool false))
-        mut _q_t67 = (dataValue.get (dataValue.lookup context scopeObject locals "search") "askMode")
-        if dataValue.truthy _q_t67
-          _q_t67 = (dataValue.get (dataValue.lookup context scopeObject locals "search") "assistant")
-        mut _q_t66 = _q_t67
-        if dataValue.truthy _q_t66
-          _q_t66 = (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "text") "trim" []) "length")
-        if dataValue.truthy _q_t66
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "field") "text" (dataValue.lookup context scopeObject locals "text"))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "submit" [])
-        dataValue.undefined
-    ui.Widget "Timer"
-      ui.num "interval" 50.0
-      ui.flag "repeat" true
-      ui.live "running" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "search") "speech") "busy")
-      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (dataValue.get (ui.lookup s "search") "speech") "poll" []))
-    ui.Widget "Rectangle"
-      ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t68 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "search") "compact")
-          _q_t68 = (dataValue.str "transparent")
-        else
-          _q_t68 = (dataValue.get (ui.lookup s "search") "panelColor")
-        _q_t68
-      ui.num "radius" 22.0
+    MicrophoneActivity
+      @id microphoneActivity
+      speech: get (ui.lookup s "search") "speech"
+    Connections
+      target: get (ui.lookup s "search") "speech"
+      ignoreUnknownSignals: true
+      ui.connection "transcriptChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        mut value64 = (lnot (get (lookup context scopeObject locals "search") "visible"))
+        if not (truthy value64)
+          value64 = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice"))
+        mut value63 = value64
+        if not (truthy value63)
+          value63 = (lnot (get (get (get (lookup context scopeObject locals "search") "speech") "transcript") "length"))
+        if truthy value63
+          return undefined
+        set (lookup context scopeObject locals "field") "text" (get (get (lookup context scopeObject locals "search") "speech") "transcript")
+        call_method (lookup context scopeObject locals "search") "edit" [(get (lookup context scopeObject locals "field") "text")]
+        undefined
+      ui.connection "completed" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        obj_put locals "text" (arg arguments 0)
+        mut value65 = (lnot (get (lookup context scopeObject locals "search") "visible"))
+        if not (truthy value65)
+          value65 = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice"))
+        if truthy value65
+          return undefined
+        set (lookup context scopeObject locals "search") "acceptingVoice" (bool false)
+        mut value67 = (get (lookup context scopeObject locals "search") "askMode")
+        if truthy value67
+          value67 = (get (lookup context scopeObject locals "search") "assistant")
+        mut value66 = value67
+        if truthy value66
+          value66 = (get (call_method (lookup context scopeObject locals "text") "trim" []) "length")
+        if truthy value66
+          set (lookup context scopeObject locals "field") "text" (lookup context scopeObject locals "text")
+          call_method (lookup context scopeObject locals "search") "submit" []
+        undefined
+    Timer
+      interval: 50.0
+      repeat: true
+      running: get (get (ui.lookup s "search") "speech") "busy"
+      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (call_method (get (ui.lookup s "search") "speech") "poll" []))
+    Rectangle
+      anchors.fill: ui.lookup s "parent"
+      color:
+        value68 = if truthy (get (ui.lookup s "search") "compact") then (str "transparent") else (get (ui.lookup s "search") "panelColor")
+        value68
+      radius: 22.0
       ui.bind "width" Rectangle_border_width2 "border"
-      ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "accentColor") "border"
-    ui.Widget "ColumnLayout"
-      ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
+      border.color: get (ui.lookup s "search") "accentColor"
+    ColumnLayout
+      anchors.fill: ui.lookup s "parent"
       ui.bind "margins" ColumnLayout_anchors_margins "anchors"
-      ui.live "spacing" fn (s:ui.Scope) -> ui.Value
-        mut _q_t71 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "search") "compact")
-          _q_t71 = (dataValue.num 9.0)
-        else
-          _q_t71 = (dataValue.num 14.0)
-        _q_t71
-      ui.Widget "Text"
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t72 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "askMode")
-            _q_t72 = (dataValue.str "Type or talk to Lunchpail")
-          else
-            _q_t72 = (dataValue.add (dataValue.add (dataValue.str "SEARCH GAMES  ·  ") (dataValue.get (ui.lookup s "search") "resultCount")) (dataValue.str " RESULTS"))
-          _q_t72
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "inkColor")
+      spacing:
+        value71 = if truthy (get (ui.lookup s "search") "compact") then (num 9.0) else (num 14.0)
+        value71
+      Text
+        text:
+          value72 = if truthy (get (ui.lookup s "search") "askMode") then (str "Type or talk to Lunchpail") else (add (add (str "SEARCH GAMES  ·  ") (get (ui.lookup s "search") "resultCount")) (str " RESULTS"))
+          value72
+        color: get (ui.lookup s "search") "inkColor"
         ui.bind "pixelSize" Text_font_pixelSize2 "font"
-        ui.value "bold" (dataValue.bool true) "font"
-      ui.Widget "Text"
-        ui.text "objectName" "preservedVoiceRequestNotice"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "search") "preservedRequest") "length") (dataValue.num 0.0))
-        ui.text "text" "Request kept below. Finish AI setup, then send it when you're ready."
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "accentColor")
-        ui.value "pixelSize" (dataValue.num 12.0) "font"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "TextField"
-        ui.id "field"
-        ui.text "objectName" "couchSearchField"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Attached "Layout"
-          ui.live "preferredHeight" fn (s:ui.Scope) -> ui.Value
-            mut _q_t77 = dataValue.undefined
-            if dataValue.truthy (dataValue.get (ui.lookup s "search") "compact")
-              _q_t77 = (dataValue.num 44.0)
-            else
-              _q_t77 = (dataValue.num 62.0)
-            _q_t77
+        ui.value "bold" (bool true) "font"
+      Text
+        objectName: "preservedVoiceRequestNotice"
+        @attached Layout
+          fillWidth: true
+        visible:
+          (gt (get (get (ui.lookup s "search") "preservedRequest") "length") (num 0.0))
+        text: "Request kept below. Finish AI setup, then send it when you're ready."
+        color: get (ui.lookup s "search") "accentColor"
+        ui.value "pixelSize" (num 12.0) "font"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      TextField
+        @id field
+        objectName: "couchSearchField"
+        @attached Layout
+          fillWidth: true
+        @attached Layout
+          preferredHeight:
+            value77 = if truthy (get (ui.lookup s "search") "compact") then (num 44.0) else (num 62.0)
+            value77
         ui.bind "pixelSize" field_font_pixelSize "font"
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "inkColor")
-        ui.live "placeholderText" fn (s:ui.Scope) -> ui.Value
-          mut _q_t79 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "askMode")
-            _q_t79 = (dataValue.str "Tell me what you want…")
-          else
-            _q_t79 = (dataValue.str "Type or speak a game title")
-          _q_t79
-        ui.live "placeholderTextColor" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "mutedColor")
-        ui.flag "selectByMouse" true
+        color: get (ui.lookup s "search") "inkColor"
+        placeholderText:
+          value79 = if truthy (get (ui.lookup s "search") "askMode") then (str "Tell me what you want…") else (str "Type or speak a game title")
+          value79
+        placeholderTextColor: get (ui.lookup s "search") "mutedColor"
+        selectByMouse: true
         ui.reference "background" 9
-        ui.Attached "Accessible"
-          ui.live "name" fn (s:ui.Scope) -> ui.Value
-            mut _q_t81 = dataValue.undefined
-            if dataValue.truthy (dataValue.get (ui.lookup s "search") "askMode")
-              _q_t81 = (dataValue.str "Message Lunchpail assistant")
-            else
-              _q_t81 = (dataValue.str "Search games")
-            _q_t81
+        @attached Accessible
+          name:
+            value81 = if truthy (get (ui.lookup s "search") "askMode") then (str "Message Lunchpail assistant") else (str "Search games")
+            value81
         ui.on "textEdited" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "cancelVoice" [])
-          if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "search") "preservedRequest")
-            _ = (dataValue.set (dataValue.lookup context scopeObject locals "search") "preservedRequest" (dataValue.lookup context scopeObject locals "text"))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "edit" [(dataValue.lookup context scopeObject locals "text")])
-          dataValue.undefined
-        ui.action "accepted" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "search") "submit" []))
-        ui.Attached "Keys"
+          locals = rootScope
+          call_method (lookup context scopeObject locals "search") "cancelVoice" []
+          if truthy (get (lookup context scopeObject locals "search") "preservedRequest")
+            set (lookup context scopeObject locals "search") "preservedRequest" (lookup context scopeObject locals "text")
+          call_method (lookup context scopeObject locals "search") "edit" [(lookup context scopeObject locals "text")]
+          undefined
+        ui.action "accepted" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "search") "submit" []))
+        @attached Keys
           ui.on "escapePressed" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-            locals = dataValue.rootScope
-            dataValue.obj_put locals "event" (dataValue.arg arguments 0)
-            _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "close" [])
-            _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
-            dataValue.undefined
-        ui.Attached "Keys"
+            locals = rootScope
+            obj_put locals "event" (arg arguments 0)
+            call_method (lookup context scopeObject locals "search") "close" []
+            set (lookup context scopeObject locals "event") "accepted" (bool true)
+            undefined
+        @attached Keys
           ui.on "pressed" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-            locals = dataValue.rootScope
-            dataValue.obj_put locals "event" (dataValue.arg arguments 0)
-            if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_F2"))
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "search") "microphone" [])
-              _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
-            dataValue.undefined
-        ui.Widget "Rectangle"
-          ui.text "color" "#090f19"
-          ui.num "radius" 10.0
-          ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "accentColor") "border"
-      ui.Widget "RowLayout"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "spacing" fn (s:ui.Scope) -> ui.Value
-          mut _q_t85 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "compact")
-            _q_t85 = (dataValue.num 6.0)
-          else
-            _q_t85 = (dataValue.num 12.0)
-          _q_t85
-        ui.Widget "Repeater"
-          ui.id "actions"
-          ui.readonly "labels" "var" (dataValue.undefined)
+            locals = rootScope
+            obj_put locals "event" (arg arguments 0)
+            if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_F2"))
+              call_method (lookup context scopeObject locals "search") "microphone" []
+              set (lookup context scopeObject locals "event") "accepted" (bool true)
+            undefined
+        Rectangle
+          color: "#090f19"
+          radius: 10.0
+          border.color: get (ui.lookup s "search") "accentColor"
+      RowLayout
+        @attached Layout
+          fillWidth: true
+        spacing:
+          value85 = if truthy (get (ui.lookup s "search") "compact") then (num 6.0) else (num 12.0)
+          value85
+        Repeater
+          @id actions
+          @readonly labels: var = (undefined)
           ui.bind "labels" actions_value_labels
-          ui.live "model" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "labels") "length")
+          model: get (ui.lookup s "labels") "length"
           ui.delegate "delegate" "Button" buildButton_delegate
           ui.on "itemAdded" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-            locals = dataValue.rootScope
-            dataValue.obj_put locals "index" (dataValue.arg arguments 0)
-            dataValue.obj_put locals "item" (dataValue.arg arguments 1)
-            if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "index") (dataValue.num 0.0))
-              _ = (dataValue.set (dataValue.lookup context scopeObject locals "search") "microphoneButton" (dataValue.lookup context scopeObject locals "item"))
-            dataValue.undefined
+            locals = rootScope
+            obj_put locals "index" (arg arguments 0)
+            obj_put locals "item" (arg arguments 1)
+            if truthy (seq (lookup context scopeObject locals "index") (num 0.0))
+              set (lookup context scopeObject locals "search") "microphoneButton" (lookup context scopeObject locals "item")
+            undefined
           ui.on "itemRemoved" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-            locals = dataValue.rootScope
-            dataValue.obj_put locals "index" (dataValue.arg arguments 0)
-            dataValue.obj_put locals "item" (dataValue.arg arguments 1)
-            if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "search") "microphoneButton") (dataValue.lookup context scopeObject locals "item"))
-              _ = (dataValue.set (dataValue.lookup context scopeObject locals "search") "microphoneButton" dataValue.nullValue)
-            dataValue.undefined
-      ui.Widget "Text"
-        ui.text "objectName" "microphoneActivityStatus"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t103 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "microphoneController")
-            mut _q_t104 = dataValue.undefined
-            if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "microphoneEnabled"))
-              _q_t104 = (dataValue.str "Microphone off · You can still type")
+            locals = rootScope
+            obj_put locals "index" (arg arguments 0)
+            obj_put locals "item" (arg arguments 1)
+            if truthy (seq (get (lookup context scopeObject locals "search") "microphoneButton") (lookup context scopeObject locals "item"))
+              set (lookup context scopeObject locals "search") "microphoneButton" nullValue
+            undefined
+      Text
+        objectName: "microphoneActivityStatus"
+        @attached Layout
+          fillWidth: true
+        text:
+          mut value103 = undefined
+          if truthy (get (ui.lookup s "search") "microphoneController")
+            mut value104 = undefined
+            if truthy (lnot (get (get (ui.lookup s "search") "microphoneController") "microphoneEnabled"))
+              value104 = (str "Microphone off · You can still type")
             else
-              mut _q_t105 = dataValue.undefined
-              if dataValue.truthy (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "handsFreePauseReason")
-                _q_t105 = (dataValue.add (dataValue.str "Microphone waiting · ") (dataValue.get (dataValue.get (ui.lookup s "search") "microphoneController") "handsFreePauseReason"))
+              mut value105 = undefined
+              if truthy (get (get (ui.lookup s "search") "microphoneController") "handsFreePauseReason")
+                value105 = (add (str "Microphone waiting · ") (get (get (ui.lookup s "search") "microphoneController") "handsFreePauseReason"))
               else
-                mut _q_t106 = dataValue.undefined
-                if dataValue.truthy (dataValue.get (dataValue.get (ui.lookup s "search") "speech") "listening")
-                  _q_t106 = (dataValue.get (ui.lookup s "microphoneActivity") "detail")
-                else
-                  _q_t106 = (dataValue.str "Starting microphone…")
-                _q_t105 = _q_t106
-              _q_t104 = _q_t105
-            _q_t103 = _q_t104
+                value106 = if truthy (get (get (ui.lookup s "search") "speech") "listening") then (get (ui.lookup s "microphoneActivity") "detail") else (str "Starting microphone…")
+                value105 = value106
+              value104 = value105
+            value103 = value104
           else
-            _q_t103 = (dataValue.get (ui.lookup s "microphoneActivity") "detail")
-          _q_t103
-        ui.live "color" fn (s:ui.Scope) -> ui.Value
-          mut _q_t107 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "microphoneActivity") "hearingSpeech")
-            _q_t107 = (dataValue.str "#72e1a0")
-          else
-            _q_t107 = (dataValue.get (ui.lookup s "search") "mutedColor")
-          _q_t107
+            value103 = (get (ui.lookup s "microphoneActivity") "detail")
+          value103
+        color:
+          value107 = if truthy (get (ui.lookup s "microphoneActivity") "hearingSpeech") then (str "#72e1a0") else (get (ui.lookup s "search") "mutedColor")
+          value107
         ui.bind "pixelSize" Text_font_pixelSize3 "font"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.num "maximumLineCount" 3.0
-        ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-      ui.Widget "Text"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t110 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "askMode")
-            _q_t110 = (dataValue.str "Enter to send · F2 / F4 to toggle mic · Esc to browse")
-          else
-            _q_t110 = (dataValue.str "Direct title filter · Enter / Esc to browse")
-          _q_t110
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "mutedColor")
-        ui.value "pixelSize" (dataValue.num 13.0) "font"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "Text"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "askMode")
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t112 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "search") "assistant")
-            _q_t112 = (dataValue.get (dataValue.get (ui.lookup s "search") "assistant") "status")
-          else
-            _q_t112 = (dataValue.str "")
-          _q_t112
-        ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "accentColor")
-        ui.value "pixelSize" (dataValue.num 13.0) "font"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.num "maximumLineCount" 3.0
-        ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-      ui.Widget "ColumnLayout"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t115 = (dataValue.get (ui.lookup s "search") "askMode")
-          if dataValue.truthy _q_t115
-            _q_t115 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "search") "conversation") "length"))
-          mut _q_t114 = _q_t115
-          if dataValue.truthy _q_t114
-            mut _q_t116 = (dataValue.get (dataValue.get (ui.lookup s "search") "answer") "message")
-            if not (dataValue.truthy _q_t116)
-              _q_t116 = (dataValue.str "")
-            _q_t114 = (dataValue.gt (dataValue.get _q_t116 "length") (dataValue.num 0.0))
-          _q_t114
-        ui.num "spacing" 8.0
-        ui.Widget "Text"
-          ui.text "objectName" "assistantEvidenceSummary"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.live "text" fn (s:ui.Scope) -> ui.Value
-            mut _q_t118 = (dataValue.get (dataValue.get (ui.lookup s "search") "answer") "message")
-            if not (dataValue.truthy _q_t118)
-              _q_t118 = (dataValue.str "")
-            _q_t118
-          ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-          ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "inkColor")
-          ui.value "pixelSize" (dataValue.num 15.0) "font"
-          ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.Widget "Text"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.live "text" fn (s:ui.Scope) -> ui.Value
-            mut _q_t120 = (dataValue.get (dataValue.get (ui.lookup s "search") "answer") "notice")
-            if not (dataValue.truthy _q_t120)
-              _q_t120 = (dataValue.str "")
-            _q_t120
-          ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-          ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "mutedColor")
-          ui.value "pixelSize" (dataValue.num 12.0) "font"
-          ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "ListView"
-        ui.id "transcript"
-        ui.property "followTail" "bool" (dataValue.bool false)
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        maximumLineCount: 3.0
+        elide: get (ui.lookup s "Text") "ElideRight"
+      Text
+        @attached Layout
+          fillWidth: true
+        text:
+          value110 = if truthy (get (ui.lookup s "search") "askMode") then (str "Enter to send · F2 / F4 to toggle mic · Esc to browse") else (str "Direct title filter · Enter / Esc to browse")
+          value110
+        color: get (ui.lookup s "search") "mutedColor"
+        ui.value "pixelSize" (num 13.0) "font"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      Text
+        @attached Layout
+          fillWidth: true
+        visible: get (ui.lookup s "search") "askMode"
+        text:
+          value112 = if truthy (get (ui.lookup s "search") "assistant") then (get (get (ui.lookup s "search") "assistant") "status") else (str "")
+          value112
+        textFormat: get (ui.lookup s "Text") "PlainText"
+        color: get (ui.lookup s "search") "accentColor"
+        ui.value "pixelSize" (num 13.0) "font"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        maximumLineCount: 3.0
+        elide: get (ui.lookup s "Text") "ElideRight"
+      ColumnLayout
+        @attached Layout
+          fillWidth: true
+        visible:
+          mut value115 = (get (ui.lookup s "search") "askMode")
+          if truthy value115
+            value115 = (lnot (get (get (ui.lookup s "search") "conversation") "length"))
+          mut value114 = value115
+          if truthy value114
+            value116 = orDefault (get (get (ui.lookup s "search") "answer") "message") (str "")
+            value114 = (gt (get value116 "length") (num 0.0))
+          value114
+        spacing: 8.0
+        Text
+          objectName: "assistantEvidenceSummary"
+          @attached Layout
+            fillWidth: true
+          text:
+            value118 = orDefault (get (get (ui.lookup s "search") "answer") "message") (str "")
+            value118
+          textFormat: get (ui.lookup s "Text") "PlainText"
+          color: get (ui.lookup s "search") "inkColor"
+          ui.value "pixelSize" (num 15.0) "font"
+          wrapMode: get (ui.lookup s "Text") "WordWrap"
+        Text
+          @attached Layout
+            fillWidth: true
+          text:
+            value120 = orDefault (get (get (ui.lookup s "search") "answer") "notice") (str "")
+            value120
+          textFormat: get (ui.lookup s "Text") "PlainText"
+          color: get (ui.lookup s "search") "mutedColor"
+          ui.value "pixelSize" (num 12.0) "font"
+          wrapMode: get (ui.lookup s "Text") "WordWrap"
+      ListView
+        @id transcript
+        @property followTail: bool = (bool false)
         ui.method "revealLatest" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          if dataValue.truthy (dataValue.lookup context scopeObject locals "followTail")
-            _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "callLater" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = transcript_revealLatestCallback context scopeObject locals invocation.args))])
-          dataValue.undefined
-        ui.flag "followTail" true
-        ui.text "objectName" "conversationTranscript"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Attached "Layout"
-          ui.flag "fillHeight" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t123 = (dataValue.get (ui.lookup s "search") "askMode")
-          if dataValue.truthy _q_t123
-            _q_t123 = (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "search") "conversation") "length") (dataValue.num 0.0))
-          _q_t123
-        ui.flag "clip" true
-        ui.num "spacing" 10.0
-        ui.live "model" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "conversation")
+          locals = rootScope
+          if truthy (lookup context scopeObject locals "followTail")
+            call_method (lookup context scopeObject locals "Qt") "callLater" [(fun "" (fn (invocation:Call) -> Value = transcript_revealLatestCallback context scopeObject locals invocation.args))]
+          undefined
+        followTail: true
+        objectName: "conversationTranscript"
+        @attached Layout
+          fillWidth: true
+        @attached Layout
+          fillHeight: true
+        visible:
+          mut value123 = (get (ui.lookup s "search") "askMode")
+          if truthy value123
+            value123 = (gt (get (get (ui.lookup s "search") "conversation") "length") (num 0.0))
+          value123
+        clip: true
+        spacing: 10.0
+        model: get (ui.lookup s "search") "conversation"
         ui.delegate "delegate" "Rectangle" buildRectangle_delegate
-        ui.Attached "ScrollBar"
+        @attached ScrollBar
           ui.reference "vertical" 19
         ui.on "countChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.assign context scopeObject locals "followTail" (dataValue.bool true))
-          _ = (dataValue.invoke context scopeObject locals "revealLatest" [])
-          dataValue.undefined
+          locals = rootScope
+          assign context scopeObject locals "followTail" (bool true)
+          invoke context scopeObject locals "revealLatest" []
+          undefined
         ui.on "contentHeightChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.invoke context scopeObject locals "revealLatest" [])
-          dataValue.undefined
+          locals = rootScope
+          invoke context scopeObject locals "revealLatest" []
+          undefined
         ui.on "heightChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.invoke context scopeObject locals "revealLatest" [])
-          dataValue.undefined
+          locals = rootScope
+          invoke context scopeObject locals "revealLatest" []
+          undefined
         ui.on "movementStarted" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.assign context scopeObject locals "followTail" (dataValue.bool false))
-          dataValue.undefined
+          locals = rootScope
+          assign context scopeObject locals "followTail" (bool false)
+          undefined
         ui.on "movementEnded" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.assign context scopeObject locals "followTail" (dataValue.lookup context scopeObject locals "atYEnd"))
-          dataValue.undefined
-        ui.Widget "LbScrollBar"
-          ui.live "policy" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "ScrollBar") "AsNeeded")
-      ui.Widget "ListView"
-        ui.id "results"
-        ui.text "objectName" "assistantResults"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Attached "Layout"
-          ui.flag "fillHeight" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t127 = (dataValue.get (ui.lookup s "search") "askMode")
-          if dataValue.truthy _q_t127
-            _q_t127 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "search") "conversation") "length"))
-          _q_t127
-        ui.flag "clip" true
-        ui.num "spacing" 10.0
-        ui.live "model" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "search") "resultRows")
+          locals = rootScope
+          assign context scopeObject locals "followTail" (lookup context scopeObject locals "atYEnd")
+          undefined
+        LbScrollBar
+          policy: get (ui.lookup s "ScrollBar") "AsNeeded"
+      ListView
+        @id results
+        objectName: "assistantResults"
+        @attached Layout
+          fillWidth: true
+        @attached Layout
+          fillHeight: true
+        visible:
+          mut value127 = (get (ui.lookup s "search") "askMode")
+          if truthy value127
+            value127 = (lnot (get (get (ui.lookup s "search") "conversation") "length"))
+          value127
+        clip: true
+        spacing: 10.0
+        model: get (ui.lookup s "search") "resultRows"
         ui.delegate "delegate" "Button" buildButton_delegate2
-        ui.Attached "ScrollBar"
+        @attached ScrollBar
           ui.reference "vertical" 21
         ui.leaf "ScrollBar"
 

@@ -1,154 +1,156 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, get_idx, lookup, lnot, truthy
+from ui_values import sne, get, call_method, bool, for_of_values, invoke, undefined, num
+from ui_values import str, fun, Call, seq, arr, new_obj, object, le
 
 
-pub def play context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "kind" (dataValue.arg arguments 0)
-  dataValue.obj_put locals "effect" (dataValue.get_idx (dataValue.lookup context scopeObject locals "sounds") (dataValue.lookup context scopeObject locals "kind"))
-  mut _q_t2 = (dataValue.lnot (dataValue.lookup context scopeObject locals "effect"))
-  if not (dataValue.truthy _q_t2)
-    _q_t2 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "effect") "status") (dataValue.get (dataValue.lookup context scopeObject locals "SoundEffect") "Ready"))
-  mut _q_t1 = _q_t2
-  if not (dataValue.truthy _q_t1)
-    _q_t1 = (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject locals "policy") "accept" [(dataValue.lookup context scopeObject locals "kind"), (dataValue.call_method (dataValue.lookup context scopeObject locals "Date") "now" [])]))
-  if dataValue.truthy _q_t1
-    return (dataValue.bool false)
-  for _q_t3 in dataValue.for_of_values (dataValue.lookup context scopeObject locals "navigationEffects")
-    dataValue.obj_put locals "navigation" _q_t3
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "navigation") "stop" [])
-  if dataValue.truthy (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject locals "policy") "isNavigation" [(dataValue.lookup context scopeObject locals "kind")]))
-    for _q_t4 in dataValue.for_of_values (dataValue.lookup context scopeObject locals "actionEffects")
-      dataValue.obj_put locals "action" _q_t4
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "action") "stop" [])
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "effect") "play" [])
-  _ = (dataValue.invoke context scopeObject locals "played" [(dataValue.lookup context scopeObject locals "kind")])
-  return (dataValue.bool true)
-  dataValue.undefined
+pub def play context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "kind" (arg arguments 0)
+  obj_put locals "effect" (get_idx (lookup context scopeObject locals "sounds") (lookup context scopeObject locals "kind"))
+  mut value2 = (lnot (lookup context scopeObject locals "effect"))
+  if not (truthy value2)
+    value2 = (sne (get (lookup context scopeObject locals "effect") "status") (get (lookup context scopeObject locals "SoundEffect") "Ready"))
+  mut value1 = value2
+  if not (truthy value1)
+    value1 = (lnot (call_method (lookup context scopeObject locals "policy") "accept" [(lookup context scopeObject locals "kind"), (call_method (lookup context scopeObject locals "Date") "now" [])]))
+  if truthy value1
+    return (bool false)
+  for value3 in for_of_values (lookup context scopeObject locals "navigationEffects")
+    obj_put locals "navigation" value3
+    call_method (lookup context scopeObject locals "navigation") "stop" []
+  if truthy (lnot (call_method (lookup context scopeObject locals "policy") "isNavigation" [(lookup context scopeObject locals "kind")]))
+    for value4 in for_of_values (lookup context scopeObject locals "actionEffects")
+      obj_put locals "action" value4
+      call_method (lookup context scopeObject locals "action") "stop" []
+  call_method (lookup context scopeObject locals "effect") "play" []
+  invoke context scopeObject locals "played" [(lookup context scopeObject locals "kind")]
+  return (bool true)
+  undefined
 
 pub def build_CouchFeedback buildRequest:ui_core.BuildReq -> i64
   ui.mount "CouchFeedback" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "feedback"
-    ui.property "active" "bool" (dataValue.bool false)
-    ui.property "muted" "bool" (dataValue.bool false)
-    ui.property "volume" "real" (dataValue.num 0.0)
-    ui.readonly "lastKind" "string" (dataValue.str "")
-    ui.readonly "ready" "bool" (dataValue.bool false)
-    ui.readonly "navigationEffects" "var" (dataValue.undefined)
-    ui.readonly "actionEffects" "var" (dataValue.undefined)
-    ui.readonly "effects" "var" (dataValue.undefined)
-    ui.readonly "sounds" "var" (dataValue.undefined)
+  Item
+    @id feedback
+    @property active: bool = (bool false)
+    @property muted: bool = (bool false)
+    @property volume: real = (num 0.0)
+    @readonly lastKind: string = (str "")
+    @readonly ready: bool = (bool false)
+    @readonly navigationEffects: var = (undefined)
+    @readonly actionEffects: var = (undefined)
+    @readonly effects: var = (undefined)
+    @readonly sounds: var = (undefined)
     ui.signal "played" ["kind"]
     ui.method "stop" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      for _q_t0 in dataValue.for_of_values (dataValue.lookup context scopeObject locals "effects")
-        dataValue.obj_put locals "effect" _q_t0
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "effect") "stop" [])
-      dataValue.undefined
+      locals = rootScope
+      for value0 in for_of_values (lookup context scopeObject locals "effects")
+        obj_put locals "effect" value0
+        call_method (lookup context scopeObject locals "effect") "stop" []
+      undefined
     ui.method "play" play
-    ui.flag "active" false
-    ui.flag "muted" false
-    ui.num "volume" 0.22
-    ui.live "lastKind" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "policy") "lastKind")
+    active: false
+    muted: false
+    volume: 0.22
+    lastKind: get (ui.lookup s "policy") "lastKind"
     ui.bind "ready" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
-      (dataValue.call_method (dataValue.lookup context scopeObject locals "effects") "every" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = (dataValue.seq (dataValue.get (dataValue.arg invocation.args 0) "status") (dataValue.get (dataValue.lookup context scopeObject locals "SoundEffect") "Ready"))))])
-    ui.live "navigationEffects" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(ui.lookup s "move"), (ui.lookup s "wheel"), (ui.lookup s "wall"), (ui.lookup s "flow"), (ui.lookup s "focus")])
-    ui.live "actionEffects" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(ui.lookup s "confirm"), (ui.lookup s "back"), (ui.lookup s "switchView"), (ui.lookup s "enter"), (ui.lookup s "launch")])
-    ui.live "effects" fn (s:ui.Scope) -> ui.Value
-      (dataValue.call_method (ui.lookup s "navigationEffects") "concat" [(ui.lookup s "actionEffects")])
-    ui.live "sounds" fn (s:ui.Scope) -> ui.Value
-      _q_t5 = dataValue.new_obj
-      dataValue.obj_put _q_t5 "move" (ui.lookup s "move")
-      dataValue.obj_put _q_t5 "wheel" (ui.lookup s "wheel")
-      dataValue.obj_put _q_t5 "wall" (ui.lookup s "wall")
-      dataValue.obj_put _q_t5 "flow" (ui.lookup s "flow")
-      dataValue.obj_put _q_t5 "focus" (ui.lookup s "focus")
-      dataValue.obj_put _q_t5 "confirm" (ui.lookup s "confirm")
-      dataValue.obj_put _q_t5 "back" (ui.lookup s "back")
-      dataValue.obj_put _q_t5 "switch" (ui.lookup s "switchView")
-      dataValue.obj_put _q_t5 "enter" (ui.lookup s "enter")
-      dataValue.obj_put _q_t5 "launch" (ui.lookup s "launch")
-      (dataValue.object _q_t5)
+      locals = rootScope
+      (call_method (lookup context scopeObject locals "effects") "every" [(fun "" (fn (invocation:Call) -> Value = (seq (get (arg invocation.args 0) "status") (get (lookup context scopeObject locals "SoundEffect") "Ready"))))])
+    navigationEffects:
+      (arr [(ui.lookup s "move"), (ui.lookup s "wheel"), (ui.lookup s "wall"), (ui.lookup s "flow"), (ui.lookup s "focus")])
+    actionEffects:
+      (arr [(ui.lookup s "confirm"), (ui.lookup s "back"), (ui.lookup s "switchView"), (ui.lookup s "enter"), (ui.lookup s "launch")])
+    effects:
+      (call_method (ui.lookup s "navigationEffects") "concat" [(ui.lookup s "actionEffects")])
+    sounds:
+      value5 = new_obj
+      obj_put value5 "move" (ui.lookup s "move")
+      obj_put value5 "wheel" (ui.lookup s "wheel")
+      obj_put value5 "wall" (ui.lookup s "wall")
+      obj_put value5 "flow" (ui.lookup s "flow")
+      obj_put value5 "focus" (ui.lookup s "focus")
+      obj_put value5 "confirm" (ui.lookup s "confirm")
+      obj_put value5 "back" (ui.lookup s "back")
+      obj_put value5 "switch" (ui.lookup s "switchView")
+      obj_put value5 "enter" (ui.lookup s "enter")
+      obj_put value5 "launch" (ui.lookup s "launch")
+      (object value5)
     ui.on "activeChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "active"))
-        _ = (dataValue.invoke context scopeObject locals "stop" [])
-      dataValue.undefined
+      locals = rootScope
+      if truthy (lnot (lookup context scopeObject locals "active"))
+        invoke context scopeObject locals "stop" []
+      undefined
     ui.on "mutedChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lookup context scopeObject locals "muted")
-        _ = (dataValue.invoke context scopeObject locals "stop" [])
-      dataValue.undefined
+      locals = rootScope
+      if truthy (lookup context scopeObject locals "muted")
+        invoke context scopeObject locals "stop" []
+      undefined
     ui.on "volumeChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.le (dataValue.lookup context scopeObject locals "volume") (dataValue.num 0.0))
-        _ = (dataValue.invoke context scopeObject locals "stop" [])
-      dataValue.undefined
-    ui.Widget "MediaDevices"
-      ui.id "audioDevices"
-    ui.Widget "CouchSoundPolicy"
-      ui.id "policy"
-      ui.live "active" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "active")
-      ui.live "muted" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "muted")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "move"
-      ui.text "source" "qrc:/couch-sounds/move.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "wheel"
-      ui.text "source" "qrc:/couch-sounds/wheel.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "wall"
-      ui.text "source" "qrc:/couch-sounds/wall.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "flow"
-      ui.text "source" "qrc:/couch-sounds/flow.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "focus"
-      ui.text "source" "qrc:/couch-sounds/focus.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "confirm"
-      ui.text "source" "qrc:/couch-sounds/confirm.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "back"
-      ui.text "source" "qrc:/couch-sounds/back.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "switchView"
-      ui.text "source" "qrc:/couch-sounds/switch.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "enter"
-      ui.text "source" "qrc:/couch-sounds/enter.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
-    ui.Widget "SoundEffect"
-      ui.id "launch"
-      ui.text "source" "qrc:/couch-sounds/launch.wav"
-      ui.live "audioDevice" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "audioDevices") "defaultAudioOutput")
-      ui.live "volume" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "feedback") "volume")
+      locals = rootScope
+      if truthy (le (lookup context scopeObject locals "volume") (num 0.0))
+        invoke context scopeObject locals "stop" []
+      undefined
+    MediaDevices
+      @id audioDevices
+    CouchSoundPolicy
+      @id policy
+      active: get (ui.lookup s "feedback") "active"
+      muted: get (ui.lookup s "feedback") "muted"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id move
+      source: "qrc:/couch-sounds/move.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id wheel
+      source: "qrc:/couch-sounds/wheel.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id wall
+      source: "qrc:/couch-sounds/wall.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id flow
+      source: "qrc:/couch-sounds/flow.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id focus
+      source: "qrc:/couch-sounds/focus.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id confirm
+      source: "qrc:/couch-sounds/confirm.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id back
+      source: "qrc:/couch-sounds/back.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id switchView
+      source: "qrc:/couch-sounds/switch.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id enter
+      source: "qrc:/couch-sounds/enter.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
+    SoundEffect
+      @id launch
+      source: "qrc:/couch-sounds/launch.wav"
+      audioDevice: get (ui.lookup s "audioDevices") "defaultAudioOutput"
+      volume: get (ui.lookup s "feedback") "volume"
 
 pub def register -> ()
   ui_items.init

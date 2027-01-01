@@ -1,109 +1,97 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import bool, num, rootScope, assign, truthy, get, lookup, call_method
+from ui_values import undefined, sub, gt, add, invoke, mul, neg, div
 
 
 pub def build_HoverMarqueeText buildRequest:ui_core.BuildReq -> i64
   ui.mount "HoverMarqueeText" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "marquee"
-    ui.property "hovered" "bool" (dataValue.bool false)
-    ui.property "pauseDuration" "int" (dataValue.num 0.0)
-    ui.property "pixelsPerSecond" "real" (dataValue.num 0.0)
-    ui.readonly "overflow" "real" (dataValue.num 0.0)
-    ui.readonly "scrolling" "bool" (dataValue.bool false)
-    ui.property "progress" "real" (dataValue.num 0.0)
+  Item
+    @id marquee
+    @property hovered: bool = (bool false)
+    @property pauseDuration: int = (num 0.0)
+    @property pixelsPerSecond: real = (num 0.0)
+    @readonly overflow: real = (num 0.0)
+    @readonly scrolling: bool = (bool false)
+    @property progress: real = (num 0.0)
     ui.method "restart" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "progress" (dataValue.num 0.0))
-      if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "motion") "running")
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "motion") "restart" [])
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "progress" (num 0.0)
+      if truthy (get (lookup context scopeObject locals "motion") "running")
+        call_method (lookup context scopeObject locals "motion") "restart" []
+      undefined
     ui.alias "text" "label" "text"
     ui.alias "color" "label" "color"
     ui.alias "font" "label" "font"
-    ui.flag "hovered" false
-    ui.num "pauseDuration" 650.0
-    ui.num "pixelsPerSecond" 35.0
-    ui.live "overflow" fn (s:ui.Scope) -> ui.Value
-      (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 0.0), (dataValue.sub (dataValue.get (ui.lookup s "label") "implicitWidth") (ui.lookup s "width"))])
-    ui.live "scrolling" fn (s:ui.Scope) -> ui.Value
-      mut _q_t4 = (ui.lookup s "hovered")
-      if dataValue.truthy _q_t4
-        _q_t4 = (ui.lookup s "visible")
-      mut _q_t3 = _q_t4
-      if dataValue.truthy _q_t3
-        _q_t3 = (dataValue.gt (ui.lookup s "overflow") (dataValue.num 1.0))
-      _q_t3
-    ui.num "progress" 0.0
-    ui.live "implicitHeight" fn (s:ui.Scope) -> ui.Value
-      (dataValue.add (dataValue.get (ui.lookup s "label") "implicitHeight") (dataValue.num 4.0))
-    ui.flag "clip" true
+    hovered: false
+    pauseDuration: 650.0
+    pixelsPerSecond: 35.0
+    overflow:
+      (call_method (ui.lookup s "Math") "max" [(num 0.0), (sub (get (ui.lookup s "label") "implicitWidth") (ui.lookup s "width"))])
+    scrolling:
+      mut value4 = (ui.lookup s "hovered")
+      if truthy value4
+        value4 = (ui.lookup s "visible")
+      mut value3 = value4
+      if truthy value3
+        value3 = (gt (ui.lookup s "overflow") (num 1.0))
+      value3
+    progress: 0.0
+    implicitHeight:
+      (add (get (ui.lookup s "label") "implicitHeight") (num 4.0))
+    clip: true
     ui.on "overflowChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "restart" [])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "restart" []
+      undefined
     ui.on "scrollingChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "progress" (dataValue.num 0.0))
-      dataValue.undefined
-    ui.Widget "Text"
-      ui.id "label"
-      ui.text "objectName" "marqueeText"
-      ui.live "verticalCenter" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "verticalCenter") "anchors"
-      ui.live "x" fn (s:ui.Scope) -> ui.Value
-        mut _q_t5 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "marquee") "scrolling")
-          _q_t5 = (dataValue.mul (dataValue.neg (dataValue.get (ui.lookup s "marquee") "overflow")) (dataValue.get (ui.lookup s "marquee") "progress"))
-        else
-          _q_t5 = (dataValue.num 0.0)
-        _q_t5
-      ui.explicit "width"
-      ui.live "width" fn (s:ui.Scope) -> ui.Value
-        mut _q_t6 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "marquee") "scrolling")
-          _q_t6 = (ui.lookup s "implicitWidth")
-        else
-          _q_t6 = (dataValue.get (ui.lookup s "marquee") "width")
-        _q_t6
-      ui.live "elide" fn (s:ui.Scope) -> ui.Value
-        mut _q_t7 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "marquee") "scrolling")
-          _q_t7 = (dataValue.get (ui.lookup s "Text") "ElideNone")
-        else
-          _q_t7 = (dataValue.get (ui.lookup s "Text") "ElideRight")
-        _q_t7
-      ui.value "kerning" (dataValue.bool true) "font"
-      ui.live "hintingPreference" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Font") "PreferDefaultHinting") "font"
-      ui.live "renderType" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "NativeRendering")
-      ui.action "textChanged" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "marquee") "restart" []))
-    ui.Widget "SequentialAnimation"
-      ui.id "motion"
-      ui.live "running" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "marquee") "scrolling")
-      ui.live "loops" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Animation") "Infinite")
-      ui.Widget "PauseAnimation"
-        ui.live "duration" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "marquee") "pauseDuration")
-      ui.Widget "NumberAnimation"
-        ui.live "target" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "marquee")
-        ui.text "property" "progress"
-        ui.num "from" 0.0
-        ui.num "to" 1.0
-        ui.live "duration" fn (s:ui.Scope) -> ui.Value
-          (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.mul (dataValue.div (dataValue.get (ui.lookup s "marquee") "overflow") (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.get (ui.lookup s "marquee") "pixelsPerSecond")])) (dataValue.num 1000.0))])
-        ui.live "type" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Easing") "Linear") "easing"
-      ui.Widget "PauseAnimation"
-        ui.live "duration" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "marquee") "pauseDuration")
-      ui.Widget "NumberAnimation"
-        ui.live "target" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "marquee")
-        ui.text "property" "progress"
-        ui.num "from" 1.0
-        ui.num "to" 0.0
-        ui.live "duration" fn (s:ui.Scope) -> ui.Value
-          (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.mul (dataValue.div (dataValue.get (ui.lookup s "marquee") "overflow") (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.get (ui.lookup s "marquee") "pixelsPerSecond")])) (dataValue.num 1000.0))])
-        ui.live "type" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Easing") "Linear") "easing"
+      locals = rootScope
+      assign context scopeObject locals "progress" (num 0.0)
+      undefined
+    Text
+      @id label
+      objectName: "marqueeText"
+      anchors.verticalCenter: get (ui.lookup s "parent") "verticalCenter"
+      x:
+        value5 = if truthy (get (ui.lookup s "marquee") "scrolling") then (mul (neg (get (ui.lookup s "marquee") "overflow")) (get (ui.lookup s "marquee") "progress")) else (num 0.0)
+        value5
+      width:
+        value6 = if truthy (get (ui.lookup s "marquee") "scrolling") then (ui.lookup s "implicitWidth") else (get (ui.lookup s "marquee") "width")
+        value6
+      elide:
+        value7 = if truthy (get (ui.lookup s "marquee") "scrolling") then (get (ui.lookup s "Text") "ElideNone") else (get (ui.lookup s "Text") "ElideRight")
+        value7
+      ui.value "kerning" (bool true) "font"
+      font.hintingPreference: get (ui.lookup s "Font") "PreferDefaultHinting"
+      renderType: get (ui.lookup s "Text") "NativeRendering"
+      ui.action "textChanged" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "marquee") "restart" []))
+    SequentialAnimation
+      @id motion
+      running: get (ui.lookup s "marquee") "scrolling"
+      loops: get (ui.lookup s "Animation") "Infinite"
+      PauseAnimation
+        duration: get (ui.lookup s "marquee") "pauseDuration"
+      NumberAnimation
+        target: ui.lookup s "marquee"
+        property: "progress"
+        from: 0.0
+        to: 1.0
+        duration:
+          (call_method (ui.lookup s "Math") "max" [(num 1.0), (mul (div (get (ui.lookup s "marquee") "overflow") (call_method (ui.lookup s "Math") "max" [(num 1.0), (get (ui.lookup s "marquee") "pixelsPerSecond")])) (num 1000.0))])
+        easing.type: get (ui.lookup s "Easing") "Linear"
+      PauseAnimation
+        duration: get (ui.lookup s "marquee") "pauseDuration"
+      NumberAnimation
+        target: ui.lookup s "marquee"
+        property: "progress"
+        from: 1.0
+        to: 0.0
+        duration:
+          (call_method (ui.lookup s "Math") "max" [(num 1.0), (mul (div (get (ui.lookup s "marquee") "overflow") (call_method (ui.lookup s "Math") "max" [(num 1.0), (get (ui.lookup s "marquee") "pixelsPerSecond")])) (num 1000.0))])
+        easing.type: get (ui.lookup s "Easing") "Linear"
 
 pub def register -> ()
   ui_items.init

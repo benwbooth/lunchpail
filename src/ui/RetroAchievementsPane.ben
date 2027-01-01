@@ -1,188 +1,150 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, undefined, truthy, seq, lookup
+from ui_values import str, bool, nullValue, arr, get, assign, call_method, add
+from ui_values import set, lnot, num, get_idx, gt
 
 
-pub def label context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "mode" (dataValue.arg arguments 0)
-  mut _q_t0 = dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "mode") (dataValue.str "off"))
-    _q_t0 = (dataValue.str "Off")
+pub def label context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "mode" (arg arguments 0)
+  mut value0 = undefined
+  if truthy (seq (lookup context scopeObject locals "mode") (str "off"))
+    value0 = (str "Off")
   else
-    mut _q_t1 = dataValue.undefined
-    if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "mode") (dataValue.str "casual"))
-      _q_t1 = (dataValue.str "Casual")
+    mut value1 = undefined
+    if truthy (seq (lookup context scopeObject locals "mode") (str "casual"))
+      value1 = (str "Casual")
     else
-      mut _q_t2 = dataValue.undefined
-      if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "mode") (dataValue.str "hardcore"))
-        _q_t2 = (dataValue.str "Hardcore")
-      else
-        _q_t2 = (dataValue.str "RetroArch's own settings")
-      _q_t1 = _q_t2
-    _q_t0 = _q_t1
-  return _q_t0
-  dataValue.undefined
+      value2 = if truthy (seq (lookup context scopeObject locals "mode") (str "hardcore")) then (str "Hardcore") else (str "RetroArch's own settings")
+      value1 = value2
+    value0 = value1
+  return value0
+  undefined
 
 pub def build_RetroAchievementsPane buildRequest:ui_core.BuildReq -> i64
   ui.mount "RetroAchievementsPane" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Column"
-    ui.id "pane"
-    ui.property "backend" "var" (dataValue.undefined)
-    ui.property "gameId" "string" (dataValue.str "")
-    ui.property "retroarch" "bool" (dataValue.bool false)
-    ui.property "locked" "bool" (dataValue.bool false)
-    ui.property "expanded" "bool" (dataValue.bool false)
-    ui.readonly "modes" "var" (dataValue.undefined)
-    ui.readonly "effectiveMode" "string" (dataValue.str "")
+  Column
+    @id pane
+    @property backend: var = (undefined)
+    @property gameId: string = (str "")
+    @property retroarch: bool = (bool false)
+    @property locked: bool = (bool false)
+    @property expanded: bool = (bool false)
+    @readonly modes: var = (undefined)
+    @readonly effectiveMode: string = (str "")
     ui.signal "setupRequested" []
     ui.method "label" label
-    ui.value "backend" (dataValue.nullValue)
-    ui.text "gameId" ""
-    ui.flag "retroarch" false
-    ui.flag "locked" false
-    ui.flag "expanded" false
-    ui.live "modes" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(dataValue.str "inherit"), (dataValue.str "emulator"), (dataValue.str "off"), (dataValue.str "casual"), (dataValue.str "hardcore")])
-    ui.live "effectiveMode" fn (s:ui.Scope) -> ui.Value
-      mut _q_t3 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "backend")
-        mut _q_t4 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (dataValue.get (ui.lookup s "backend") "game_mode") (dataValue.str "inherit"))
-          _q_t4 = (dataValue.get (ui.lookup s "backend") "default_mode")
-        else
-          _q_t4 = (dataValue.get (ui.lookup s "backend") "game_mode")
-        _q_t3 = _q_t4
+    ui.value "backend" (nullValue)
+    gameId: ""
+    retroarch: false
+    locked: false
+    expanded: false
+    modes:
+      (arr [(str "inherit"), (str "emulator"), (str "off"), (str "casual"), (str "hardcore")])
+    effectiveMode:
+      mut value3 = undefined
+      if truthy (ui.lookup s "backend")
+        value4 = if truthy (seq (get (ui.lookup s "backend") "game_mode") (str "inherit")) then (get (ui.lookup s "backend") "default_mode") else (get (ui.lookup s "backend") "game_mode")
+        value3 = value4
       else
-        _q_t3 = (dataValue.str "emulator")
-      _q_t3
-    ui.num "spacing" 8.0
+        value3 = (str "emulator")
+      value3
+    spacing: 8.0
     ui.on "gameIdChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "expanded" (dataValue.bool false))
-      if dataValue.truthy (dataValue.lookup context scopeObject locals "backend")
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "backend") "select_game" [(dataValue.lookup context scopeObject locals "gameId")])
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "expanded" (bool false)
+      if truthy (lookup context scopeObject locals "backend")
+        call_method (lookup context scopeObject locals "backend") "select_game" [(lookup context scopeObject locals "gameId")]
+      undefined
     ui.on "completed" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lookup context scopeObject locals "backend")
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "backend") "select_game" [(dataValue.lookup context scopeObject locals "gameId")])
-      dataValue.undefined
-    ui.Widget "LbButton"
-      ui.text "objectName" "achievementAccordion"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.flag "flat" true
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t5 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "pane") "expanded")
-          _q_t5 = (dataValue.str "▾  ")
-        else
-          _q_t5 = (dataValue.str "▸  ")
-        (dataValue.add _q_t5 (dataValue.str "RetroAchievements"))
-      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.set (ui.lookup s "pane") "expanded" (dataValue.lnot (dataValue.get (ui.lookup s "pane") "expanded"))))
-    ui.Widget "Column"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.num "spacing" 8.0
-      ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "pane") "expanded")
-      ui.Widget "Text"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.text "color" "#a7b4c4"
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t6 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "pane") "retroarch")
-            _q_t6 = (dataValue.add (dataValue.str "For this game: ") (dataValue.call_method (ui.lookup s "pane") "label" [(dataValue.get (ui.lookup s "pane") "effectiveMode")]))
-          else
-            _q_t6 = (dataValue.str "This emulator keeps its own achievement setup. Select a RetroArch core to use Lunchpail's account.")
-          _q_t6
-      ui.Widget "LbComboBox"
-        ui.text "objectName" "achievementGameMode"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.live "model" fn (s:ui.Scope) -> ui.Value
-          mut _q_t7 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "pane") "backend")
-            _q_t7 = (dataValue.get (dataValue.get (ui.lookup s "pane") "backend") "default_mode")
-          else
-            _q_t7 = (dataValue.str "emulator")
-          (dataValue.arr [(dataValue.add (dataValue.str "Use default — ") (dataValue.call_method (ui.lookup s "pane") "label" [_q_t7])), (dataValue.str "Keep RetroArch's own settings"), (dataValue.str "Off"), (dataValue.str "Casual — save states allowed"), (dataValue.str "Hardcore — no state loading or cheats")])
-        ui.live "currentIndex" fn (s:ui.Scope) -> ui.Value
-          mut _q_t8 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "pane") "backend")
-            _q_t8 = (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 0.0), (dataValue.call_method (dataValue.get (ui.lookup s "pane") "modes") "indexOf" [(dataValue.get (dataValue.get (ui.lookup s "pane") "backend") "game_mode")])])
-          else
-            _q_t8 = (dataValue.num 0.0)
-          _q_t8
-        ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-          mut _q_t10 = (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "pane") "backend")))
-          if dataValue.truthy _q_t10
-            _q_t10 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "pane") "backend") "busy"))
-          mut _q_t9 = _q_t10
-          if dataValue.truthy _q_t9
-            _q_t9 = (dataValue.lnot (dataValue.get (ui.lookup s "pane") "locked"))
-          _q_t9
+      locals = rootScope
+      if truthy (lookup context scopeObject locals "backend")
+        call_method (lookup context scopeObject locals "backend") "select_game" [(lookup context scopeObject locals "gameId")]
+      undefined
+    LbButton
+      objectName: "achievementAccordion"
+      width: get (ui.lookup s "parent") "width"
+      flat: true
+      text:
+        value5 = if truthy (get (ui.lookup s "pane") "expanded") then (str "▾  ") else (str "▸  ")
+        (add value5 (str "RetroAchievements"))
+      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (set (ui.lookup s "pane") "expanded" (lnot (get (ui.lookup s "pane") "expanded"))))
+    Column
+      width: get (ui.lookup s "parent") "width"
+      spacing: 8.0
+      visible: get (ui.lookup s "pane") "expanded"
+      Text
+        width: get (ui.lookup s "parent") "width"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: "#a7b4c4"
+        text:
+          value6 = if truthy (get (ui.lookup s "pane") "retroarch") then (add (str "For this game: ") (call_method (ui.lookup s "pane") "label" [(get (ui.lookup s "pane") "effectiveMode")])) else (str "This emulator keeps its own achievement setup. Select a RetroArch core to use Lunchpail's account.")
+          value6
+      LbComboBox
+        objectName: "achievementGameMode"
+        width: get (ui.lookup s "parent") "width"
+        model:
+          value7 = if truthy (get (ui.lookup s "pane") "backend") then (get (get (ui.lookup s "pane") "backend") "default_mode") else (str "emulator")
+          (arr [(add (str "Use default — ") (call_method (ui.lookup s "pane") "label" [value7])), (str "Keep RetroArch's own settings"), (str "Off"), (str "Casual — save states allowed"), (str "Hardcore — no state loading or cheats")])
+        currentIndex:
+          value8 = if truthy (get (ui.lookup s "pane") "backend") then (call_method (ui.lookup s "Math") "max" [(num 0.0), (call_method (get (ui.lookup s "pane") "modes") "indexOf" [(get (get (ui.lookup s "pane") "backend") "game_mode")])]) else (num 0.0)
+          value8
+        enabled:
+          mut value10 = (lnot (lnot (get (ui.lookup s "pane") "backend")))
+          if truthy value10
+            value10 = (lnot (get (get (ui.lookup s "pane") "backend") "busy"))
+          mut value9 = value10
+          if truthy value9
+            value9 = (lnot (get (ui.lookup s "pane") "locked"))
+          value9
         ui.on "activated" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-          locals = dataValue.rootScope
-          _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "pane") "backend") "choose_game" [(dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "pane") "modes") (dataValue.lookup context scopeObject locals "currentIndex"))])
-          dataValue.undefined
-      ui.Widget "Text"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.text "color" "#a7b4c4"
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t11 = dataValue.undefined
-          if dataValue.truthy (dataValue.seq (dataValue.get (ui.lookup s "pane") "effectiveMode") (dataValue.str "hardcore"))
-            _q_t11 = (dataValue.str "Hardcore: no auto-resume, state loading, rewind or cheats. SRAM and creating save states remain available.")
+          locals = rootScope
+          call_method (get (lookup context scopeObject locals "pane") "backend") "choose_game" [(get_idx (get (lookup context scopeObject locals "pane") "modes") (lookup context scopeObject locals "currentIndex"))]
+          undefined
+      Text
+        width: get (ui.lookup s "parent") "width"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: "#a7b4c4"
+        text:
+          value11 = if truthy (seq (get (ui.lookup s "pane") "effectiveMode") (str "hardcore")) then (str "Hardcore: no auto-resume, state loading, rewind or cheats. SRAM and creating save states remain available.") else (str "Progress and unlocks appear in RetroArch → Quick Menu → Achievements. Supported core and exact ROM revision required. Patches can change achievement compatibility.")
+          value11
+      Text
+        width: get (ui.lookup s "parent") "width"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: "#ffb454"
+        visible:
+          mut value13 = (lnot (lnot (get (ui.lookup s "pane") "backend")))
+          if truthy value13
+            value13 = (lnot (get (get (ui.lookup s "pane") "backend") "username"))
+          mut value12 = value13
+          if truthy value12
+            mut value14 = (seq (get (ui.lookup s "pane") "effectiveMode") (str "casual"))
+            if not (truthy value14)
+              value14 = (seq (get (ui.lookup s "pane") "effectiveMode") (str "hardcore"))
+            value12 = value14
+          value12
+        text: "Sign in under Settings → RetroAchievements before launching."
+      LbButton
+        text: "Account & achievement setup"
+        width: get (ui.lookup s "parent") "width"
+        ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "pane") "setupRequested" []))
+      Text
+        width: get (ui.lookup s "parent") "width"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: "#a7b4c4"
+        text:
+          mut value15 = undefined
+          if truthy (get (ui.lookup s "pane") "locked")
+            value15 = (str "Changes are locked while a game is running or launching.")
           else
-            _q_t11 = (dataValue.str "Progress and unlocks appear in RetroArch → Quick Menu → Achievements. Supported core and exact ROM revision required. Patches can change achievement compatibility.")
-          _q_t11
-      ui.Widget "Text"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.text "color" "#ffb454"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t13 = (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "pane") "backend")))
-          if dataValue.truthy _q_t13
-            _q_t13 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "pane") "backend") "username"))
-          mut _q_t12 = _q_t13
-          if dataValue.truthy _q_t12
-            mut _q_t14 = (dataValue.seq (dataValue.get (ui.lookup s "pane") "effectiveMode") (dataValue.str "casual"))
-            if not (dataValue.truthy _q_t14)
-              _q_t14 = (dataValue.seq (dataValue.get (ui.lookup s "pane") "effectiveMode") (dataValue.str "hardcore"))
-            _q_t12 = _q_t14
-          _q_t12
-        ui.text "text" "Sign in under Settings → RetroAchievements before launching."
-      ui.Widget "LbButton"
-        ui.text "text" "Account & achievement setup"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "pane") "setupRequested" []))
-      ui.Widget "Text"
-        ui.explicit "width"
-        ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.text "color" "#a7b4c4"
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t15 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "pane") "locked")
-            _q_t15 = (dataValue.str "Changes are locked while a game is running or launching.")
-          else
-            mut _q_t16 = dataValue.undefined
-            if dataValue.truthy (dataValue.get (ui.lookup s "pane") "backend")
-              _q_t16 = (dataValue.get (dataValue.get (ui.lookup s "pane") "backend") "message")
-            else
-              _q_t16 = (dataValue.str "")
-            _q_t15 = _q_t16
-          _q_t15
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.gt (dataValue.get (ui.lookup s "text") "length") (dataValue.num 0.0))
+            value16 = if truthy (get (ui.lookup s "pane") "backend") then (get (get (ui.lookup s "pane") "backend") "message") else (str "")
+            value15 = value16
+          value15
+        visible: gt (get (ui.lookup s "text") "length") (num 0.0)
 
 pub def register -> ()
   ui_items.init

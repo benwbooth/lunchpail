@@ -1,81 +1,82 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, truthy, seq, get, call_method
+from ui_values import lookup, num, bool, ge, assign, invoke, add, str
+from ui_values import undefined, set
 
 
-pub def handleFailure context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "errorMessage" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "desiredSource") "toString" []) "length") (dataValue.num 0.0))
-    return (dataValue.bool false)
-  if dataValue.truthy (dataValue.ge (dataValue.lookup context scopeObject locals "retryCount") (dataValue.lookup context scopeObject locals "maximumRetries"))
-    _ = (dataValue.assign context scopeObject locals "terminalError" (dataValue.lookup context scopeObject locals "errorMessage"))
-    _ = (dataValue.invoke context scopeObject locals "exhausted" [(dataValue.lookup context scopeObject locals "errorMessage")])
-    return (dataValue.bool false)
-  mut _q_t0 = dataValue.lookup context scopeObject locals "retryCount"
-  _q_t0 = dataValue.assign context scopeObject locals "retryCount" (dataValue.add _q_t0 (dataValue.num 1.0))
-  _ = _q_t0
-  _ = (dataValue.assign context scopeObject locals "terminalError" (dataValue.str ""))
-  _ = (dataValue.assign context scopeObject locals "activeSource" (dataValue.str ""))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "retryTimer") "restart" [])
-  return (dataValue.bool true)
-  dataValue.undefined
+pub def handleFailure context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "errorMessage" (arg arguments 0)
+  if truthy (seq (get (call_method (lookup context scopeObject locals "desiredSource") "toString" []) "length") (num 0.0))
+    return (bool false)
+  if truthy (ge (lookup context scopeObject locals "retryCount") (lookup context scopeObject locals "maximumRetries"))
+    assign context scopeObject locals "terminalError" (lookup context scopeObject locals "errorMessage")
+    invoke context scopeObject locals "exhausted" [(lookup context scopeObject locals "errorMessage")]
+    return (bool false)
+  mut value0 = lookup context scopeObject locals "retryCount"
+  value0 = assign context scopeObject locals "retryCount" (add value0 (num 1.0))
+  assign context scopeObject locals "terminalError" (str "")
+  assign context scopeObject locals "activeSource" (str "")
+  call_method (lookup context scopeObject locals "retryTimer") "restart" []
+  return (bool true)
+  undefined
 
-pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "controller") "desiredSource") "toString" []) "length") (dataValue.num 0.0))
-    return dataValue.undefined
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "controller") "activeSource" (dataValue.get (dataValue.lookup context scopeObject locals "controller") "desiredSource"))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "controller") "retryScheduled" [(dataValue.get (dataValue.lookup context scopeObject locals "controller") "retryCount"), (dataValue.get (dataValue.lookup context scopeObject locals "controller") "desiredSource")])
-  dataValue.undefined
+pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (seq (get (call_method (get (lookup context scopeObject locals "controller") "desiredSource") "toString" []) "length") (num 0.0))
+    return undefined
+  set (lookup context scopeObject locals "controller") "activeSource" (get (lookup context scopeObject locals "controller") "desiredSource")
+  call_method (lookup context scopeObject locals "controller") "retryScheduled" [(get (lookup context scopeObject locals "controller") "retryCount"), (get (lookup context scopeObject locals "controller") "desiredSource")]
+  undefined
 
 pub def build_MediaRetryController buildRequest:ui_core.BuildReq -> i64
   ui.mount "MediaRetryController" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "QtObject"
-    ui.id "controller"
-    ui.property "desiredSource" "url" (dataValue.str "")
-    ui.property "activeSource" "url" (dataValue.str "")
-    ui.property "maximumRetries" "int" (dataValue.num 0.0)
-    ui.property "retryDelay" "int" (dataValue.num 0.0)
-    ui.property "retryCount" "int" (dataValue.num 0.0)
-    ui.property "terminalError" "string" (dataValue.str "")
-    ui.readonly "retryPending" "bool" (dataValue.bool false)
-    ui.property "retryTimer" "var" (dataValue.undefined)
+  QtObject
+    @id controller
+    @property desiredSource: url = (str "")
+    @property activeSource: url = (str "")
+    @property maximumRetries: int = (num 0.0)
+    @property retryDelay: int = (num 0.0)
+    @property retryCount: int = (num 0.0)
+    @property terminalError: string = (str "")
+    @readonly retryPending: bool = (bool false)
+    @property retryTimer: var = (undefined)
     ui.signal "retryScheduled" ["retryNumber", "source"]
     ui.signal "exhausted" ["errorMessage"]
     ui.method "reset" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "source" (dataValue.arg arguments 0)
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "retryTimer") "stop" [])
-      _ = (dataValue.assign context scopeObject locals "retryCount" (dataValue.num 0.0))
-      _ = (dataValue.assign context scopeObject locals "terminalError" (dataValue.str ""))
-      _ = (dataValue.assign context scopeObject locals "activeSource" (dataValue.lookup context scopeObject locals "source"))
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "source" (arg arguments 0)
+      call_method (lookup context scopeObject locals "retryTimer") "stop" []
+      assign context scopeObject locals "retryCount" (num 0.0)
+      assign context scopeObject locals "terminalError" (str "")
+      assign context scopeObject locals "activeSource" (lookup context scopeObject locals "source")
+      undefined
     ui.method "markReady" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "retryCount" (dataValue.num 0.0))
-      _ = (dataValue.assign context scopeObject locals "terminalError" (dataValue.str ""))
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "retryCount" (num 0.0)
+      assign context scopeObject locals "terminalError" (str "")
+      undefined
     ui.method "handleFailure" handleFailure
-    ui.text "desiredSource" ""
-    ui.live "activeSource" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "desiredSource")
-    ui.num "maximumRetries" 2.0
-    ui.num "retryDelay" 180.0
-    ui.num "retryCount" 0.0
-    ui.text "terminalError" ""
-    ui.live "retryPending" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "retryTimer") "running")
+    desiredSource: ""
+    activeSource: ui.lookup s "desiredSource"
+    maximumRetries: 2.0
+    retryDelay: 180.0
+    retryCount: 0.0
+    terminalError: ""
+    retryPending: get (ui.lookup s "retryTimer") "running"
     ui.reference "retryTimer" 1
     ui.on "desiredSourceChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "reset" [(dataValue.lookup context scopeObject locals "desiredSource")])
-      dataValue.undefined
-    ui.Widget "Timer"
-      ui.live "interval" fn (s:ui.Scope) -> ui.Value
-        (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 0.0), (dataValue.get (ui.lookup s "controller") "retryDelay")])
-      ui.flag "repeat" false
+      locals = rootScope
+      invoke context scopeObject locals "reset" [(lookup context scopeObject locals "desiredSource")]
+      undefined
+    Timer
+      interval:
+        (call_method (ui.lookup s "Math") "max" [(num 0.0), (get (ui.lookup s "controller") "retryDelay")])
+      repeat: false
       ui.on "triggered" Timer_triggered
 
 pub def register -> ()

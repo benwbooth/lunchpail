@@ -1,127 +1,111 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, truthy, lnot, get, lookup
+from ui_values import undefined, call_method, num, div, nullValue, seq, assign, sub
+from ui_values import add, sne, set, bool, color, gt, mul
 
 
-pub def seek_pressed context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "event" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "seek") "enabled"))
-    return dataValue.undefined
-  dataValue.obj_put locals "step" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "max" [(dataValue.num 1000.0), (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "round" [(dataValue.div (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "duration") (dataValue.num 20.0))])])
-  dataValue.obj_put locals "next" dataValue.nullValue
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_Left"))
-    _ = (dataValue.assign context scopeObject locals "next" (dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "position") (dataValue.lookup context scopeObject locals "step")))
+pub def seek_pressed context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "event" (arg arguments 0)
+  if truthy (lnot (get (lookup context scopeObject locals "seek") "enabled"))
+    return undefined
+  obj_put locals "step" (call_method (lookup context scopeObject locals "Math") "max" [(num 1000.0), (call_method (lookup context scopeObject locals "Math") "round" [(div (get (lookup context scopeObject locals "mediaPlayer") "duration") (num 20.0))])])
+  obj_put locals "next" nullValue
+  if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Left"))
+    assign context scopeObject locals "next" (sub (get (lookup context scopeObject locals "mediaPlayer") "position") (lookup context scopeObject locals "step"))
   else
-    if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_Right"))
-      _ = (dataValue.assign context scopeObject locals "next" (dataValue.add (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "position") (dataValue.lookup context scopeObject locals "step")))
+    if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Right"))
+      assign context scopeObject locals "next" (add (get (lookup context scopeObject locals "mediaPlayer") "position") (lookup context scopeObject locals "step"))
     else
-      if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_Home"))
-        _ = (dataValue.assign context scopeObject locals "next" (dataValue.num 0.0))
+      if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Home"))
+        assign context scopeObject locals "next" (num 0.0)
       else
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "event") "key") (dataValue.get (dataValue.lookup context scopeObject locals "Qt") "Key_End"))
-          _ = (dataValue.assign context scopeObject locals "next" (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "duration"))
-  if dataValue.truthy (dataValue.sne (dataValue.lookup context scopeObject locals "next") dataValue.nullValue)
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "mediaPlayer") "position" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "max" [(dataValue.num 0.0), (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "min" [(dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "duration"), (dataValue.lookup context scopeObject locals "next")])]))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "event") "accepted" (dataValue.bool true))
-  dataValue.undefined
+        if truthy (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_End"))
+          assign context scopeObject locals "next" (get (lookup context scopeObject locals "mediaPlayer") "duration")
+  if truthy (sne (lookup context scopeObject locals "next") nullValue)
+    set (lookup context scopeObject locals "mediaPlayer") "position" (call_method (lookup context scopeObject locals "Math") "max" [(num 0.0), (call_method (lookup context scopeObject locals "Math") "min" [(get (lookup context scopeObject locals "mediaPlayer") "duration"), (lookup context scopeObject locals "next")])])
+    set (lookup context scopeObject locals "event") "accepted" (bool true)
+  undefined
 
 pub def build_VideoSeekSlider buildRequest:ui_core.BuildReq -> i64
   ui.mount "VideoSeekSlider" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "T.Slider"
-    ui.id "seek"
-    ui.property "mediaPlayer" "var" (dataValue.undefined)
-    ui.property "trackColor" "color" (dataValue.color 0)
-    ui.property "progressColor" "color" (dataValue.color 0)
-    ui.property "handleColor" "color" (dataValue.color 0)
-    ui.readonly "providesFocusIndicator" "bool" (dataValue.bool false)
-    ui.text "trackColor" "#465166"
-    ui.live "progressColor" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "palette") "highlight")
-    ui.live "handleColor" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "palette") "buttonText")
-    ui.flag "providesFocusIndicator" true
-    ui.num "from" 0.0
-    ui.live "to" fn (s:ui.Scope) -> ui.Value
-      mut _q_t0 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "mediaPlayer")
-        _q_t0 = (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 1.0), (dataValue.get (ui.lookup s "mediaPlayer") "duration")])
-      else
-        _q_t0 = (dataValue.num 1.0)
-      _q_t0
-    ui.num "implicitHeight" 36.0
-    ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-      mut _q_t2 = (ui.lookup s "mediaPlayer")
-      if dataValue.truthy _q_t2
-        _q_t2 = (dataValue.get (ui.lookup s "mediaPlayer") "seekable")
-      mut _q_t1 = _q_t2
-      if dataValue.truthy _q_t1
-        _q_t1 = (dataValue.gt (dataValue.get (ui.lookup s "mediaPlayer") "duration") (dataValue.num 0.0))
-      _q_t1
-    ui.live "focusPolicy" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "StrongFocus")
-    ui.Attached "Accessible"
-      ui.text "name" "Video position"
+  T.Slider
+    @id seek
+    @property mediaPlayer: var = (undefined)
+    @property trackColor: color = (color 0)
+    @property progressColor: color = (color 0)
+    @property handleColor: color = (color 0)
+    @readonly providesFocusIndicator: bool = (bool false)
+    trackColor: "#465166"
+    progressColor: get (ui.lookup s "palette") "highlight"
+    handleColor: get (ui.lookup s "palette") "buttonText"
+    providesFocusIndicator: true
+    from: 0.0
+    to:
+      value0 = if truthy (ui.lookup s "mediaPlayer") then (call_method (ui.lookup s "Math") "max" [(num 1.0), (get (ui.lookup s "mediaPlayer") "duration")]) else (num 1.0)
+      value0
+    implicitHeight: 36.0
+    enabled:
+      mut value2 = (ui.lookup s "mediaPlayer")
+      if truthy value2
+        value2 = (get (ui.lookup s "mediaPlayer") "seekable")
+      mut value1 = value2
+      if truthy value1
+        value1 = (gt (get (ui.lookup s "mediaPlayer") "duration") (num 0.0))
+      value1
+    focusPolicy: get (ui.lookup s "Qt") "StrongFocus"
+    @attached Accessible
+      name: "Video position"
     ui.reference "background" 1
     ui.reference "handle" 3
     ui.on "moved" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      mut _q_t5 = (dataValue.lookup context scopeObject locals "mediaPlayer")
-      if dataValue.truthy _q_t5
-        _q_t5 = (dataValue.get (dataValue.lookup context scopeObject locals "mediaPlayer") "seekable")
-      if dataValue.truthy _q_t5
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "mediaPlayer") "position" (dataValue.lookup context scopeObject locals "value"))
-      dataValue.undefined
-    ui.Attached "Keys"
+      locals = rootScope
+      mut value5 = (lookup context scopeObject locals "mediaPlayer")
+      if truthy value5
+        value5 = (get (lookup context scopeObject locals "mediaPlayer") "seekable")
+      if truthy value5
+        set (lookup context scopeObject locals "mediaPlayer") "position" (lookup context scopeObject locals "value")
+      undefined
+    @attached Keys
       ui.on "pressed" seek_pressed
-    ui.Widget "Rectangle"
-      ui.live "x" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "seek") "leftPadding")
-      ui.live "y" fn (s:ui.Scope) -> ui.Value
-        (dataValue.sub (dataValue.add (dataValue.get (ui.lookup s "seek") "topPadding") (dataValue.div (dataValue.get (ui.lookup s "seek") "availableHeight") (dataValue.num 2.0))) (dataValue.div (ui.lookup s "height") (dataValue.num 2.0)))
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "seek") "availableWidth")
-      ui.explicit "height"
-      ui.num "height" 4.0
-      ui.num "radius" 2.0
-      ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "seek") "trackColor")
-      ui.Widget "Rectangle"
-        ui.explicit "width"
-        ui.live "width" fn (s:ui.Scope) -> ui.Value
-          (dataValue.mul (dataValue.get (ui.lookup s "seek") "visualPosition") (dataValue.get (ui.lookup s "parent") "width"))
-        ui.explicit "height"
-        ui.live "height" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "height")
-        ui.num "radius" 2.0
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "seek") "progressColor")
-    ui.Widget "Rectangle"
-      ui.live "x" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.get (ui.lookup s "seek") "leftPadding") (dataValue.mul (dataValue.get (ui.lookup s "seek") "visualPosition") (dataValue.sub (dataValue.get (ui.lookup s "seek") "availableWidth") (ui.lookup s "width"))))
-      ui.live "y" fn (s:ui.Scope) -> ui.Value
-        (dataValue.sub (dataValue.add (dataValue.get (ui.lookup s "seek") "topPadding") (dataValue.div (dataValue.get (ui.lookup s "seek") "availableHeight") (dataValue.num 2.0))) (dataValue.div (ui.lookup s "height") (dataValue.num 2.0)))
-      ui.explicit "width"
-      ui.num "width" 12.0
-      ui.explicit "height"
-      ui.num "height" 12.0
-      ui.num "radius" 6.0
-      ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "seek") "handleColor")
-      ui.live "scale" fn (s:ui.Scope) -> ui.Value
-        mut _q_t4 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "seek") "activeFocus")
-          _q_t4 = (dataValue.num 1.33)
-        else
-          _q_t4 = (dataValue.num 1.0)
-        _q_t4
-    ui.Widget "Binding"
-      ui.live "when" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "seek") "pressed"))
-      ui.live "value" fn (s:ui.Scope) -> ui.Value
-        mut _q_t7 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "seek") "mediaPlayer")
-          _q_t7 = (dataValue.get (dataValue.get (ui.lookup s "seek") "mediaPlayer") "position")
-        else
-          _q_t7 = (dataValue.num 0.0)
-        _q_t7
-      ui.live "restoreMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Binding") "RestoreNone")
+    Rectangle
+      x: get (ui.lookup s "seek") "leftPadding"
+      y:
+        (sub (add (get (ui.lookup s "seek") "topPadding") (div (get (ui.lookup s "seek") "availableHeight") (num 2.0))) (div (ui.lookup s "height") (num 2.0)))
+      width: get (ui.lookup s "seek") "availableWidth"
+      height: 4.0
+      radius: 2.0
+      color: get (ui.lookup s "seek") "trackColor"
+      Rectangle
+        width:
+          (mul (get (ui.lookup s "seek") "visualPosition") (get (ui.lookup s "parent") "width"))
+        height: get (ui.lookup s "parent") "height"
+        radius: 2.0
+        color: get (ui.lookup s "seek") "progressColor"
+    Rectangle
+      x:
+        (add (get (ui.lookup s "seek") "leftPadding") (mul (get (ui.lookup s "seek") "visualPosition") (sub (get (ui.lookup s "seek") "availableWidth") (ui.lookup s "width"))))
+      y:
+        (sub (add (get (ui.lookup s "seek") "topPadding") (div (get (ui.lookup s "seek") "availableHeight") (num 2.0))) (div (ui.lookup s "height") (num 2.0)))
+      width: 12.0
+      height: 12.0
+      radius: 6.0
+      color: get (ui.lookup s "seek") "handleColor"
+      scale:
+        value4 = if truthy (get (ui.lookup s "seek") "activeFocus") then (num 1.33) else (num 1.0)
+        value4
+    Binding
+      when: lnot (get (ui.lookup s "seek") "pressed")
+      value:
+        value7 = if truthy (get (ui.lookup s "seek") "mediaPlayer") then (get (get (ui.lookup s "seek") "mediaPlayer") "position") else (num 0.0)
+        value7
+      restoreMode: get (ui.lookup s "Binding") "RestoreNone"
       ui.reference "target" 0
-      ui.text "property" "value"
+      property: "value"
 
 pub def register -> ()
   ui_items.init

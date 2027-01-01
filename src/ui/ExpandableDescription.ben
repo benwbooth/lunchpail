@@ -1,151 +1,126 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, truthy, lnot, lookup, undefined, assign, invoke
+from ui_values import str, bool, num, color, call_method, new_regexp, get_idx, gt
+from ui_values import get
 
 
-pub def toggle context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "canExpand"))
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "expanded" (dataValue.lnot (dataValue.lookup context scopeObject locals "expanded")))
-  _ = (dataValue.invoke context scopeObject locals "toggled" [])
-  dataValue.undefined
+pub def toggle context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lnot (lookup context scopeObject locals "canExpand"))
+    return undefined
+  assign context scopeObject locals "expanded" (lnot (lookup context scopeObject locals "expanded"))
+  invoke context scopeObject locals "toggled" []
+  undefined
 
 pub def build_ExpandableDescription buildRequest:ui_core.BuildReq -> i64
   ui.mount "ExpandableDescription" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Column"
-    ui.id "root"
-    ui.property "text" "string" (dataValue.str "")
-    ui.property "contentKey" "string" (dataValue.str "")
-    ui.property "expanded" "bool" (dataValue.bool false)
-    ui.property "previewLines" "int" (dataValue.num 0.0)
-    ui.property "linkColor" "color" (dataValue.color 0)
-    ui.property "highlighted" "bool" (dataValue.bool false)
-    ui.property "toggleHeight" "int" (dataValue.num 0.0)
-    ui.readonly "normalizedText" "string" (dataValue.str "")
-    ui.readonly "firstParagraph" "string" (dataValue.str "")
-    ui.readonly "canExpand" "bool" (dataValue.bool false)
+  Column
+    @id root
+    @property text: string = (str "")
+    @property contentKey: string = (str "")
+    @property expanded: bool = (bool false)
+    @property previewLines: int = (num 0.0)
+    @property linkColor: color = (color 0)
+    @property highlighted: bool = (bool false)
+    @property toggleHeight: int = (num 0.0)
+    @readonly normalizedText: string = (str "")
+    @readonly firstParagraph: string = (str "")
+    @readonly canExpand: bool = (bool false)
     ui.signal "toggled" []
     ui.method "toggle" toggle
     ui.alias "font" "description" "font"
     ui.alias "color" "description" "color"
     ui.alias "lineHeight" "description" "lineHeight"
-    ui.text "text" ""
-    ui.text "contentKey" ""
-    ui.flag "expanded" false
-    ui.num "previewLines" 4.0
-    ui.text "linkColor" "#ffcb84"
-    ui.flag "highlighted" false
-    ui.num "toggleHeight" 28.0
-    ui.live "normalizedText" fn (s:ui.Scope) -> ui.Value
-      (dataValue.call_method (dataValue.call_method (ui.lookup s "text") "replace" [(dataValue.new_regexp "\\r\\n?" "g"), (dataValue.str "\n")]) "trim" [])
-    ui.live "firstParagraph" fn (s:ui.Scope) -> ui.Value
-      (dataValue.get_idx (dataValue.call_method (ui.lookup s "normalizedText") "split" [(dataValue.new_regexp "\\n\\s*\\n" "")]) (dataValue.num 0.0))
-    ui.live "canExpand" fn (s:ui.Scope) -> ui.Value
-      mut _q_t3 = (dataValue.gt (dataValue.get (ui.lookup s "normalizedText") "length") (dataValue.get (ui.lookup s "firstParagraph") "length"))
-      if not (dataValue.truthy _q_t3)
-        _q_t3 = (dataValue.get (ui.lookup s "previewMeasure") "truncated")
-      _q_t3
-    ui.num "spacing" 4.0
+    text: ""
+    contentKey: ""
+    expanded: false
+    previewLines: 4.0
+    linkColor: "#ffcb84"
+    highlighted: false
+    toggleHeight: 28.0
+    normalizedText:
+      (call_method (call_method (ui.lookup s "text") "replace" [(new_regexp "\\r\\n?" "g"), (str "\n")]) "trim" [])
+    firstParagraph:
+      (get_idx (call_method (ui.lookup s "normalizedText") "split" [(new_regexp "\\n\\s*\\n" "")]) (num 0.0))
+    canExpand:
+      mut value3 = (gt (get (ui.lookup s "normalizedText") "length") (get (ui.lookup s "firstParagraph") "length"))
+      if not (truthy value3)
+        value3 = (get (ui.lookup s "previewMeasure") "truncated")
+      value3
+    spacing: 4.0
     ui.on "textChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "expanded" (dataValue.bool false))
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "expanded" (bool false)
+      undefined
     ui.on "contentKeyChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "expanded" (dataValue.bool false))
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "expanded" (bool false)
+      undefined
     ui.on "canExpandChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "canExpand"))
-        _ = (dataValue.assign context scopeObject locals "expanded" (dataValue.bool false))
-      dataValue.undefined
-    ui.Widget "Text"
-      ui.id "previewMeasure"
-      ui.flag "visible" false
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "width")
-      ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "firstParagraph")
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.live "font" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "description") "font")
-      ui.live "lineHeight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "description") "lineHeight")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "Wrap")
-      ui.live "maximumLineCount" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "previewLines")
-      ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-    ui.Widget "Text"
-      ui.id "description"
-      ui.text "objectName" "descriptionText"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t4 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-          _q_t4 = (dataValue.get (ui.lookup s "root") "normalizedText")
-        else
-          _q_t4 = (dataValue.get (ui.lookup s "root") "firstParagraph")
-        _q_t4
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.text "color" "#c0c8d4"
-      ui.value "pixelSize" (dataValue.num 12.0) "font"
-      ui.num "lineHeight" 1.35
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "Wrap")
-      ui.live "maximumLineCount" fn (s:ui.Scope) -> ui.Value
-        mut _q_t5 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-          _q_t5 = (dataValue.num 2147483647.0)
-        else
-          _q_t5 = (dataValue.get (ui.lookup s "root") "previewLines")
-        _q_t5
-      ui.live "elide" fn (s:ui.Scope) -> ui.Value
-        mut _q_t6 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-          _q_t6 = (dataValue.get (ui.lookup s "Text") "ElideNone")
-        else
-          _q_t6 = (dataValue.get (ui.lookup s "Text") "ElideRight")
-        _q_t6
-    ui.Widget "LbButton"
-      ui.id "toggleButton"
-      ui.text "objectName" "descriptionToggle"
-      ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "canExpand")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t7 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-          _q_t7 = (dataValue.str "Less")
-        else
-          _q_t7 = (dataValue.str "More…")
-        _q_t7
-      ui.flag "flat" true
-      ui.live "highlighted" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "highlighted")
-      ui.explicit "height"
-      ui.live "height" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "toggleHeight")
-      ui.num "leftPadding" 4.0
-      ui.num "rightPadding" 4.0
-      ui.live "pixelSize" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "description") "font") "pixelSize") "font"
+      locals = rootScope
+      if truthy (lnot (lookup context scopeObject locals "canExpand"))
+        assign context scopeObject locals "expanded" (bool false)
+      undefined
+    Text
+      @id previewMeasure
+      visible: false
+      width: get (ui.lookup s "root") "width"
+      text: get (ui.lookup s "root") "firstParagraph"
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      font: get (ui.lookup s "description") "font"
+      lineHeight: get (ui.lookup s "description") "lineHeight"
+      wrapMode: get (ui.lookup s "Text") "Wrap"
+      maximumLineCount: get (ui.lookup s "root") "previewLines"
+      elide: get (ui.lookup s "Text") "ElideRight"
+    Text
+      @id description
+      objectName: "descriptionText"
+      width: get (ui.lookup s "root") "width"
+      text:
+        value4 = if truthy (get (ui.lookup s "root") "expanded") then (get (ui.lookup s "root") "normalizedText") else (get (ui.lookup s "root") "firstParagraph")
+        value4
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      color: "#c0c8d4"
+      ui.value "pixelSize" (num 12.0) "font"
+      lineHeight: 1.35
+      wrapMode: get (ui.lookup s "Text") "Wrap"
+      maximumLineCount:
+        value5 = if truthy (get (ui.lookup s "root") "expanded") then (num 2147483647.0) else (get (ui.lookup s "root") "previewLines")
+        value5
+      elide:
+        value6 = if truthy (get (ui.lookup s "root") "expanded") then (get (ui.lookup s "Text") "ElideNone") else (get (ui.lookup s "Text") "ElideRight")
+        value6
+    LbButton
+      @id toggleButton
+      objectName: "descriptionToggle"
+      visible: get (ui.lookup s "root") "canExpand"
+      text:
+        value7 = if truthy (get (ui.lookup s "root") "expanded") then (str "Less") else (str "More…")
+        value7
+      flat: true
+      highlighted: get (ui.lookup s "root") "highlighted"
+      height: get (ui.lookup s "root") "toggleHeight"
+      leftPadding: 4.0
+      rightPadding: 4.0
+      font.pixelSize: get (get (ui.lookup s "description") "font") "pixelSize"
       ui.reference "contentItem" 4
-      ui.Attached "Accessible"
-        ui.live "name" fn (s:ui.Scope) -> ui.Value
-          mut _q_t9 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-            _q_t9 = (dataValue.str "Collapse game description")
-          else
-            _q_t9 = (dataValue.str "Expand game description")
-          _q_t9
-      ui.Attached "Accessible"
-        ui.live "description" fn (s:ui.Scope) -> ui.Value
-          mut _q_t11 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "root") "expanded")
-            _q_t11 = (dataValue.str "Showing the full description")
-          else
-            _q_t11 = (dataValue.str "Showing a short preview")
-          _q_t11
-      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "root") "toggle" []))
-      ui.Widget "LbButtonLabel"
-        ui.live "control" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "toggleButton")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "linkColor")
-        ui.live "pixelSize" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "description") "font") "pixelSize")
+      @attached Accessible
+        name:
+          value9 = if truthy (get (ui.lookup s "root") "expanded") then (str "Collapse game description") else (str "Expand game description")
+          value9
+      @attached Accessible
+        description:
+          value11 = if truthy (get (ui.lookup s "root") "expanded") then (str "Showing the full description") else (str "Showing a short preview")
+          value11
+      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "root") "toggle" []))
+      LbButtonLabel
+        control: ui.lookup s "toggleButton"
+        color: get (ui.lookup s "root") "linkColor"
+        pixelSize: get (get (ui.lookup s "description") "font") "pixelSize"
 
 pub def register -> ()
   ui_items.init

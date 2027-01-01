@@ -1,255 +1,210 @@
+from ui_values import objectOrEmpty
+from ui_values import orDefault
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, assign, lookup, bool, truthy
+from ui_values import get, invoke, undefined, lnot, call_method, Object, childScope, new_obj
+from ui_values import object, str, Call, seq, fun, add, lt, div
+from ui_values import num, nullValue, sub, gt, set
 
 
-pub def request context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "assistant" (dataValue.arg arguments 0)
-  dataValue.obj_put locals "microphone" (dataValue.arg arguments 1)
-  _ = (dataValue.assign context scopeObject locals "assistantModel" (dataValue.lookup context scopeObject locals "assistant"))
-  _ = (dataValue.assign context scopeObject locals "microphoneConsent" (dataValue.lookup context scopeObject locals "microphone"))
-  _ = (dataValue.assign context scopeObject locals "pending" (dataValue.bool false))
-  mut _q_t0 = (dataValue.lookup context scopeObject locals "ai")
-  if dataValue.truthy _q_t0
-    mut _q_t1 = dataValue.undefined
-    if dataValue.truthy (dataValue.lookup context scopeObject locals "assistant")
-      _q_t1 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "assistant_ready")
-    else
-      _q_t1 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "speech_ready")
-    _q_t0 = _q_t1
-  if dataValue.truthy _q_t0
-    _ = (dataValue.invoke context scopeObject locals "ready" [])
-    return dataValue.undefined
-  _ = (dataValue.invoke context scopeObject locals "open" [])
-  dataValue.undefined
+pub def request context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "assistant" (arg arguments 0)
+  obj_put locals "microphone" (arg arguments 1)
+  assign context scopeObject locals "assistantModel" (lookup context scopeObject locals "assistant")
+  assign context scopeObject locals "microphoneConsent" (lookup context scopeObject locals "microphone")
+  assign context scopeObject locals "pending" (bool false)
+  mut value0 = (lookup context scopeObject locals "ai")
+  if truthy value0
+    value1 = if truthy (lookup context scopeObject locals "assistant") then (get (lookup context scopeObject locals "ai") "assistant_ready") else (get (lookup context scopeObject locals "ai") "speech_ready")
+    value0 = value1
+  if truthy value0
+    invoke context scopeObject locals "ready" []
+    return undefined
+  invoke context scopeObject locals "open" []
+  undefined
 
-pub def install context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t2 = (dataValue.lnot (dataValue.lookup context scopeObject locals "ai"))
-  if not (dataValue.truthy _q_t2)
-    _q_t2 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "busy")
-  if dataValue.truthy _q_t2
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "pending" (dataValue.bool true))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "ai") "install_for" [(dataValue.lookup context scopeObject locals "assistantModel")])
-  dataValue.undefined
+pub def install context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  mut value2 = (lnot (lookup context scopeObject locals "ai"))
+  if not (truthy value2)
+    value2 = (get (lookup context scopeObject locals "ai") "busy")
+  if truthy value2
+    return undefined
+  assign context scopeObject locals "pending" (bool true)
+  call_method (lookup context scopeObject locals "ai") "install_for" [(lookup context scopeObject locals "assistantModel")]
+  undefined
 
-pub def dialog_modelInfoCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "ai"))
-    _q_t5 = dataValue.new_obj
-    return (dataValue.object _q_t5)
-  mut _q_t6 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "assistantModel")
-    mut _q_t7 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "assistant_model")
-    if not (dataValue.truthy _q_t7)
-      _q_t7 = (dataValue.str "qwen3-4b")
-    _q_t6 = _q_t7
+pub def dialog_modelInfoCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  if truthy (lnot (lookup context scopeObject locals "ai"))
+    value5 = new_obj
+    return (object value5)
+  mut value6 = undefined
+  if truthy (lookup context scopeObject locals "assistantModel")
+    value7 = orDefault (get (lookup context scopeObject locals "ai") "assistant_model") (str "qwen3-4b")
+    value6 = value7
   else
-    mut _q_t8 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "speech_model")
-    if not (dataValue.truthy _q_t8)
-      _q_t8 = (dataValue.str "sherpa-zipformer-en")
-    _q_t6 = _q_t8
-  dataValue.obj_put locals "id" _q_t6
-  mut _q_t10 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "models_json")
-  if not (dataValue.truthy _q_t10)
-    _q_t10 = (dataValue.str "[]")
-  onResult1 = fn (inputs1:dataValue.Call) -> dataValue.Value
-    callbackScope1 = dataValue.childScope locals
-    dataValue.obj_put callbackScope1 "m" (dataValue.arg inputs1.args 0)
-    (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "m") "id") (dataValue.lookup context scopeObject callbackScope1 "id"))
-  mut _q_t9 = (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [_q_t10]) "find" [(dataValue.fun "" onResult1)])
-  if not (dataValue.truthy _q_t9)
-    _q_t11 = dataValue.new_obj
-    _q_t9 = (dataValue.object _q_t11)
-  return _q_t9
-  dataValue.undefined
+    value8 = orDefault (get (lookup context scopeObject locals "ai") "speech_model") (str "sherpa-zipformer-en")
+    value6 = value8
+  obj_put locals "id" value6
+  value10 = orDefault (get (lookup context scopeObject locals "ai") "models_json") (str "[]")
+  onResult1 = fn (inputs1:Call) -> Value
+    callbackScope1 = childScope locals
+    obj_put callbackScope1 "m" (arg inputs1.args 0)
+    (seq (get (lookup context scopeObject callbackScope1 "m") "id") (lookup context scopeObject callbackScope1 "id"))
+  value9 = objectOrEmpty (call_method (call_method (lookup context scopeObject locals "JSON") "parse" [value10]) "find" [(fun "" onResult1)])
+  return value9
+  undefined
 
-pub def Label_value_text context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t15 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "assistantModel")
-    _q_t15 = (dataValue.str "Install the local assistant model")
+pub def Label_value_text context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value15 = if truthy (get (lookup context scopeObject locals "dialog") "assistantModel") then (str "Install the local assistant model") else (str "Install the local voice model")
+  value16 = if truthy (get (get (lookup context scopeObject locals "dialog") "modelInfo") "name") then (add (add (str " (") (get (get (lookup context scopeObject locals "dialog") "modelInfo") "name")) (str ")")) else (str "")
+  mut value17 = undefined
+  if truthy (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes")
+    value18 = if truthy (lt (div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e9)) (num 1.0)) then (add (call_method (lookup context scopeObject locals "Math") "ceil" [(div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e6))]) (str " MB")) else (add (call_method (div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e9)) "toFixed" [(num 1.0)]) (str " GB"))
+    value17 = (add (add (str " Download: ") value18) (str "."))
   else
-    _q_t15 = (dataValue.str "Install the local voice model")
-  mut _q_t16 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "name")
-    _q_t16 = (dataValue.add (dataValue.add (dataValue.str " (") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "name")) (dataValue.str ")"))
-  else
-    _q_t16 = (dataValue.str "")
-  mut _q_t17 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "bytes")
-    mut _q_t18 = dataValue.undefined
-    if dataValue.truthy (dataValue.lt (dataValue.div (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "bytes") (dataValue.num 1.0e9)) (dataValue.num 1.0))
-      _q_t18 = (dataValue.add (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "ceil" [(dataValue.div (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "bytes") (dataValue.num 1.0e6))]) (dataValue.str " MB"))
-    else
-      _q_t18 = (dataValue.add (dataValue.call_method (dataValue.div (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "modelInfo") "bytes") (dataValue.num 1.0e9)) "toFixed" [(dataValue.num 1.0)]) (dataValue.str " GB"))
-    _q_t17 = (dataValue.add (dataValue.add (dataValue.str " Download: ") _q_t18) (dataValue.str "."))
-  else
-    _q_t17 = (dataValue.str "")
-  (dataValue.add (dataValue.add (dataValue.add (dataValue.add _q_t15 _q_t16) (dataValue.str "?")) _q_t17) (dataValue.str " Lunchpail handles installation and CPU/GPU selection automatically."))
+    value17 = (str "")
+  (add (add (add (add value15 value16) (str "?")) value17) (str " Lunchpail handles installation and CPU/GPU selection automatically."))
 
 pub def build_LocalModelInstall buildRequest:ui_core.BuildReq -> i64
   ui.mount "LocalModelInstall" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "LbDialog"
-    ui.id "dialog"
-    ui.property "ai" "var" (dataValue.undefined)
-    ui.property "assistantModel" "bool" (dataValue.bool false)
-    ui.property "pending" "bool" (dataValue.bool false)
-    ui.property "microphoneConsent" "bool" (dataValue.bool false)
-    ui.property "purpose" "string" (dataValue.str "")
-    ui.readonly "modelInfo" "var" (dataValue.undefined)
+  LbDialog
+    @id dialog
+    @property ai: var = (undefined)
+    @property assistantModel: bool = (bool false)
+    @property pending: bool = (bool false)
+    @property microphoneConsent: bool = (bool false)
+    @property purpose: string = (str "")
+    @readonly modelInfo: var = (undefined)
     ui.signal "ready" []
     ui.signal "declined" []
     ui.method "request" request
     ui.method "install" install
     ui.method "decline" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "wasPending" (dataValue.lookup context scopeObject locals "pending")
-      _ = (dataValue.assign context scopeObject locals "pending" (dataValue.bool false))
-      mut _q_t4 = (dataValue.lookup context scopeObject locals "wasPending")
-      if dataValue.truthy _q_t4
-        _q_t4 = (dataValue.lookup context scopeObject locals "ai")
-      mut _q_t3 = _q_t4
-      if dataValue.truthy _q_t3
-        _q_t3 = (dataValue.get (dataValue.lookup context scopeObject locals "ai") "busy")
-      if dataValue.truthy _q_t3
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "ai") "cancel" [])
-      _ = (dataValue.invoke context scopeObject locals "close" [])
-      _ = (dataValue.invoke context scopeObject locals "declined" [])
-      dataValue.undefined
-    ui.value "ai" (dataValue.nullValue)
-    ui.flag "assistantModel" false
-    ui.flag "pending" false
-    ui.flag "microphoneConsent" false
-    ui.text "purpose" ""
+      locals = rootScope
+      obj_put locals "wasPending" (lookup context scopeObject locals "pending")
+      assign context scopeObject locals "pending" (bool false)
+      mut value4 = (lookup context scopeObject locals "wasPending")
+      if truthy value4
+        value4 = (lookup context scopeObject locals "ai")
+      mut value3 = value4
+      if truthy value3
+        value3 = (get (lookup context scopeObject locals "ai") "busy")
+      if truthy value3
+        call_method (lookup context scopeObject locals "ai") "cancel" []
+      invoke context scopeObject locals "close" []
+      invoke context scopeObject locals "declined" []
+      undefined
+    ui.value "ai" (nullValue)
+    assistantModel: false
+    pending: false
+    microphoneConsent: false
+    purpose: ""
     ui.bind "modelInfo" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
+      locals = rootScope
       (dialog_modelInfoCallback context scopeObject locals [])
-    ui.flag "modal" true
-    ui.live "centerIn" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-    ui.explicit "width"
-    ui.live "width" fn (s:ui.Scope) -> ui.Value
-      mut _q_t12 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "parent")
-        _q_t12 = (dataValue.sub (dataValue.get (ui.lookup s "parent") "width") (dataValue.num 40.0))
-      else
-        _q_t12 = (dataValue.num 540.0)
-      (dataValue.call_method (ui.lookup s "Math") "min" [(dataValue.num 540.0), _q_t12])
-    ui.live "closePolicy" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Popup") "CloseOnEscape")
-    ui.text "title" "Install a model?"
+    modal: true
+    anchors.centerIn: ui.lookup s "parent"
+    width:
+      value12 = if truthy (ui.lookup s "parent") then (sub (get (ui.lookup s "parent") "width") (num 40.0)) else (num 540.0)
+      (call_method (ui.lookup s "Math") "min" [(num 540.0), value12])
+    closePolicy: get (ui.lookup s "Popup") "CloseOnEscape"
+    title: "Install a model?"
     ui.reference "contentItem" 1
     ui.on "rejected" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "decline" [])
-      dataValue.undefined
-    ui.Widget "ColumnLayout"
-      ui.num "spacing" 16.0
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "dialog") "palette") "windowText")
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "dialog") "purpose") "length") (dataValue.num 0.0))
-        ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "dialog") "purpose")
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "dialog") "palette") "windowText")
+      locals = rootScope
+      invoke context scopeObject locals "decline" []
+      undefined
+    ColumnLayout
+      spacing: 16.0
+      Label
+        @attached Layout
+          fillWidth: true
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: get (get (ui.lookup s "dialog") "palette") "windowText"
+        visible:
+          (gt (get (get (ui.lookup s "dialog") "purpose") "length") (num 0.0))
+        text: get (ui.lookup s "dialog") "purpose"
+      Label
+        @attached Layout
+          fillWidth: true
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: get (get (ui.lookup s "dialog") "palette") "windowText"
         ui.bind "text" Label_value_text
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "dialog") "palette") "windowText")
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t20 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "dialog") "microphoneConsent")
-            _q_t20 = (dataValue.str " Once both the assistant and speech recognition are ready, hands-free will be enabled while you browse Lunchpail. You can turn it off at any time. Transcribed requests go to your selected AI provider.")
-          else
-            _q_t20 = (dataValue.str "")
-          (dataValue.add (dataValue.str "The download needs internet. Bundled models process audio and prompts on this device.") _q_t20)
-      ui.Widget "ProgressBar"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "dialog") "pending")
-        ui.live "value" fn (s:ui.Scope) -> ui.Value
-          mut _q_t22 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "dialog") "ai")
-            _q_t22 = (dataValue.get (dataValue.get (ui.lookup s "dialog") "ai") "progress")
-          else
-            _q_t22 = (dataValue.num 0.0)
-          _q_t22
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (dataValue.get (ui.lookup s "dialog") "palette") "windowText")
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          mut _q_t24 = (dataValue.get (ui.lookup s "dialog") "pending")
-          if not (dataValue.truthy _q_t24)
-            mut _q_t25 = (dataValue.get (ui.lookup s "dialog") "ai")
-            if dataValue.truthy _q_t25
-              _q_t25 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "dialog") "ai") "busy"))
-            _q_t24 = _q_t25
-          _q_t24
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t26 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "dialog") "ai")
-            _q_t26 = (dataValue.get (dataValue.get (ui.lookup s "dialog") "ai") "status")
-          else
-            _q_t26 = (dataValue.str "")
-          _q_t26
-      ui.Widget "RowLayout"
-        ui.Attached "Layout"
-          ui.live "alignment" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "AlignRight")
-        ui.Widget "LbButton"
-          ui.text "objectName" "installModelNo"
-          ui.live "text" fn (s:ui.Scope) -> ui.Value
-            mut _q_t28 = dataValue.undefined
-            if dataValue.truthy (dataValue.get (ui.lookup s "dialog") "pending")
-              _q_t28 = (dataValue.str "Cancel")
-            else
-              _q_t28 = (dataValue.str "No")
-            _q_t28
-          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "dialog") "decline" []))
-        ui.Widget "LbButton"
-          ui.text "objectName" "installModelYes"
-          ui.text "text" "Yes"
-          ui.live "enabled" fn (s:ui.Scope) -> ui.Value
-            mut _q_t29 = (dataValue.get (ui.lookup s "dialog") "ai")
-            if dataValue.truthy _q_t29
-              _q_t29 = (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "dialog") "ai") "busy"))
-            _q_t29
-          ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "dialog") "pending"))
-          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "dialog") "install" []))
-    ui.Widget "Connections"
-      ui.live "target" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "dialog") "ai")
-      ui.flag "ignoreUnknownSignals" true
-      ui.connection "operation_finished" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        dataValue.obj_put locals "success" (dataValue.arg arguments 0)
-        if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "pending"))
-          return dataValue.undefined
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "dialog") "pending" (dataValue.bool false))
-        mut _q_t30 = (dataValue.lookup context scopeObject locals "success")
-        if dataValue.truthy _q_t30
-          mut _q_t31 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "assistantModel")
-            _q_t31 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "ai") "assistant_ready")
-          else
-            _q_t31 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "dialog") "ai") "speech_ready")
-          _q_t30 = _q_t31
-        if dataValue.truthy _q_t30
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "dialog") "close" [])
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "dialog") "ready" [])
-        dataValue.undefined
+      Label
+        @attached Layout
+          fillWidth: true
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: get (get (ui.lookup s "dialog") "palette") "windowText"
+        text:
+          value20 = if truthy (get (ui.lookup s "dialog") "microphoneConsent") then (str " Once both the assistant and speech recognition are ready, hands-free will be enabled while you browse Lunchpail. You can turn it off at any time. Transcribed requests go to your selected AI provider.") else (str "")
+          (add (str "The download needs internet. Bundled models process audio and prompts on this device.") value20)
+      ProgressBar
+        @attached Layout
+          fillWidth: true
+        visible: get (ui.lookup s "dialog") "pending"
+        value:
+          value22 = if truthy (get (ui.lookup s "dialog") "ai") then (get (get (ui.lookup s "dialog") "ai") "progress") else (num 0.0)
+          value22
+      Label
+        @attached Layout
+          fillWidth: true
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+        color: get (get (ui.lookup s "dialog") "palette") "windowText"
+        visible:
+          mut value24 = (get (ui.lookup s "dialog") "pending")
+          if not (truthy value24)
+            mut value25 = (get (ui.lookup s "dialog") "ai")
+            if truthy value25
+              value25 = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))
+            value24 = value25
+          value24
+        text:
+          value26 = if truthy (get (ui.lookup s "dialog") "ai") then (get (get (ui.lookup s "dialog") "ai") "status") else (str "")
+          value26
+      RowLayout
+        @attached Layout
+          alignment: get (ui.lookup s "Qt") "AlignRight"
+        LbButton
+          objectName: "installModelNo"
+          text:
+            value28 = if truthy (get (ui.lookup s "dialog") "pending") then (str "Cancel") else (str "No")
+            value28
+          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "dialog") "decline" []))
+        LbButton
+          objectName: "installModelYes"
+          text: "Yes"
+          enabled:
+            mut value29 = (get (ui.lookup s "dialog") "ai")
+            if truthy value29
+              value29 = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))
+            value29
+          visible: lnot (get (ui.lookup s "dialog") "pending")
+          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "dialog") "install" []))
+    Connections
+      target: get (ui.lookup s "dialog") "ai"
+      ignoreUnknownSignals: true
+      ui.connection "operation_finished" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        obj_put locals "success" (arg arguments 0)
+        if truthy (lnot (get (lookup context scopeObject locals "dialog") "pending"))
+          return undefined
+        set (lookup context scopeObject locals "dialog") "pending" (bool false)
+        mut value30 = (lookup context scopeObject locals "success")
+        if truthy value30
+          value31 = if truthy (get (lookup context scopeObject locals "dialog") "assistantModel") then (get (get (lookup context scopeObject locals "dialog") "ai") "assistant_ready") else (get (get (lookup context scopeObject locals "dialog") "ai") "speech_ready")
+          value30 = value31
+        if truthy value30
+          call_method (lookup context scopeObject locals "dialog") "close" []
+          call_method (lookup context scopeObject locals "dialog") "ready" []
+        undefined
 
 pub def register -> ()
   ui_items.init

@@ -1,39 +1,40 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, for_of_values, lookup, obj_put, truthy, get, call_method
+from ui_values import undefined, bool, arr
 
 
-pub def Shortcut_activated context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  for _q_t0 in dataValue.for_of_values (dataValue.lookup context scopeObject locals "setupControllers")
-    dataValue.obj_put locals "setup" _q_t0
-    mut _q_t1 = (dataValue.lookup context scopeObject locals "setup")
-    if dataValue.truthy _q_t1
-      _q_t1 = (dataValue.get (dataValue.lookup context scopeObject locals "setup") "pending")
-    if dataValue.truthy _q_t1
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "setup") "cancel" [])
-      return dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "couchModeActive")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "couchController") "toggleHandsFree" [])
+pub def Shortcut_activated context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  for value0 in for_of_values (lookup context scopeObject locals "setupControllers")
+    obj_put locals "setup" value0
+    mut value1 = (lookup context scopeObject locals "setup")
+    if truthy value1
+      value1 = (get (lookup context scopeObject locals "setup") "pending")
+    if truthy value1
+      call_method (lookup context scopeObject locals "setup") "cancel" []
+      return undefined
+  if truthy (lookup context scopeObject locals "couchModeActive")
+    call_method (lookup context scopeObject locals "couchController") "toggleHandsFree" []
   else
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "desktopController") "toggleHandsFree" [])
-  dataValue.undefined
+    call_method (lookup context scopeObject locals "desktopController") "toggleHandsFree" []
+  undefined
 
 pub def build_HandsFreeShortcut buildRequest:ui_core.BuildReq -> i64
   ui.mount "HandsFreeShortcut" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Shortcut"
-    ui.property "desktopController" "var" (dataValue.undefined)
-    ui.property "couchController" "var" (dataValue.undefined)
-    ui.property "couchModeActive" "bool" (dataValue.bool false)
-    ui.property "setupControllers" "var" (dataValue.undefined)
-    ui.flag "couchModeActive" false
-    ui.live "setupControllers" (fn (s:ui.Scope) -> ui.Value = dataValue.arr [])
-    ui.text "sequence" "F4"
-    ui.live "context" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "ApplicationShortcut")
-    ui.flag "autoRepeat" false
+  Shortcut
+    @property desktopController: var = (undefined)
+    @property couchController: var = (undefined)
+    @property couchModeActive: bool = (bool false)
+    @property setupControllers: var = (undefined)
+    couchModeActive: false
+    setupControllers: arr []
+    sequence: "F4"
+    context: get (ui.lookup s "Qt") "ApplicationShortcut"
+    autoRepeat: false
     ui.on "activated" Shortcut_activated
 
 pub def register -> ()

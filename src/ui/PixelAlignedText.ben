@@ -1,30 +1,31 @@
+from ui_values import orDefault
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, lookup, truthy, num, obj_put, div, sub
+from ui_values import get, invoke, nullValue, add, set, call_method, mul, undefined
+from ui_values import seq
 
 
-pub def alignToPixels context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t0 = (dataValue.lookup context scopeObject locals "pixelRatio")
-  if not (dataValue.truthy _q_t0)
-    _q_t0 = (dataValue.num 1.0)
-  dataValue.obj_put locals "dpr" _q_t0
-  dataValue.obj_put locals "top" (dataValue.div (dataValue.sub (dataValue.lookup context scopeObject locals "height") (dataValue.get (dataValue.lookup context scopeObject locals "label") "implicitHeight")) (dataValue.num 2.0))
-  dataValue.obj_put locals "origin" (dataValue.invoke context scopeObject locals "mapToItem" [dataValue.nullValue, (dataValue.lookup context scopeObject locals "leftPadding"), (dataValue.add (dataValue.lookup context scopeObject locals "top") (dataValue.get (dataValue.lookup context scopeObject locals "label") "baselineOffset"))])
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "label") "x" (dataValue.add (dataValue.lookup context scopeObject locals "leftPadding") (dataValue.sub (dataValue.div (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "round" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "origin") "x") (dataValue.lookup context scopeObject locals "dpr"))]) (dataValue.lookup context scopeObject locals "dpr")) (dataValue.get (dataValue.lookup context scopeObject locals "origin") "x"))))
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "label") "y" (dataValue.add (dataValue.lookup context scopeObject locals "top") (dataValue.sub (dataValue.div (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "round" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "origin") "y") (dataValue.lookup context scopeObject locals "dpr"))]) (dataValue.lookup context scopeObject locals "dpr")) (dataValue.get (dataValue.lookup context scopeObject locals "origin") "y"))))
-  dataValue.undefined
+pub def alignToPixels context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  value0 = orDefault (lookup context scopeObject locals "pixelRatio") (num 1.0)
+  obj_put locals "dpr" value0
+  obj_put locals "top" (div (sub (lookup context scopeObject locals "height") (get (lookup context scopeObject locals "label") "implicitHeight")) (num 2.0))
+  obj_put locals "origin" (invoke context scopeObject locals "mapToItem" [nullValue, (lookup context scopeObject locals "leftPadding"), (add (lookup context scopeObject locals "top") (get (lookup context scopeObject locals "label") "baselineOffset"))])
+  set (lookup context scopeObject locals "label") "x" (add (lookup context scopeObject locals "leftPadding") (sub (div (call_method (lookup context scopeObject locals "Math") "round" [(mul (get (lookup context scopeObject locals "origin") "x") (lookup context scopeObject locals "dpr"))]) (lookup context scopeObject locals "dpr")) (get (lookup context scopeObject locals "origin") "x")))
+  set (lookup context scopeObject locals "label") "y" (add (lookup context scopeObject locals "top") (sub (div (call_method (lookup context scopeObject locals "Math") "round" [(mul (get (lookup context scopeObject locals "origin") "y") (lookup context scopeObject locals "dpr"))]) (lookup context scopeObject locals "dpr")) (get (lookup context scopeObject locals "origin") "y")))
+  undefined
 
 pub def build_PixelAlignedText buildRequest:ui_core.BuildReq -> i64
   ui.mount "PixelAlignedText" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "root"
-    ui.property "leftPadding" "real" (dataValue.num 0.0)
-    ui.property "rightPadding" "real" (dataValue.num 0.0)
-    ui.readonly "pixelRatio" "real" (dataValue.num 0.0)
+  Item
+    @id root
+    @property leftPadding: real = (num 0.0)
+    @property rightPadding: real = (num 0.0)
+    @readonly pixelRatio: real = (num 0.0)
     ui.method "alignToPixels" alignToPixels
     ui.alias "text" "label" "text"
     ui.alias "font" "label" "font"
@@ -32,48 +33,35 @@ def view1 -> ui.Entry
     ui.alias "elide" "label" "elide"
     ui.alias "wrapMode" "label" "wrapMode"
     ui.alias "horizontalAlignment" "label" "horizontalAlignment"
-    ui.num "leftPadding" 0.0
-    ui.num "rightPadding" 0.0
-    ui.live "pixelRatio" fn (s:ui.Scope) -> ui.Value
-      mut _q_t7 = dataValue.undefined
-      if dataValue.truthy (dataValue.get (ui.lookup s "Window") "window")
-        _q_t7 = (dataValue.get (dataValue.get (ui.lookup s "Window") "window") "devicePixelRatio")
-      else
-        _q_t7 = (dataValue.num 1.0)
-      _q_t7
-    ui.live "implicitWidth" fn (s:ui.Scope) -> ui.Value
-      (dataValue.add (dataValue.add (dataValue.get (ui.lookup s "label") "implicitWidth") (ui.lookup s "leftPadding")) (ui.lookup s "rightPadding"))
-    ui.live "implicitHeight" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "label") "implicitHeight")
-    ui.Widget "FontMetrics"
-      ui.id "metrics"
-      ui.live "font" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "label") "font")
-    ui.Widget "Text"
-      ui.id "label"
-      ui.text "objectName" "pixelAlignedGlyphs"
-      ui.explicit "width"
-      ui.live "width" fn (s:ui.Scope) -> ui.Value
-        (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 0.0), (dataValue.sub (dataValue.sub (dataValue.get (ui.lookup s "root") "width") (dataValue.get (ui.lookup s "root") "leftPadding")) (dataValue.get (ui.lookup s "root") "rightPadding"))])
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "NoWrap")
-      ui.live "lineHeightMode" fn (s:ui.Scope) -> ui.Value
-        mut _q_t8 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (ui.lookup s "wrapMode") (dataValue.get (ui.lookup s "Text") "NoWrap"))
-          _q_t8 = (dataValue.get (ui.lookup s "Text") "ProportionalHeight")
-        else
-          _q_t8 = (dataValue.get (ui.lookup s "Text") "FixedHeight")
-        _q_t8
-      ui.live "lineHeight" fn (s:ui.Scope) -> ui.Value
-        mut _q_t9 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (ui.lookup s "wrapMode") (dataValue.get (ui.lookup s "Text") "NoWrap"))
-          _q_t9 = (dataValue.num 1.0)
-        else
-          _q_t9 = (dataValue.div (dataValue.call_method (ui.lookup s "Math") "ceil" [(dataValue.mul (dataValue.get (ui.lookup s "metrics") "lineSpacing") (dataValue.get (ui.lookup s "root") "pixelRatio"))]) (dataValue.get (ui.lookup s "root") "pixelRatio"))
-        _q_t9
-      ui.live "elide" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "ElideRight")
-      ui.live "renderType" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "NativeRendering")
-    ui.Widget "FrameAnimation"
-      ui.live "running" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "root") "visible")
-      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "root") "alignToPixels" []))
+    leftPadding: 0.0
+    rightPadding: 0.0
+    pixelRatio:
+      value7 = if truthy (get (ui.lookup s "Window") "window") then (get (get (ui.lookup s "Window") "window") "devicePixelRatio") else (num 1.0)
+      value7
+    implicitWidth:
+      (add (add (get (ui.lookup s "label") "implicitWidth") (ui.lookup s "leftPadding")) (ui.lookup s "rightPadding"))
+    implicitHeight: get (ui.lookup s "label") "implicitHeight"
+    FontMetrics
+      @id metrics
+      font: get (ui.lookup s "label") "font"
+    Text
+      @id label
+      objectName: "pixelAlignedGlyphs"
+      width:
+        (call_method (ui.lookup s "Math") "max" [(num 0.0), (sub (sub (get (ui.lookup s "root") "width") (get (ui.lookup s "root") "leftPadding")) (get (ui.lookup s "root") "rightPadding"))])
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      wrapMode: get (ui.lookup s "Text") "NoWrap"
+      lineHeightMode:
+        value8 = if truthy (seq (ui.lookup s "wrapMode") (get (ui.lookup s "Text") "NoWrap")) then (get (ui.lookup s "Text") "ProportionalHeight") else (get (ui.lookup s "Text") "FixedHeight")
+        value8
+      lineHeight:
+        value9 = if truthy (seq (ui.lookup s "wrapMode") (get (ui.lookup s "Text") "NoWrap")) then (num 1.0) else (div (call_method (ui.lookup s "Math") "ceil" [(mul (get (ui.lookup s "metrics") "lineSpacing") (get (ui.lookup s "root") "pixelRatio"))]) (get (ui.lookup s "root") "pixelRatio"))
+        value9
+      elide: get (ui.lookup s "Text") "ElideRight"
+      renderType: get (ui.lookup s "Text") "NativeRendering"
+    FrameAnimation
+      running: get (ui.lookup s "root") "visible"
+      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "root") "alignToPixels" []))
 
 pub def register -> ()
   ui_items.init

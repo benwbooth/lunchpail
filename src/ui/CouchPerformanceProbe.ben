@@ -1,537 +1,500 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, truthy, lnot, get, lookup
+from ui_values import call_method, str, undefined, new_regexp, add, assign, bool, Call
+from ui_values import childScope, set, fun, invoke, sub, lt, num, get_idx
+from ui_values import mul, gt, arr, seq, sne, neg, to_num, ge
+from ui_values import mod
 
 
-pub def capture context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "suffix" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "app") "screenshotOutput"))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.str "LUNCHPAIL_COUCH_CAPTURE_SKIPPED no output path")])
-    return dataValue.undefined
-  dataValue.obj_put locals "path" (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "app") "screenshotOutput") "replace" [(dataValue.new_regexp "\\.png\$" ""), (dataValue.add (dataValue.add (dataValue.str "-") (dataValue.lookup context scopeObject locals "suffix")) (dataValue.str ".png"))])
-  _ = (dataValue.assign context scopeObject locals "capturing" (dataValue.bool true))
-  onResult1 = fn (inputs1:dataValue.Call) -> dataValue.Value
-    callbackScope1 = dataValue.childScope locals
-    dataValue.obj_put callbackScope1 "result" (dataValue.arg inputs1.args 0)
-    if dataValue.truthy (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject callbackScope1 "result") "saveToFile" [(dataValue.lookup context scopeObject callbackScope1 "path")]))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject callbackScope1 "probe") "fail" [(dataValue.add (dataValue.str "Could not save ") (dataValue.lookup context scopeObject callbackScope1 "path"))])
+pub def capture context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "suffix" (arg arguments 0)
+  if truthy (lnot (get (lookup context scopeObject locals "app") "screenshotOutput"))
+    call_method (lookup context scopeObject locals "console") "log" [(str "LUNCHPAIL_COUCH_CAPTURE_SKIPPED no output path")]
+    return undefined
+  obj_put locals "path" (call_method (get (lookup context scopeObject locals "app") "screenshotOutput") "replace" [(new_regexp "\\.png\$" ""), (add (add (str "-") (lookup context scopeObject locals "suffix")) (str ".png"))])
+  assign context scopeObject locals "capturing" (bool true)
+  onResult1 = fn (inputs1:Call) -> Value
+    callbackScope1 = childScope locals
+    obj_put callbackScope1 "result" (arg inputs1.args 0)
+    if truthy (lnot (call_method (lookup context scopeObject callbackScope1 "result") "saveToFile" [(lookup context scopeObject callbackScope1 "path")]))
+      call_method (lookup context scopeObject callbackScope1 "probe") "fail" [(add (str "Could not save ") (lookup context scopeObject callbackScope1 "path"))]
     else
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject callbackScope1 "console") "log" [(dataValue.add (dataValue.str "LUNCHPAIL_COUCH_CAPTURED ") (dataValue.lookup context scopeObject callbackScope1 "path"))])
-    _ = (dataValue.set (dataValue.lookup context scopeObject callbackScope1 "probe") "capturing" (dataValue.bool false))
-    dataValue.undefined
-  dataValue.obj_put locals "started" (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "grabToImage" [(dataValue.fun "" onResult1), (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "size" [(dataValue.get (dataValue.lookup context scopeObject locals "app") "width"), (dataValue.get (dataValue.lookup context scopeObject locals "app") "height")])])
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "started"))
-    _ = (dataValue.invoke context scopeObject locals "fail" [(dataValue.add (dataValue.str "Could not capture ") (dataValue.lookup context scopeObject locals "suffix"))])
-  dataValue.undefined
+      call_method (lookup context scopeObject callbackScope1 "console") "log" [(add (str "LUNCHPAIL_COUCH_CAPTURED ") (lookup context scopeObject callbackScope1 "path"))]
+    set (lookup context scopeObject callbackScope1 "probe") "capturing" (bool false)
+    undefined
+  obj_put locals "started" (call_method (lookup context scopeObject locals "view") "grabToImage" [(fun "" onResult1), (call_method (lookup context scopeObject locals "Qt") "size" [(get (lookup context scopeObject locals "app") "width"), (get (lookup context scopeObject locals "app") "height")])])
+  if truthy (lnot (lookup context scopeObject locals "started"))
+    invoke context scopeObject locals "fail" [(add (str "Could not capture ") (lookup context scopeObject locals "suffix"))]
+  undefined
 
-pub def reportWheelFrames context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "label" (dataValue.arg arguments 0)
-  onResult2 = fn (inputs2:dataValue.Call) -> dataValue.Value
-    callbackScope2 = dataValue.childScope locals
-    dataValue.obj_put callbackScope2 "a" (dataValue.arg inputs2.args 0)
-    dataValue.obj_put callbackScope2 "b" (dataValue.arg inputs2.args 1)
-    (dataValue.sub (dataValue.lookup context scopeObject callbackScope2 "a") (dataValue.lookup context scopeObject callbackScope2 "b"))
-  dataValue.obj_put locals "sorted" (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "samples") "slice" []) "sort" [(dataValue.fun "" onResult2)])
-  if dataValue.truthy (dataValue.lt (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 180.0))
-    _ = (dataValue.invoke context scopeObject locals "fail" [(dataValue.add (dataValue.str "Too few frame samples: ") (dataValue.lookup context scopeObject locals "label"))])
-    return (dataValue.bool false)
-  dataValue.obj_put locals "p95" (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 0.95))]))
-  dataValue.obj_put locals "max" (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 1.0)))
-  onResult3 = fn (inputs3:dataValue.Call) -> dataValue.Value
-    callbackScope3 = dataValue.childScope locals
-    dataValue.obj_put callbackScope3 "ms" (dataValue.arg inputs3.args 0)
-    (dataValue.gt (dataValue.lookup context scopeObject callbackScope3 "ms") (dataValue.num 33.34))
-  dataValue.obj_put locals "overBudget" (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "sorted") "filter" [(dataValue.fun "" onResult3)]) "length")
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_HYPERSPIN_FRAME_TIMES ") (dataValue.lookup context scopeObject locals "label")) (dataValue.str " size=")) (dataValue.get (dataValue.lookup context scopeObject locals "app") "width")) (dataValue.str "x")) (dataValue.get (dataValue.lookup context scopeObject locals "app") "height")) (dataValue.str " count=")) (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length")) (dataValue.str " p50_ms=")) (dataValue.call_method (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 0.5))])) "toFixed" [(dataValue.num 3.0)])) (dataValue.str " p95_ms=")) (dataValue.call_method (dataValue.lookup context scopeObject locals "p95") "toFixed" [(dataValue.num 3.0)])) (dataValue.str " p99_ms=")) (dataValue.call_method (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 0.99))])) "toFixed" [(dataValue.num 3.0)])) (dataValue.str " max_ms=")) (dataValue.call_method (dataValue.lookup context scopeObject locals "max") "toFixed" [(dataValue.num 3.0)])) (dataValue.str " over_33ms=")) (dataValue.lookup context scopeObject locals "overBudget"))])
-  _ = (dataValue.assign context scopeObject locals "samples" (dataValue.arr []))
-  mut _q_t0 = (dataValue.gt (dataValue.lookup context scopeObject locals "p95") (dataValue.num 20.0))
-  if not (dataValue.truthy _q_t0)
-    _q_t0 = (dataValue.gt (dataValue.lookup context scopeObject locals "max") (dataValue.num 50.0))
-  if dataValue.truthy _q_t0
-    _ = (dataValue.invoke context scopeObject locals "fail" [(dataValue.add (dataValue.str "60fps frame budget exceeded in ") (dataValue.lookup context scopeObject locals "label"))])
-    return (dataValue.bool false)
-  return (dataValue.bool true)
-  dataValue.undefined
+pub def reportWheelFrames context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "label" (arg arguments 0)
+  onResult2 = fn (inputs2:Call) -> Value
+    callbackScope2 = childScope locals
+    obj_put callbackScope2 "a" (arg inputs2.args 0)
+    obj_put callbackScope2 "b" (arg inputs2.args 1)
+    (sub (lookup context scopeObject callbackScope2 "a") (lookup context scopeObject callbackScope2 "b"))
+  obj_put locals "sorted" (call_method (call_method (lookup context scopeObject locals "samples") "slice" []) "sort" [(fun "" onResult2)])
+  if truthy (lt (get (lookup context scopeObject locals "sorted") "length") (num 180.0))
+    invoke context scopeObject locals "fail" [(add (str "Too few frame samples: ") (lookup context scopeObject locals "label"))]
+    return (bool false)
+  obj_put locals "p95" (get_idx (lookup context scopeObject locals "sorted") (call_method (lookup context scopeObject locals "Math") "floor" [(mul (get (lookup context scopeObject locals "sorted") "length") (num 0.95))]))
+  obj_put locals "max" (get_idx (lookup context scopeObject locals "sorted") (sub (get (lookup context scopeObject locals "sorted") "length") (num 1.0)))
+  onResult3 = fn (inputs3:Call) -> Value
+    callbackScope3 = childScope locals
+    obj_put callbackScope3 "ms" (arg inputs3.args 0)
+    (gt (lookup context scopeObject callbackScope3 "ms") (num 33.34))
+  obj_put locals "overBudget" (get (call_method (lookup context scopeObject locals "sorted") "filter" [(fun "" onResult3)]) "length")
+  call_method (lookup context scopeObject locals "console") "log" [(add (add (add (add (add (add (add (add (add (add (add (add (add (add (add (add (add (str "LUNCHPAIL_HYPERSPIN_FRAME_TIMES ") (lookup context scopeObject locals "label")) (str " size=")) (get (lookup context scopeObject locals "app") "width")) (str "x")) (get (lookup context scopeObject locals "app") "height")) (str " count=")) (get (lookup context scopeObject locals "sorted") "length")) (str " p50_ms=")) (call_method (get_idx (lookup context scopeObject locals "sorted") (call_method (lookup context scopeObject locals "Math") "floor" [(mul (get (lookup context scopeObject locals "sorted") "length") (num 0.5))])) "toFixed" [(num 3.0)])) (str " p95_ms=")) (call_method (lookup context scopeObject locals "p95") "toFixed" [(num 3.0)])) (str " p99_ms=")) (call_method (get_idx (lookup context scopeObject locals "sorted") (call_method (lookup context scopeObject locals "Math") "floor" [(mul (get (lookup context scopeObject locals "sorted") "length") (num 0.99))])) "toFixed" [(num 3.0)])) (str " max_ms=")) (call_method (lookup context scopeObject locals "max") "toFixed" [(num 3.0)])) (str " over_33ms=")) (lookup context scopeObject locals "overBudget"))]
+  assign context scopeObject locals "samples" (arr [])
+  mut value0 = (gt (lookup context scopeObject locals "p95") (num 20.0))
+  if not (truthy value0)
+    value0 = (gt (lookup context scopeObject locals "max") (num 50.0))
+  if truthy value0
+    invoke context scopeObject locals "fail" [(add (str "60fps frame budget exceeded in ") (lookup context scopeObject locals "label"))]
+    return (bool false)
+  return (bool true)
+  undefined
 
-pub def wheelTick context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "capturing")
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 0.0))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "width" (dataValue.num 1920.0))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "height" (dataValue.num 1080.0))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "view") "sfxEnabled" (dataValue.bool false))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "view") "navigationZone" (dataValue.num 2.0))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "beginGameHandoff" [(dataValue.lookup context scopeObject locals "mario"), (dataValue.str "Nintendo Entertainment System")])
-    if dataValue.truthy (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "focusGameById" [(dataValue.lookup context scopeObject locals "mario")]))
-      return dataValue.undefined
-    _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 200.0))
+pub def wheelTick context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lookup context scopeObject locals "capturing")
+    return undefined
+  if truthy (seq (lookup context scopeObject locals "stage") (num 0.0))
+    set (lookup context scopeObject locals "app") "width" (num 1920.0)
+    set (lookup context scopeObject locals "app") "height" (num 1080.0)
+    set (lookup context scopeObject locals "view") "sfxEnabled" (bool false)
+    set (lookup context scopeObject locals "view") "navigationZone" (num 2.0)
+    call_method (lookup context scopeObject locals "view") "beginGameHandoff" [(lookup context scopeObject locals "mario"), (str "Nintendo Entertainment System")]
+    if truthy (lnot (call_method (lookup context scopeObject locals "view") "focusGameById" [(lookup context scopeObject locals "mario")]))
+      return undefined
+    assign context scopeObject locals "stage" (num 200.0)
   else
-    if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 200.0))
-      mut _q_t1 = (dataValue.get (dataValue.lookup context scopeObject locals "view") "entryPending")
-      if not (dataValue.truthy _q_t1)
-        _q_t1 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "view") "selectedGameId") (dataValue.lookup context scopeObject locals "mario"))
-      if dataValue.truthy _q_t1
-        return dataValue.undefined
-      mut _q_t2 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
-      if not (dataValue.truthy _q_t2)
-        _q_t2 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "position") (dataValue.num 1200.0))
-      if dataValue.truthy _q_t2
-        return dataValue.undefined
-      mut _q_t3 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameBrowser") "width") (dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "view") "width") (dataValue.num 0.40)))
-      if not (dataValue.truthy _q_t3)
-        _q_t3 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameBrowser") "height") (dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "view") "height") (dataValue.num 0.95)))
-      if dataValue.truthy _q_t3
-        return (dataValue.invoke context scopeObject locals "fail" [(dataValue.str "Wheel does not occupy the full-height right edge")])
-      _ = (dataValue.invoke context scopeObject locals "capture" [(dataValue.str "hyperspin-game-1080p")])
-      _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-      _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 201.0))
+    if truthy (seq (lookup context scopeObject locals "stage") (num 200.0))
+      mut value1 = (get (lookup context scopeObject locals "view") "entryPending")
+      if not (truthy value1)
+        value1 = (sne (get (lookup context scopeObject locals "view") "selectedGameId") (lookup context scopeObject locals "mario"))
+      if truthy value1
+        return undefined
+      mut value2 = (lnot (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
+      if not (truthy value2)
+        value2 = (lt (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "position") (num 1200.0))
+      if truthy value2
+        return undefined
+      mut value3 = (lt (get (get (lookup context scopeObject locals "view") "gameBrowser") "width") (mul (get (lookup context scopeObject locals "view") "width") (num 0.40)))
+      if not (truthy value3)
+        value3 = (lt (get (get (lookup context scopeObject locals "view") "gameBrowser") "height") (mul (get (lookup context scopeObject locals "view") "height") (num 0.95)))
+      if truthy value3
+        return (invoke context scopeObject locals "fail" [(str "Wheel does not occupy the full-height right edge")])
+      invoke context scopeObject locals "capture" [(str "hyperspin-game-1080p")]
+      assign context scopeObject locals "tick" (num 0.0)
+      assign context scopeObject locals "stage" (num 201.0)
     else
-      if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 201.0))
-        mut _q_t4 = dataValue.undefined
-        if dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "tick") (dataValue.num 12.0))
-          _q_t4 = (dataValue.num 1.0)
-        else
-          _q_t4 = (dataValue.neg (dataValue.num 1.0))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "moveShelf" [_q_t4])
-        _q_t5 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-        _q_t6 = dataValue.add _q_t5 (dataValue.num 1.0)
-        _ = dataValue.assign context scopeObject locals "tick" _q_t6
-        if dataValue.truthy (dataValue.lt _q_t6 (dataValue.num 24.0))
-          return dataValue.undefined
-        _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-        _ = (dataValue.assign context scopeObject locals "samples" (dataValue.arr []))
-        _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 203.0))
+      if truthy (seq (lookup context scopeObject locals "stage") (num 201.0))
+        value4 = if truthy (lt (lookup context scopeObject locals "tick") (num 12.0)) then (num 1.0) else (neg (num 1.0))
+        call_method (lookup context scopeObject locals "view") "moveShelf" [value4]
+        value5 = num (to_num (lookup context scopeObject locals "tick"))
+        value6 = add value5 (num 1.0)
+        assign context scopeObject locals "tick" value6
+        if truthy (lt value6 (num 24.0))
+          return undefined
+        assign context scopeObject locals "tick" (num 0.0)
+        assign context scopeObject locals "samples" (arr [])
+        assign context scopeObject locals "stage" (num 203.0)
       else
-        if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 203.0))
-          mut _q_t7 = dataValue.undefined
-          if dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "tick") (dataValue.num 40.0))
-            _q_t7 = (dataValue.num 1.0)
-          else
-            _q_t7 = (dataValue.neg (dataValue.num 1.0))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "moveShelf" [_q_t7])
-          _q_t8 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-          _q_t9 = dataValue.add _q_t8 (dataValue.num 1.0)
-          _ = dataValue.assign context scopeObject locals "tick" _q_t9
-          if dataValue.truthy (dataValue.lt _q_t9 (dataValue.num 80.0))
-            return dataValue.undefined
-          if dataValue.truthy (dataValue.lnot (dataValue.invoke context scopeObject locals "reportWheelFrames" [(dataValue.str "game-scroll")]))
-            return dataValue.undefined
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "focusGameById" [(dataValue.lookup context scopeObject locals "mario")])
-          _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-          _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 204.0))
+        if truthy (seq (lookup context scopeObject locals "stage") (num 203.0))
+          value7 = if truthy (lt (lookup context scopeObject locals "tick") (num 40.0)) then (num 1.0) else (neg (num 1.0))
+          call_method (lookup context scopeObject locals "view") "moveShelf" [value7]
+          value8 = num (to_num (lookup context scopeObject locals "tick"))
+          value9 = add value8 (num 1.0)
+          assign context scopeObject locals "tick" value9
+          if truthy (lt value9 (num 80.0))
+            return undefined
+          if truthy (lnot (invoke context scopeObject locals "reportWheelFrames" [(str "game-scroll")]))
+            return undefined
+          call_method (lookup context scopeObject locals "view") "focusGameById" [(lookup context scopeObject locals "mario")]
+          assign context scopeObject locals "tick" (num 0.0)
+          assign context scopeObject locals "stage" (num 204.0)
         else
-          if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 204.0))
-            mut _q_t10 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
-            if not (dataValue.truthy _q_t10)
-              _q_t10 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "position") (dataValue.num 1000.0))
-            if dataValue.truthy _q_t10
-              return dataValue.undefined
-            _q_t11 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-            _q_t12 = dataValue.add _q_t11 (dataValue.num 1.0)
-            _ = dataValue.assign context scopeObject locals "tick" _q_t12
-            if dataValue.truthy (dataValue.lt _q_t12 (dataValue.num 10.0))
-              return dataValue.undefined
-            _ = (dataValue.assign context scopeObject locals "samples" (dataValue.arr []))
-            _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-            _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 205.0))
+          if truthy (seq (lookup context scopeObject locals "stage") (num 204.0))
+            mut value10 = (lnot (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
+            if not (truthy value10)
+              value10 = (lt (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "position") (num 1000.0))
+            if truthy value10
+              return undefined
+            value11 = num (to_num (lookup context scopeObject locals "tick"))
+            value12 = add value11 (num 1.0)
+            assign context scopeObject locals "tick" value12
+            if truthy (lt value12 (num 10.0))
+              return undefined
+            assign context scopeObject locals "samples" (arr [])
+            assign context scopeObject locals "tick" (num 0.0)
+            assign context scopeObject locals "stage" (num 205.0)
           else
-            if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 205.0))
-              if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
-                return (dataValue.invoke context scopeObject locals "fail" [(dataValue.str "Theme video stopped")])
-              _q_t13 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-              _q_t14 = dataValue.add _q_t13 (dataValue.num 1.0)
-              _ = dataValue.assign context scopeObject locals "tick" _q_t14
-              if dataValue.truthy (dataValue.lt _q_t14 (dataValue.num 60.0))
-                return dataValue.undefined
-              if dataValue.truthy (dataValue.lnot (dataValue.invoke context scopeObject locals "reportWheelFrames" [(dataValue.str "animated-theme")]))
-                return dataValue.undefined
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "openPlatformWheel" [])
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "focusPlatform" [(dataValue.str "Nintendo Entertainment System")])
-              _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 206.0))
-              _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
+            if truthy (seq (lookup context scopeObject locals "stage") (num 205.0))
+              if truthy (lnot (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
+                return (invoke context scopeObject locals "fail" [(str "Theme video stopped")])
+              value13 = num (to_num (lookup context scopeObject locals "tick"))
+              value14 = add value13 (num 1.0)
+              assign context scopeObject locals "tick" value14
+              if truthy (lt value14 (num 60.0))
+                return undefined
+              if truthy (lnot (invoke context scopeObject locals "reportWheelFrames" [(str "animated-theme")]))
+                return undefined
+              call_method (lookup context scopeObject locals "view") "openPlatformWheel" []
+              call_method (lookup context scopeObject locals "view") "focusPlatform" [(str "Nintendo Entertainment System")]
+              assign context scopeObject locals "stage" (num 206.0)
+              assign context scopeObject locals "tick" (num 0.0)
             else
-              if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 206.0))
-                mut _q_t15 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "systemVideoPreview") "playing"))
-                if not (dataValue.truthy _q_t15)
-                  _q_t15 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "systemVideoPreview") "position") (dataValue.num 1200.0))
-                if dataValue.truthy _q_t15
-                  return dataValue.undefined
-                _ = (dataValue.invoke context scopeObject locals "capture" [(dataValue.str "hyperspin-platform-1080p")])
-                _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 202.0))
-                _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
+              if truthy (seq (lookup context scopeObject locals "stage") (num 206.0))
+                mut value15 = (lnot (get (get (lookup context scopeObject locals "view") "systemVideoPreview") "playing"))
+                if not (truthy value15)
+                  value15 = (lt (get (get (lookup context scopeObject locals "view") "systemVideoPreview") "position") (num 1200.0))
+                if truthy value15
+                  return undefined
+                invoke context scopeObject locals "capture" [(str "hyperspin-platform-1080p")]
+                assign context scopeObject locals "stage" (num 202.0)
+                assign context scopeObject locals "tick" (num 0.0)
               else
-                if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 202.0))
-                  mut _q_t16 = dataValue.undefined
-                  if dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "tick") (dataValue.num 12.0))
-                    _q_t16 = (dataValue.num 1.0)
-                  else
-                    _q_t16 = (dataValue.neg (dataValue.num 1.0))
-                  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "movePlatformWheel" [_q_t16])
-                  _q_t17 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-                  _q_t18 = dataValue.add _q_t17 (dataValue.num 1.0)
-                  _ = dataValue.assign context scopeObject locals "tick" _q_t18
-                  if dataValue.truthy (dataValue.lt _q_t18 (dataValue.num 24.0))
-                    return dataValue.undefined
-                  _ = (dataValue.assign context scopeObject locals "samples" (dataValue.arr []))
-                  _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-                  _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 207.0))
+                if truthy (seq (lookup context scopeObject locals "stage") (num 202.0))
+                  value16 = if truthy (lt (lookup context scopeObject locals "tick") (num 12.0)) then (num 1.0) else (neg (num 1.0))
+                  call_method (lookup context scopeObject locals "view") "movePlatformWheel" [value16]
+                  value17 = num (to_num (lookup context scopeObject locals "tick"))
+                  value18 = add value17 (num 1.0)
+                  assign context scopeObject locals "tick" value18
+                  if truthy (lt value18 (num 24.0))
+                    return undefined
+                  assign context scopeObject locals "samples" (arr [])
+                  assign context scopeObject locals "tick" (num 0.0)
+                  assign context scopeObject locals "stage" (num 207.0)
                 else
-                  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 207.0))
-                    mut _q_t19 = dataValue.undefined
-                    if dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "tick") (dataValue.num 40.0))
-                      _q_t19 = (dataValue.num 1.0)
-                    else
-                      _q_t19 = (dataValue.neg (dataValue.num 1.0))
-                    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "movePlatformWheel" [_q_t19])
-                    _q_t20 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-                    _q_t21 = dataValue.add _q_t20 (dataValue.num 1.0)
-                    _ = dataValue.assign context scopeObject locals "tick" _q_t21
-                    if dataValue.truthy (dataValue.lt _q_t21 (dataValue.num 80.0))
-                      return dataValue.undefined
-                    if dataValue.truthy (dataValue.lnot (dataValue.invoke context scopeObject locals "reportWheelFrames" [(dataValue.str "platform-scroll")]))
-                      return dataValue.undefined
-                    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "closePlatformWheel" [])
-                    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "focusGameById" [(dataValue.lookup context scopeObject locals "mario")])
-                    _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "width" (dataValue.num 1280.0))
-                    _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "height" (dataValue.num 720.0))
-                    _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-                    _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 208.0))
+                  if truthy (seq (lookup context scopeObject locals "stage") (num 207.0))
+                    value19 = if truthy (lt (lookup context scopeObject locals "tick") (num 40.0)) then (num 1.0) else (neg (num 1.0))
+                    call_method (lookup context scopeObject locals "view") "movePlatformWheel" [value19]
+                    value20 = num (to_num (lookup context scopeObject locals "tick"))
+                    value21 = add value20 (num 1.0)
+                    assign context scopeObject locals "tick" value21
+                    if truthy (lt value21 (num 80.0))
+                      return undefined
+                    if truthy (lnot (invoke context scopeObject locals "reportWheelFrames" [(str "platform-scroll")]))
+                      return undefined
+                    call_method (lookup context scopeObject locals "view") "closePlatformWheel" []
+                    call_method (lookup context scopeObject locals "view") "focusGameById" [(lookup context scopeObject locals "mario")]
+                    set (lookup context scopeObject locals "app") "width" (num 1280.0)
+                    set (lookup context scopeObject locals "app") "height" (num 720.0)
+                    assign context scopeObject locals "tick" (num 0.0)
+                    assign context scopeObject locals "stage" (num 208.0)
                   else
-                    if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 208.0))
-                      mut _q_t22 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
-                      if not (dataValue.truthy _q_t22)
-                        _q_t22 = (dataValue.lt (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "gameVideoPreview") "position") (dataValue.num 1200.0))
-                      if dataValue.truthy _q_t22
-                        return dataValue.undefined
-                      _ = (dataValue.invoke context scopeObject locals "capture" [(dataValue.str "hyperspin-game-720p")])
-                      _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 209.0))
+                    if truthy (seq (lookup context scopeObject locals "stage") (num 208.0))
+                      mut value22 = (lnot (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "playing"))
+                      if not (truthy value22)
+                        value22 = (lt (get (get (lookup context scopeObject locals "view") "gameVideoPreview") "position") (num 1200.0))
+                      if truthy value22
+                        return undefined
+                      invoke context scopeObject locals "capture" [(str "hyperspin-game-720p")]
+                      assign context scopeObject locals "stage" (num 209.0)
                     else
-                      if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 209.0))
-                        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.str "LUNCHPAIL_HYPERSPIN_READY game_wheel=pass platform_wheel=pass animated_theme=pass frame_budget=pass")])
-                        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "quit" [])
-  dataValue.undefined
+                      if truthy (seq (lookup context scopeObject locals "stage") (num 209.0))
+                        call_method (lookup context scopeObject locals "console") "log" [(str "LUNCHPAIL_HYPERSPIN_READY game_wheel=pass platform_wheel=pass animated_theme=pass frame_budget=pass")]
+                        call_method (lookup context scopeObject locals "Qt") "quit" []
+  undefined
 
-pub def platformLogoTick context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "capturing")
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "stage") (dataValue.num 0.0))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "view") "sfxEnabled" (dataValue.bool false))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "library") "save_couch_view_style" [(dataValue.str "wheel")])
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "openPlatformWheel" [])
-    _ = (dataValue.assign context scopeObject locals "stage" (dataValue.num 300.0))
-    _ = (dataValue.assign context scopeObject locals "tick" (dataValue.num 0.0))
-  if dataValue.truthy (dataValue.sne (dataValue.lookup context scopeObject locals "stage") (dataValue.num 300.0))
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.ge (dataValue.lookup context scopeObject locals "tick") (dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "logoPlatforms") "length") (dataValue.num 2.0)))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_PLATFORM_WHEELS_READY logos=") (dataValue.lookup context scopeObject locals "tick")) (dataValue.str " sizes=1080p,720p source=hyperspin-main-menu"))])
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "quit" [])
-    return dataValue.undefined
-  dataValue.obj_put locals "platform" (dataValue.get_idx (dataValue.lookup context scopeObject locals "logoPlatforms") (dataValue.mod (dataValue.lookup context scopeObject locals "tick") (dataValue.get (dataValue.lookup context scopeObject locals "logoPlatforms") "length")))
-  dataValue.obj_put locals "small" (dataValue.ge (dataValue.lookup context scopeObject locals "tick") (dataValue.get (dataValue.lookup context scopeObject locals "logoPlatforms") "length"))
-  mut _q_t23 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "small")
-    _q_t23 = (dataValue.num 1280.0)
-  else
-    _q_t23 = (dataValue.num 1920.0)
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "width" _q_t23)
-  mut _q_t24 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "small")
-    _q_t24 = (dataValue.num 720.0)
-  else
-    _q_t24 = (dataValue.num 1080.0)
-  _ = (dataValue.set (dataValue.lookup context scopeObject locals "app") "height" _q_t24)
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "view") "focusPlatform" [(dataValue.lookup context scopeObject locals "platform")])
-  dataValue.obj_put locals "item" (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "view") "platformBrowser") "currentItem")
-  mut _q_t26 = (dataValue.lnot (dataValue.lookup context scopeObject locals "item"))
-  if not (dataValue.truthy _q_t26)
-    _q_t26 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "item") "platformName") (dataValue.lookup context scopeObject locals "platform"))
-  mut _q_t25 = _q_t26
-  if not (dataValue.truthy _q_t25)
-    _q_t25 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "item") "artworkReady"))
-  if dataValue.truthy _q_t25
-    return dataValue.undefined
-  dataValue.obj_put locals "expected" (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "library") "platform_media_url" [(dataValue.lookup context scopeObject locals "platform"), (dataValue.str "wheel-logo")]) "toString" [])
-  mut _q_t27 = (dataValue.lt (dataValue.call_method (dataValue.lookup context scopeObject locals "expected") "indexOf" [(dataValue.str "/emumovies-system-wheels/")]) (dataValue.num 0.0))
-  if not (dataValue.truthy _q_t27)
-    _q_t27 = (dataValue.sne (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "item") "source") "toString" []) (dataValue.lookup context scopeObject locals "expected"))
-  if dataValue.truthy _q_t27
-    return (dataValue.invoke context scopeObject locals "fail" [(dataValue.add (dataValue.str "Platform does not use dedicated HyperSpin artwork: ") (dataValue.lookup context scopeObject locals "platform"))])
-  _q_t28 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "style"))
-  _q_t29 = dataValue.add _q_t28 (dataValue.num 1.0)
-  _ = dataValue.assign context scopeObject locals "style" _q_t29
-  if dataValue.truthy (dataValue.lt _q_t29 (dataValue.num 5.0))
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "style" (dataValue.num 0.0))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_PLATFORM_WHEEL_RENDERED platform=") (dataValue.lookup context scopeObject locals "platform")) (dataValue.str " source=")) (dataValue.lookup context scopeObject locals "expected"))])
-  mut _q_t30 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "small")
-    _q_t30 = (dataValue.str "-720p")
-  else
-    _q_t30 = (dataValue.str "-1080p")
-  _ = (dataValue.invoke context scopeObject locals "capture" [(dataValue.add (dataValue.add (dataValue.str "system-wheel-") (dataValue.lookup context scopeObject locals "tick")) _q_t30)])
-  _q_t31 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "tick"))
-  _q_t32 = dataValue.add _q_t31 (dataValue.num 1.0)
-  _ = dataValue.assign context scopeObject locals "tick" _q_t32
-  _ = _q_t31
-  dataValue.undefined
+pub def platformLogoTick context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lookup context scopeObject locals "capturing")
+    return undefined
+  if truthy (seq (lookup context scopeObject locals "stage") (num 0.0))
+    set (lookup context scopeObject locals "view") "sfxEnabled" (bool false)
+    call_method (lookup context scopeObject locals "library") "save_couch_view_style" [(str "wheel")]
+    call_method (lookup context scopeObject locals "view") "openPlatformWheel" []
+    assign context scopeObject locals "stage" (num 300.0)
+    assign context scopeObject locals "tick" (num 0.0)
+  if truthy (sne (lookup context scopeObject locals "stage") (num 300.0))
+    return undefined
+  if truthy (ge (lookup context scopeObject locals "tick") (mul (get (lookup context scopeObject locals "logoPlatforms") "length") (num 2.0)))
+    call_method (lookup context scopeObject locals "console") "log" [(add (add (str "LUNCHPAIL_PLATFORM_WHEELS_READY logos=") (lookup context scopeObject locals "tick")) (str " sizes=1080p,720p source=hyperspin-main-menu"))]
+    call_method (lookup context scopeObject locals "Qt") "quit" []
+    return undefined
+  obj_put locals "platform" (get_idx (lookup context scopeObject locals "logoPlatforms") (mod (lookup context scopeObject locals "tick") (get (lookup context scopeObject locals "logoPlatforms") "length")))
+  obj_put locals "small" (ge (lookup context scopeObject locals "tick") (get (lookup context scopeObject locals "logoPlatforms") "length"))
+  value23 = if truthy (lookup context scopeObject locals "small") then (num 1280.0) else (num 1920.0)
+  set (lookup context scopeObject locals "app") "width" value23
+  value24 = if truthy (lookup context scopeObject locals "small") then (num 720.0) else (num 1080.0)
+  set (lookup context scopeObject locals "app") "height" value24
+  call_method (lookup context scopeObject locals "view") "focusPlatform" [(lookup context scopeObject locals "platform")]
+  obj_put locals "item" (get (get (lookup context scopeObject locals "view") "platformBrowser") "currentItem")
+  mut value26 = (lnot (lookup context scopeObject locals "item"))
+  if not (truthy value26)
+    value26 = (sne (get (lookup context scopeObject locals "item") "platformName") (lookup context scopeObject locals "platform"))
+  mut value25 = value26
+  if not (truthy value25)
+    value25 = (lnot (get (lookup context scopeObject locals "item") "artworkReady"))
+  if truthy value25
+    return undefined
+  obj_put locals "expected" (call_method (call_method (lookup context scopeObject locals "library") "platform_media_url" [(lookup context scopeObject locals "platform"), (str "wheel-logo")]) "toString" [])
+  mut value27 = (lt (call_method (lookup context scopeObject locals "expected") "indexOf" [(str "/emumovies-system-wheels/")]) (num 0.0))
+  if not (truthy value27)
+    value27 = (sne (call_method (get (lookup context scopeObject locals "item") "source") "toString" []) (lookup context scopeObject locals "expected"))
+  if truthy value27
+    return (invoke context scopeObject locals "fail" [(add (str "Platform does not use dedicated HyperSpin artwork: ") (lookup context scopeObject locals "platform"))])
+  value28 = num (to_num (lookup context scopeObject locals "style"))
+  value29 = add value28 (num 1.0)
+  assign context scopeObject locals "style" value29
+  if truthy (lt value29 (num 5.0))
+    return undefined
+  assign context scopeObject locals "style" (num 0.0)
+  call_method (lookup context scopeObject locals "console") "log" [(add (add (add (str "LUNCHPAIL_PLATFORM_WHEEL_RENDERED platform=") (lookup context scopeObject locals "platform")) (str " source=")) (lookup context scopeObject locals "expected"))]
+  value30 = if truthy (lookup context scopeObject locals "small") then (str "-720p") else (str "-1080p")
+  invoke context scopeObject locals "capture" [(add (add (str "system-wheel-") (lookup context scopeObject locals "tick")) value30)]
+  value31 = num (to_num (lookup context scopeObject locals "tick"))
+  value32 = add value31 (num 1.0)
+  assign context scopeObject locals "tick" value32
+  undefined
 
 pub def buildCouchHoverProbe_sourceComponent buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "CouchHoverProbe"
-    ui.live "app" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "probe") "app")
-    ui.live "view" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "probe") "view")
-    ui.live "library" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "probe") "library")
+  CouchHoverProbe
+    app: get (ui.lookup s "probe") "app"
+    view: get (ui.lookup s "probe") "view"
+    library: get (ui.lookup s "probe") "library"
 
-pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t37 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "ready"))
-  if not (dataValue.truthy _q_t37)
-    _q_t37 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "loading")
-  mut _q_t36 = _q_t37
-  if not (dataValue.truthy _q_t36)
-    _q_t36 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "filtering")
-  mut _q_t35 = _q_t36
-  if not (dataValue.truthy _q_t35)
-    _q_t35 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "active"))
-  if dataValue.truthy _q_t35
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "probe") "platformLogoCheck")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "platformLogoTick" [])
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "probe") "wheelCheck")
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "wheelTick" [])
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 0.0))
-    mut _q_t38 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "selectedGameId"))
-    if not (dataValue.truthy _q_t38)
-      _q_t38 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "browsing") "description"))
-    if dataValue.truthy _q_t38
-      return dataValue.undefined
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "originalDetailsId" (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "details") "game_id"))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.str "wheel")])
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 10.0))
-    _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  mut value37 = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready"))
+  if not (truthy value37)
+    value37 = (get (get (lookup context scopeObject locals "probe") "library") "loading")
+  mut value36 = value37
+  if not (truthy value36)
+    value36 = (get (get (lookup context scopeObject locals "probe") "library") "filtering")
+  mut value35 = value36
+  if not (truthy value35)
+    value35 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "active"))
+  if truthy value35
+    return undefined
+  if truthy (get (lookup context scopeObject locals "probe") "platformLogoCheck")
+    call_method (lookup context scopeObject locals "probe") "platformLogoTick" []
+    return undefined
+  if truthy (get (lookup context scopeObject locals "probe") "wheelCheck")
+    call_method (lookup context scopeObject locals "probe") "wheelTick" []
+    return undefined
+  if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 0.0))
+    mut value38 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "selectedGameId"))
+    if not (truthy value38)
+      value38 = (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "browsing") "description"))
+    if truthy value38
+      return undefined
+    set (lookup context scopeObject locals "probe") "originalDetailsId" (get (get (lookup context scopeObject locals "probe") "details") "game_id")
+    call_method (lookup context scopeObject locals "probe") "capture" [(str "wheel")]
+    set (lookup context scopeObject locals "probe") "stage" (num 10.0)
+    set (lookup context scopeObject locals "probe") "tick" (num 0.0)
   else
-    if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 10.0))
-      _q_t41 = (dataValue.lookup context scopeObject locals "probe")
-      _q_t39 = dataValue.num (dataValue.to_num (dataValue.get _q_t41 "tick"))
-      _q_t40 = dataValue.add _q_t39 (dataValue.num 1.0)
-      _ = dataValue.set _q_t41 "tick" _q_t40
-      if dataValue.truthy (dataValue.lt _q_t40 (dataValue.num 5.0))
-        return dataValue.undefined
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 1.0))
-      _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+    if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 10.0))
+      value41 = (lookup context scopeObject locals "probe")
+      value39 = num (to_num (get value41 "tick"))
+      value40 = add value39 (num 1.0)
+      set value41 "tick" value40
+      if truthy (lt value40 (num 5.0))
+        return undefined
+      set (lookup context scopeObject locals "probe") "stage" (num 1.0)
+      set (lookup context scopeObject locals "probe") "tick" (num 0.0)
     else
-      if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 1.0))
-        if dataValue.truthy (dataValue.sne (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "details") "game_id") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "originalDetailsId"))
-          return (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Browsing loaded full game details")])
-        mut _q_t42 = dataValue.undefined
-        if dataValue.truthy (dataValue.lt (dataValue.get (dataValue.lookup context scopeObject locals "probe") "tick") (dataValue.num 8.0))
-          _q_t42 = (dataValue.num 1.0)
+      if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 1.0))
+        if truthy (sne (get (get (lookup context scopeObject locals "probe") "details") "game_id") (get (lookup context scopeObject locals "probe") "originalDetailsId"))
+          return (call_method (lookup context scopeObject locals "probe") "fail" [(str "Browsing loaded full game details")])
+        value42 = if truthy (lt (get (lookup context scopeObject locals "probe") "tick") (num 8.0)) then (num 1.0) else (neg (num 1.0))
+        call_method (get (lookup context scopeObject locals "probe") "view") "moveShelf" [value42]
+        value45 = (lookup context scopeObject locals "probe")
+        value43 = num (to_num (get value45 "tick"))
+        value44 = add value43 (num 1.0)
+        set value45 "tick" value44
+        if truthy (lt value44 (num 16.0))
+          return undefined
+        onResult4 = fn (inputs4:Call) -> Value
+          callbackScope4 = childScope locals
+          obj_put callbackScope4 "a" (arg inputs4.args 0)
+          obj_put callbackScope4 "b" (arg inputs4.args 1)
+          (sub (lookup context scopeObject callbackScope4 "a") (lookup context scopeObject callbackScope4 "b"))
+        obj_put locals "sorted" (call_method (call_method (get (lookup context scopeObject locals "probe") "samples") "slice" []) "sort" [(fun "" onResult4)])
+        call_method (lookup context scopeObject locals "console") "log" [(add (add (add (add (add (add (add (str "LUNCHPAIL_COUCH_FRAME_TIMES ") (get_idx (get (lookup context scopeObject locals "probe") "styles") (get (lookup context scopeObject locals "probe") "style"))) (str " count=")) (get (lookup context scopeObject locals "sorted") "length")) (str " p95_ms=")) (get_idx (lookup context scopeObject locals "sorted") (call_method (lookup context scopeObject locals "Math") "floor" [(mul (get (lookup context scopeObject locals "sorted") "length") (num 0.95))]))) (str " max_ms=")) (get_idx (lookup context scopeObject locals "sorted") (sub (get (lookup context scopeObject locals "sorted") "length") (num 1.0))))]
+        set (lookup context scopeObject locals "probe") "samples" (arr [])
+        set (lookup context scopeObject locals "probe") "tick" (num 0.0)
+        value48 = (lookup context scopeObject locals "probe")
+        value46 = num (to_num (get value48 "style"))
+        value47 = add value46 (num 1.0)
+        set value48 "style" value47
+        if truthy (lt value47 (get (get (lookup context scopeObject locals "probe") "styles") "length"))
+          call_method (get (lookup context scopeObject locals "probe") "library") "save_couch_view_style" [(get_idx (get (lookup context scopeObject locals "probe") "styles") (get (lookup context scopeObject locals "probe") "style"))]
         else
-          _q_t42 = (dataValue.neg (dataValue.num 1.0))
-        _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "moveShelf" [_q_t42])
-        _q_t45 = (dataValue.lookup context scopeObject locals "probe")
-        _q_t43 = dataValue.num (dataValue.to_num (dataValue.get _q_t45 "tick"))
-        _q_t44 = dataValue.add _q_t43 (dataValue.num 1.0)
-        _ = dataValue.set _q_t45 "tick" _q_t44
-        if dataValue.truthy (dataValue.lt _q_t44 (dataValue.num 16.0))
-          return dataValue.undefined
-        onResult4 = fn (inputs4:dataValue.Call) -> dataValue.Value
-          callbackScope4 = dataValue.childScope locals
-          dataValue.obj_put callbackScope4 "a" (dataValue.arg inputs4.args 0)
-          dataValue.obj_put callbackScope4 "b" (dataValue.arg inputs4.args 1)
-          (dataValue.sub (dataValue.lookup context scopeObject callbackScope4 "a") (dataValue.lookup context scopeObject callbackScope4 "b"))
-        dataValue.obj_put locals "sorted" (dataValue.call_method (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "samples") "slice" []) "sort" [(dataValue.fun "" onResult4)])
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_COUCH_FRAME_TIMES ") (dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "probe") "styles") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "style"))) (dataValue.str " count=")) (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length")) (dataValue.str " p95_ms=")) (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 0.95))]))) (dataValue.str " max_ms=")) (dataValue.get_idx (dataValue.lookup context scopeObject locals "sorted") (dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "sorted") "length") (dataValue.num 1.0))))])
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "samples" (dataValue.arr []))
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
-        _q_t48 = (dataValue.lookup context scopeObject locals "probe")
-        _q_t46 = dataValue.num (dataValue.to_num (dataValue.get _q_t48 "style"))
-        _q_t47 = dataValue.add _q_t46 (dataValue.num 1.0)
-        _ = dataValue.set _q_t48 "style" _q_t47
-        if dataValue.truthy (dataValue.lt _q_t47 (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "styles") "length"))
-          _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "save_couch_view_style" [(dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "probe") "styles") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "style"))])
-        else
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 2.0))
-          _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "library") "save_couch_view_style" [(dataValue.str "wheel")])
-          _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "focusGameById" [(dataValue.str "9697a5eb-e0b4-4f24-8d43-672701414ee7")])
+          set (lookup context scopeObject locals "probe") "stage" (num 2.0)
+          call_method (get (lookup context scopeObject locals "probe") "library") "save_couch_view_style" [(str "wheel")]
+          call_method (get (lookup context scopeObject locals "probe") "view") "focusGameById" [(str "9697a5eb-e0b4-4f24-8d43-672701414ee7")]
       else
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 2.0))
-          _q_t51 = (dataValue.lookup context scopeObject locals "probe")
-          _q_t49 = dataValue.num (dataValue.to_num (dataValue.get _q_t51 "tick"))
-          _q_t50 = dataValue.add _q_t49 (dataValue.num 1.0)
-          _ = dataValue.set _q_t51 "tick" _q_t50
-          if dataValue.truthy (dataValue.lt _q_t50 (dataValue.num 5.0))
-            return dataValue.undefined
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.str "logo-wheel")])
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 20.0))
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+        if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 2.0))
+          value51 = (lookup context scopeObject locals "probe")
+          value49 = num (to_num (get value51 "tick"))
+          value50 = add value49 (num 1.0)
+          set value51 "tick" value50
+          if truthy (lt value50 (num 5.0))
+            return undefined
+          call_method (lookup context scopeObject locals "probe") "capture" [(str "logo-wheel")]
+          set (lookup context scopeObject locals "probe") "stage" (num 20.0)
+          set (lookup context scopeObject locals "probe") "tick" (num 0.0)
         else
-          if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 20.0))
-            _q_t54 = (dataValue.lookup context scopeObject locals "probe")
-            _q_t52 = dataValue.num (dataValue.to_num (dataValue.get _q_t54 "tick"))
-            _q_t53 = dataValue.add _q_t52 (dataValue.num 1.0)
-            _ = dataValue.set _q_t54 "tick" _q_t53
-            if dataValue.truthy (dataValue.lt _q_t53 (dataValue.num 3.0))
-              return dataValue.undefined
-            _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "requestDetails" [])
-            _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 3.0))
-            _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+          if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 20.0))
+            value54 = (lookup context scopeObject locals "probe")
+            value52 = num (to_num (get value54 "tick"))
+            value53 = add value52 (num 1.0)
+            set value54 "tick" value53
+            if truthy (lt value53 (num 3.0))
+              return undefined
+            call_method (get (lookup context scopeObject locals "probe") "view") "requestDetails" []
+            set (lookup context scopeObject locals "probe") "stage" (num 3.0)
+            set (lookup context scopeObject locals "probe") "tick" (num 0.0)
           else
-            if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 3.0))
-              mut _q_t55 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "details") "loading")
-              if not (dataValue.truthy _q_t55)
-                _q_t55 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "detailsCurrent"))
-              if dataValue.truthy _q_t55
-                return dataValue.undefined
-              _q_t58 = (dataValue.lookup context scopeObject locals "probe")
-              _q_t56 = dataValue.num (dataValue.to_num (dataValue.get _q_t58 "tick"))
-              _q_t57 = dataValue.add _q_t56 (dataValue.num 1.0)
-              _ = dataValue.set _q_t58 "tick" _q_t57
-              if dataValue.truthy (dataValue.lt _q_t57 (dataValue.num 5.0))
-                return dataValue.undefined
-              mut _q_t59 = (dataValue.lnot (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "overlayOpen"))
-              if not (dataValue.truthy _q_t59)
-                _q_t59 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "couchWorkspace")
-              if dataValue.truthy _q_t59
-                return (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.str "Details did not open in the native couch page")])
-              _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.str "details")])
-              _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 4.0))
-              _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+            if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 3.0))
+              mut value55 = (get (get (lookup context scopeObject locals "probe") "details") "loading")
+              if not (truthy value55)
+                value55 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "detailsCurrent"))
+              if truthy value55
+                return undefined
+              value58 = (lookup context scopeObject locals "probe")
+              value56 = num (to_num (get value58 "tick"))
+              value57 = add value56 (num 1.0)
+              set value58 "tick" value57
+              if truthy (lt value57 (num 5.0))
+                return undefined
+              mut value59 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "overlayOpen"))
+              if not (truthy value59)
+                value59 = (get (get (lookup context scopeObject locals "probe") "app") "couchWorkspace")
+              if truthy value59
+                return (call_method (lookup context scopeObject locals "probe") "fail" [(str "Details did not open in the native couch page")])
+              call_method (lookup context scopeObject locals "probe") "capture" [(str "details")]
+              set (lookup context scopeObject locals "probe") "stage" (num 4.0)
+              set (lookup context scopeObject locals "probe") "tick" (num 0.0)
             else
-              if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 4.0))
-                if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "tick") (dataValue.num 1.0))
-                  _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "handleNavigation" [(dataValue.str "page_right")])
-                _q_t62 = (dataValue.lookup context scopeObject locals "probe")
-                _q_t60 = dataValue.num (dataValue.to_num (dataValue.get _q_t62 "tick"))
-                _q_t61 = dataValue.add _q_t60 (dataValue.num 1.0)
-                _ = dataValue.set _q_t62 "tick" _q_t61
-                if dataValue.truthy (dataValue.lt _q_t61 (dataValue.num 3.0))
-                  return dataValue.undefined
-                _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "capture" [(dataValue.str "tools")])
-                _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "stage" (dataValue.num 5.0))
-                _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
+              if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 4.0))
+                if truthy (seq (get (lookup context scopeObject locals "probe") "tick") (num 1.0))
+                  call_method (get (lookup context scopeObject locals "probe") "view") "handleNavigation" [(str "page_right")]
+                value62 = (lookup context scopeObject locals "probe")
+                value60 = num (to_num (get value62 "tick"))
+                value61 = add value60 (num 1.0)
+                set value62 "tick" value61
+                if truthy (lt value61 (num 3.0))
+                  return undefined
+                call_method (lookup context scopeObject locals "probe") "capture" [(str "tools")]
+                set (lookup context scopeObject locals "probe") "stage" (num 5.0)
+                set (lookup context scopeObject locals "probe") "tick" (num 0.0)
               else
-                if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage") (dataValue.num 5.0))
-                  if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "probe") "tick") (dataValue.num 0.0))
-                    _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "openCouchGameTool" [(dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "probe") "toolSections") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "toolIndex"))])
-                  _q_t65 = (dataValue.lookup context scopeObject locals "probe")
-                  _q_t63 = dataValue.num (dataValue.to_num (dataValue.get _q_t65 "tick"))
-                  _q_t64 = dataValue.add _q_t63 (dataValue.num 1.0)
-                  _ = dataValue.set _q_t65 "tick" _q_t64
-                  if dataValue.truthy (dataValue.lt _q_t64 (dataValue.num 5.0))
-                    return dataValue.undefined
-                  _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "app") "closeCouchGameTool" [])
-                  _ = (dataValue.set (dataValue.lookup context scopeObject locals "probe") "tick" (dataValue.num 0.0))
-                  _q_t68 = (dataValue.lookup context scopeObject locals "probe")
-                  _q_t66 = dataValue.num (dataValue.to_num (dataValue.get _q_t68 "toolIndex"))
-                  _q_t67 = dataValue.add _q_t66 (dataValue.num 1.0)
-                  _ = dataValue.set _q_t68 "toolIndex" _q_t67
-                  if dataValue.truthy (dataValue.lt _q_t67 (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "toolSections") "length"))
-                    return dataValue.undefined
-                  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "log" [(dataValue.add (dataValue.add (dataValue.add (dataValue.str "LUNCHPAIL_COUCH_SMOOTHNESS_READY previews=") (dataValue.get (dataValue.get (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "view") "browsing") "description") "length")) (dataValue.str " title=")) (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "probe") "details") "title"))])
-                  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "quit" [])
-  dataValue.undefined
+                if truthy (seq (get (lookup context scopeObject locals "probe") "stage") (num 5.0))
+                  if truthy (seq (get (lookup context scopeObject locals "probe") "tick") (num 0.0))
+                    call_method (get (lookup context scopeObject locals "probe") "app") "openCouchGameTool" [(get_idx (get (lookup context scopeObject locals "probe") "toolSections") (get (lookup context scopeObject locals "probe") "toolIndex"))]
+                  value65 = (lookup context scopeObject locals "probe")
+                  value63 = num (to_num (get value65 "tick"))
+                  value64 = add value63 (num 1.0)
+                  set value65 "tick" value64
+                  if truthy (lt value64 (num 5.0))
+                    return undefined
+                  call_method (get (lookup context scopeObject locals "probe") "app") "closeCouchGameTool" []
+                  set (lookup context scopeObject locals "probe") "tick" (num 0.0)
+                  value68 = (lookup context scopeObject locals "probe")
+                  value66 = num (to_num (get value68 "toolIndex"))
+                  value67 = add value66 (num 1.0)
+                  set value68 "toolIndex" value67
+                  if truthy (lt value67 (get (get (lookup context scopeObject locals "probe") "toolSections") "length"))
+                    return undefined
+                  call_method (lookup context scopeObject locals "console") "log" [(add (add (add (str "LUNCHPAIL_COUCH_SMOOTHNESS_READY previews=") (get (get (get (get (lookup context scopeObject locals "probe") "view") "browsing") "description") "length")) (str " title=")) (get (get (lookup context scopeObject locals "probe") "details") "title"))]
+                  call_method (lookup context scopeObject locals "Qt") "quit" []
+  undefined
 
 pub def build_CouchPerformanceProbe buildRequest:ui_core.BuildReq -> i64
   ui.mount "CouchPerformanceProbe" buildRequest view2
 
 def view2 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "probe"
-    ui.property "app" "var" (dataValue.undefined)
-    ui.property "library" "var" (dataValue.undefined)
-    ui.property "details" "var" (dataValue.undefined)
-    ui.property "view" "var" (dataValue.undefined)
-    ui.property "stage" "int" (dataValue.num 0.0)
-    ui.property "tick" "int" (dataValue.num 0.0)
-    ui.property "style" "int" (dataValue.num 0.0)
-    ui.property "samples" "var" (dataValue.undefined)
-    ui.property "originalDetailsId" "string" (dataValue.str "")
-    ui.property "styles" "var" (dataValue.undefined)
-    ui.property "toolSections" "var" (dataValue.undefined)
-    ui.property "toolIndex" "int" (dataValue.num 0.0)
-    ui.readonly "wheelCheck" "bool" (dataValue.bool false)
-    ui.readonly "hoverCheck" "bool" (dataValue.bool false)
-    ui.readonly "platformLogoCheck" "bool" (dataValue.bool false)
-    ui.readonly "logoPlatforms" "var" (dataValue.undefined)
-    ui.property "capturing" "bool" (dataValue.bool false)
-    ui.readonly "mario" "string" (dataValue.str "")
+  Item
+    @id probe
+    @property app: var = (undefined)
+    @property library: var = (undefined)
+    @property details: var = (undefined)
+    @property view: var = (undefined)
+    @property stage: int = (num 0.0)
+    @property tick: int = (num 0.0)
+    @property style: int = (num 0.0)
+    @property samples: var = (undefined)
+    @property originalDetailsId: string = (str "")
+    @property styles: var = (undefined)
+    @property toolSections: var = (undefined)
+    @property toolIndex: int = (num 0.0)
+    @readonly wheelCheck: bool = (bool false)
+    @readonly hoverCheck: bool = (bool false)
+    @readonly platformLogoCheck: bool = (bool false)
+    @readonly logoPlatforms: var = (undefined)
+    @property capturing: bool = (bool false)
+    @readonly mario: string = (str "")
     ui.method "fail" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "message" (dataValue.arg arguments 0)
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "console") "error" [(dataValue.add (dataValue.str "LUNCHPAIL_COUCH_SMOOTHNESS_FAILED ") (dataValue.lookup context scopeObject locals "message"))])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "exit" [(dataValue.num 2.0)])
-      dataValue.undefined
+      locals = rootScope
+      obj_put locals "message" (arg arguments 0)
+      call_method (lookup context scopeObject locals "console") "error" [(add (str "LUNCHPAIL_COUCH_SMOOTHNESS_FAILED ") (lookup context scopeObject locals "message"))]
+      call_method (lookup context scopeObject locals "Qt") "exit" [(num 2.0)]
+      undefined
     ui.method "capture" capture
     ui.method "reportWheelFrames" reportWheelFrames
     ui.method "wheelTick" wheelTick
     ui.method "platformLogoTick" platformLogoTick
-    ui.num "stage" 0.0
-    ui.num "tick" 0.0
-    ui.num "style" 0.0
-    ui.live "samples" (fn (s:ui.Scope) -> ui.Value = dataValue.arr [])
-    ui.text "originalDetailsId" ""
-    ui.live "styles" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(dataValue.str "wheel"), (dataValue.str "shelf"), (dataValue.str "wall"), (dataValue.str "album")])
-    ui.live "toolSections" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(dataValue.str "display"), (dataValue.str "mods"), (dataValue.str "achievements"), (dataValue.str "files")])
-    ui.num "toolIndex" 0.0
-    ui.live "wheelCheck" fn (s:ui.Scope) -> ui.Value
-      (dataValue.seq (dataValue.call_method (ui.lookup s "app") "argumentValue" [(dataValue.str "--hyperspin-wheel-check")]) (dataValue.str "true"))
-    ui.live "hoverCheck" fn (s:ui.Scope) -> ui.Value
-      (dataValue.seq (dataValue.call_method (ui.lookup s "app") "argumentValue" [(dataValue.str "--couch-hover-check")]) (dataValue.str "true"))
-    ui.live "platformLogoCheck" fn (s:ui.Scope) -> ui.Value
-      (dataValue.seq (dataValue.call_method (ui.lookup s "app") "argumentValue" [(dataValue.str "--platform-logo-check")]) (dataValue.str "true"))
-    ui.live "logoPlatforms" fn (s:ui.Scope) -> ui.Value
-      (dataValue.arr [(dataValue.str "Atari 800"), (dataValue.str "Nintendo Entertainment System"), (dataValue.str "Nintendo 64"), (dataValue.str "Sony Playstation")])
-    ui.flag "capturing" false
-    ui.text "mario" "9697a5eb-e0b4-4f24-8d43-672701414ee7"
-    ui.Widget "Loader"
-      ui.live "active" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "probe") "hoverCheck")
+    stage: 0.0
+    tick: 0.0
+    style: 0.0
+    samples: arr []
+    originalDetailsId: ""
+    styles:
+      (arr [(str "wheel"), (str "shelf"), (str "wall"), (str "album")])
+    toolSections:
+      (arr [(str "display"), (str "mods"), (str "achievements"), (str "files")])
+    toolIndex: 0.0
+    wheelCheck:
+      (seq (call_method (ui.lookup s "app") "argumentValue" [(str "--hyperspin-wheel-check")]) (str "true"))
+    hoverCheck:
+      (seq (call_method (ui.lookup s "app") "argumentValue" [(str "--couch-hover-check")]) (str "true"))
+    platformLogoCheck:
+      (seq (call_method (ui.lookup s "app") "argumentValue" [(str "--platform-logo-check")]) (str "true"))
+    logoPlatforms:
+      (arr [(str "Atari 800"), (str "Nintendo Entertainment System"), (str "Nintendo 64"), (str "Sony Playstation")])
+    capturing: false
+    mario: "9697a5eb-e0b4-4f24-8d43-672701414ee7"
+    Loader
+      active: get (ui.lookup s "probe") "hoverCheck"
       ui.delegate "sourceComponent" "CouchHoverProbe" buildCouchHoverProbe_sourceComponent
-    ui.Widget "FrameAnimation"
-      ui.live "running" fn (s:ui.Scope) -> ui.Value
-        mut _q_t33 = (dataValue.seq (dataValue.get (ui.lookup s "probe") "stage") (dataValue.num 1.0))
-        if not (dataValue.truthy _q_t33)
-          _q_t33 = (dataValue.ge (dataValue.call_method (dataValue.arr [(dataValue.num 203.0), (dataValue.num 205.0), (dataValue.num 207.0)]) "indexOf" [(dataValue.get (ui.lookup s "probe") "stage")]) (dataValue.num 0.0))
-        _q_t33
+    FrameAnimation
+      running:
+        mut value33 = (seq (get (ui.lookup s "probe") "stage") (num 1.0))
+        if not (truthy value33)
+          value33 = (ge (call_method (arr [(num 203.0), (num 205.0), (num 207.0)]) "indexOf" [(get (ui.lookup s "probe") "stage")]) (num 0.0))
+        value33
       ui.on "triggered" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "probe") "samples") "push" [(dataValue.mul (dataValue.lookup context scopeObject locals "frameTime") (dataValue.num 1000.0))])
-        dataValue.undefined
-    ui.Widget "Timer"
-      ui.live "interval" fn (s:ui.Scope) -> ui.Value
-        mut _q_t34 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "probe") "wheelCheck")
-          _q_t34 = (dataValue.num 100.0)
-        else
-          _q_t34 = (dataValue.num 200.0)
-        _q_t34
-      ui.flag "repeat" true
-      ui.live "running" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "probe") "hoverCheck"))
+        locals = rootScope
+        call_method (get (lookup context scopeObject locals "probe") "samples") "push" [(mul (lookup context scopeObject locals "frameTime") (num 1000.0))]
+        undefined
+    Timer
+      interval:
+        value34 = if truthy (get (ui.lookup s "probe") "wheelCheck") then (num 100.0) else (num 200.0)
+        value34
+      repeat: true
+      running: lnot (get (ui.lookup s "probe") "hoverCheck")
       ui.on "triggered" Timer_triggered
-    ui.Widget "Timer"
-      ui.live "interval" fn (s:ui.Scope) -> ui.Value
-        mut _q_t69 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "probe") "wheelCheck")
-          _q_t69 = (dataValue.num 120000.0)
-        else
-          _q_t69 = (dataValue.num 60000.0)
-        _q_t69
-      ui.live "running" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "probe") "hoverCheck"))
+    Timer
+      interval:
+        value69 = if truthy (get (ui.lookup s "probe") "wheelCheck") then (num 120000.0) else (num 60000.0)
+        value69
+      running: lnot (get (ui.lookup s "probe") "hoverCheck")
       ui.on "triggered" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "probe") "fail" [(dataValue.add (dataValue.str "Timed out at stage ") (dataValue.get (dataValue.lookup context scopeObject locals "probe") "stage"))])
-        dataValue.undefined
+        locals = rootScope
+        call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Timed out at stage ") (get (lookup context scopeObject locals "probe") "stage"))]
+        undefined
 
 pub def register -> ()
   ui_items.init

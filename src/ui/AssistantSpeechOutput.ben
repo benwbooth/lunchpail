@@ -1,172 +1,166 @@
+from ui_values import orDefault
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Object, Value, childScope, obj_put, arg, get, lookup, truthy
+from ui_values import str, seq, rootScope, is_undef, bool, lnot, sne, call_method
+from ui_values import undefined, assign, fun, Call, set, add, invoke, new_obj
+from ui_values import object, arr, num
 
 
-pub def output_refreshVoicesCallback2 context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "v" (dataValue.arg arguments 0)
-  mut _q_t0 = (dataValue.get (dataValue.lookup context scopeObject locals "config") "voice")
-  if not (dataValue.truthy _q_t0)
-    _q_t0 = (dataValue.str "")
-  (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "v") "name") _q_t0)
+pub def output_refreshVoicesCallback2 context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "v" (arg arguments 0)
+  value0 = orDefault (get (lookup context scopeObject locals "config") "voice") (str "")
+  (seq (get (lookup context scopeObject locals "v") "name") value0)
 
-pub def say context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "text" (dataValue.arg arguments 0)
-  mut _q_t1 = (dataValue.arg arguments 1)
-  if dataValue.is_undef _q_t1
-    _q_t1 = (dataValue.bool false)
-  dataValue.obj_put locals "preview" _q_t1
-  mut _q_t3 = (dataValue.lnot (dataValue.lookup context scopeObject locals "allowed"))
-  if not (dataValue.truthy _q_t3)
-    mut _q_t4 = (dataValue.lnot (dataValue.lookup context scopeObject locals "preview"))
-    if dataValue.truthy _q_t4
-      _q_t4 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "config") "spoken_replies") (dataValue.bool true))
-    _q_t3 = _q_t4
-  mut _q_t2 = _q_t3
-  if not (dataValue.truthy _q_t2)
-    _q_t2 = (dataValue.lnot (dataValue.get (dataValue.call_method (dataValue.lookup context scopeObject locals "text") "trim" []) "length"))
-  if dataValue.truthy _q_t2
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "error" (dataValue.str ""))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "stop" [])
-  if dataValue.truthy (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "engines") "length"))
-    _ = (dataValue.assign context scopeObject locals "error" (dataValue.str "No system speech voice is installed. Captions remain available."))
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "queued" (dataValue.bool true))
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "startTimeout") "restart" [])
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "say" [(dataValue.lookup context scopeObject locals "text")])
-  dataValue.undefined
+pub def say context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "text" (arg arguments 0)
+  mut value1 = (arg arguments 1)
+  if is_undef value1
+    value1 = (bool false)
+  obj_put locals "preview" value1
+  mut value3 = (lnot (lookup context scopeObject locals "allowed"))
+  if not (truthy value3)
+    mut value4 = (lnot (lookup context scopeObject locals "preview"))
+    if truthy value4
+      value4 = (sne (get (lookup context scopeObject locals "config") "spoken_replies") (bool true))
+    value3 = value4
+  mut value2 = value3
+  if not (truthy value2)
+    value2 = (lnot (get (call_method (lookup context scopeObject locals "text") "trim" []) "length"))
+  if truthy value2
+    return undefined
+  assign context scopeObject locals "error" (str "")
+  call_method (lookup context scopeObject locals "tts") "stop" []
+  if truthy (lnot (get (lookup context scopeObject locals "engines") "length"))
+    assign context scopeObject locals "error" (str "No system speech voice is installed. Captions remain available.")
+    return undefined
+  assign context scopeObject locals "queued" (bool true)
+  call_method (lookup context scopeObject locals "startTimeout") "restart" []
+  call_method (lookup context scopeObject locals "tts") "say" [(lookup context scopeObject locals "text")]
+  undefined
 
 pub def build_AssistantSpeechOutput buildRequest:ui_core.BuildReq -> i64
   ui.mount "AssistantSpeechOutput" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "output"
-    ui.property "config" "var" (dataValue.undefined)
-    ui.property "allowed" "bool" (dataValue.bool false)
-    ui.property "queued" "bool" (dataValue.bool false)
-    ui.readonly "speaking" "bool" (dataValue.bool false)
-    ui.readonly "engines" "var" (dataValue.undefined)
-    ui.property "requestedEngine" "string" (dataValue.str "")
-    ui.property "voiceNames" "var" (dataValue.undefined)
-    ui.property "error" "string" (dataValue.str "")
+  Item
+    @id output
+    @property config: var = (undefined)
+    @property allowed: bool = (bool false)
+    @property queued: bool = (bool false)
+    @readonly speaking: bool = (bool false)
+    @readonly engines: var = (undefined)
+    @property requestedEngine: string = (str "")
+    @property voiceNames: var = (undefined)
+    @property error: string = (str "")
     ui.signal "finished" []
     ui.method "refreshVoices" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      dataValue.obj_put locals "voices" (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "availableVoices" [])
-      _ = (dataValue.assign context scopeObject locals "voiceNames" (dataValue.call_method (dataValue.lookup context scopeObject locals "voices") "map" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = (dataValue.get (dataValue.arg invocation.args 0) "name")))]))
-      dataValue.obj_put locals "selected" (dataValue.call_method (dataValue.lookup context scopeObject locals "voices") "find" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = output_refreshVoicesCallback2 context scopeObject locals invocation.args))])
-      if dataValue.truthy (dataValue.lookup context scopeObject locals "selected")
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "tts") "voice" (dataValue.lookup context scopeObject locals "selected"))
-      if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "tts") "state") (dataValue.get (dataValue.lookup context scopeObject locals "TextToSpeech") "Error"))
-        _ = (dataValue.assign context scopeObject locals "error" (dataValue.add (dataValue.str "Speech playback unavailable: ") (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "errorString" [])))
+      locals = rootScope
+      obj_put locals "voices" (call_method (lookup context scopeObject locals "tts") "availableVoices" [])
+      assign context scopeObject locals "voiceNames" (call_method (lookup context scopeObject locals "voices") "map" [(fun "" (fn (invocation:Call) -> Value = (get (arg invocation.args 0) "name")))])
+      obj_put locals "selected" (call_method (lookup context scopeObject locals "voices") "find" [(fun "" (fn (invocation:Call) -> Value = output_refreshVoicesCallback2 context scopeObject locals invocation.args))])
+      if truthy (lookup context scopeObject locals "selected")
+        set (lookup context scopeObject locals "tts") "voice" (lookup context scopeObject locals "selected")
+      if truthy (seq (get (lookup context scopeObject locals "tts") "state") (get (lookup context scopeObject locals "TextToSpeech") "Error"))
+        assign context scopeObject locals "error" (add (str "Speech playback unavailable: ") (call_method (lookup context scopeObject locals "tts") "errorString" []))
       else
-        if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "voices") "length")
-          _ = (dataValue.assign context scopeObject locals "error" (dataValue.str ""))
-      dataValue.undefined
+        if truthy (get (lookup context scopeObject locals "voices") "length")
+          assign context scopeObject locals "error" (str "")
+      undefined
     ui.method "say" say
     ui.method "test" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "say" [(dataValue.str "Hello! I'm Lunchpail. What would you like to play?"), (dataValue.bool true)])
-      dataValue.undefined
+      locals = rootScope
+      invoke context scopeObject locals "say" [(str "Hello! I'm Lunchpail. What would you like to play?"), (bool true)]
+      undefined
     ui.method "stop" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "queued" (dataValue.bool false))
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "startTimeout") "stop" [])
-      _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "stop" [])
-      dataValue.undefined
-    ui.live "config" fn (s:ui.Scope) -> ui.Value
-      _q_t5 = dataValue.new_obj
-      (dataValue.object _q_t5)
-    ui.flag "allowed" true
-    ui.flag "queued" false
-    ui.live "speaking" fn (s:ui.Scope) -> ui.Value
-      mut _q_t7 = (ui.lookup s "queued")
-      if not (dataValue.truthy _q_t7)
-        _q_t7 = (dataValue.seq (dataValue.get (ui.lookup s "tts") "state") (dataValue.get (ui.lookup s "TextToSpeech") "Speaking"))
-      mut _q_t6 = _q_t7
-      if not (dataValue.truthy _q_t6)
-        _q_t6 = (dataValue.seq (dataValue.get (ui.lookup s "tts") "state") (dataValue.get (ui.lookup s "TextToSpeech") "Paused"))
-      _q_t6
+      locals = rootScope
+      assign context scopeObject locals "queued" (bool false)
+      call_method (lookup context scopeObject locals "startTimeout") "stop" []
+      call_method (lookup context scopeObject locals "tts") "stop" []
+      undefined
+    config:
+      value5 = new_obj
+      (object value5)
+    allowed: true
+    queued: false
+    speaking:
+      mut value7 = (ui.lookup s "queued")
+      if not (truthy value7)
+        value7 = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Speaking"))
+      mut value6 = value7
+      if not (truthy value6)
+        value6 = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Paused"))
+      value6
     ui.bind "engines" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
-      (dataValue.call_method (dataValue.call_method (dataValue.lookup context scopeObject locals "tts") "availableEngines" []) "filter" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = (dataValue.sne (dataValue.arg invocation.args 0) (dataValue.str "mock"))))])
-    ui.text "requestedEngine" ""
-    ui.live "voiceNames" (fn (s:ui.Scope) -> ui.Value = dataValue.arr [])
-    ui.text "error" ""
+      locals = rootScope
+      (call_method (call_method (lookup context scopeObject locals "tts") "availableEngines" []) "filter" [(fun "" (fn (invocation:Call) -> Value = (sne (arg invocation.args 0) (str "mock"))))])
+    requestedEngine: ""
+    voiceNames: arr []
+    error: ""
     ui.on "allowedChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "allowed"))
-        _ = (dataValue.invoke context scopeObject locals "stop" [])
-      dataValue.undefined
+      locals = rootScope
+      if truthy (lnot (lookup context scopeObject locals "allowed"))
+        invoke context scopeObject locals "stop" []
+      undefined
     ui.on "configChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      mut _q_t8 = (dataValue.get (dataValue.lookup context scopeObject locals "config") "voice_engine")
-      if not (dataValue.truthy _q_t8)
-        _q_t8 = (dataValue.str "")
-      dataValue.obj_put locals "desired" _q_t8
-      if dataValue.truthy (dataValue.sne (dataValue.lookup context scopeObject locals "desired") (dataValue.lookup context scopeObject locals "requestedEngine"))
-        _ = (dataValue.assign context scopeObject locals "requestedEngine" (dataValue.lookup context scopeObject locals "desired"))
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "tts") "engine" (dataValue.lookup context scopeObject locals "desired"))
-      _ = (dataValue.invoke context scopeObject locals "refreshVoices" [])
-      if dataValue.truthy (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "config") "spoken_replies") (dataValue.bool true))
-        _ = (dataValue.invoke context scopeObject locals "stop" [])
-      dataValue.undefined
+      locals = rootScope
+      value8 = orDefault (get (lookup context scopeObject locals "config") "voice_engine") (str "")
+      obj_put locals "desired" value8
+      if truthy (sne (lookup context scopeObject locals "desired") (lookup context scopeObject locals "requestedEngine"))
+        assign context scopeObject locals "requestedEngine" (lookup context scopeObject locals "desired")
+        set (lookup context scopeObject locals "tts") "engine" (lookup context scopeObject locals "desired")
+      invoke context scopeObject locals "refreshVoices" []
+      if truthy (sne (get (lookup context scopeObject locals "config") "spoken_replies") (bool true))
+        invoke context scopeObject locals "stop" []
+      undefined
     ui.on "completed" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "refreshVoices" [])
-      dataValue.undefined
-    ui.Widget "Timer"
-      ui.id "startTimeout"
-      ui.num "interval" 4000.0
+      locals = rootScope
+      invoke context scopeObject locals "refreshVoices" []
+      undefined
+    Timer
+      @id startTimeout
+      interval: 4000.0
       ui.on "triggered" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "output") "queued" (dataValue.bool false))
-        if dataValue.truthy (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject locals "tts") "state") (dataValue.get (dataValue.lookup context scopeObject locals "TextToSpeech") "Speaking"))
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "output") "error" (dataValue.str "System voice did not start. Choose another voice or check your speech service."))
-        dataValue.undefined
-    ui.Widget "TextToSpeech"
-      ui.id "tts"
-      ui.live "rate" fn (s:ui.Scope) -> ui.Value
-        mut _q_t9 = (dataValue.get (dataValue.get (ui.lookup s "output") "config") "voice_rate")
-        if not (dataValue.truthy _q_t9)
-          _q_t9 = (dataValue.num 0.0)
-        _q_t9
-      ui.live "volume" fn (s:ui.Scope) -> ui.Value
-        mut _q_t10 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (dataValue.get (dataValue.get (ui.lookup s "output") "config") "voice_volume") dataValue.undefined)
-          _q_t10 = (dataValue.num 0.85)
-        else
-          _q_t10 = (dataValue.get (dataValue.get (ui.lookup s "output") "config") "voice_volume")
-        _q_t10
-      ui.action "engineChanged" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "output") "refreshVoices" []))
+        locals = rootScope
+        set (lookup context scopeObject locals "output") "queued" (bool false)
+        if truthy (sne (get (lookup context scopeObject locals "tts") "state") (get (lookup context scopeObject locals "TextToSpeech") "Speaking"))
+          set (lookup context scopeObject locals "output") "error" (str "System voice did not start. Choose another voice or check your speech service.")
+        undefined
+    TextToSpeech
+      @id tts
+      rate:
+        value9 = orDefault (get (get (ui.lookup s "output") "config") "voice_rate") (num 0.0)
+        value9
+      volume:
+        value10 = if truthy (seq (get (get (ui.lookup s "output") "config") "voice_volume") undefined) then (num 0.85) else (get (get (ui.lookup s "output") "config") "voice_volume")
+        value10
+      ui.action "engineChanged" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "output") "refreshVoices" []))
       ui.on "stateChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        dataValue.obj_put locals "state" (dataValue.arg arguments 0)
-        if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "state") (dataValue.get (dataValue.lookup context scopeObject locals "TextToSpeech") "Ready"))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "output") "refreshVoices" [])
-        if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "state") (dataValue.get (dataValue.lookup context scopeObject locals "TextToSpeech") "Speaking"))
-          _ = (dataValue.set (dataValue.lookup context scopeObject locals "output") "queued" (dataValue.bool false))
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "startTimeout") "stop" [])
-        mut _q_t11 = (dataValue.seq (dataValue.lookup context scopeObject locals "state") (dataValue.get (dataValue.lookup context scopeObject locals "TextToSpeech") "Ready"))
-        if dataValue.truthy _q_t11
-          _q_t11 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "output") "queued"))
-        if dataValue.truthy _q_t11
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "output") "finished" [])
-        dataValue.undefined
+        locals = rootScope
+        obj_put locals "state" (arg arguments 0)
+        if truthy (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Ready"))
+          call_method (lookup context scopeObject locals "output") "refreshVoices" []
+        if truthy (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Speaking"))
+          set (lookup context scopeObject locals "output") "queued" (bool false)
+          call_method (lookup context scopeObject locals "startTimeout") "stop" []
+        mut value11 = (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Ready"))
+        if truthy value11
+          value11 = (lnot (get (lookup context scopeObject locals "output") "queued"))
+        if truthy value11
+          call_method (lookup context scopeObject locals "output") "finished" []
+        undefined
       ui.on "errorOccurred" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        dataValue.obj_put locals "reason" (dataValue.arg arguments 0)
-        dataValue.obj_put locals "message" (dataValue.arg arguments 1)
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "output") "queued" (dataValue.bool false))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "startTimeout") "stop" [])
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "output") "error" (dataValue.add (dataValue.str "Speech playback unavailable: ") (dataValue.lookup context scopeObject locals "message")))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "output") "finished" [])
-        dataValue.undefined
+        locals = rootScope
+        obj_put locals "reason" (arg arguments 0)
+        obj_put locals "message" (arg arguments 1)
+        set (lookup context scopeObject locals "output") "queued" (bool false)
+        call_method (lookup context scopeObject locals "startTimeout") "stop" []
+        set (lookup context scopeObject locals "output") "error" (add (str "Speech playback unavailable: ") (lookup context scopeObject locals "message"))
+        call_method (lookup context scopeObject locals "output") "finished" []
+        undefined
 
 pub def register -> ()
   ui_items.init

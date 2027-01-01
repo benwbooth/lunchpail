@@ -1,88 +1,89 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, lnot, lookup, truthy, undefined, invoke, assign
+from ui_values import bool, Call, childScope, get, call_method, set, fun, Object
 
 
-pub def check context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t2 = (dataValue.lnot (dataValue.lookup context scopeObject locals "enabled"))
-  if not (dataValue.truthy _q_t2)
-    _q_t2 = (dataValue.lnot (dataValue.lookup context scopeObject locals "ready"))
-  mut _q_t1 = _q_t2
-  if not (dataValue.truthy _q_t1)
-    _q_t1 = (dataValue.lookup context scopeObject locals "presented")
-  mut _q_t0 = _q_t1
-  if not (dataValue.truthy _q_t0)
-    _q_t0 = (dataValue.lookup context scopeObject locals "commitPending")
-  if dataValue.truthy _q_t0
-    return dataValue.undefined
-  if dataValue.truthy (dataValue.lnot (dataValue.invoke context scopeObject locals "prepare" []))
-    return dataValue.undefined
-  _ = (dataValue.assign context scopeObject locals "commitPending" (dataValue.bool true))
-  onResult1 = fn (inputs1:dataValue.Call) -> dataValue.Value
-    callbackScope1 = dataValue.childScope locals
-    _ = (dataValue.assign context scopeObject callbackScope1 "commitPending" (dataValue.bool false))
-    mut _q_t4 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "gate") "enabled"))
-    if not (dataValue.truthy _q_t4)
-      _q_t4 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "gate") "ready"))
-    mut _q_t3 = _q_t4
-    if not (dataValue.truthy _q_t3)
-      _q_t3 = (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "gate") "presented")
-    if dataValue.truthy _q_t3
-      return dataValue.undefined
-    mut _q_t6 = (dataValue.lnot (dataValue.call_method (dataValue.lookup context scopeObject callbackScope1 "gate") "prepare" []))
-    if not (dataValue.truthy _q_t6)
-      _q_t6 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "gate") "ready"))
-    mut _q_t5 = _q_t6
-    if not (dataValue.truthy _q_t5)
-      _q_t5 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "gate") "enabled"))
-    if dataValue.truthy _q_t5
-      return dataValue.undefined
-    _ = (dataValue.set (dataValue.lookup context scopeObject callbackScope1 "gate") "presented" (dataValue.bool true))
-    _ = (dataValue.call_method (dataValue.lookup context scopeObject callbackScope1 "gate") "present" [])
-    dataValue.undefined
-  _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "Qt") "callLater" [(dataValue.fun "" onResult1)])
-  dataValue.undefined
+pub def check context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  mut value2 = (lnot (lookup context scopeObject locals "enabled"))
+  if not (truthy value2)
+    value2 = (lnot (lookup context scopeObject locals "ready"))
+  mut value1 = value2
+  if not (truthy value1)
+    value1 = (lookup context scopeObject locals "presented")
+  mut value0 = value1
+  if not (truthy value0)
+    value0 = (lookup context scopeObject locals "commitPending")
+  if truthy value0
+    return undefined
+  if truthy (lnot (invoke context scopeObject locals "prepare" []))
+    return undefined
+  assign context scopeObject locals "commitPending" (bool true)
+  onResult1 = fn (inputs1:Call) -> Value
+    callbackScope1 = childScope locals
+    assign context scopeObject callbackScope1 "commitPending" (bool false)
+    mut value4 = (lnot (get (lookup context scopeObject callbackScope1 "gate") "enabled"))
+    if not (truthy value4)
+      value4 = (lnot (get (lookup context scopeObject callbackScope1 "gate") "ready"))
+    mut value3 = value4
+    if not (truthy value3)
+      value3 = (get (lookup context scopeObject callbackScope1 "gate") "presented")
+    if truthy value3
+      return undefined
+    mut value6 = (lnot (call_method (lookup context scopeObject callbackScope1 "gate") "prepare" []))
+    if not (truthy value6)
+      value6 = (lnot (get (lookup context scopeObject callbackScope1 "gate") "ready"))
+    mut value5 = value6
+    if not (truthy value5)
+      value5 = (lnot (get (lookup context scopeObject callbackScope1 "gate") "enabled"))
+    if truthy value5
+      return undefined
+    set (lookup context scopeObject callbackScope1 "gate") "presented" (bool true)
+    call_method (lookup context scopeObject callbackScope1 "gate") "present" []
+    undefined
+  call_method (lookup context scopeObject locals "Qt") "callLater" [(fun "" onResult1)]
+  undefined
 
-pub def gate_prepareCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  return (dataValue.bool true)
-  dataValue.undefined
+pub def gate_prepareCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  return (bool true)
+  undefined
 
 pub def build_StartupPresentation buildRequest:ui_core.BuildReq -> i64
   ui.mount "StartupPresentation" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "gate"
-    ui.property "ready" "bool" (dataValue.bool false)
-    ui.property "presented" "bool" (dataValue.bool false)
-    ui.property "prepare" "var" (dataValue.undefined)
-    ui.property "commitPending" "bool" (dataValue.bool false)
+  Item
+    @id gate
+    @property ready: bool = (bool false)
+    @property presented: bool = (bool false)
+    @property prepare: var = (undefined)
+    @property commitPending: bool = (bool false)
     ui.signal "present" []
     ui.method "check" check
-    ui.flag "ready" false
-    ui.flag "presented" false
+    ready: false
+    presented: false
     ui.bind "prepare" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
-      (dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = gate_prepareCallback context scopeObject locals invocation.args))
-    ui.flag "commitPending" false
-    ui.action "readyChanged" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
-    ui.action "enabledChanged" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
-    ui.action "completed" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
-    ui.Widget "Timer"
-      ui.num "interval" 16.0
-      ui.flag "repeat" true
-      ui.live "running" fn (s:ui.Scope) -> ui.Value
-        mut _q_t8 = (dataValue.get (ui.lookup s "gate") "enabled")
-        if dataValue.truthy _q_t8
-          _q_t8 = (dataValue.get (ui.lookup s "gate") "ready")
-        mut _q_t7 = _q_t8
-        if dataValue.truthy _q_t7
-          _q_t7 = (dataValue.lnot (dataValue.get (ui.lookup s "gate") "presented"))
-        _q_t7
-      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "gate") "check" []))
+      locals = rootScope
+      (fun "" (fn (invocation:Call) -> Value = gate_prepareCallback context scopeObject locals invocation.args))
+    commitPending: false
+    ui.action "readyChanged" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
+    ui.action "enabledChanged" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
+    ui.action "completed" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "check")]))
+    Timer
+      interval: 16.0
+      repeat: true
+      running:
+        mut value8 = (get (ui.lookup s "gate") "enabled")
+        if truthy value8
+          value8 = (get (ui.lookup s "gate") "ready")
+        mut value7 = value8
+        if truthy value7
+          value7 = (lnot (get (ui.lookup s "gate") "presented"))
+        value7
+      ui.action "triggered" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "gate") "check" []))
 
 pub def register -> ()
   ui_items.init

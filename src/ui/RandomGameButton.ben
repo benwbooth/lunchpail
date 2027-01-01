@@ -1,270 +1,246 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, new_obj, assign, object, num, bool, undefined
+from ui_values import obj_put, arg, truthy, seq, get_idx, lookup, invoke, sub
+from ui_values import sne, set_idx, del, to_str, to_num, add, gt, ge
+from ui_values import lt, lnot, str, get, call_method, mul
 
 
-pub def resetShuffle context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  _q_t0 = dataValue.new_obj
-  _ = (dataValue.assign context scopeObject locals "shuffleSlots" (dataValue.object _q_t0))
-  _ = (dataValue.assign context scopeObject locals "shuffleRemaining" (dataValue.num 0.0))
-  _ = (dataValue.assign context scopeObject locals "shuffleSize" (dataValue.num 0.0))
-  _ = (dataValue.assign context scopeObject locals "shuffleStarted" (dataValue.bool false))
-  dataValue.undefined
+pub def resetShuffle context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  value0 = new_obj
+  assign context scopeObject locals "shuffleSlots" (object value0)
+  assign context scopeObject locals "shuffleRemaining" (num 0.0)
+  assign context scopeObject locals "shuffleSize" (num 0.0)
+  assign context scopeObject locals "shuffleStarted" (bool false)
+  undefined
 
-pub def rowAt context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "slot" (dataValue.arg arguments 0)
-  mut _q_t1 = dataValue.undefined
-  if dataValue.truthy (dataValue.seq (dataValue.get_idx (dataValue.lookup context scopeObject locals "shuffleSlots") (dataValue.lookup context scopeObject locals "slot")) dataValue.undefined)
-    _q_t1 = (dataValue.lookup context scopeObject locals "slot")
+pub def rowAt context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "slot" (arg arguments 0)
+  value1 = if truthy (seq (get_idx (lookup context scopeObject locals "shuffleSlots") (lookup context scopeObject locals "slot")) undefined) then (lookup context scopeObject locals "slot") else (get_idx (lookup context scopeObject locals "shuffleSlots") (lookup context scopeObject locals "slot"))
+  return value1
+  undefined
+
+pub def takeRow context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "slot" (arg arguments 0)
+  obj_put locals "row" (invoke context scopeObject locals "rowAt" [(lookup context scopeObject locals "slot")])
+  obj_put locals "last" (sub (lookup context scopeObject locals "shuffleRemaining") (num 1.0))
+  if truthy (sne (lookup context scopeObject locals "slot") (lookup context scopeObject locals "last"))
+    set_idx (lookup context scopeObject locals "shuffleSlots") (lookup context scopeObject locals "slot") (invoke context scopeObject locals "rowAt" [(lookup context scopeObject locals "last")])
+  del (lookup context scopeObject locals "shuffleSlots") (to_str (lookup context scopeObject locals "last"))
+  value2 = num (to_num (lookup context scopeObject locals "shuffleRemaining"))
+  value3 = add value2 (num -1.0)
+  assign context scopeObject locals "shuffleRemaining" value3
+  return (lookup context scopeObject locals "row")
+  undefined
+
+pub def startShuffle context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "count" (arg arguments 0)
+  obj_put locals "current" (arg arguments 1)
+  obj_put locals "firstCycle" (arg arguments 2)
+  value4 = new_obj
+  assign context scopeObject locals "shuffleSlots" (object value4)
+  assign context scopeObject locals "shuffleRemaining" (lookup context scopeObject locals "count")
+  assign context scopeObject locals "shuffleSize" (lookup context scopeObject locals "count")
+  assign context scopeObject locals "shuffleStarted" (bool true)
+  mut value7 = (lookup context scopeObject locals "firstCycle")
+  if truthy value7
+    value7 = (gt (lookup context scopeObject locals "count") (num 1.0))
+  mut value6 = value7
+  if truthy value6
+    value6 = (ge (lookup context scopeObject locals "current") (num 0.0))
+  mut value5 = value6
+  if truthy value5
+    value5 = (lt (lookup context scopeObject locals "current") (lookup context scopeObject locals "count"))
+  if truthy value5
+    invoke context scopeObject locals "takeRow" [(lookup context scopeObject locals "current")]
+  undefined
+
+pub def chooseGame context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lnot (lookup context scopeObject locals "enabled"))
+    return (str "")
+  obj_put locals "count" (get (lookup context scopeObject locals "libraryModel") "filtered_count")
+  obj_put locals "current" (call_method (lookup context scopeObject locals "libraryModel") "row_for_game" [(lookup context scopeObject locals "selectedGameId")])
+  mut value8 = (lnot (lookup context scopeObject locals "shuffleStarted"))
+  if not (truthy value8)
+    value8 = (sne (lookup context scopeObject locals "shuffleSize") (lookup context scopeObject locals "count"))
+  if truthy value8
+    invoke context scopeObject locals "startShuffle" [(lookup context scopeObject locals "count"), (lookup context scopeObject locals "current"), (bool true)]
   else
-    _q_t1 = (dataValue.get_idx (dataValue.lookup context scopeObject locals "shuffleSlots") (dataValue.lookup context scopeObject locals "slot"))
-  return _q_t1
-  dataValue.undefined
+    if truthy (seq (lookup context scopeObject locals "shuffleRemaining") (num 0.0))
+      invoke context scopeObject locals "startShuffle" [(lookup context scopeObject locals "count"), (lookup context scopeObject locals "current"), (bool false)]
+  obj_put locals "slot" (call_method (lookup context scopeObject locals "Math") "floor" [(mul (invoke context scopeObject locals "randomSource" []) (lookup context scopeObject locals "shuffleRemaining"))])
+  mut value9 = (gt (lookup context scopeObject locals "shuffleRemaining") (num 1.0))
+  if truthy value9
+    value9 = (seq (invoke context scopeObject locals "rowAt" [(lookup context scopeObject locals "slot")]) (lookup context scopeObject locals "current"))
+  if truthy value9
+    obj_put locals "other" (call_method (lookup context scopeObject locals "Math") "floor" [(mul (invoke context scopeObject locals "randomSource" []) (sub (lookup context scopeObject locals "shuffleRemaining") (num 1.0)))])
+    value10 = if truthy (ge (lookup context scopeObject locals "other") (lookup context scopeObject locals "slot")) then (add (lookup context scopeObject locals "other") (num 1.0)) else (lookup context scopeObject locals "other")
+    assign context scopeObject locals "slot" value10
+  obj_put locals "gameId" (call_method (lookup context scopeObject locals "libraryModel") "game_id_for_row" [(invoke context scopeObject locals "takeRow" [(lookup context scopeObject locals "slot")])])
+  if truthy (gt (get (lookup context scopeObject locals "gameId") "length") (num 0.0))
+    invoke context scopeObject locals "gameChosen" [(lookup context scopeObject locals "gameId")]
+  return (lookup context scopeObject locals "gameId")
+  undefined
 
-pub def takeRow context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "slot" (dataValue.arg arguments 0)
-  dataValue.obj_put locals "row" (dataValue.invoke context scopeObject locals "rowAt" [(dataValue.lookup context scopeObject locals "slot")])
-  dataValue.obj_put locals "last" (dataValue.sub (dataValue.lookup context scopeObject locals "shuffleRemaining") (dataValue.num 1.0))
-  if dataValue.truthy (dataValue.sne (dataValue.lookup context scopeObject locals "slot") (dataValue.lookup context scopeObject locals "last"))
-    _ = (dataValue.set_idx (dataValue.lookup context scopeObject locals "shuffleSlots") (dataValue.lookup context scopeObject locals "slot") (dataValue.invoke context scopeObject locals "rowAt" [(dataValue.lookup context scopeObject locals "last")]))
-  _ = (dataValue.del (dataValue.lookup context scopeObject locals "shuffleSlots") (dataValue.to_str (dataValue.lookup context scopeObject locals "last")))
-  _q_t2 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "shuffleRemaining"))
-  _q_t3 = dataValue.add _q_t2 (dataValue.num -1.0)
-  _ = dataValue.assign context scopeObject locals "shuffleRemaining" _q_t3
-  _ = _q_t2
-  return (dataValue.lookup context scopeObject locals "row")
-  dataValue.undefined
+pub def control_value_shuffleSlots context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value11 = new_obj
+  (object value11)
 
-pub def startShuffle context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "count" (dataValue.arg arguments 0)
-  dataValue.obj_put locals "current" (dataValue.arg arguments 1)
-  dataValue.obj_put locals "firstCycle" (dataValue.arg arguments 2)
-  _q_t4 = dataValue.new_obj
-  _ = (dataValue.assign context scopeObject locals "shuffleSlots" (dataValue.object _q_t4))
-  _ = (dataValue.assign context scopeObject locals "shuffleRemaining" (dataValue.lookup context scopeObject locals "count"))
-  _ = (dataValue.assign context scopeObject locals "shuffleSize" (dataValue.lookup context scopeObject locals "count"))
-  _ = (dataValue.assign context scopeObject locals "shuffleStarted" (dataValue.bool true))
-  mut _q_t7 = (dataValue.lookup context scopeObject locals "firstCycle")
-  if dataValue.truthy _q_t7
-    _q_t7 = (dataValue.gt (dataValue.lookup context scopeObject locals "count") (dataValue.num 1.0))
-  mut _q_t6 = _q_t7
-  if dataValue.truthy _q_t6
-    _q_t6 = (dataValue.ge (dataValue.lookup context scopeObject locals "current") (dataValue.num 0.0))
-  mut _q_t5 = _q_t6
-  if dataValue.truthy _q_t5
-    _q_t5 = (dataValue.lt (dataValue.lookup context scopeObject locals "current") (dataValue.lookup context scopeObject locals "count"))
-  if dataValue.truthy _q_t5
-    _ = (dataValue.invoke context scopeObject locals "takeRow" [(dataValue.lookup context scopeObject locals "current")])
-  dataValue.undefined
+pub def control_value_implicitWidth context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value12 = if truthy (lookup context scopeObject locals "compact") then (num 41.0) else (call_method (lookup context scopeObject locals "Math") "max" [(num 92.0), (add (add (lookup context scopeObject locals "implicitContentWidth") (lookup context scopeObject locals "leftPadding")) (lookup context scopeObject locals "rightPadding"))])
+  value12
 
-pub def chooseGame context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "enabled"))
-    return (dataValue.str "")
-  dataValue.obj_put locals "count" (dataValue.get (dataValue.lookup context scopeObject locals "libraryModel") "filtered_count")
-  dataValue.obj_put locals "current" (dataValue.call_method (dataValue.lookup context scopeObject locals "libraryModel") "row_for_game" [(dataValue.lookup context scopeObject locals "selectedGameId")])
-  mut _q_t8 = (dataValue.lnot (dataValue.lookup context scopeObject locals "shuffleStarted"))
-  if not (dataValue.truthy _q_t8)
-    _q_t8 = (dataValue.sne (dataValue.lookup context scopeObject locals "shuffleSize") (dataValue.lookup context scopeObject locals "count"))
-  if dataValue.truthy _q_t8
-    _ = (dataValue.invoke context scopeObject locals "startShuffle" [(dataValue.lookup context scopeObject locals "count"), (dataValue.lookup context scopeObject locals "current"), (dataValue.bool true)])
-  else
-    if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "shuffleRemaining") (dataValue.num 0.0))
-      _ = (dataValue.invoke context scopeObject locals "startShuffle" [(dataValue.lookup context scopeObject locals "count"), (dataValue.lookup context scopeObject locals "current"), (dataValue.bool false)])
-  dataValue.obj_put locals "slot" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.invoke context scopeObject locals "randomSource" []) (dataValue.lookup context scopeObject locals "shuffleRemaining"))])
-  mut _q_t9 = (dataValue.gt (dataValue.lookup context scopeObject locals "shuffleRemaining") (dataValue.num 1.0))
-  if dataValue.truthy _q_t9
-    _q_t9 = (dataValue.seq (dataValue.invoke context scopeObject locals "rowAt" [(dataValue.lookup context scopeObject locals "slot")]) (dataValue.lookup context scopeObject locals "current"))
-  if dataValue.truthy _q_t9
-    dataValue.obj_put locals "other" (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "floor" [(dataValue.mul (dataValue.invoke context scopeObject locals "randomSource" []) (dataValue.sub (dataValue.lookup context scopeObject locals "shuffleRemaining") (dataValue.num 1.0)))])
-    mut _q_t10 = dataValue.undefined
-    if dataValue.truthy (dataValue.ge (dataValue.lookup context scopeObject locals "other") (dataValue.lookup context scopeObject locals "slot"))
-      _q_t10 = (dataValue.add (dataValue.lookup context scopeObject locals "other") (dataValue.num 1.0))
-    else
-      _q_t10 = (dataValue.lookup context scopeObject locals "other")
-    _ = (dataValue.assign context scopeObject locals "slot" _q_t10)
-  dataValue.obj_put locals "gameId" (dataValue.call_method (dataValue.lookup context scopeObject locals "libraryModel") "game_id_for_row" [(dataValue.invoke context scopeObject locals "takeRow" [(dataValue.lookup context scopeObject locals "slot")])])
-  if dataValue.truthy (dataValue.gt (dataValue.get (dataValue.lookup context scopeObject locals "gameId") "length") (dataValue.num 0.0))
-    _ = (dataValue.invoke context scopeObject locals "gameChosen" [(dataValue.lookup context scopeObject locals "gameId")])
-  return (dataValue.lookup context scopeObject locals "gameId")
-  dataValue.undefined
+pub def control_value_leftPadding context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value13 = if truthy (lookup context scopeObject locals "compact") then (num 11.0) else (num 16.0)
+  value13
 
-pub def control_value_shuffleSlots context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  _q_t11 = dataValue.new_obj
-  (dataValue.object _q_t11)
+pub def control_value_enabled context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value17 = (get (lookup context scopeObject locals "libraryModel") "ready")
+  if truthy value17
+    value17 = (lnot (get (lookup context scopeObject locals "libraryModel") "loading"))
+  mut value16 = value17
+  if truthy value16
+    value16 = (lnot (get (lookup context scopeObject locals "libraryModel") "filtering"))
+  mut value15 = value16
+  if truthy value15
+    value15 = (lnot (lookup context scopeObject locals "filterPending"))
+  mut value14 = value15
+  if truthy value14
+    value14 = (gt (get (lookup context scopeObject locals "libraryModel") "filtered_count") (num 0.0))
+  value14
 
-pub def control_value_implicitWidth context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t12 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "compact")
-    _q_t12 = (dataValue.num 41.0)
-  else
-    _q_t12 = (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "max" [(dataValue.num 92.0), (dataValue.add (dataValue.add (dataValue.lookup context scopeObject locals "implicitContentWidth") (dataValue.lookup context scopeObject locals "leftPadding")) (dataValue.lookup context scopeObject locals "rightPadding"))])
-  _q_t12
+pub def control_value_visible context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value21 = (lookup context scopeObject locals "hovered")
+  if not (truthy value21)
+    value21 = (lookup context scopeObject locals "visualFocus")
+  value21
 
-pub def control_value_leftPadding context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t13 = dataValue.undefined
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "compact")
-    _q_t13 = (dataValue.num 11.0)
-  else
-    _q_t13 = (dataValue.num 16.0)
-  _q_t13
+pub def SemanticIcon_value_color context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value23 = if truthy (get (lookup context scopeObject locals "control") "enabled") then (str "#f4f7fb") else (str "#8d99aa")
+  value23
 
-pub def control_value_enabled context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t17 = (dataValue.get (dataValue.lookup context scopeObject locals "libraryModel") "ready")
-  if dataValue.truthy _q_t17
-    _q_t17 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "libraryModel") "loading"))
-  mut _q_t16 = _q_t17
-  if dataValue.truthy _q_t16
-    _q_t16 = (dataValue.lnot (dataValue.get (dataValue.lookup context scopeObject locals "libraryModel") "filtering"))
-  mut _q_t15 = _q_t16
-  if dataValue.truthy _q_t15
-    _q_t15 = (dataValue.lnot (dataValue.lookup context scopeObject locals "filterPending"))
-  mut _q_t14 = _q_t15
-  if dataValue.truthy _q_t14
-    _q_t14 = (dataValue.gt (dataValue.get (dataValue.lookup context scopeObject locals "libraryModel") "filtered_count") (dataValue.num 0.0))
-  _q_t14
+pub def Text_value_color context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value24 = if truthy (get (lookup context scopeObject locals "control") "enabled") then (str "#f4f7fb") else (str "#8d99aa")
+  value24
 
-pub def control_value_visible context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t21 = (dataValue.lookup context scopeObject locals "hovered")
-  if not (dataValue.truthy _q_t21)
-    _q_t21 = (dataValue.lookup context scopeObject locals "visualFocus")
-  _q_t21
+pub def control_clicked context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  invoke context scopeObject locals "chooseGame" []
+  undefined
 
-pub def SemanticIcon_value_color context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t23 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "control") "enabled")
-    _q_t23 = (dataValue.str "#f4f7fb")
-  else
-    _q_t23 = (dataValue.str "#8d99aa")
-  _q_t23
+pub def control_libraryModelChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  invoke context scopeObject locals "resetShuffle" []
+  undefined
 
-pub def Text_value_color context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t24 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "control") "enabled")
-    _q_t24 = (dataValue.str "#f4f7fb")
-  else
-    _q_t24 = (dataValue.str "#8d99aa")
-  _q_t24
-
-pub def control_clicked context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  _ = (dataValue.invoke context scopeObject locals "chooseGame" [])
-  dataValue.undefined
-
-pub def control_libraryModelChanged context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  _ = (dataValue.invoke context scopeObject locals "resetShuffle" [])
-  dataValue.undefined
-
-pub def control_filterPendingChanged context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  if dataValue.truthy (dataValue.lookup context scopeObject locals "filterPending")
-    _ = (dataValue.invoke context scopeObject locals "resetShuffle" [])
-  dataValue.undefined
+pub def control_filterPendingChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  if truthy (lookup context scopeObject locals "filterPending")
+    invoke context scopeObject locals "resetShuffle" []
+  undefined
 
 pub def build_RandomGameButton buildRequest:ui_core.BuildReq -> i64
   ui.mount "RandomGameButton" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "HeaderButton"
-    ui.id "control"
-    ui.property "libraryModel" "var" (dataValue.undefined)
-    ui.property "selectedGameId" "string" (dataValue.str "")
-    ui.property "filterPending" "bool" (dataValue.bool false)
-    ui.property "compact" "bool" (dataValue.bool false)
-    ui.property "randomSource" "var" (dataValue.undefined)
-    ui.property "shuffleSlots" "var" (dataValue.undefined)
-    ui.property "shuffleRemaining" "int" (dataValue.num 0.0)
-    ui.property "shuffleSize" "int" (dataValue.num 0.0)
-    ui.property "shuffleStarted" "bool" (dataValue.bool false)
+  HeaderButton
+    @id control
+    @property libraryModel: var = (undefined)
+    @property selectedGameId: string = (str "")
+    @property filterPending: bool = (bool false)
+    @property compact: bool = (bool false)
+    @property randomSource: var = (undefined)
+    @property shuffleSlots: var = (undefined)
+    @property shuffleRemaining: int = (num 0.0)
+    @property shuffleSize: int = (num 0.0)
+    @property shuffleStarted: bool = (bool false)
     ui.signal "gameChosen" ["gameId"]
     ui.method "resetShuffle" resetShuffle
     ui.method "rowAt" rowAt
     ui.method "takeRow" takeRow
     ui.method "startShuffle" startShuffle
     ui.method "chooseGame" chooseGame
-    ui.text "selectedGameId" ""
-    ui.flag "filterPending" false
-    ui.flag "compact" false
-    ui.live "randomSource" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Math") "random")
+    selectedGameId: ""
+    filterPending: false
+    compact: false
+    randomSource: get (ui.lookup s "Math") "random"
     ui.bind "shuffleSlots" control_value_shuffleSlots
-    ui.num "shuffleRemaining" 0.0
-    ui.num "shuffleSize" 0.0
-    ui.flag "shuffleStarted" false
-    ui.text "objectName" "randomGameButton"
-    ui.text "text" "Random"
+    shuffleRemaining: 0.0
+    shuffleSize: 0.0
+    shuffleStarted: false
+    objectName: "randomGameButton"
+    text: "Random"
     ui.bind "implicitWidth" control_value_implicitWidth
     ui.bind "leftPadding" control_value_leftPadding
-    ui.live "rightPadding" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "leftPadding")
+    rightPadding: ui.lookup s "leftPadding"
     ui.bind "enabled" control_value_enabled
-    ui.flag "hoverEnabled" true
-    ui.live "focusPolicy" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Qt") "TabFocus")
-    ui.Attached "Accessible"
-      ui.text "name" "Select random game"
-    ui.Attached "Accessible"
-      ui.text "description" "Shuffle games matching the current platform, collection, search, and filters without repeats until the cycle is complete. Does not launch them."
-    ui.Attached "ToolTip"
+    hoverEnabled: true
+    focusPolicy: get (ui.lookup s "Qt") "TabFocus"
+    @attached Accessible
+      name: "Select random game"
+    @attached Accessible
+      description: "Shuffle games matching the current platform, collection, search, and filters without repeats until the cycle is complete. Does not launch them."
+    @attached ToolTip
       ui.bind "visible" control_value_visible
-    ui.Attached "ToolTip"
-      ui.text "text" "Shuffle these results · no repeats until every game has had a turn"
+    @attached ToolTip
+      text: "Shuffle these results · no repeats until every game has had a turn"
     ui.reference "contentItem" 1
     ui.on "clicked" control_clicked
     ui.on "libraryModelChanged" control_libraryModelChanged
     ui.on "filterPendingChanged" control_filterPendingChanged
-    ui.Widget "Row"
-      ui.num "spacing" 7.0
-      ui.Widget "SemanticIcon"
-        ui.text "objectName" "randomGameDiceIcon"
-        ui.explicit "width"
-        ui.num "width" 19.0
-        ui.explicit "height"
-        ui.num "height" 19.0
-        ui.live "verticalCenter" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "verticalCenter") "anchors"
-        ui.text "name" "dice"
+    Row
+      spacing: 7.0
+      SemanticIcon
+        objectName: "randomGameDiceIcon"
+        width: 19.0
+        height: 19.0
+        anchors.verticalCenter: get (ui.lookup s "parent") "verticalCenter"
+        name: "dice"
         ui.bind "color" SemanticIcon_value_color
-      ui.Widget "Text"
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "control") "compact"))
-        ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "text")
-        ui.live "font" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "font")
+      Text
+        visible: lnot (get (ui.lookup s "control") "compact")
+        text: get (ui.lookup s "control") "text"
+        font: get (ui.lookup s "control") "font"
         ui.bind "color" Text_value_color
-        ui.live "verticalCenter" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "verticalCenter") "anchors"
-    ui.Widget "Connections"
-      ui.live "target" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "libraryModel")
-      ui.flag "ignoreUnknownSignals" true
-      ui.connection "modelReset" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        mut _q_t25 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "control") "libraryModel") "filtering")
-        if not (dataValue.truthy _q_t25)
-          _q_t25 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "control") "libraryModel") "loading")
-        if dataValue.truthy _q_t25
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "control") "resetShuffle" [])
-        dataValue.undefined
-      ui.connection "filtered_countChanged" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "control") "resetShuffle" [])
-        dataValue.undefined
-      ui.connection "filteringChanged" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "control") "libraryModel") "filtering")
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "control") "resetShuffle" [])
-        dataValue.undefined
-      ui.connection "loadingChanged" fn (context:i64, scopeObject:i64, arguments:Array[dataValue.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        if dataValue.truthy (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "control") "libraryModel") "loading")
-          _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "control") "resetShuffle" [])
-        dataValue.undefined
+        anchors.verticalCenter: get (ui.lookup s "parent") "verticalCenter"
+    Connections
+      target: get (ui.lookup s "control") "libraryModel"
+      ignoreUnknownSignals: true
+      ui.connection "modelReset" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        mut value25 = (get (get (lookup context scopeObject locals "control") "libraryModel") "filtering")
+        if not (truthy value25)
+          value25 = (get (get (lookup context scopeObject locals "control") "libraryModel") "loading")
+        if truthy value25
+          call_method (lookup context scopeObject locals "control") "resetShuffle" []
+        undefined
+      ui.connection "filtered_countChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        call_method (lookup context scopeObject locals "control") "resetShuffle" []
+        undefined
+      ui.connection "filteringChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        if truthy (get (get (lookup context scopeObject locals "control") "libraryModel") "filtering")
+          call_method (lookup context scopeObject locals "control") "resetShuffle" []
+        undefined
+      ui.connection "loadingChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
+        locals = rootScope
+        if truthy (get (get (lookup context scopeObject locals "control") "libraryModel") "loading")
+          call_method (lookup context scopeObject locals "control") "resetShuffle" []
+        undefined
 
 pub def register -> ()
   ui_items.init

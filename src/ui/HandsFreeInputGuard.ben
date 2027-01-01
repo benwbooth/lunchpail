@@ -1,57 +1,59 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Object, Value, childScope, truthy, lnot, lookup, bool, obj_put
+from ui_values import num, to_num, add, assign, lt, get, get_idx, sne
+from ui_values import gt, undefined, nullValue, rootScope
 
 
-pub def guard_blockedCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  if dataValue.truthy (dataValue.lnot (dataValue.lookup context scopeObject locals "overlayItem"))
-    return (dataValue.bool false)
-  dataValue.obj_put locals "i" (dataValue.num 0.0)
-  mut _q_t0 = true
+pub def guard_blockedCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  if truthy (lnot (lookup context scopeObject locals "overlayItem"))
+    return (bool false)
+  obj_put locals "i" (num 0.0)
+  mut value0 = true
   while true
-    if not _q_t0
-      _q_t1 = dataValue.num (dataValue.to_num (dataValue.lookup context scopeObject locals "i"))
-      _q_t2 = dataValue.add _q_t1 (dataValue.num 1.0)
-      _ = dataValue.assign context scopeObject locals "i" _q_t2
-      _ = _q_t2
-    _q_t0 = false
-    if not (dataValue.truthy (dataValue.lt (dataValue.lookup context scopeObject locals "i") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "overlayItem") "children") "length")))
+    if not value0
+      value1 = num (to_num (lookup context scopeObject locals "i"))
+      value2 = add value1 (num 1.0)
+      assign context scopeObject locals "i" value2
+      value2
+    value0 = false
+    if not (truthy (lt (lookup context scopeObject locals "i") (get (get (lookup context scopeObject locals "overlayItem") "children") "length")))
       break
-    dataValue.obj_put locals "item" (dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "overlayItem") "children") (dataValue.lookup context scopeObject locals "i"))
-    mut _q_t6 = (dataValue.sne (dataValue.lookup context scopeObject locals "item") (dataValue.lookup context scopeObject locals "ignoredItem"))
-    if dataValue.truthy _q_t6
-      _q_t6 = (dataValue.sne (dataValue.lookup context scopeObject locals "item") (dataValue.lookup context scopeObject locals "tooltipItem"))
-    mut _q_t5 = _q_t6
-    if dataValue.truthy _q_t5
-      _q_t5 = (dataValue.get (dataValue.lookup context scopeObject locals "item") "visible")
-    mut _q_t4 = _q_t5
-    if dataValue.truthy _q_t4
-      _q_t4 = (dataValue.gt (dataValue.get (dataValue.lookup context scopeObject locals "item") "width") (dataValue.num 0.0))
-    mut _q_t3 = _q_t4
-    if dataValue.truthy _q_t3
-      _q_t3 = (dataValue.gt (dataValue.get (dataValue.lookup context scopeObject locals "item") "height") (dataValue.num 0.0))
-    if dataValue.truthy _q_t3
-      return (dataValue.bool true)
-  return (dataValue.bool false)
-  dataValue.undefined
+    obj_put locals "item" (get_idx (get (lookup context scopeObject locals "overlayItem") "children") (lookup context scopeObject locals "i"))
+    mut value6 = (sne (lookup context scopeObject locals "item") (lookup context scopeObject locals "ignoredItem"))
+    if truthy value6
+      value6 = (sne (lookup context scopeObject locals "item") (lookup context scopeObject locals "tooltipItem"))
+    mut value5 = value6
+    if truthy value5
+      value5 = (get (lookup context scopeObject locals "item") "visible")
+    mut value4 = value5
+    if truthy value4
+      value4 = (gt (get (lookup context scopeObject locals "item") "width") (num 0.0))
+    mut value3 = value4
+    if truthy value3
+      value3 = (gt (get (lookup context scopeObject locals "item") "height") (num 0.0))
+    if truthy value3
+      return (bool true)
+  return (bool false)
+  undefined
 
 pub def build_HandsFreeInputGuard buildRequest:ui_core.BuildReq -> i64
   ui.mount "HandsFreeInputGuard" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "guard"
-    ui.property "overlayItem" "var" (dataValue.undefined)
-    ui.property "ignoredItem" "var" (dataValue.undefined)
-    ui.readonly "tooltipItem" "var" (dataValue.undefined)
-    ui.readonly "blocked" "bool" (dataValue.bool false)
-    ui.value "ignoredItem" (dataValue.nullValue)
-    ui.live "tooltipItem" fn (s:ui.Scope) -> ui.Value
-      (dataValue.get (dataValue.get (dataValue.get (ui.lookup s "ToolTip") "toolTip") "contentItem") "parent")
+  Item
+    @id guard
+    @property overlayItem: var = (undefined)
+    @property ignoredItem: var = (undefined)
+    @readonly tooltipItem: var = (undefined)
+    @readonly blocked: bool = (bool false)
+    ui.value "ignoredItem" (nullValue)
+    tooltipItem:
+      (get (get (get (ui.lookup s "ToolTip") "toolTip") "contentItem") "parent")
     ui.bind "blocked" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
+      locals = rootScope
       (guard_blockedCallback context scopeObject locals [])
 
 pub def register -> ()

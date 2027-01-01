@@ -1,106 +1,105 @@
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Object, Value, childScope, obj_put, sub, get, lookup, truthy
+from ui_values import le, num, call_method, div, undefined, bool, color, rootScope
+from ui_values import str, add, mul, lnot, neg
 
 
-pub def control_normalizedValueCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "span" (dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "control") "to") (dataValue.get (dataValue.lookup context scopeObject locals "control") "from"))
-  if dataValue.truthy (dataValue.le (dataValue.lookup context scopeObject locals "span") (dataValue.num 0.0))
-    return (dataValue.num 0.0)
-  return (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "max" [(dataValue.num 0.0), (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "min" [(dataValue.num 1.0), (dataValue.div (dataValue.sub (dataValue.get (dataValue.lookup context scopeObject locals "control") "value") (dataValue.get (dataValue.lookup context scopeObject locals "control") "from")) (dataValue.lookup context scopeObject locals "span"))])])
-  dataValue.undefined
+pub def control_normalizedValueCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "span" (sub (get (lookup context scopeObject locals "control") "to") (get (lookup context scopeObject locals "control") "from"))
+  if truthy (le (lookup context scopeObject locals "span") (num 0.0))
+    return (num 0.0)
+  return (call_method (lookup context scopeObject locals "Math") "max" [(num 0.0), (call_method (lookup context scopeObject locals "Math") "min" [(num 1.0), (div (sub (get (lookup context scopeObject locals "control") "value") (get (lookup context scopeObject locals "control") "from")) (lookup context scopeObject locals "span"))])])
+  undefined
 
 pub def build_InlineProgressBar buildRequest:ui_core.BuildReq -> i64
   ui.mount "InlineProgressBar" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Item"
-    ui.id "control"
-    ui.property "from" "real" (dataValue.num 0.0)
-    ui.property "to" "real" (dataValue.num 0.0)
-    ui.property "value" "real" (dataValue.num 0.0)
-    ui.property "indeterminate" "bool" (dataValue.bool false)
-    ui.property "trackColor" "color" (dataValue.color 0)
-    ui.property "fillColor" "color" (dataValue.color 0)
-    ui.readonly "normalizedValue" "real" (dataValue.num 0.0)
-    ui.num "from" 0.0
-    ui.num "to" 1.0
-    ui.num "value" 0.0
-    ui.flag "indeterminate" false
-    ui.text "trackColor" "#303b4d"
-    ui.text "fillColor" "#66c6b4"
+  Item
+    @id control
+    @property from: real = (num 0.0)
+    @property to: real = (num 0.0)
+    @property value: real = (num 0.0)
+    @property indeterminate: bool = (bool false)
+    @property trackColor: color = (color 0)
+    @property fillColor: color = (color 0)
+    @readonly normalizedValue: real = (num 0.0)
+    from: 0.0
+    to: 1.0
+    value: 0.0
+    indeterminate: false
+    trackColor: "#303b4d"
+    fillColor: "#66c6b4"
     ui.bind "normalizedValue" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
+      locals = rootScope
       (control_normalizedValueCallback context scopeObject locals [])
-    ui.num "implicitWidth" 120.0
-    ui.num "implicitHeight" 7.0
-    ui.Attached "Accessible"
-      ui.live "role" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Accessible") "ProgressBar")
-    ui.Attached "Accessible"
-      ui.live "name" fn (s:ui.Scope) -> ui.Value
-        mut _q_t2 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "control") "indeterminate")
-          _q_t2 = (dataValue.str "Operation in progress")
+    implicitWidth: 120.0
+    implicitHeight: 7.0
+    @attached Accessible
+      role: get (ui.lookup s "Accessible") "ProgressBar"
+    @attached Accessible
+      name:
+        mut value2 = undefined
+        if truthy (get (ui.lookup s "control") "indeterminate")
+          value2 = (str "Operation in progress")
         else
-          _q_t2 = (dataValue.add (dataValue.call_method (ui.lookup s "Math") "round" [(dataValue.mul (dataValue.get (ui.lookup s "control") "normalizedValue") (dataValue.num 100.0))]) (dataValue.str "% complete"))
-        _q_t2
-    ui.Widget "Rectangle"
-      ui.id "track"
-      ui.live "fill" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-      ui.live "radius" fn (s:ui.Scope) -> ui.Value
-        (dataValue.div (dataValue.call_method (ui.lookup s "Math") "min" [(ui.lookup s "width"), (ui.lookup s "height")]) (dataValue.num 2.0))
-      ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "trackColor")
-      ui.flag "clip" true
-      ui.Widget "Rectangle"
-        ui.live "left" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "left") "anchors"
-        ui.live "top" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "top") "anchors"
-        ui.live "bottom" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "bottom") "anchors"
-        ui.explicit "width"
-        ui.live "width" fn (s:ui.Scope) -> ui.Value
-          mut _q_t3 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (ui.lookup s "control") "indeterminate")
-            _q_t3 = (dataValue.num 0.0)
+          value2 = (add (call_method (ui.lookup s "Math") "round" [(mul (get (ui.lookup s "control") "normalizedValue") (num 100.0))]) (str "% complete"))
+        value2
+    Rectangle
+      @id track
+      anchors.fill: ui.lookup s "parent"
+      radius:
+        (div (call_method (ui.lookup s "Math") "min" [(ui.lookup s "width"), (ui.lookup s "height")]) (num 2.0))
+      color: get (ui.lookup s "control") "trackColor"
+      clip: true
+      Rectangle
+        anchors.left: get (ui.lookup s "parent") "left"
+        anchors.top: get (ui.lookup s "parent") "top"
+        anchors.bottom: get (ui.lookup s "parent") "bottom"
+        width:
+          mut value3 = undefined
+          if truthy (get (ui.lookup s "control") "indeterminate")
+            value3 = (num 0.0)
           else
-            _q_t3 = (dataValue.mul (dataValue.get (ui.lookup s "parent") "width") (dataValue.get (ui.lookup s "control") "normalizedValue"))
-          _q_t3
-        ui.live "radius" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "radius")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "fillColor")
-        ui.Widget "Behavior"
-          ui.live "enabled" (fn (s:ui.Scope) -> ui.Value = dataValue.lnot (dataValue.get (ui.lookup s "control") "indeterminate"))
+            value3 = (mul (get (ui.lookup s "parent") "width") (get (ui.lookup s "control") "normalizedValue"))
+          value3
+        radius: get (ui.lookup s "parent") "radius"
+        color: get (ui.lookup s "control") "fillColor"
+        Behavior
+          enabled: lnot (get (ui.lookup s "control") "indeterminate")
           ui.reference "animation" 4
-          ui.Widget "NumberAnimation"
-            ui.num "duration" 120.0
-            ui.live "type" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Easing") "OutCubic") "easing"
+          NumberAnimation
+            duration: 120.0
+            easing.type: get (ui.lookup s "Easing") "OutCubic"
             ui.reference "target" 2
-            ui.text "property" "width"
-      ui.Widget "Rectangle"
-        ui.id "busySegment"
-        ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "indeterminate")
-        ui.explicit "width"
-        ui.live "width" fn (s:ui.Scope) -> ui.Value
-          (dataValue.call_method (ui.lookup s "Math") "max" [(dataValue.num 24.0), (dataValue.mul (dataValue.get (ui.lookup s "track") "width") (dataValue.num 0.28))])
-        ui.explicit "height"
-        ui.live "height" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "track") "height")
-        ui.live "radius" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "track") "radius")
-        ui.live "color" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "control") "fillColor")
-        ui.Widget "SequentialAnimation"
-          ui.live "running" fn (s:ui.Scope) -> ui.Value
-            mut _q_t4 = (dataValue.get (ui.lookup s "control") "indeterminate")
-            if dataValue.truthy _q_t4
-              _q_t4 = (dataValue.get (ui.lookup s "control") "visible")
-            _q_t4
-          ui.live "loops" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Animation") "Infinite")
+            property: "width"
+      Rectangle
+        @id busySegment
+        visible: get (ui.lookup s "control") "indeterminate"
+        width:
+          (call_method (ui.lookup s "Math") "max" [(num 24.0), (mul (get (ui.lookup s "track") "width") (num 0.28))])
+        height: get (ui.lookup s "track") "height"
+        radius: get (ui.lookup s "track") "radius"
+        color: get (ui.lookup s "control") "fillColor"
+        SequentialAnimation
+          running:
+            mut value4 = (get (ui.lookup s "control") "indeterminate")
+            if truthy value4
+              value4 = (get (ui.lookup s "control") "visible")
+            value4
+          loops: get (ui.lookup s "Animation") "Infinite"
           ui.reference "target" 5
-          ui.text "property" "x"
-          ui.Widget "NumberAnimation"
-            ui.live "from" (fn (s:ui.Scope) -> ui.Value = dataValue.neg (dataValue.get (ui.lookup s "busySegment") "width"))
-            ui.live "to" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "track") "width")
-            ui.num "duration" 850.0
-            ui.live "type" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Easing") "InOutQuad") "easing"
-          ui.Widget "PauseAnimation"
-            ui.num "duration" 80.0
+          property: "x"
+          NumberAnimation
+            from: neg (get (ui.lookup s "busySegment") "width")
+            to: get (ui.lookup s "track") "width"
+            duration: 850.0
+            easing.type: get (ui.lookup s "Easing") "InOutQuad"
+          PauseAnimation
+            duration: 80.0
 
 pub def register -> ()
   ui_items.init

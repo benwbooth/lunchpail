@@ -1,666 +1,550 @@
+from ui_values import orDefault
 import ui_component as ui
 import ui_core
 import ui_items
-import ui_values as dataValue
+from ui_values import Value, rootScope, obj_put, arg, truthy, seq, lookup, str
+from ui_values import undefined, Object, childScope, call_method, get, lnot, num, bool
+from ui_values import Call, add, fun, throwing, catch_value, obj_get, sub, ge
+from ui_values import new_regexp, assign, gt, set, get_idx, arr, sne, new_obj
+from ui_values import object, invoke
 
 
-pub def statusName context:i64 scopeObject:i64 arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.rootScope
-  dataValue.obj_put locals "status" (dataValue.arg arguments 0)
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "status") (dataValue.str "per_game"))
-    return (dataValue.str "Per-game adapter code — not universal or runtime verified")
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "status") (dataValue.str "limited"))
-    return (dataValue.str "Launch adapter: listed modes only")
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "status") (dataValue.str "explicit"))
-    return (dataValue.str "Launch modes implemented — explicit selection required")
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "status") (dataValue.str "preview"))
-    return (dataValue.str "Mapping exists; no matching platform adapter")
-  if dataValue.truthy (dataValue.seq (dataValue.lookup context scopeObject locals "status") (dataValue.str "in_progress"))
-    return (dataValue.str "Native adapter in progress — not counted yet")
-  return (dataValue.str "Missing launch support")
-  dataValue.undefined
+pub def statusName context:i64 scopeObject:i64 arguments:Array[Value] -> Value
+  locals = rootScope
+  obj_put locals "status" (arg arguments 0)
+  if truthy (seq (lookup context scopeObject locals "status") (str "per_game"))
+    return (str "Per-game adapter code — not universal or runtime verified")
+  if truthy (seq (lookup context scopeObject locals "status") (str "limited"))
+    return (str "Launch adapter: listed modes only")
+  if truthy (seq (lookup context scopeObject locals "status") (str "explicit"))
+    return (str "Launch modes implemented — explicit selection required")
+  if truthy (seq (lookup context scopeObject locals "status") (str "preview"))
+    return (str "Mapping exists; no matching platform adapter")
+  if truthy (seq (lookup context scopeObject locals "status") (str "in_progress"))
+    return (str "Native adapter in progress — not counted yet")
+  return (str "Missing launch support")
+  undefined
 
-pub def LbButton_clickedCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "s" (dataValue.arg arguments 0)
-  (dataValue.seq (dataValue.lookup context scopeObject locals "s") (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "name") "toLowerCase" []))
+pub def LbButton_clickedCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "s" (arg arguments 0)
+  (seq (lookup context scopeObject locals "s") (call_method (get (lookup context scopeObject locals "modelData") "name") "toLowerCase" []))
 
-pub def _q_try_30 context:i64 scopeObject:i64 locals:Arc[dataValue.Object] -> dataValue.Value
-  dataValue.obj_put locals "parsed" (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.lookup context scopeObject locals "locationText")])
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "parsed") "error")
-    return (dataValue.get (dataValue.lookup context scopeObject locals "parsed") "error")
-  onResult1 = fn (inputs1:dataValue.Call) -> dataValue.Value
-    callbackScope1 = dataValue.childScope locals
-    dataValue.obj_put callbackScope1 "loc" (dataValue.arg inputs1.args 0)
-    mut _q_t9 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "resolved")
-      _q_t9 = (dataValue.add (dataValue.str "→ ") (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "resolved"))
-    else
-      _q_t9 = (dataValue.str "(documented only)")
-    dataValue.obj_put callbackScope1 "resolved" _q_t9
-    mut _q_t10 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "naming")
-      _q_t10 = (dataValue.add (dataValue.str "\n    naming: ") (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "naming"))
-    else
-      _q_t10 = (dataValue.str "")
-    return (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "platform") (dataValue.str " / ")) (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "purpose")) (dataValue.str ": ")) (dataValue.get (dataValue.lookup context scopeObject callbackScope1 "loc") "documented")) (dataValue.str " ")) (dataValue.lookup context scopeObject callbackScope1 "resolved")) _q_t10)
-    dataValue.undefined
-  return (dataValue.call_method (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "parsed") "locations") "map" [(dataValue.fun "" onResult1)]) "join" [(dataValue.str "\n")])
-  dataValue.obj_put locals "@try_ft" (dataValue.bool true)
-  dataValue.undefined
+pub def Label_textCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  mut value8 = (lnot (lookup context scopeObject locals "expandedLocations"))
+  if not (truthy value8)
+    value8 = (seq (get (lookup context scopeObject locals "locationText") "length") (num 0.0))
+  if truthy value8
+    return (str "")
+  obj_put locals "@try_ft" (bool false)
+  attemptStage11 = fn (activeScope:Arc[Object]) -> Value
+    obj_put activeScope "parsed" (call_method (lookup context scopeObject activeScope "JSON") "parse" [(lookup context scopeObject activeScope "locationText")])
+    if truthy (get (lookup context scopeObject activeScope "parsed") "error")
+      return (get (lookup context scopeObject activeScope "parsed") "error")
+    onResult1 = fn (inputs1:Call) -> Value
+      callbackScope1 = childScope activeScope
+      obj_put callbackScope1 "loc" (arg inputs1.args 0)
+      value9 = if truthy (get (lookup context scopeObject callbackScope1 "loc") "resolved") then (add (str "→ ") (get (lookup context scopeObject callbackScope1 "loc") "resolved")) else (str "(documented only)")
+      obj_put callbackScope1 "resolved" value9
+      value10 = if truthy (get (lookup context scopeObject callbackScope1 "loc") "naming") then (add (str "\n    naming: ") (get (lookup context scopeObject callbackScope1 "loc") "naming")) else (str "")
+      return (add (add (add (add (add (add (add (get (lookup context scopeObject callbackScope1 "loc") "platform") (str " / ")) (get (lookup context scopeObject callbackScope1 "loc") "purpose")) (str ": ")) (get (lookup context scopeObject callbackScope1 "loc") "documented")) (str " ")) (lookup context scopeObject callbackScope1 "resolved")) value10)
+      undefined
+    return (call_method (call_method (get (lookup context scopeObject activeScope "parsed") "locations") "map" [(fun "" onResult1)]) "join" [(str "\n")])
+    obj_put activeScope "@try_ft" (bool true)
+    undefined
+  value11 = attemptStage11 locals
+  mut value12 = false
+  if throwing
+    value13 = catch_value
+    obj_put locals "e" value13
+    return (lookup context scopeObject locals "locationText")
+  elif not (truthy (obj_get locals "@try_ft"))
+    value12 = true
+  if value12
+    return value11
+  undefined
 
-pub def Label_textCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  mut _q_t8 = (dataValue.lnot (dataValue.lookup context scopeObject locals "expandedLocations"))
-  if not (dataValue.truthy _q_t8)
-    _q_t8 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "locationText") "length") (dataValue.num 0.0))
-  if dataValue.truthy _q_t8
-    return (dataValue.str "")
-  dataValue.obj_put locals "@try_ft" (dataValue.bool false)
-  _q_t11 = _q_try_30 context scopeObject locals
-  mut _q_t12 = false
-  if dataValue.throwing
-    _q_t13 = dataValue.catch_value
-    dataValue.obj_put locals "e" _q_t13
-    return (dataValue.lookup context scopeObject locals "locationText")
-  elif not (dataValue.truthy (dataValue.obj_get locals "@try_ft"))
-    _q_t12 = true
-  if _q_t12
-    return _q_t11
-  dataValue.undefined
-
-pub def LbComboBox_currentIndexCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "choice" (dataValue.arg arguments 0)
-  mut _q_t16 = (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "selected")
-  if not (dataValue.truthy _q_t16)
-    _q_t16 = (dataValue.str "")
-  (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "choice") "id") _q_t16)
+pub def LbComboBox_currentIndexCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "choice" (arg arguments 0)
+  value16 = orDefault (get (lookup context scopeObject locals "modelData") "selected") (str "")
+  (seq (get (lookup context scopeObject locals "choice") "id") value16)
 
 pub def buildColumn_delegate buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view1
 
 def view1 -> ui.Entry
-  ui.Widget "Column"
-    ui.id "delegateRoot"
-    ui.property "modelData" "var" (dataValue.undefined)
-    ui.property "expandedLocations" "bool" (dataValue.bool false)
-    ui.property "locationText" "string" (dataValue.str "")
-    ui.flag "expandedLocations" false
-    ui.text "locationText" ""
-    ui.explicit "width"
-    ui.live "width" fn (s:ui.Scope) -> ui.Value
-      mut _q_t0 = (dataValue.get (dataValue.get (ui.lookup s "ListView") "view") "verticalContentWidth")
-      if not (dataValue.truthy _q_t0)
-        _q_t0 = (dataValue.get (dataValue.get (ui.lookup s "ListView") "view") "width")
-      (dataValue.sub _q_t0 (dataValue.num 20.0))
-    ui.num "spacing" 4.0
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.add (dataValue.get (ui.lookup s "modelData") "name") (dataValue.str " · ")) (dataValue.get (ui.lookup s "modelData") "platform"))
-      ui.value "bold" (dataValue.bool true) "font"
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.add (dataValue.get (ui.lookup s "modelData") "kind") (dataValue.str " — ")) (dataValue.call_method (ui.lookup s "coverage") "statusName" [(dataValue.get (ui.lookup s "modelData") "status")]))
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t1 = dataValue.undefined
-        if dataValue.truthy (dataValue.seq (dataValue.get (ui.lookup s "modelData") "status") (dataValue.str "limited"))
-          _q_t1 = (dataValue.str "#62d6c6")
-        else
-          _q_t1 = (dataValue.str "#ffb454")
-        _q_t1
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "modelData") "detail")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "modelData") "implemented")))
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t2 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "modelData") "implemented")
-          _q_t2 = (dataValue.add (dataValue.str "Implemented code (unverified):\n• ") (dataValue.call_method (dataValue.get (ui.lookup s "modelData") "implemented") "join" [(dataValue.str "\n• ")]))
-        else
-          _q_t2 = (dataValue.str "")
-        _q_t2
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "modelData") "remaining")))
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t3 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "modelData") "remaining")
-          _q_t3 = (dataValue.add (dataValue.str "Remaining:\n• ") (dataValue.call_method (dataValue.get (ui.lookup s "modelData") "remaining") "join" [(dataValue.str "\n• ")]))
-        else
-          _q_t3 = (dataValue.str "")
-        _q_t3
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "LbButton"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        mut _q_t4 = (dataValue.ge (dataValue.call_method (dataValue.get (ui.lookup s "coverage") "recordSlugs") "indexOf" [(dataValue.call_method (dataValue.get (ui.lookup s "modelData") "name") "toLowerCase" [])]) (dataValue.num 0.0))
-        if not (dataValue.truthy _q_t4)
-          _q_t4 = (dataValue.ge (dataValue.call_method (dataValue.get (ui.lookup s "coverage") "recordSlugs") "indexOf" [(dataValue.call_method (dataValue.call_method (dataValue.get (ui.lookup s "modelData") "name") "toLowerCase" []) "replace" [(dataValue.new_regexp "\\s+" "g"), (dataValue.str "-")])]) (dataValue.num 0.0))
-        _q_t4
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t5 = dataValue.undefined
-        if dataValue.truthy (ui.lookup s "expandedLocations")
-          _q_t5 = (dataValue.str "Hide captured locations")
-        else
-          _q_t5 = (dataValue.str "Show captured locations")
-        _q_t5
+  Column
+    @id delegateRoot
+    @property modelData: var = (undefined)
+    @property expandedLocations: bool = (bool false)
+    @property locationText: string = (str "")
+    expandedLocations: false
+    locationText: ""
+    width:
+      mut value0 = (get (get (ui.lookup s "ListView") "view") "verticalContentWidth")
+      if not (truthy value0)
+        value0 = (get (get (ui.lookup s "ListView") "view") "width")
+      (sub value0 (num 20.0))
+    spacing: 4.0
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        (add (add (get (ui.lookup s "modelData") "name") (str " · ")) (get (ui.lookup s "modelData") "platform"))
+      ui.value "bold" (bool true) "font"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        (add (add (get (ui.lookup s "modelData") "kind") (str " — ")) (call_method (ui.lookup s "coverage") "statusName" [(get (ui.lookup s "modelData") "status")]))
+      color:
+        value1 = if truthy (seq (get (ui.lookup s "modelData") "status") (str "limited")) then (str "#62d6c6") else (str "#ffb454")
+        value1
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text: get (ui.lookup s "modelData") "detail"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      visible:
+        (lnot (lnot (get (ui.lookup s "modelData") "implemented")))
+      text:
+        value2 = if truthy (get (ui.lookup s "modelData") "implemented") then (add (str "Implemented code (unverified):\n• ") (call_method (get (ui.lookup s "modelData") "implemented") "join" [(str "\n• ")])) else (str "")
+        value2
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      visible:
+        (lnot (lnot (get (ui.lookup s "modelData") "remaining")))
+      text:
+        value3 = if truthy (get (ui.lookup s "modelData") "remaining") then (add (str "Remaining:\n• ") (call_method (get (ui.lookup s "modelData") "remaining") "join" [(str "\n• ")])) else (str "")
+        value3
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    LbButton
+      visible:
+        mut value4 = (ge (call_method (get (ui.lookup s "coverage") "recordSlugs") "indexOf" [(call_method (get (ui.lookup s "modelData") "name") "toLowerCase" [])]) (num 0.0))
+        if not (truthy value4)
+          value4 = (ge (call_method (get (ui.lookup s "coverage") "recordSlugs") "indexOf" [(call_method (call_method (get (ui.lookup s "modelData") "name") "toLowerCase" []) "replace" [(new_regexp "\\s+" "g"), (str "-")])]) (num 0.0))
+        value4
+      text:
+        value5 = if truthy (ui.lookup s "expandedLocations") then (str "Hide captured locations") else (str "Show captured locations")
+        value5
       ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.assign context scopeObject locals "expandedLocations" (dataValue.lnot (dataValue.lookup context scopeObject locals "expandedLocations")))
-        mut _q_t6 = (dataValue.lookup context scopeObject locals "expandedLocations")
-        if dataValue.truthy _q_t6
-          _q_t6 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject locals "locationText") "length") (dataValue.num 0.0))
-        if dataValue.truthy _q_t6
-          mut _q_t7 = (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "recordSlugs") "find" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = LbButton_clickedCallback context scopeObject locals invocation.args))])
-          if not (dataValue.truthy _q_t7)
-            _q_t7 = (dataValue.call_method (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "name") "toLowerCase" []) "replace" [(dataValue.new_regexp "\\s+" "g"), (dataValue.str "-")])
-          dataValue.obj_put locals "slug" _q_t7
-          _ = (dataValue.assign context scopeObject locals "locationText" (dataValue.call_method (dataValue.lookup context scopeObject locals "settingsModel") "emulator_platform_locations_json" [(dataValue.lookup context scopeObject locals "slug")]))
-        dataValue.undefined
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "visible" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "expandedLocations")
+        locals = rootScope
+        assign context scopeObject locals "expandedLocations" (lnot (lookup context scopeObject locals "expandedLocations"))
+        mut value6 = (lookup context scopeObject locals "expandedLocations")
+        if truthy value6
+          value6 = (seq (get (lookup context scopeObject locals "locationText") "length") (num 0.0))
+        if truthy value6
+          mut value7 = (call_method (get (lookup context scopeObject locals "coverage") "recordSlugs") "find" [(fun "" (fn (invocation:Call) -> Value = LbButton_clickedCallback context scopeObject locals invocation.args))])
+          if not (truthy value7)
+            value7 = (call_method (call_method (get (lookup context scopeObject locals "modelData") "name") "toLowerCase" []) "replace" [(new_regexp "\\s+" "g"), (str "-")])
+          obj_put locals "slug" value7
+          assign context scopeObject locals "locationText" (call_method (lookup context scopeObject locals "settingsModel") "emulator_platform_locations_json" [(lookup context scopeObject locals "slug")])
+        undefined
+    Label
+      width: get (ui.lookup s "parent") "width"
+      visible: ui.lookup s "expandedLocations"
       ui.bind "text" fn (context:i64, scopeObject:i64) -> ui.Value
-        locals = dataValue.rootScope
+        locals = rootScope
         (Label_textCallback context scopeObject locals [])
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.value "family" (dataValue.str "monospace") "font"
-    ui.Widget "LbButton"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        mut _q_t14 = (dataValue.seq (dataValue.get (ui.lookup s "modelData") "native_setup") (dataValue.bool true))
-        if dataValue.truthy _q_t14
-          _q_t14 = (dataValue.seq (dataValue.get (dataValue.get (ui.lookup s "Qt") "platform") "os") (dataValue.str "linux"))
-        _q_t14
-      ui.text "text" "Configure native runtime and players…"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+      ui.value "family" (str "monospace") "font"
+    LbButton
+      visible:
+        mut value14 = (seq (get (ui.lookup s "modelData") "native_setup") (bool true))
+        if truthy value14
+          value14 = (seq (get (get (ui.lookup s "Qt") "platform") "os") (str "linux"))
+        value14
+      text: "Configure native runtime and players…"
       ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "coverage") "close" [])
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "coverage") "nativeRuntimeRequested" [])
-        dataValue.undefined
-    ui.Widget "LbButton"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        mut _q_t15 = (dataValue.lnot (dataValue.lnot (dataValue.get (ui.lookup s "modelData") "per_game_setup")))
-        if dataValue.truthy _q_t15
-          _q_t15 = (dataValue.seq (dataValue.get (dataValue.get (ui.lookup s "Qt") "platform") "os") (dataValue.str "linux"))
-        _q_t15
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.add (dataValue.str "Open ") (dataValue.get (ui.lookup s "modelData") "name")) (dataValue.str " per-game setup…"))
+        locals = rootScope
+        call_method (lookup context scopeObject locals "coverage") "close" []
+        call_method (lookup context scopeObject locals "coverage") "nativeRuntimeRequested" []
+        undefined
+    LbButton
+      visible:
+        mut value15 = (lnot (lnot (get (ui.lookup s "modelData") "per_game_setup")))
+        if truthy value15
+          value15 = (seq (get (get (ui.lookup s "Qt") "platform") "os") (str "linux"))
+        value15
+      text:
+        (add (add (str "Open ") (get (ui.lookup s "modelData") "name")) (str " per-game setup…"))
       ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "coverage") "close" [])
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "coverage") "perGameSetupRequested" [(dataValue.get (dataValue.lookup context scopeObject locals "modelData") "per_game_setup")])
-        dataValue.undefined
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "modelData") "profiles") "length") (dataValue.num 0.0))
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.str "Modes: ") (dataValue.call_method (dataValue.get (ui.lookup s "modelData") "profiles") "join" [(dataValue.str ", ")]))
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "modelData") "choices") "length") (dataValue.num 1.0))
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.text "text" "Default target mode for this core/platform (not a physical-controller mapping):"
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "LbComboBox"
-      ui.live "visible" fn (s:ui.Scope) -> ui.Value
-        (dataValue.gt (dataValue.get (dataValue.get (ui.lookup s "modelData") "choices") "length") (dataValue.num 1.0))
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "model" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "modelData") "choices")
-      ui.text "textRole" "name"
+        locals = rootScope
+        call_method (lookup context scopeObject locals "coverage") "close" []
+        call_method (lookup context scopeObject locals "coverage") "perGameSetupRequested" [(get (lookup context scopeObject locals "modelData") "per_game_setup")]
+        undefined
+    Label
+      width: get (ui.lookup s "parent") "width"
+      visible:
+        (gt (get (get (ui.lookup s "modelData") "profiles") "length") (num 0.0))
+      text:
+        (add (str "Modes: ") (call_method (get (ui.lookup s "modelData") "profiles") "join" [(str ", ")]))
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      visible:
+        (gt (get (get (ui.lookup s "modelData") "choices") "length") (num 1.0))
+      width: get (ui.lookup s "parent") "width"
+      text: "Default target mode for this core/platform (not a physical-controller mapping):"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    LbComboBox
+      visible:
+        (gt (get (get (ui.lookup s "modelData") "choices") "length") (num 1.0))
+      width: get (ui.lookup s "parent") "width"
+      model: get (ui.lookup s "modelData") "choices"
+      textRole: "name"
       ui.bind "currentIndex" fn (context:i64, scopeObject:i64) -> ui.Value
-        locals = dataValue.rootScope
-        (dataValue.call_method (dataValue.lookup context scopeObject locals "Math") "max" [(dataValue.num 0.0), (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "choices") "findIndex" [(dataValue.fun "" (fn (invocation:dataValue.Call) -> dataValue.Value = LbComboBox_currentIndexCallback context scopeObject locals invocation.args))])])
-      ui.Attached "Accessible"
-        ui.live "name" fn (s:ui.Scope) -> ui.Value
-          (dataValue.add (dataValue.add (dataValue.add (dataValue.str "Target input mode for ") (dataValue.get (ui.lookup s "modelData") "name")) (dataValue.str " ")) (dataValue.get (ui.lookup s "modelData") "platform"))
+        locals = rootScope
+        (call_method (lookup context scopeObject locals "Math") "max" [(num 0.0), (call_method (get (lookup context scopeObject locals "modelData") "choices") "findIndex" [(fun "" (fn (invocation:Call) -> Value = LbComboBox_currentIndexCallback context scopeObject locals invocation.args))])])
+      @attached Accessible
+        name:
+          (add (add (add (str "Target input mode for ") (get (ui.lookup s "modelData") "name")) (str " ")) (get (ui.lookup s "modelData") "platform"))
       ui.on "activated" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-        locals = dataValue.rootScope
-        _ = (dataValue.set (dataValue.lookup context scopeObject locals "coverage") "selectionStatus" (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "settingsModel") "choose_controller_launch_mode" [(dataValue.get (dataValue.lookup context scopeObject locals "modelData") "name"), (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "platform"), (dataValue.get (dataValue.get_idx (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "choices") (dataValue.lookup context scopeObject locals "currentIndex")) "id")]))
-        _ = (dataValue.call_method (dataValue.lookup context scopeObject locals "coverage") "reload" [])
-        dataValue.undefined
+        locals = rootScope
+        set (lookup context scopeObject locals "coverage") "selectionStatus" (call_method (get (lookup context scopeObject locals "coverage") "settingsModel") "choose_controller_launch_mode" [(get (lookup context scopeObject locals "modelData") "name"), (get (lookup context scopeObject locals "modelData") "platform"), (get (get_idx (get (lookup context scopeObject locals "modelData") "choices") (lookup context scopeObject locals "currentIndex")) "id")])
+        call_method (lookup context scopeObject locals "coverage") "reload" []
+        undefined
 
-pub def Label_value_text context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t19 = dataValue.undefined
-  if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "launch")
-    mut _q_t20 = dataValue.undefined
-    if dataValue.truthy (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "explicit_selection")
-      _q_t20 = (dataValue.str " · explicit mode selection required")
-    else
-      _q_t20 = (dataValue.str "")
-    _q_t19 = (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "Linux RetroArch adapter · device ") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "launch") "device")) (dataValue.str " · up to ")) (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "launch") "max_players")) (dataValue.str " players / ")) (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "frontend_ports")) (dataValue.str " frontend ports")) _q_t20)
+pub def Label_value_text context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  mut value19 = undefined
+  if truthy (get (lookup context scopeObject locals "modelData") "launch")
+    value20 = if truthy (get (lookup context scopeObject locals "modelData") "explicit_selection") then (str " · explicit mode selection required") else (str "")
+    value19 = (add (add (add (add (add (add (add (str "Linux RetroArch adapter · device ") (get (get (lookup context scopeObject locals "modelData") "launch") "device")) (str " · up to ")) (get (get (lookup context scopeObject locals "modelData") "launch") "max_players")) (str " players / ")) (get (lookup context scopeObject locals "modelData") "frontend_ports")) (str " frontend ports")) value20)
   else
-    mut _q_t21 = (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "guided_native")
-    if dataValue.truthy _q_t21
-      _q_t21 = (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "native_launch")
-    mut _q_t22 = dataValue.undefined
-    if dataValue.truthy _q_t21
-      _q_t22 = (dataValue.add (dataValue.add (dataValue.str "Guided native mapping · up to ") (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "modelData") "native_launch") "max_players")) (dataValue.str " players · runtime/backend requirements apply; compatibility unverified"))
-    else
-      _q_t22 = (dataValue.str "Preview only — automatic launch adapter not enabled")
-    _q_t19 = _q_t22
-  _q_t19
+    mut value21 = (get (lookup context scopeObject locals "modelData") "guided_native")
+    if truthy value21
+      value21 = (get (lookup context scopeObject locals "modelData") "native_launch")
+    value22 = if truthy value21 then (add (add (str "Guided native mapping · up to ") (get (get (lookup context scopeObject locals "modelData") "native_launch") "max_players")) (str " players · runtime/backend requirements apply; compatibility unverified")) else (str "Preview only — automatic launch adapter not enabled")
+    value19 = value22
+  value19
 
 pub def buildColumn_delegate2 buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view2
 
 def view2 -> ui.Entry
-  ui.Widget "Column"
-    ui.property "modelData" "var" (dataValue.undefined)
-    ui.readonly "capability" "var" (dataValue.undefined)
-    ui.property "showMapping" "bool" (dataValue.bool false)
-    ui.live "capability" fn (s:ui.Scope) -> ui.Value
-      (dataValue.get_idx (dataValue.get (ui.lookup s "modelData") "layouts") (dataValue.get (ui.lookup s "sourceLayout") "currentIndex"))
-    ui.flag "showMapping" false
-    ui.explicit "width"
-    ui.live "width" fn (s:ui.Scope) -> ui.Value
-      mut _q_t18 = (dataValue.get (dataValue.get (ui.lookup s "ListView") "view") "verticalContentWidth")
-      if not (dataValue.truthy _q_t18)
-        _q_t18 = (dataValue.get (dataValue.get (ui.lookup s "ListView") "view") "width")
-      (dataValue.sub _q_t18 (dataValue.num 20.0))
-    ui.num "spacing" 4.0
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "modelData") "name")
-      ui.value "bold" (dataValue.bool true) "font"
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
+  Column
+    @property modelData: var = (undefined)
+    @readonly capability: var = (undefined)
+    @property showMapping: bool = (bool false)
+    capability:
+      (get_idx (get (ui.lookup s "modelData") "layouts") (get (ui.lookup s "sourceLayout") "currentIndex"))
+    showMapping: false
+    width:
+      mut value18 = (get (get (ui.lookup s "ListView") "view") "verticalContentWidth")
+      if not (truthy value18)
+        value18 = (get (get (ui.lookup s "ListView") "view") "width")
+      (sub value18 (num 20.0))
+    spacing: 4.0
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text: get (ui.lookup s "modelData") "name"
+      ui.value "bold" (bool true) "font"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
       ui.bind "text" Label_value_text
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t23 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "modelData") "launch")
-          _q_t23 = (dataValue.str "#62d6c6")
+      color:
+        value23 = if truthy (get (ui.lookup s "modelData") "launch") then (str "#62d6c6") else (str "#ffb454")
+        value23
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        (add (add (add (str "Target: ") (get (ui.lookup s "modelData") "target")) (str " · transport: ")) (get (ui.lookup s "modelData") "transport"))
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        mut value24 = undefined
+        if truthy (lnot (get (ui.lookup s "parent") "capability"))
+          value24 = (str "Choose a source layout")
         else
-          _q_t23 = (dataValue.str "#ffb454")
-        _q_t23
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.add (dataValue.add (dataValue.str "Target: ") (dataValue.get (ui.lookup s "modelData") "target")) (dataValue.str " · transport: ")) (dataValue.get (ui.lookup s "modelData") "transport"))
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t24 = dataValue.undefined
-        if dataValue.truthy (dataValue.lnot (dataValue.get (ui.lookup s "parent") "capability"))
-          _q_t24 = (dataValue.str "Choose a source layout")
-        else
-          mut _q_t25 = dataValue.undefined
-          if dataValue.truthy (dataValue.get (dataValue.get (dataValue.get (ui.lookup s "parent") "capability") "missing") "length")
-            _q_t25 = (dataValue.add (dataValue.str "Missing required capabilities: ") (dataValue.call_method (dataValue.get (dataValue.get (ui.lookup s "parent") "capability") "missing") "join" [(dataValue.str "; ")]))
-          else
-            _q_t25 = (dataValue.str "Layout can supply required controls under shared rules; actual calibration and launch readiness still apply.")
-          _q_t24 = _q_t25
-        _q_t24
-      ui.live "color" fn (s:ui.Scope) -> ui.Value
-        mut _q_t26 = (dataValue.get (ui.lookup s "parent") "capability")
-        if dataValue.truthy _q_t26
-          _q_t26 = (dataValue.get (dataValue.get (dataValue.get (ui.lookup s "parent") "capability") "missing") "length")
-        mut _q_t27 = dataValue.undefined
-        if dataValue.truthy _q_t26
-          _q_t27 = (dataValue.str "#ffb454")
-        else
-          _q_t27 = (dataValue.str "#95a2b6")
-        _q_t27
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.str "Conditions: ") (dataValue.call_method (dataValue.get (ui.lookup s "modelData") "conditions") "join" [(dataValue.str " · ")]))
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "LbButton"
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t28 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "parent") "showMapping")
-          _q_t28 = (dataValue.str "Hide composed mapping")
-        else
-          _q_t28 = (dataValue.str "Show composed mapping")
-        _q_t28
-      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.set (ui.lookup s "parent") "showMapping" (dataValue.lnot (dataValue.get (ui.lookup s "parent") "showMapping"))))
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "visible" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "showMapping")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        mut _q_t29 = dataValue.undefined
-        if dataValue.truthy (dataValue.get (ui.lookup s "parent") "capability")
-          _q_t29 = (dataValue.call_method (dataValue.get (dataValue.get (ui.lookup s "parent") "capability") "mapping") "join" [(dataValue.str "\n")])
-        else
-          _q_t29 = (dataValue.str "")
-        (dataValue.add (dataValue.str "Physical layout control → target control → output binding\n") _q_t29)
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-    ui.Widget "Label"
-      ui.explicit "width"
-      ui.live "width" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "parent") "width")
-      ui.live "text" fn (s:ui.Scope) -> ui.Value
-        (dataValue.add (dataValue.str "Profile source: ") (dataValue.get (ui.lookup s "modelData") "source"))
-      ui.live "textFormat" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "PlainText")
-      ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WrapAnywhere")
+          value25 = if truthy (get (get (get (ui.lookup s "parent") "capability") "missing") "length") then (add (str "Missing required capabilities: ") (call_method (get (get (ui.lookup s "parent") "capability") "missing") "join" [(str "; ")])) else (str "Layout can supply required controls under shared rules; actual calibration and launch readiness still apply.")
+          value24 = value25
+        value24
+      color:
+        mut value26 = (get (ui.lookup s "parent") "capability")
+        if truthy value26
+          value26 = (get (get (get (ui.lookup s "parent") "capability") "missing") "length")
+        value27 = if truthy value26 then (str "#ffb454") else (str "#95a2b6")
+        value27
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        (add (str "Conditions: ") (call_method (get (ui.lookup s "modelData") "conditions") "join" [(str " · ")]))
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    LbButton
+      text:
+        value28 = if truthy (get (ui.lookup s "parent") "showMapping") then (str "Hide composed mapping") else (str "Show composed mapping")
+        value28
+      ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (set (ui.lookup s "parent") "showMapping" (lnot (get (ui.lookup s "parent") "showMapping"))))
+    Label
+      width: get (ui.lookup s "parent") "width"
+      visible: get (ui.lookup s "parent") "showMapping"
+      text:
+        value29 = if truthy (get (ui.lookup s "parent") "capability") then (call_method (get (get (ui.lookup s "parent") "capability") "mapping") "join" [(str "\n")]) else (str "")
+        (add (str "Physical layout control → target control → output binding\n") value29)
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      wrapMode: get (ui.lookup s "Text") "WordWrap"
+    Label
+      width: get (ui.lookup s "parent") "width"
+      text:
+        (add (str "Profile source: ") (get (ui.lookup s "modelData") "source"))
+      textFormat: get (ui.lookup s "Text") "PlainText"
+      wrapMode: get (ui.lookup s "Text") "WrapAnywhere"
 
-pub def coverage_filteredRowsCallback context:i64 scopeObject:i64 parentEnv:Arc[dataValue.Object] arguments:Array[dataValue.Value] -> dataValue.Value
-  locals = dataValue.childScope parentEnv
-  dataValue.obj_put locals "query" (dataValue.call_method (dataValue.call_method (dataValue.get (dataValue.lookup context scopeObject locals "search") "text") "toLowerCase" []) "trim" [])
-  mut _q_t32 = (dataValue.get (dataValue.lookup context scopeObject locals "report") "rows")
-  if not (dataValue.truthy _q_t32)
-    _q_t32 = (dataValue.arr [])
-  onResult2 = fn (inputs2:dataValue.Call) -> dataValue.Value
-    callbackScope2 = dataValue.childScope locals
-    dataValue.obj_put callbackScope2 "row" (dataValue.arg inputs2.args 0)
-    mut _q_t33 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "status") (dataValue.str "limited"))
-    if not (dataValue.truthy _q_t33)
-      _q_t33 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "status") (dataValue.str "explicit"))
-    dataValue.obj_put callbackScope2 "implemented" _q_t33
-    mut _q_t34 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "filter") "currentIndex") (dataValue.num 1.0))
-    if dataValue.truthy _q_t34
-      _q_t34 = (dataValue.lookup context scopeObject callbackScope2 "implemented")
-    if dataValue.truthy _q_t34
-      return (dataValue.bool false)
-    mut _q_t36 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "filter") "currentIndex") (dataValue.num 2.0))
-    if dataValue.truthy _q_t36
-      _q_t36 = (dataValue.lnot (dataValue.lookup context scopeObject callbackScope2 "implemented"))
-    mut _q_t35 = _q_t36
-    if dataValue.truthy _q_t35
-      _q_t35 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "status") (dataValue.str "per_game"))
-    if dataValue.truthy _q_t35
-      return (dataValue.bool false)
-    mut _q_t37 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "filter") "currentIndex") (dataValue.num 3.0))
-    if dataValue.truthy _q_t37
-      _q_t37 = (dataValue.sne (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "kind") (dataValue.str "RetroArch"))
-    if dataValue.truthy _q_t37
-      return (dataValue.bool false)
-    mut _q_t38 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "filter") "currentIndex") (dataValue.num 4.0))
-    if dataValue.truthy _q_t38
-      _q_t38 = (dataValue.seq (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "kind") (dataValue.str "RetroArch"))
-    if dataValue.truthy _q_t38
-      return (dataValue.bool false)
-    mut _q_t39 = (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "detail")
-    if not (dataValue.truthy _q_t39)
-      _q_t39 = (dataValue.str "")
-    mut _q_t40 = (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "implemented")
-    if not (dataValue.truthy _q_t40)
-      _q_t40 = (dataValue.arr [])
-    mut _q_t41 = (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "remaining")
-    if not (dataValue.truthy _q_t41)
-      _q_t41 = (dataValue.arr [])
-    return (dataValue.call_method (dataValue.call_method (dataValue.call_method (dataValue.arr [(dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "name"), (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "platform"), (dataValue.get (dataValue.lookup context scopeObject callbackScope2 "row") "kind"), _q_t39, (dataValue.call_method _q_t40 "join" [(dataValue.str " ")]), (dataValue.call_method _q_t41 "join" [(dataValue.str " ")])]) "join" [(dataValue.str " ")]) "toLowerCase" []) "includes" [(dataValue.lookup context scopeObject callbackScope2 "query")])
-    dataValue.undefined
-  return (dataValue.call_method _q_t32 "filter" [(dataValue.fun "" onResult2)])
-  dataValue.undefined
+pub def coverage_filteredRowsCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
+  locals = childScope parentEnv
+  obj_put locals "query" (call_method (call_method (get (lookup context scopeObject locals "search") "text") "toLowerCase" []) "trim" [])
+  mut value32 = (get (lookup context scopeObject locals "report") "rows")
+  if not (truthy value32)
+    value32 = (arr [])
+  onResult2 = fn (inputs2:Call) -> Value
+    callbackScope2 = childScope locals
+    obj_put callbackScope2 "row" (arg inputs2.args 0)
+    mut value33 = (seq (get (lookup context scopeObject callbackScope2 "row") "status") (str "limited"))
+    if not (truthy value33)
+      value33 = (seq (get (lookup context scopeObject callbackScope2 "row") "status") (str "explicit"))
+    obj_put callbackScope2 "implemented" value33
+    mut value34 = (seq (get (lookup context scopeObject callbackScope2 "filter") "currentIndex") (num 1.0))
+    if truthy value34
+      value34 = (lookup context scopeObject callbackScope2 "implemented")
+    if truthy value34
+      return (bool false)
+    mut value36 = (seq (get (lookup context scopeObject callbackScope2 "filter") "currentIndex") (num 2.0))
+    if truthy value36
+      value36 = (lnot (lookup context scopeObject callbackScope2 "implemented"))
+    mut value35 = value36
+    if truthy value35
+      value35 = (sne (get (lookup context scopeObject callbackScope2 "row") "status") (str "per_game"))
+    if truthy value35
+      return (bool false)
+    mut value37 = (seq (get (lookup context scopeObject callbackScope2 "filter") "currentIndex") (num 3.0))
+    if truthy value37
+      value37 = (sne (get (lookup context scopeObject callbackScope2 "row") "kind") (str "RetroArch"))
+    if truthy value37
+      return (bool false)
+    mut value38 = (seq (get (lookup context scopeObject callbackScope2 "filter") "currentIndex") (num 4.0))
+    if truthy value38
+      value38 = (seq (get (lookup context scopeObject callbackScope2 "row") "kind") (str "RetroArch"))
+    if truthy value38
+      return (bool false)
+    value39 = orDefault (get (lookup context scopeObject callbackScope2 "row") "detail") (str "")
+    mut value40 = (get (lookup context scopeObject callbackScope2 "row") "implemented")
+    if not (truthy value40)
+      value40 = (arr [])
+    mut value41 = (get (lookup context scopeObject callbackScope2 "row") "remaining")
+    if not (truthy value41)
+      value41 = (arr [])
+    return (call_method (call_method (call_method (arr [(get (lookup context scopeObject callbackScope2 "row") "name"), (get (lookup context scopeObject callbackScope2 "row") "platform"), (get (lookup context scopeObject callbackScope2 "row") "kind"), value39, (call_method value40 "join" [(str " ")]), (call_method value41 "join" [(str " ")])]) "join" [(str " ")]) "toLowerCase" []) "includes" [(lookup context scopeObject callbackScope2 "query")])
+    undefined
+  return (call_method value32 "filter" [(fun "" onResult2)])
+  undefined
 
-pub def Label_value_text2 context:i64 scopeObject:i64 -> dataValue.Value
-  locals = dataValue.rootScope
-  mut _q_t58 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "standalone_with_dispatch")
-  if not (dataValue.truthy _q_t58)
-    _q_t58 = (dataValue.num 0.0)
-  mut _q_t59 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "standalone_count")
-  if not (dataValue.truthy _q_t59)
-    _q_t59 = (dataValue.num 0.0)
-  mut _q_t60 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "standalone_entry_percent")
-  if not (dataValue.truthy _q_t60)
-    _q_t60 = (dataValue.num 0.0)
-  mut _q_t61 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "source_entries_with_dispatch")
-  if not (dataValue.truthy _q_t61)
-    _q_t61 = (dataValue.num 0.0)
-  mut _q_t62 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "source_entry_count")
-  if not (dataValue.truthy _q_t62)
-    _q_t62 = (dataValue.num 0.0)
-  mut _q_t63 = (dataValue.get (dataValue.get (dataValue.lookup context scopeObject locals "coverage") "report") "source_entry_percent")
-  if not (dataValue.truthy _q_t63)
-    _q_t63 = (dataValue.num 0.0)
-  (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "Standalone source adapters: ") _q_t58) (dataValue.str "/")) _q_t59) (dataValue.str " catalog candidates (")) (dataValue.call_method _q_t60 "toFixed" [(dataValue.num 1.0)])) (dataValue.str "%). ")) (dataValue.str "Combined core/native source coverage: ")) _q_t61) (dataValue.str "/")) _q_t62) (dataValue.str " (")) (dataValue.call_method _q_t63 "toFixed" [(dataValue.num 1.0)])) (dataValue.str "%). These count partial implementations, not finished or tested support."))
+pub def Label_value_text2 context:i64 scopeObject:i64 -> Value
+  locals = rootScope
+  value58 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "standalone_with_dispatch") (num 0.0)
+  value59 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "standalone_count") (num 0.0)
+  value60 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "standalone_entry_percent") (num 0.0)
+  value61 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "source_entries_with_dispatch") (num 0.0)
+  value62 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "source_entry_count") (num 0.0)
+  value63 = orDefault (get (get (lookup context scopeObject locals "coverage") "report") "source_entry_percent") (num 0.0)
+  (add (add (add (add (add (add (add (add (add (add (add (add (add (str "Standalone source adapters: ") value58) (str "/")) value59) (str " catalog candidates (")) (call_method value60 "toFixed" [(num 1.0)])) (str "%). ")) (str "Combined core/native source coverage: ")) value61) (str "/")) value62) (str " (")) (call_method value63 "toFixed" [(num 1.0)])) (str "%). These count partial implementations, not finished or tested support."))
 
 pub def build_ControllerCoverageDialog buildRequest:ui_core.BuildReq -> i64
   ui.mount "ControllerCoverageDialog" buildRequest view3
 
 def view3 -> ui.Entry
-  ui.Widget "LbDialog"
-    ui.id "coverage"
-    ui.property "settingsModel" "var" (dataValue.undefined)
-    ui.readonly "recordSlugs" "var" (dataValue.undefined)
-    ui.property "report" "var" (dataValue.undefined)
-    ui.property "selectionStatus" "string" (dataValue.str "")
-    ui.readonly "filteredRows" "var" (dataValue.undefined)
+  LbDialog
+    @id coverage
+    @property settingsModel: var = (undefined)
+    @readonly recordSlugs: var = (undefined)
+    @property report: var = (undefined)
+    @property selectionStatus: string = (str "")
+    @readonly filteredRows: var = (undefined)
     ui.signal "nativeRuntimeRequested" []
     ui.signal "perGameSetupRequested" ["core"]
     ui.method "reload" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.assign context scopeObject locals "report" (dataValue.call_method (dataValue.lookup context scopeObject locals "JSON") "parse" [(dataValue.call_method (dataValue.lookup context scopeObject locals "settingsModel") "controller_coverage_json" [])]))
-      dataValue.undefined
+      locals = rootScope
+      assign context scopeObject locals "report" (call_method (lookup context scopeObject locals "JSON") "parse" [(call_method (lookup context scopeObject locals "settingsModel") "controller_coverage_json" [])])
+      undefined
     ui.method "statusName" statusName
     ui.factoryId "delegateRoot" "Column" buildColumn_delegate
-    ui.live "recordSlugs" fn (s:ui.Scope) -> ui.Value
-      mut _q_t30 = (dataValue.get (ui.lookup s "report") "record_slugs")
-      if not (dataValue.truthy _q_t30)
-        _q_t30 = (dataValue.arr [])
-      _q_t30
-    ui.live "report" fn (s:ui.Scope) -> ui.Value
-      _q_t31 = dataValue.new_obj
-      (dataValue.object _q_t31)
-    ui.text "selectionStatus" ""
+    recordSlugs:
+      mut value30 = (get (ui.lookup s "report") "record_slugs")
+      if not (truthy value30)
+        value30 = (arr [])
+      value30
+    report:
+      value31 = new_obj
+      (object value31)
+    selectionStatus: ""
     ui.bind "filteredRows" fn (context:i64, scopeObject:i64) -> ui.Value
-      locals = dataValue.rootScope
+      locals = rootScope
       (coverage_filteredRowsCallback context scopeObject locals [])
-    ui.live "parent" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Overlay") "overlay")
-    ui.live "centerIn" (fn (s:ui.Scope) -> ui.Value = ui.lookup s "parent") "anchors"
-    ui.explicit "width"
-    ui.live "width" fn (s:ui.Scope) -> ui.Value
-      mut _q_t42 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "parent")
-        _q_t42 = (dataValue.sub (dataValue.get (ui.lookup s "parent") "width") (dataValue.num 32.0))
-      else
-        _q_t42 = (dataValue.num 1040.0)
-      (dataValue.call_method (ui.lookup s "Math") "min" [(dataValue.num 1040.0), _q_t42])
-    ui.explicit "height"
-    ui.live "height" fn (s:ui.Scope) -> ui.Value
-      mut _q_t43 = dataValue.undefined
-      if dataValue.truthy (ui.lookup s "parent")
-        _q_t43 = (dataValue.sub (dataValue.get (ui.lookup s "parent") "height") (dataValue.num 32.0))
-      else
-        _q_t43 = (dataValue.num 780.0)
-      (dataValue.call_method (ui.lookup s "Math") "min" [(dataValue.num 780.0), _q_t43])
-    ui.flag "modal" true
-    ui.text "title" "Controller mapping coverage — implemented and remaining"
-    ui.live "standardButtons" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Dialog") "Close")
+    parent: get (ui.lookup s "Overlay") "overlay"
+    anchors.centerIn: ui.lookup s "parent"
+    width:
+      value42 = if truthy (ui.lookup s "parent") then (sub (get (ui.lookup s "parent") "width") (num 32.0)) else (num 1040.0)
+      (call_method (ui.lookup s "Math") "min" [(num 1040.0), value42])
+    height:
+      value43 = if truthy (ui.lookup s "parent") then (sub (get (ui.lookup s "parent") "height") (num 32.0)) else (num 780.0)
+      (call_method (ui.lookup s "Math") "min" [(num 780.0), value43])
+    modal: true
+    title: "Controller mapping coverage — implemented and remaining"
+    standardButtons: get (ui.lookup s "Dialog") "Close"
     ui.reference "contentItem" 1
     ui.on "opened" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
-      locals = dataValue.rootScope
-      _ = (dataValue.invoke context scopeObject locals "reload" [])
-      dataValue.undefined
-    ui.Widget "ColumnLayout"
-      ui.num "spacing" 10.0
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "error"))
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t45 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "cores_with_contracts")
-          if not (dataValue.truthy _q_t45)
-            _q_t45 = (dataValue.num 0.0)
-          mut _q_t46 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_count")
-          if not (dataValue.truthy _q_t46)
-            _q_t46 = (dataValue.num 0.0)
-          mut _q_t47 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_entry_percent")
-          if not (dataValue.truthy _q_t47)
-            _q_t47 = (dataValue.num 0.0)
-          mut _q_t48 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "dynamic_core_adapters")
-          if not (dataValue.truthy _q_t48)
-            _q_t48 = (dataValue.arr [])
-          (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "RetroArch static-profile coverage: ") _q_t45) (dataValue.str "/")) _q_t46) (dataValue.str " cores (")) (dataValue.call_method _q_t47 "toFixed" [(dataValue.num 1.0)])) (dataValue.str "%; not overall completion). Per-game adapters tracked separately: ")) (dataValue.call_method _q_t48 "join" [(dataValue.str ", ")])) (dataValue.str ". These adapters are not claims of complete game/peripheral support."))
-        ui.value "bold" (dataValue.bool true) "font"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "error"))
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t50 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "automatic_core_count")
-          if not (dataValue.truthy _q_t50)
-            _q_t50 = (dataValue.num 0.0)
-          mut _q_t51 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "explicit_only_core_count")
-          if not (dataValue.truthy _q_t51)
-            _q_t51 = (dataValue.num 0.0)
-          (dataValue.add (dataValue.add (dataValue.add (dataValue.add _q_t50 (dataValue.str " cores have automatic default modes; ")) _q_t51) (dataValue.str " require an explicit target mode. ")) (dataValue.get (ui.lookup s "coverage") "selectionStatus"))
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "error"))
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t53 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_platforms_with_contracts")
-          if not (dataValue.truthy _q_t53)
-            _q_t53 = (dataValue.num 0.0)
-          mut _q_t54 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_platform_count")
-          if not (dataValue.truthy _q_t54)
-            _q_t54 = (dataValue.num 0.0)
-          mut _q_t55 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_platform_percent")
-          if not (dataValue.truthy _q_t55)
-            _q_t55 = (dataValue.num 0.0)
-          mut _q_t56 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "core_platforms_without_contracts")
-          if not (dataValue.truthy _q_t56)
-            _q_t56 = (dataValue.num 0.0)
-          (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.add (dataValue.str "RetroArch core/platform pairs: ") _q_t53) (dataValue.str "/")) _q_t54) (dataValue.str " have a matching launch mode (")) (dataValue.call_method _q_t55 "toFixed" [(dataValue.num 1.0)])) (dataValue.str "%); ")) _q_t56) (dataValue.str " have none. ")) (dataValue.str "A contract for a different platform does not count here. Matching is not all-mode or runtime verification."))
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.lnot (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "error"))
+      locals = rootScope
+      invoke context scopeObject locals "reload" []
+      undefined
+    ColumnLayout
+      spacing: 10.0
+      Label
+        @attached Layout
+          fillWidth: true
+        visible:
+          (lnot (get (get (ui.lookup s "coverage") "report") "error"))
+        text:
+          value45 = orDefault (get (get (ui.lookup s "coverage") "report") "cores_with_contracts") (num 0.0)
+          value46 = orDefault (get (get (ui.lookup s "coverage") "report") "core_count") (num 0.0)
+          value47 = orDefault (get (get (ui.lookup s "coverage") "report") "core_entry_percent") (num 0.0)
+          mut value48 = (get (get (ui.lookup s "coverage") "report") "dynamic_core_adapters")
+          if not (truthy value48)
+            value48 = (arr [])
+          (add (add (add (add (add (add (add (add (str "RetroArch static-profile coverage: ") value45) (str "/")) value46) (str " cores (")) (call_method value47 "toFixed" [(num 1.0)])) (str "%; not overall completion). Per-game adapters tracked separately: ")) (call_method value48 "join" [(str ", ")])) (str ". These adapters are not claims of complete game/peripheral support."))
+        ui.value "bold" (bool true) "font"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      Label
+        @attached Layout
+          fillWidth: true
+        visible:
+          (lnot (get (get (ui.lookup s "coverage") "report") "error"))
+        text:
+          value50 = orDefault (get (get (ui.lookup s "coverage") "report") "automatic_core_count") (num 0.0)
+          value51 = orDefault (get (get (ui.lookup s "coverage") "report") "explicit_only_core_count") (num 0.0)
+          (add (add (add (add value50 (str " cores have automatic default modes; ")) value51) (str " require an explicit target mode. ")) (get (ui.lookup s "coverage") "selectionStatus"))
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      Label
+        @attached Layout
+          fillWidth: true
+        visible:
+          (lnot (get (get (ui.lookup s "coverage") "report") "error"))
+        text:
+          value53 = orDefault (get (get (ui.lookup s "coverage") "report") "core_platforms_with_contracts") (num 0.0)
+          value54 = orDefault (get (get (ui.lookup s "coverage") "report") "core_platform_count") (num 0.0)
+          value55 = orDefault (get (get (ui.lookup s "coverage") "report") "core_platform_percent") (num 0.0)
+          value56 = orDefault (get (get (ui.lookup s "coverage") "report") "core_platforms_without_contracts") (num 0.0)
+          (add (add (add (add (add (add (add (add (add (str "RetroArch core/platform pairs: ") value53) (str "/")) value54) (str " have a matching launch mode (")) (call_method value55 "toFixed" [(num 1.0)])) (str "%); ")) value56) (str " have none. ")) (str "A contract for a different platform does not count here. Matching is not all-mode or runtime verification."))
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      Label
+        @attached Layout
+          fillWidth: true
+        visible:
+          (lnot (get (get (ui.lookup s "coverage") "report") "error"))
         ui.bind "text" Label_value_text2
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "Label"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          mut _q_t65 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "error")
-          if not (dataValue.truthy _q_t65)
-            _q_t65 = (dataValue.str "Coverage is implementation status, not an installed-core or runtime result. Automatic adapters currently require Linux RetroArch. An input profile describes target controls, RetroPad bindings and mode options; it is not a separate service. A supported core does not imply every peripheral, game or mode is covered.")
-          _q_t65
-        ui.text "color" "#ffb454"
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "TabBar"
-        ui.id "tabs"
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Widget "LbTabButton"
-          ui.text "text" "All cores / emulators"
-        ui.Widget "LbTabButton"
-          ui.text "text" "Core input profiles / layout capabilities"
-      ui.Widget "RowLayout"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 0.0))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Widget "LbTextField"
-          ui.id "search"
-          ui.Attached "Layout"
-            ui.flag "fillWidth" true
-          ui.text "placeholderText" "Find a core, emulator or platform…"
-          ui.Attached "Accessible"
-            ui.text "name" "Search controller coverage"
-        ui.Widget "LbComboBox"
-          ui.id "filter"
-          ui.live "model" fn (s:ui.Scope) -> ui.Value
-            (dataValue.arr [(dataValue.str "All coverage"), (dataValue.str "Incomplete / preview"), (dataValue.str "Some launch support"), (dataValue.str "RetroArch"), (dataValue.str "Standalone")])
-          ui.Attached "Accessible"
-            ui.text "name" "Controller coverage filter"
-        ui.Widget "LbButton"
-          ui.text "text" "Refresh"
-          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (dataValue.call_method (ui.lookup s "coverage") "reload" []))
-      ui.Widget "Label"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 0.0))
-        ui.live "text" fn (s:ui.Scope) -> ui.Value
-          (dataValue.add (dataValue.get (dataValue.get (ui.lookup s "coverage") "filteredRows") "length") (dataValue.str " platform-specific entries. Counts above deduplicate core identities and emulator definitions."))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "MomentumListView"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 0.0))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Attached "Layout"
-          ui.flag "fillHeight" true
-        ui.flag "clip" true
-        ui.num "spacing" 12.0
-        ui.live "model" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "coverage") "filteredRows")
-        ui.Attached "ScrollBar"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      Label
+        @attached Layout
+          fillWidth: true
+        text:
+          value65 = orDefault (get (get (ui.lookup s "coverage") "report") "error") (str "Coverage is implementation status, not an installed-core or runtime result. Automatic adapters currently require Linux RetroArch. An input profile describes target controls, RetroPad bindings and mode options; it is not a separate service. A supported core does not imply every peripheral, game or mode is covered.")
+          value65
+        color: "#ffb454"
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      TabBar
+        @id tabs
+        @attached Layout
+          fillWidth: true
+        LbTabButton
+          text: "All cores / emulators"
+        LbTabButton
+          text: "Core input profiles / layout capabilities"
+      RowLayout
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 0.0))
+        @attached Layout
+          fillWidth: true
+        LbTextField
+          @id search
+          @attached Layout
+            fillWidth: true
+          placeholderText: "Find a core, emulator or platform…"
+          @attached Accessible
+            name: "Search controller coverage"
+        LbComboBox
+          @id filter
+          model:
+            (arr [(str "All coverage"), (str "Incomplete / preview"), (str "Some launch support"), (str "RetroArch"), (str "Standalone")])
+          @attached Accessible
+            name: "Controller coverage filter"
+        LbButton
+          text: "Refresh"
+          ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "coverage") "reload" []))
+      Label
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 0.0))
+        text:
+          (add (get (get (ui.lookup s "coverage") "filteredRows") "length") (str " platform-specific entries. Counts above deduplicate core identities and emulator definitions."))
+        @attached Layout
+          fillWidth: true
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      MomentumListView
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 0.0))
+        @attached Layout
+          fillWidth: true
+        @attached Layout
+          fillHeight: true
+        clip: true
+        spacing: 12.0
+        model: get (ui.lookup s "coverage") "filteredRows"
+        @attached ScrollBar
           ui.reference "vertical" 16
         ui.delegate "delegate" "Column" buildColumn_delegate
         ui.leaf "LbScrollBar"
-      ui.Widget "Label"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 1.0))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.text "text" "One source layout → shared capability rules → target layout → core input profile. Below assumes every declared source control is calibrated; your saved calibration may contain fewer. Missing hardware is not a missing emulator adapter. No controller/core pair-specific backend is needed."
-        ui.live "wrapMode" (fn (s:ui.Scope) -> ui.Value = dataValue.get (ui.lookup s "Text") "WordWrap")
-      ui.Widget "LbComboBox"
-        ui.id "sourceLayout"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 1.0))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.live "model" fn (s:ui.Scope) -> ui.Value
-          mut _q_t77 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "profiles")
-          if dataValue.truthy _q_t77
-            _q_t77 = (dataValue.get (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "profiles") "length")
-          mut _q_t78 = dataValue.undefined
-          if dataValue.truthy _q_t77
-            _q_t78 = (dataValue.get (dataValue.get_idx (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "profiles") (dataValue.num 0.0)) "layouts")
-          else
-            _q_t78 = (dataValue.arr [])
-          _q_t78
-        ui.text "textRole" "name"
-        ui.Attached "Accessible"
-          ui.text "name" "Source layout for capability coverage"
-      ui.Widget "MomentumListView"
-        ui.live "visible" fn (s:ui.Scope) -> ui.Value
-          (dataValue.seq (dataValue.get (ui.lookup s "tabs") "currentIndex") (dataValue.num 1.0))
-        ui.Attached "Layout"
-          ui.flag "fillWidth" true
-        ui.Attached "Layout"
-          ui.flag "fillHeight" true
-        ui.flag "clip" true
-        ui.num "spacing" 16.0
-        ui.live "model" fn (s:ui.Scope) -> ui.Value
-          mut _q_t82 = (dataValue.get (dataValue.get (ui.lookup s "coverage") "report") "profiles")
-          if not (dataValue.truthy _q_t82)
-            _q_t82 = (dataValue.arr [])
-          _q_t82
-        ui.Attached "ScrollBar"
+      Label
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 1.0))
+        @attached Layout
+          fillWidth: true
+        text: "One source layout → shared capability rules → target layout → core input profile. Below assumes every declared source control is calibrated; your saved calibration may contain fewer. Missing hardware is not a missing emulator adapter. No controller/core pair-specific backend is needed."
+        wrapMode: get (ui.lookup s "Text") "WordWrap"
+      LbComboBox
+        @id sourceLayout
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 1.0))
+        @attached Layout
+          fillWidth: true
+        model:
+          mut value77 = (get (get (ui.lookup s "coverage") "report") "profiles")
+          if truthy value77
+            value77 = (get (get (get (ui.lookup s "coverage") "report") "profiles") "length")
+          value78 = if truthy value77 then (get (get_idx (get (get (ui.lookup s "coverage") "report") "profiles") (num 0.0)) "layouts") else (arr [])
+          value78
+        textRole: "name"
+        @attached Accessible
+          name: "Source layout for capability coverage"
+      MomentumListView
+        visible:
+          (seq (get (ui.lookup s "tabs") "currentIndex") (num 1.0))
+        @attached Layout
+          fillWidth: true
+        @attached Layout
+          fillHeight: true
+        clip: true
+        spacing: 16.0
+        model:
+          mut value82 = (get (get (ui.lookup s "coverage") "report") "profiles")
+          if not (truthy value82)
+            value82 = (arr [])
+          value82
+        @attached ScrollBar
           ui.reference "vertical" 20
         ui.delegate "delegate" "Column" buildColumn_delegate2
         ui.leaf "LbScrollBar"
