@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -13,9 +14,8 @@ pub def capture context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   obj_put locals "name" (arg arguments 0)
   assign context scopeObject locals "capturing" (bool true)
   obj_put locals "prefix" (call_method (lookup context scopeObject locals "app") "argumentValue" [(str "--screenshot-output")])
-  mut value0 = undefined
-  if truthy (get (lookup context scopeObject locals "videoPage") "visible")
-    value0 = (get (lookup context scopeObject locals "videoPage") "contentItem")
+  value0 = if truthy (get (lookup context scopeObject locals "videoPage") "visible")
+    (get (lookup context scopeObject locals "videoPage") "contentItem")
   else
     mut value1 = undefined
     if truthy (get (lookup context scopeObject locals "boxPage") "visible")
@@ -28,14 +28,12 @@ pub def capture context:i64 scopeObject:i64 arguments:Array[Value] -> Value
         value3 = if truthy (get (lookup context scopeObject locals "toolsPage") "visible") then (get (lookup context scopeObject locals "toolsPage") "contentItem") else (lookup context scopeObject locals "view")
         value2 = value3
       value1 = value2
-    value0 = value1
+    value1
   obj_put locals "target" value0
   onResult1 = fn (inputs1:Call) -> Value
     callbackScope1 = childScope locals
     obj_put callbackScope1 "result" (arg inputs1.args 0)
-    mut value4 = (lookup context scopeObject callbackScope1 "prefix")
-    if truthy value4
-      value4 = (lnot (call_method (lookup context scopeObject callbackScope1 "result") "saveToFile" [(add (add (add (lookup context scopeObject callbackScope1 "prefix") (str "-")) (lookup context scopeObject callbackScope1 "name")) (str ".png"))]))
+    value4 = andThen (lookup context scopeObject callbackScope1 "prefix") (fn () -> Value = (lnot (call_method (lookup context scopeObject callbackScope1 "result") "saveToFile" [(add (add (add (lookup context scopeObject callbackScope1 "prefix") (str "-")) (lookup context scopeObject callbackScope1 "name")) (str ".png"))])))
     if truthy value4
       invoke context scopeObject callbackScope1 "fail" [(add (str "screenshot ") (lookup context scopeObject callbackScope1 "name"))]
       return undefined
@@ -108,12 +106,8 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
   locals = rootScope
   if truthy (get (lookup context scopeObject locals "probe") "capturing")
     return undefined
-  mut value8 = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready"))
-  if not (truthy value8)
-    value8 = (get (get (lookup context scopeObject locals "probe") "library") "filtering")
-  mut value7 = value8
-  if not (truthy value7)
-    value7 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "active"))
+  value8 = orElse (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready")) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "library") "filtering"))
+  value7 = orElse (value8) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "view") "active")))
   if truthy value7
     value11 = (lookup context scopeObject locals "probe")
     value9 = num (to_num (get value11 "waits"))
@@ -126,16 +120,12 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
     set (get (lookup context scopeObject locals "probe") "app") "width" (num 1920.0)
     set (get (lookup context scopeObject locals "probe") "app") "height" (num 1080.0)
     obj_put locals "target" (str "9697a5eb-e0b4-4f24-8d43-672701414ee7")
-    mut value12 = (lnot (call_method (get (lookup context scopeObject locals "probe") "view") "focusGameById" [(lookup context scopeObject locals "target")]))
-    if not (truthy value12)
-      value12 = (sne (get (get (lookup context scopeObject locals "probe") "view") "selectedGameId") (lookup context scopeObject locals "target"))
+    value12 = orElse (lnot (call_method (get (lookup context scopeObject locals "probe") "view") "focusGameById" [(lookup context scopeObject locals "target")])) (fn () -> Value = (sne (get (get (lookup context scopeObject locals "probe") "view") "selectedGameId") (lookup context scopeObject locals "target")))
     if truthy value12
       return undefined
     value13 = orDefault (get (get (lookup context scopeObject locals "probe") "library") "couch_preview_json") (str "{}")
     obj_put locals "preview" (call_method (lookup context scopeObject locals "JSON") "parse" [value13])
-    mut value14 = (sne (get (lookup context scopeObject locals "preview") "game_id") (lookup context scopeObject locals "target"))
-    if not (truthy value14)
-      value14 = (lnot (get (lookup context scopeObject locals "preview") "theme_video_url"))
+    value14 = orElse (sne (get (lookup context scopeObject locals "preview") "game_id") (lookup context scopeObject locals "target")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "preview") "theme_video_url")))
     if truthy value14
       return undefined
     set (lookup context scopeObject locals "probe") "step" (num 0.0)
@@ -149,21 +139,11 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
     if truthy (gt value16 (num 150.0))
       call_method (lookup context scopeObject locals "probe") "fail" [(str "no selected game")]
     return undefined
-  mut value18 = (ge (get (lookup context scopeObject locals "probe") "step") (num 4.0))
-  if truthy value18
-    mut value19 = (get (get (lookup context scopeObject locals "probe") "details") "loading")
-    if not (truthy value19)
-      value19 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "detailsCurrent"))
-    value18 = value19
+  value18 = andThen (ge (get (lookup context scopeObject locals "probe") "step") (num 4.0)) (fn () -> Value = orElse (get (get (lookup context scopeObject locals "probe") "details") "loading") (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "view") "detailsCurrent"))))
   if truthy value18
     return undefined
   if truthy (lt (get (lookup context scopeObject locals "probe") "step") (num 4.0))
-    mut value20 = (lt (get (lookup context scopeObject locals "probe") "step") (num 2.0))
-    if truthy value20
-      mut value21 = (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "gameVideoPreview") "playing"))
-      if not (truthy value21)
-        value21 = (lt (get (get (get (lookup context scopeObject locals "probe") "view") "gameVideoPreview") "position") (num 8000.0))
-      value20 = value21
+    value20 = andThen (lt (get (lookup context scopeObject locals "probe") "step") (num 2.0)) (fn () -> Value = orElse (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "gameVideoPreview") "playing")) (fn () -> Value = (lt (get (get (get (lookup context scopeObject locals "probe") "view") "gameVideoPreview") "position") (num 8000.0))))
     if truthy value20
       return undefined
     call_method (lookup context scopeObject locals "probe") "capture" [(get_idx (get (lookup context scopeObject locals "probe") "styles") (get (lookup context scopeObject locals "probe") "step"))]
@@ -175,9 +155,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
       call_method (lookup context scopeObject locals "probe") "capture" [(add (str "details-") (sub (get (lookup context scopeObject locals "probe") "step") (num 4.0)))]
     else
       if truthy (lt (get (lookup context scopeObject locals "probe") "step") (get (lookup context scopeObject locals "probe") "toolEnd"))
-        mut value22 = (lnot (get (get (lookup context scopeObject locals "probe") "toolsPage") "visible"))
-        if not (truthy value22)
-          value22 = (sne (get (get (lookup context scopeObject locals "probe") "app") "couchWorkspace") (str ""))
+        value22 = orElse (lnot (get (get (lookup context scopeObject locals "probe") "toolsPage") "visible")) (fn () -> Value = (sne (get (get (lookup context scopeObject locals "probe") "app") "couchWorkspace") (str "")))
         if truthy value22
           call_method (lookup context scopeObject locals "probe") "fail" [(str "tool escaped couch page")]
           return undefined
@@ -193,9 +171,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
               call_method (lookup context scopeObject locals "probe") "capture" [(str "ultrawide-wall")]
             else
               if truthy (seq (get (lookup context scopeObject locals "probe") "step") (add (get (lookup context scopeObject locals "probe") "toolEnd") (num 3.0)))
-                mut value23 = (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "systemVideoPreview") "playing"))
-                if not (truthy value23)
-                  value23 = (lt (get (get (get (lookup context scopeObject locals "probe") "view") "systemVideoPreview") "position") (num 8000.0))
+                value23 = orElse (lnot (get (get (get (lookup context scopeObject locals "probe") "view") "systemVideoPreview") "playing")) (fn () -> Value = (lt (get (get (get (lookup context scopeObject locals "probe") "view") "systemVideoPreview") "position") (num 8000.0)))
                 if truthy value23
                   return undefined
                 call_method (lookup context scopeObject locals "probe") "capture" [(str "platforms")]
@@ -210,9 +186,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
                       if truthy (lnot (get (get (lookup context scopeObject locals "probe") "videoPage") "visible"))
                         call_method (lookup context scopeObject locals "probe") "fail" [(str "cached theme did not open")]
                         return undefined
-                      mut value24 = (le (get (get (lookup context scopeObject locals "probe") "videoPlayer") "duration") (num 0.0))
-                      if not (truthy value24)
-                        value24 = (lt (get (get (lookup context scopeObject locals "probe") "videoPlayer") "position") (num 8000.0))
+                      value24 = orElse (le (get (get (lookup context scopeObject locals "probe") "videoPlayer") "duration") (num 0.0)) (fn () -> Value = (lt (get (get (lookup context scopeObject locals "probe") "videoPlayer") "position") (num 8000.0)))
                       if truthy value24
                         return undefined
                       call_method (lookup context scopeObject locals "probe") "capture" [(str "theme-fullscreen")]

@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -9,9 +10,8 @@ from ui_values import set, lnot, num, get_idx, gt
 pub def label context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "mode" (arg arguments 0)
-  mut value0 = undefined
-  if truthy (seq (lookup context scopeObject locals "mode") (str "off"))
-    value0 = (str "Off")
+  value0 = if truthy (seq (lookup context scopeObject locals "mode") (str "off"))
+    (str "Off")
   else
     mut value1 = undefined
     if truthy (seq (lookup context scopeObject locals "mode") (str "casual"))
@@ -19,7 +19,7 @@ pub def label context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     else
       value2 = if truthy (seq (lookup context scopeObject locals "mode") (str "hardcore")) then (str "Hardcore") else (str "RetroArch's own settings")
       value1 = value2
-    value0 = value1
+    value1
   return value0
   undefined
 
@@ -46,13 +46,11 @@ def view1 -> ui.Entry
     modes:
       (arr [(str "inherit"), (str "emulator"), (str "off"), (str "casual"), (str "hardcore")])
     effectiveMode:
-      mut value3 = undefined
       if truthy (ui.lookup s "backend")
         value4 = if truthy (seq (get (ui.lookup s "backend") "game_mode") (str "inherit")) then (get (ui.lookup s "backend") "default_mode") else (get (ui.lookup s "backend") "game_mode")
-        value3 = value4
+        value4
       else
-        value3 = (str "emulator")
-      value3
+        (str "emulator")
     spacing: 8.0
     ui.on "gameIdChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
@@ -94,13 +92,9 @@ def view1 -> ui.Entry
           value8 = if truthy (get (ui.lookup s "pane") "backend") then (call_method (ui.lookup s "Math") "max" [(num 0.0), (call_method (get (ui.lookup s "pane") "modes") "indexOf" [(get (get (ui.lookup s "pane") "backend") "game_mode")])]) else (num 0.0)
           value8
         enabled:
-          mut value10 = (lnot (lnot (get (ui.lookup s "pane") "backend")))
-          if truthy value10
-            value10 = (lnot (get (get (ui.lookup s "pane") "backend") "busy"))
-          mut value9 = value10
-          if truthy value9
-            value9 = (lnot (get (ui.lookup s "pane") "locked"))
-          value9
+          value10 = andThen (lnot (lnot (get (ui.lookup s "pane") "backend"))) (fn () -> Value = (lnot (get (get (ui.lookup s "pane") "backend") "busy")))
+          value9 = andThen (value10) (fn () -> Value = (lnot (get (ui.lookup s "pane") "locked")))
+          andThen (value10) (fn () -> Value = (lnot (get (ui.lookup s "pane") "locked")))
         ui.on "activated" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
           locals = rootScope
           call_method (get (lookup context scopeObject locals "pane") "backend") "choose_game" [(get_idx (get (lookup context scopeObject locals "pane") "modes") (lookup context scopeObject locals "currentIndex"))]
@@ -117,16 +111,9 @@ def view1 -> ui.Entry
         wrapMode: get (ui.lookup s "Text") "WordWrap"
         color: "#ffb454"
         visible:
-          mut value13 = (lnot (lnot (get (ui.lookup s "pane") "backend")))
-          if truthy value13
-            value13 = (lnot (get (get (ui.lookup s "pane") "backend") "username"))
-          mut value12 = value13
-          if truthy value12
-            mut value14 = (seq (get (ui.lookup s "pane") "effectiveMode") (str "casual"))
-            if not (truthy value14)
-              value14 = (seq (get (ui.lookup s "pane") "effectiveMode") (str "hardcore"))
-            value12 = value14
-          value12
+          value13 = andThen (lnot (lnot (get (ui.lookup s "pane") "backend"))) (fn () -> Value = (lnot (get (get (ui.lookup s "pane") "backend") "username")))
+          value12 = andThen (value13) (fn () -> Value = orElse (seq (get (ui.lookup s "pane") "effectiveMode") (str "casual")) (fn () -> Value = (seq (get (ui.lookup s "pane") "effectiveMode") (str "hardcore"))))
+          andThen (value13) (fn () -> Value = orElse (seq (get (ui.lookup s "pane") "effectiveMode") (str "casual")) (fn () -> Value = (seq (get (ui.lookup s "pane") "effectiveMode") (str "hardcore"))))
         text: "Sign in under Settings → RetroAchievements before launching."
       LbButton
         text: "Account & achievement setup"
@@ -137,13 +124,11 @@ def view1 -> ui.Entry
         wrapMode: get (ui.lookup s "Text") "WordWrap"
         color: "#a7b4c4"
         text:
-          mut value15 = undefined
           if truthy (get (ui.lookup s "pane") "locked")
-            value15 = (str "Changes are locked while a game is running or launching.")
+            (str "Changes are locked while a game is running or launching.")
           else
             value16 = if truthy (get (ui.lookup s "pane") "backend") then (get (get (ui.lookup s "pane") "backend") "message") else (str "")
-            value15 = value16
-          value15
+            value16
         visible: gt (get (ui.lookup s "text") "length") (num 0.0)
 
 pub def register -> ()

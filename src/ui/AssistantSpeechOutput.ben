@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -21,15 +22,8 @@ pub def say context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   if is_undef value1
     value1 = (bool false)
   obj_put locals "preview" value1
-  mut value3 = (lnot (lookup context scopeObject locals "allowed"))
-  if not (truthy value3)
-    mut value4 = (lnot (lookup context scopeObject locals "preview"))
-    if truthy value4
-      value4 = (sne (get (lookup context scopeObject locals "config") "spoken_replies") (bool true))
-    value3 = value4
-  mut value2 = value3
-  if not (truthy value2)
-    value2 = (lnot (get (call_method (lookup context scopeObject locals "text") "trim" []) "length"))
+  value3 = orElse (lnot (lookup context scopeObject locals "allowed")) (fn () -> Value = andThen (lnot (lookup context scopeObject locals "preview")) (fn () -> Value = (sne (get (lookup context scopeObject locals "config") "spoken_replies") (bool true))))
+  value2 = orElse (value3) (fn () -> Value = (lnot (get (call_method (lookup context scopeObject locals "text") "trim" []) "length")))
   if truthy value2
     return undefined
   assign context scopeObject locals "error" (str "")
@@ -87,13 +81,9 @@ def view1 -> ui.Entry
     allowed: true
     queued: false
     speaking:
-      mut value7 = (ui.lookup s "queued")
-      if not (truthy value7)
-        value7 = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Speaking"))
-      mut value6 = value7
-      if not (truthy value6)
-        value6 = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Paused"))
-      value6
+      value7 = orElse (ui.lookup s "queued") (fn () -> Value = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Speaking")))
+      value6 = orElse (value7) (fn () -> Value = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Paused")))
+      orElse (value7) (fn () -> Value = (seq (get (ui.lookup s "tts") "state") (get (ui.lookup s "TextToSpeech") "Paused")))
     ui.bind "engines" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
       (call_method (call_method (lookup context scopeObject locals "tts") "availableEngines" []) "filter" [(fun "" (fn (invocation:Call) -> Value = (sne (arg invocation.args 0) (str "mock"))))])
@@ -146,9 +136,7 @@ def view1 -> ui.Entry
         if truthy (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Speaking"))
           set (lookup context scopeObject locals "output") "queued" (bool false)
           call_method (lookup context scopeObject locals "startTimeout") "stop" []
-        mut value11 = (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Ready"))
-        if truthy value11
-          value11 = (lnot (get (lookup context scopeObject locals "output") "queued"))
+        value11 = andThen (seq (lookup context scopeObject locals "state") (get (lookup context scopeObject locals "TextToSpeech") "Ready")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "output") "queued")))
         if truthy value11
           call_method (lookup context scopeObject locals "output") "finished" []
         undefined

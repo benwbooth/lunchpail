@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -7,22 +8,16 @@ from ui_values import bool, call_method, lnot, obj_put, num, invoke
 
 pub def syncWindowState context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value0 = (lookup context scopeObject locals "gameRunning")
+  value0 = andThen (lookup context scopeObject locals "gameRunning") (fn () -> Value = (lookup context scopeObject locals "minimizeEnabled"))
   if truthy value0
-    value0 = (lookup context scopeObject locals "minimizeEnabled")
-  if truthy value0
-    mut value1 = (seq (get (lookup context scopeObject locals "applicationWindow") "visibility") (get (lookup context scopeObject locals "Window") "Minimized"))
-    if not (truthy value1)
-      value1 = (lookup context scopeObject locals "minimizedForRunningGame")
+    value1 = orElse (seq (get (lookup context scopeObject locals "applicationWindow") "visibility") (get (lookup context scopeObject locals "Window") "Minimized")) (fn () -> Value = (lookup context scopeObject locals "minimizedForRunningGame"))
     if truthy value1
       return undefined
     assign context scopeObject locals "visibilityBeforeGameMinimize" (get (lookup context scopeObject locals "applicationWindow") "visibility")
     assign context scopeObject locals "minimizedForRunningGame" (bool true)
     call_method (lookup context scopeObject locals "applicationWindow") "showMinimized" []
     return undefined
-  mut value2 = (lookup context scopeObject locals "gameRunning")
-  if not (truthy value2)
-    value2 = (lnot (lookup context scopeObject locals "minimizedForRunningGame"))
+  value2 = orElse (lookup context scopeObject locals "gameRunning") (fn () -> Value = (lnot (lookup context scopeObject locals "minimizedForRunningGame")))
   if truthy value2
     return undefined
   obj_put locals "previousVisibility" (lookup context scopeObject locals "visibilityBeforeGameMinimize")

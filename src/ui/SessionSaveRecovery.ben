@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -9,12 +10,8 @@ from ui_values import seq, num, ge, str, new_obj, object, nullValue, set
 pub def enqueue context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "report" (arg arguments 0)
-  mut value1 = (lnot (lookup context scopeObject locals "enabled"))
-  if not (truthy value1)
-    value1 = (lnot (get (lookup context scopeObject locals "report") "token"))
-  mut value0 = value1
-  if not (truthy value0)
-    value0 = (get_idx (lookup context scopeObject locals "seen") (get (lookup context scopeObject locals "report") "token"))
+  value1 = orElse (lnot (lookup context scopeObject locals "enabled")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "report") "token")))
+  value0 = orElse (value1) (fn () -> Value = (get_idx (lookup context scopeObject locals "seen") (get (lookup context scopeObject locals "report") "token")))
   if truthy value0
     return undefined
   set_idx (lookup context scopeObject locals "seen") (get (lookup context scopeObject locals "report") "token") (bool true)
@@ -26,36 +23,20 @@ pub def enqueue context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 
 pub def drain context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value6 = (lnot (lookup context scopeObject locals "enabled"))
-  if not (truthy value6)
-    value6 = (lookup context scopeObject locals "gameBusy")
-  mut value5 = value6
-  if not (truthy value5)
-    value5 = (lookup context scopeObject locals "active")
-  mut value4 = value5
-  if not (truthy value4)
-    value4 = (lnot (get (lookup context scopeObject locals "backend") "initialized"))
-  mut value3 = value4
-  if not (truthy value3)
-    value3 = (get (lookup context scopeObject locals "backend") "busy")
-  mut value2 = value3
-  if not (truthy value2)
-    value2 = (seq (get (lookup context scopeObject locals "pending") "length") (num 0.0))
+  value6 = orElse (lnot (lookup context scopeObject locals "enabled")) (fn () -> Value = (lookup context scopeObject locals "gameBusy"))
+  value5 = orElse (value6) (fn () -> Value = (lookup context scopeObject locals "active"))
+  value4 = orElse (value5) (fn () -> Value = (lnot (get (lookup context scopeObject locals "backend") "initialized")))
+  value3 = orElse (value4) (fn () -> Value = (get (lookup context scopeObject locals "backend") "busy"))
+  value2 = orElse (value3) (fn () -> Value = (seq (get (lookup context scopeObject locals "pending") "length") (num 0.0)))
   if truthy value2
     return undefined
   if truthy (ge (call_method (arr [(str "error"), (str "conflicts"), (str "remote_devices")]) "indexOf" [(get (lookup context scopeObject locals "backend") "status")]) (num 0.0))
     return undefined
   obj_put locals "next" (get_idx (lookup context scopeObject locals "pending") (num 0.0))
   assign context scopeObject locals "pending" (call_method (lookup context scopeObject locals "pending") "slice" [(num 1.0)])
-  mut value9 = (lnot (get (lookup context scopeObject locals "backend") "credentials_saved"))
-  if not (truthy value9)
-    value9 = (lnot (get (lookup context scopeObject locals "backend") "automatic_enabled"))
-  mut value8 = value9
-  if not (truthy value8)
-    value8 = (lnot (get (lookup context scopeObject locals "next") "target"))
-  mut value7 = value8
-  if not (truthy value7)
-    value7 = (lnot (get (get (lookup context scopeObject locals "next") "target") "available"))
+  value9 = orElse (lnot (get (lookup context scopeObject locals "backend") "credentials_saved")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "backend") "automatic_enabled")))
+  value8 = orElse (value9) (fn () -> Value = (lnot (get (lookup context scopeObject locals "next") "target")))
+  value7 = orElse (value8) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "next") "target") "available")))
   if truthy value7
     invoke context scopeObject locals "acknowledge" [(get (lookup context scopeObject locals "next") "token")]
     call_method (lookup context scopeObject locals "Qt") "callLater" [(lookup context scopeObject locals "drain")]
@@ -107,21 +88,15 @@ def view1 -> ui.Entry
         undefined
       ui.connection "revisionChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
-        mut value13 = (get (lookup context scopeObject locals "recovery") "active")
-        if truthy value13
-          value13 = (seq (get (get (lookup context scopeObject locals "recovery") "backend") "operation") (str "post_exit"))
+        value13 = andThen (get (lookup context scopeObject locals "recovery") "active") (fn () -> Value = (seq (get (get (lookup context scopeObject locals "recovery") "backend") "operation") (str "post_exit")))
         if truthy value13
           obj_put locals "status" (get (get (lookup context scopeObject locals "recovery") "backend") "status")
-          mut value14 = (seq (lookup context scopeObject locals "status") (str "complete"))
-          if not (truthy value14)
-            value14 = (seq (lookup context scopeObject locals "status") (str "skipped"))
+          value14 = orElse (seq (lookup context scopeObject locals "status") (str "complete")) (fn () -> Value = (seq (lookup context scopeObject locals "status") (str "skipped")))
           if truthy value14
             call_method (lookup context scopeObject locals "recovery") "acknowledge" [(get (get (lookup context scopeObject locals "recovery") "active") "token")]
             set (lookup context scopeObject locals "recovery") "active" nullValue
           else
-            mut value15 = (seq (lookup context scopeObject locals "status") (str "error"))
-            if not (truthy value15)
-              value15 = (seq (lookup context scopeObject locals "status") (str "cancelled"))
+            value15 = orElse (seq (lookup context scopeObject locals "status") (str "error")) (fn () -> Value = (seq (lookup context scopeObject locals "status") (str "cancelled")))
             if truthy value15
               set (lookup context scopeObject locals "recovery") "active" nullValue
         call_method (lookup context scopeObject locals "Qt") "callLater" [(get (lookup context scopeObject locals "recovery") "drain")]

@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -11,9 +12,7 @@ from ui_values import invoke, nullValue
 pub def schedule context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "force" (arg arguments 0)
-  mut value0 = (lookup context scopeObject locals "forcePublish")
-  if not (truthy value0)
-    value0 = (seq (lookup context scopeObject locals "force") (bool true))
+  value0 = orElse (lookup context scopeObject locals "forcePublish") (fn () -> Value = (seq (lookup context scopeObject locals "force") (bool true)))
   assign context scopeObject locals "forcePublish" value0
   if truthy (lnot (get (lookup context scopeObject locals "refresh") "running"))
     call_method (lookup context scopeObject locals "refresh") "start" []
@@ -21,49 +20,27 @@ pub def schedule context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 
 pub def publish context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value1 = (lnot (lookup context scopeObject locals "libraryModel"))
-  if not (truthy value1)
-    value1 = (lnot (lookup context scopeObject locals "view"))
+  value1 = orElse (lnot (lookup context scopeObject locals "libraryModel")) (fn () -> Value = (lnot (lookup context scopeObject locals "view")))
   if truthy value1
     return undefined
   obj_put locals "games" (arr [])
-  mut value4 = (lookup context scopeObject locals "enabled")
-  if truthy value4
-    value4 = (get (lookup context scopeObject locals "view") "visible")
-  mut value3 = value4
-  if truthy value3
-    value3 = (gt (get (lookup context scopeObject locals "view") "width") (num 0.0))
-  mut value2 = value3
+  value4 = andThen (lookup context scopeObject locals "enabled") (fn () -> Value = (get (lookup context scopeObject locals "view") "visible"))
+  value3 = andThen (value4) (fn () -> Value = (gt (get (lookup context scopeObject locals "view") "width") (num 0.0)))
+  value2 = andThen (value3) (fn () -> Value = (gt (get (lookup context scopeObject locals "view") "height") (num 0.0)))
   if truthy value2
-    value2 = (gt (get (lookup context scopeObject locals "view") "height") (num 0.0))
-  if truthy value2
-    mut value5 = (get (lookup context scopeObject locals "view") "contentItem")
-    if not (truthy value5)
-      value5 = (lookup context scopeObject locals "view")
+    value5 = orElse (get (lookup context scopeObject locals "view") "contentItem") (fn () -> Value = (lookup context scopeObject locals "view"))
     obj_put locals "container" value5
     for value6 in for_of_values (get (lookup context scopeObject locals "container") "children")
       obj_put locals "item" value6
-      mut value9 = (lnot (get (lookup context scopeObject locals "item") "gameId"))
-      if not (truthy value9)
-        value9 = (lnot (get (lookup context scopeObject locals "item") "visible"))
-      mut value8 = value9
-      if not (truthy value8)
-        value8 = (le (get (lookup context scopeObject locals "item") "width") (num 0.0))
-      mut value7 = value8
-      if not (truthy value7)
-        value7 = (le (get (lookup context scopeObject locals "item") "height") (num 0.0))
+      value9 = orElse (lnot (get (lookup context scopeObject locals "item") "gameId")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "item") "visible")))
+      value8 = orElse (value9) (fn () -> Value = (le (get (lookup context scopeObject locals "item") "width") (num 0.0)))
+      value7 = orElse (value8) (fn () -> Value = (le (get (lookup context scopeObject locals "item") "height") (num 0.0)))
       if truthy value7
         continue
       obj_put locals "rect" (call_method (lookup context scopeObject locals "item") "mapToItem" [(lookup context scopeObject locals "view"), (num 0.0), (num 0.0), (get (lookup context scopeObject locals "item") "width"), (get (lookup context scopeObject locals "item") "height")])
-      mut value12 = (le (add (get (lookup context scopeObject locals "rect") "x") (get (lookup context scopeObject locals "rect") "width")) (num 0.0))
-      if not (truthy value12)
-        value12 = (ge (get (lookup context scopeObject locals "rect") "x") (get (lookup context scopeObject locals "view") "width"))
-      mut value11 = value12
-      if not (truthy value11)
-        value11 = (le (add (get (lookup context scopeObject locals "rect") "y") (get (lookup context scopeObject locals "rect") "height")) (lookup context scopeObject locals "topInset"))
-      mut value10 = value11
-      if not (truthy value10)
-        value10 = (ge (get (lookup context scopeObject locals "rect") "y") (get (lookup context scopeObject locals "view") "height"))
+      value12 = orElse (le (add (get (lookup context scopeObject locals "rect") "x") (get (lookup context scopeObject locals "rect") "width")) (num 0.0)) (fn () -> Value = (ge (get (lookup context scopeObject locals "rect") "x") (get (lookup context scopeObject locals "view") "width")))
+      value11 = orElse (value12) (fn () -> Value = (le (add (get (lookup context scopeObject locals "rect") "y") (get (lookup context scopeObject locals "rect") "height")) (lookup context scopeObject locals "topInset")))
+      value10 = orElse (value11) (fn () -> Value = (ge (get (lookup context scopeObject locals "rect") "y") (get (lookup context scopeObject locals "view") "height")))
       if truthy value10
         continue
       obj_put locals "dx" (sub (add (get (lookup context scopeObject locals "rect") "x") (div (get (lookup context scopeObject locals "rect") "width") (num 2.0))) (div (get (lookup context scopeObject locals "view") "width") (num 2.0)))
@@ -76,10 +53,8 @@ pub def publish context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     callbackScope1 = childScope locals
     obj_put callbackScope1 "a" (arg inputs1.args 0)
     obj_put callbackScope1 "b" (arg inputs1.args 1)
-    mut value14 = (sub (get (lookup context scopeObject callbackScope1 "a") "distance") (get (lookup context scopeObject callbackScope1 "b") "distance"))
-    if not (truthy value14)
-      value14 = (call_method (get (lookup context scopeObject callbackScope1 "a") "id") "localeCompare" [(get (lookup context scopeObject callbackScope1 "b") "id")])
-    value14
+    value14 = orElse (sub (get (lookup context scopeObject callbackScope1 "a") "distance") (get (lookup context scopeObject callbackScope1 "b") "distance")) (fn () -> Value = (call_method (get (lookup context scopeObject callbackScope1 "a") "id") "localeCompare" [(get (lookup context scopeObject callbackScope1 "b") "id")]))
+    orElse (sub (get (lookup context scopeObject callbackScope1 "a") "distance") (get (lookup context scopeObject callbackScope1 "b") "distance")) (fn () -> Value = (call_method (get (lookup context scopeObject callbackScope1 "a") "id") "localeCompare" [(get (lookup context scopeObject callbackScope1 "b") "id")]))
   call_method (lookup context scopeObject locals "games") "sort" [(fun "" onResult1)]
   mut value15: Array[Value] = []
   onResult2 = fn (inputs2:Call) -> Value
@@ -89,9 +64,7 @@ pub def publish context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   spread_into value15 (construct (lookup context scopeObject locals "Set") [(call_method (lookup context scopeObject locals "games") "map" [(fun "" onResult2)])])
   obj_put locals "ids" (arr value15)
   obj_put locals "snapshot" (add (add (lookup context scopeObject locals "artworkType") (str ":")) (call_method (lookup context scopeObject locals "JSON") "stringify" [(lookup context scopeObject locals "ids")]))
-  mut value16 = (lookup context scopeObject locals "forcePublish")
-  if not (truthy value16)
-    value16 = (sne (lookup context scopeObject locals "snapshot") (lookup context scopeObject locals "lastSnapshot"))
+  value16 = orElse (lookup context scopeObject locals "forcePublish") (fn () -> Value = (sne (lookup context scopeObject locals "snapshot") (lookup context scopeObject locals "lastSnapshot")))
   if truthy value16
     call_method (lookup context scopeObject locals "libraryModel") "set_visible_artwork_games" [(lookup context scopeObject locals "viewId"), (call_method (lookup context scopeObject locals "JSON") "stringify" [(lookup context scopeObject locals "ids")]), (lookup context scopeObject locals "artworkType")]
     assign context scopeObject locals "lastSnapshot" (lookup context scopeObject locals "snapshot")
@@ -122,15 +95,11 @@ pub def priority_destruction context:i64 scopeObject:i64 arguments:Array[Value] 
 
 pub def Connections_value_target context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value17 = undefined
   if truthy (get (lookup context scopeObject locals "priority") "view")
-    mut value18 = (get (get (lookup context scopeObject locals "priority") "view") "contentItem")
-    if not (truthy value18)
-      value18 = (get (lookup context scopeObject locals "priority") "view")
-    value17 = value18
+    value18 = orElse (get (get (lookup context scopeObject locals "priority") "view") "contentItem") (fn () -> Value = (get (lookup context scopeObject locals "priority") "view"))
+    value18
   else
-    value17 = nullValue
-  value17
+    nullValue
 
 pub def build_VisibleArtworkPriority buildRequest:ui_core.BuildReq -> i64
   ui.mount "VisibleArtworkPriority" buildRequest view1

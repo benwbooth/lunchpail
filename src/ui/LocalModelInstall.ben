@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import objectOrEmpty
 from ui_values import orDefault
 import ui_component as ui
@@ -16,10 +17,7 @@ pub def request context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   assign context scopeObject locals "assistantModel" (lookup context scopeObject locals "assistant")
   assign context scopeObject locals "microphoneConsent" (lookup context scopeObject locals "microphone")
   assign context scopeObject locals "pending" (bool false)
-  mut value0 = (lookup context scopeObject locals "ai")
-  if truthy value0
-    value1 = if truthy (lookup context scopeObject locals "assistant") then (get (lookup context scopeObject locals "ai") "assistant_ready") else (get (lookup context scopeObject locals "ai") "speech_ready")
-    value0 = value1
+  value0 = andThen (lookup context scopeObject locals "ai") (fn () -> Value = (if truthy (lookup context scopeObject locals "assistant") then (get (lookup context scopeObject locals "ai") "assistant_ready") else (get (lookup context scopeObject locals "ai") "speech_ready")))
   if truthy value0
     invoke context scopeObject locals "ready" []
     return undefined
@@ -28,9 +26,7 @@ pub def request context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 
 pub def install context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value2 = (lnot (lookup context scopeObject locals "ai"))
-  if not (truthy value2)
-    value2 = (get (lookup context scopeObject locals "ai") "busy")
+  value2 = orElse (lnot (lookup context scopeObject locals "ai")) (fn () -> Value = (get (lookup context scopeObject locals "ai") "busy"))
   if truthy value2
     return undefined
   assign context scopeObject locals "pending" (bool true)
@@ -42,13 +38,12 @@ pub def dialog_modelInfoCallback context:i64 scopeObject:i64 parentEnv:Arc[Objec
   if truthy (lnot (lookup context scopeObject locals "ai"))
     value5 = new_obj
     return (object value5)
-  mut value6 = undefined
-  if truthy (lookup context scopeObject locals "assistantModel")
+  value6 = if truthy (lookup context scopeObject locals "assistantModel")
     value7 = orDefault (get (lookup context scopeObject locals "ai") "assistant_model") (str "qwen3-4b")
-    value6 = value7
+    value7
   else
     value8 = orDefault (get (lookup context scopeObject locals "ai") "speech_model") (str "sherpa-zipformer-en")
-    value6 = value8
+    value8
   obj_put locals "id" value6
   value10 = orDefault (get (lookup context scopeObject locals "ai") "models_json") (str "[]")
   onResult1 = fn (inputs1:Call) -> Value
@@ -63,12 +58,11 @@ pub def Label_value_text context:i64 scopeObject:i64 -> Value
   locals = rootScope
   value15 = if truthy (get (lookup context scopeObject locals "dialog") "assistantModel") then (str "Install the local assistant model") else (str "Install the local voice model")
   value16 = if truthy (get (get (lookup context scopeObject locals "dialog") "modelInfo") "name") then (add (add (str " (") (get (get (lookup context scopeObject locals "dialog") "modelInfo") "name")) (str ")")) else (str "")
-  mut value17 = undefined
-  if truthy (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes")
+  value17 = if truthy (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes")
     value18 = if truthy (lt (div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e9)) (num 1.0)) then (add (call_method (lookup context scopeObject locals "Math") "ceil" [(div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e6))]) (str " MB")) else (add (call_method (div (get (get (lookup context scopeObject locals "dialog") "modelInfo") "bytes") (num 1.0e9)) "toFixed" [(num 1.0)]) (str " GB"))
-    value17 = (add (add (str " Download: ") value18) (str "."))
+    (add (add (str " Download: ") value18) (str "."))
   else
-    value17 = (str "")
+    (str "")
   (add (add (add (add value15 value16) (str "?")) value17) (str " Lunchpail handles installation and CPU/GPU selection automatically."))
 
 pub def build_LocalModelInstall buildRequest:ui_core.BuildReq -> i64
@@ -91,12 +85,8 @@ def view1 -> ui.Entry
       locals = rootScope
       obj_put locals "wasPending" (lookup context scopeObject locals "pending")
       assign context scopeObject locals "pending" (bool false)
-      mut value4 = (lookup context scopeObject locals "wasPending")
-      if truthy value4
-        value4 = (lookup context scopeObject locals "ai")
-      mut value3 = value4
-      if truthy value3
-        value3 = (get (lookup context scopeObject locals "ai") "busy")
+      value4 = andThen (lookup context scopeObject locals "wasPending") (fn () -> Value = (lookup context scopeObject locals "ai"))
+      value3 = andThen (value4) (fn () -> Value = (get (lookup context scopeObject locals "ai") "busy"))
       if truthy value3
         call_method (lookup context scopeObject locals "ai") "cancel" []
       invoke context scopeObject locals "close" []
@@ -159,13 +149,8 @@ def view1 -> ui.Entry
         wrapMode: get (ui.lookup s "Text") "WordWrap"
         color: get (get (ui.lookup s "dialog") "palette") "windowText"
         visible:
-          mut value24 = (get (ui.lookup s "dialog") "pending")
-          if not (truthy value24)
-            mut value25 = (get (ui.lookup s "dialog") "ai")
-            if truthy value25
-              value25 = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))
-            value24 = value25
-          value24
+          value24 = orElse (get (ui.lookup s "dialog") "pending") (fn () -> Value = andThen (get (ui.lookup s "dialog") "ai") (fn () -> Value = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))))
+          orElse (get (ui.lookup s "dialog") "pending") (fn () -> Value = andThen (get (ui.lookup s "dialog") "ai") (fn () -> Value = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))))
         text:
           value26 = if truthy (get (ui.lookup s "dialog") "ai") then (get (get (ui.lookup s "dialog") "ai") "status") else (str "")
           value26
@@ -182,10 +167,8 @@ def view1 -> ui.Entry
           objectName: "installModelYes"
           text: "Yes"
           enabled:
-            mut value29 = (get (ui.lookup s "dialog") "ai")
-            if truthy value29
-              value29 = (lnot (get (get (ui.lookup s "dialog") "ai") "busy"))
-            value29
+            value29 = andThen (get (ui.lookup s "dialog") "ai") (fn () -> Value = (lnot (get (get (ui.lookup s "dialog") "ai") "busy")))
+            andThen (get (ui.lookup s "dialog") "ai") (fn () -> Value = (lnot (get (get (ui.lookup s "dialog") "ai") "busy")))
           visible: lnot (get (ui.lookup s "dialog") "pending")
           ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "dialog") "install" []))
     Connections
@@ -197,10 +180,7 @@ def view1 -> ui.Entry
         if truthy (lnot (get (lookup context scopeObject locals "dialog") "pending"))
           return undefined
         set (lookup context scopeObject locals "dialog") "pending" (bool false)
-        mut value30 = (lookup context scopeObject locals "success")
-        if truthy value30
-          value31 = if truthy (get (lookup context scopeObject locals "dialog") "assistantModel") then (get (get (lookup context scopeObject locals "dialog") "ai") "assistant_ready") else (get (get (lookup context scopeObject locals "dialog") "ai") "speech_ready")
-          value30 = value31
+        value30 = andThen (lookup context scopeObject locals "success") (fn () -> Value = (if truthy (get (lookup context scopeObject locals "dialog") "assistantModel") then (get (get (lookup context scopeObject locals "dialog") "ai") "assistant_ready") else (get (get (lookup context scopeObject locals "dialog") "ai") "speech_ready")))
         if truthy value30
           call_method (lookup context scopeObject locals "dialog") "close" []
           call_method (lookup context scopeObject locals "dialog") "ready" []

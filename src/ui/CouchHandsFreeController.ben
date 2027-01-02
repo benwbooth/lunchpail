@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -7,46 +8,27 @@ from ui_values import invoke, bool, obj_put, arg
 
 pub def reconcile context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value2 = (lookup context scopeObject locals "allowed")
-  if truthy value2
-    value2 = (get (lookup context scopeObject locals "speech") "ready")
-  mut value1 = value2
-  if truthy value1
-    value1 = (lnot (get (lookup context scopeObject locals "speech") "busy"))
-  mut value0 = value1
-  if truthy value0
-    value0 = (lnot (get (lookup context scopeObject locals "speech") "faulted"))
+  value2 = andThen (lookup context scopeObject locals "allowed") (fn () -> Value = (get (lookup context scopeObject locals "speech") "ready"))
+  value1 = andThen (value2) (fn () -> Value = (lnot (get (lookup context scopeObject locals "speech") "busy")))
+  value0 = andThen (value1) (fn () -> Value = (lnot (get (lookup context scopeObject locals "speech") "faulted")))
   if truthy value0
     call_method (lookup context scopeObject locals "speech") "start_hands_free" []
   else
-    mut value3 = (lnot (lookup context scopeObject locals "allowed"))
-    if truthy value3
-      value3 = (get (lookup context scopeObject locals "speech") "hands_free")
+    value3 = andThen (lnot (lookup context scopeObject locals "allowed")) (fn () -> Value = (get (lookup context scopeObject locals "speech") "hands_free"))
     if truthy value3
       call_method (lookup context scopeObject locals "speech") "cancel" []
   undefined
 
 pub def controller_value_capturingCommand context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value4 = (get (lookup context scopeObject locals "speech") "listening")
-  if truthy value4
-    mut value5 = (lnot (get (lookup context scopeObject locals "speech") "hands_free"))
-    if not (truthy value5)
-      value5 = (get (lookup context scopeObject locals "speech") "awake")
-    value4 = value5
-  value4
+  value4 = andThen (get (lookup context scopeObject locals "speech") "listening") (fn () -> Value = orElse (lnot (get (lookup context scopeObject locals "speech") "hands_free")) (fn () -> Value = (get (lookup context scopeObject locals "speech") "awake")))
+  andThen (get (lookup context scopeObject locals "speech") "listening") (fn () -> Value = orElse (lnot (get (lookup context scopeObject locals "speech") "hands_free")) (fn () -> Value = (get (lookup context scopeObject locals "speech") "awake")))
 
 pub def controller_capturingCommandChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value8 = (lookup context scopeObject locals "capturingCommand")
-  if truthy value8
-    value8 = (lookup context scopeObject locals "allowed")
-  mut value7 = value8
-  if truthy value7
-    value7 = (get (lookup context scopeObject locals "speech") "hands_free")
-  mut value6 = value7
-  if truthy value6
-    value6 = (lnot (get (lookup context scopeObject locals "speech") "faulted"))
+  value8 = andThen (lookup context scopeObject locals "capturingCommand") (fn () -> Value = (lookup context scopeObject locals "allowed"))
+  value7 = andThen (value8) (fn () -> Value = (get (lookup context scopeObject locals "speech") "hands_free"))
+  value6 = andThen (value7) (fn () -> Value = (lnot (get (lookup context scopeObject locals "speech") "faulted")))
   if truthy value6
     invoke context scopeObject locals "commandStarted" []
   undefined
@@ -58,10 +40,8 @@ pub def controller_allowedChanged context:i64 scopeObject:i64 arguments:Array[Va
 
 pub def Timer_value_running context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value9 = (get (get (lookup context scopeObject locals "controller") "speech") "hands_free")
-  if truthy value9
-    value9 = (get (get (lookup context scopeObject locals "controller") "speech") "busy")
-  value9
+  value9 = andThen (get (get (lookup context scopeObject locals "controller") "speech") "hands_free") (fn () -> Value = (get (get (lookup context scopeObject locals "controller") "speech") "busy"))
+  andThen (get (get (lookup context scopeObject locals "controller") "speech") "hands_free") (fn () -> Value = (get (get (lookup context scopeObject locals "controller") "speech") "busy"))
 
 pub def build_CouchHandsFreeController buildRequest:ui_core.BuildReq -> i64
   ui.mount "CouchHandsFreeController" buildRequest view1
@@ -95,9 +75,7 @@ def view1 -> ui.Entry
       ui.connection "search_requested" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
         obj_put locals "text" (arg arguments 0)
-        mut value10 = (get (lookup context scopeObject locals "controller") "allowed")
-        if truthy value10
-          value10 = (lnot (get (get (lookup context scopeObject locals "controller") "speech") "faulted"))
+        value10 = andThen (get (lookup context scopeObject locals "controller") "allowed") (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "controller") "speech") "faulted")))
         if truthy value10
           call_method (lookup context scopeObject locals "controller") "searchRequested" [(lookup context scopeObject locals "text")]
         undefined

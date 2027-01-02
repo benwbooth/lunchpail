@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -58,9 +59,7 @@ def view1 -> ui.Entry
 
 pub def settleTimer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value16 = (lnot (get (lookup context scopeObject locals "deck") "playbackAllowed"))
-  if not (truthy value16)
-    value16 = (seq (get (call_method (get (lookup context scopeObject locals "deck") "requestedSource") "toString" []) "length") (num 0.0))
+  value16 = orElse (lnot (get (lookup context scopeObject locals "deck") "playbackAllowed")) (fn () -> Value = (seq (get (call_method (get (lookup context scopeObject locals "deck") "requestedSource") "toString" []) "length") (num 0.0)))
   if truthy value16
     return undefined
   set (lookup context scopeObject locals "deck") "committedSource" (get (lookup context scopeObject locals "deck") "requestedSource")
@@ -108,52 +107,33 @@ def view2 -> ui.Entry
     userPaused: false
     committedSource: ""
     detailsCurrent:
-      mut value1 = (gt (get (ui.lookup s "selectedGameId") "length") (num 0.0))
-      if truthy value1
-        value1 = (seq (get (ui.lookup s "details") "game_id") (ui.lookup s "selectedGameId"))
-      value1
+      value1 = andThen (gt (get (ui.lookup s "selectedGameId") "length") (num 0.0)) (fn () -> Value = (seq (get (ui.lookup s "details") "game_id") (ui.lookup s "selectedGameId")))
+      andThen (gt (get (ui.lookup s "selectedGameId") "length") (num 0.0)) (fn () -> Value = (seq (get (ui.lookup s "details") "game_id") (ui.lookup s "selectedGameId")))
     soundtrackReady:
-      mut value3 = (ui.lookup s "detailsCurrent")
-      if truthy value3
-        value3 = (get (ui.lookup s "details") "soundtrack_available")
-      mut value2 = value3
-      if truthy value2
-        value2 = (gt (get (call_method (get (ui.lookup s "details") "soundtrack_url") "toString" []) "length") (num 0.0))
-      value2
+      value3 = andThen (ui.lookup s "detailsCurrent") (fn () -> Value = (get (ui.lookup s "details") "soundtrack_available"))
+      value2 = andThen (value3) (fn () -> Value = (gt (get (call_method (get (ui.lookup s "details") "soundtrack_url") "toString" []) "length") (num 0.0)))
+      andThen (value3) (fn () -> Value = (gt (get (call_method (get (ui.lookup s "details") "soundtrack_url") "toString" []) "length") (num 0.0)))
     playbackAllowed:
-      mut value7 = (ui.lookup s "active")
-      if truthy value7
-        value7 = (get (ui.lookup s "library") "couch_music_enabled")
-      mut value6 = value7
-      if truthy value6
-        value6 = (lnot (ui.lookup s "blocked"))
-      mut value5 = value6
-      if truthy value5
-        value5 = (ui.lookup s "soundtrackReady")
-      mut value4 = value5
-      if truthy value4
-        value4 = (lnot (get (ui.lookup s "details") "game_running"))
-      value4
+      value7 = andThen (ui.lookup s "active") (fn () -> Value = (get (ui.lookup s "library") "couch_music_enabled"))
+      value6 = andThen (value7) (fn () -> Value = (lnot (ui.lookup s "blocked")))
+      value5 = andThen (value6) (fn () -> Value = (ui.lookup s "soundtrackReady"))
+      value4 = andThen (value5) (fn () -> Value = (lnot (get (ui.lookup s "details") "game_running")))
+      andThen (value5) (fn () -> Value = (lnot (get (ui.lookup s "details") "game_running")))
     requestedSource:
       value8 = if truthy (ui.lookup s "playbackAllowed") then (get (ui.lookup s "details") "soundtrack_url") else (str "")
       value8
     playing:
       (seq (get (ui.lookup s "player") "playbackState") (get (ui.lookup s "MediaPlayer") "PlayingState"))
     presentationAvailable:
-      mut value10 = (ui.lookup s "active")
-      if truthy value10
-        value10 = (get (ui.lookup s "library") "couch_music_enabled")
-      mut value9 = value10
-      if truthy value9
-        value9 = (ui.lookup s "soundtrackReady")
-      value9
+      value10 = andThen (ui.lookup s "active") (fn () -> Value = (get (ui.lookup s "library") "couch_music_enabled"))
+      value9 = andThen (value10) (fn () -> Value = (ui.lookup s "soundtrackReady"))
+      andThen (value10) (fn () -> Value = (ui.lookup s "soundtrackReady"))
     trackTitle:
       value11 = if truthy (ui.lookup s "detailsCurrent") then (get (ui.lookup s "details") "soundtrack_title") else (str "")
       value11
     statusText:
-      mut value12 = undefined
       if truthy (sne (get (ui.lookup s "player") "error") (get (ui.lookup s "MediaPlayer") "NoError"))
-        value12 = (str "PLAYBACK UNAVAILABLE")
+        (str "PLAYBACK UNAVAILABLE")
       else
         mut value13 = undefined
         if truthy (ui.lookup s "userPaused")
@@ -161,8 +141,7 @@ def view2 -> ui.Entry
         else
           value14 = if truthy (ui.lookup s "playing") then (str "NOW PLAYING") else (str "PREPARING")
           value13 = value14
-        value12 = value13
-      value12
+        value13
     implicitWidth: 380.0
     implicitHeight: 68.0
     visible: ui.lookup s "presentationAvailable"
@@ -199,15 +178,9 @@ def view2 -> ui.Entry
         undefined
       ui.on "mediaStatusChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
         locals = rootScope
-        mut value19 = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia"))
-        if not (truthy value19)
-          value19 = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia"))
-        mut value18 = value19
-        if truthy value18
-          value18 = (get (lookup context scopeObject locals "deck") "playbackAllowed")
-        mut value17 = value18
-        if truthy value17
-          value17 = (lnot (get (lookup context scopeObject locals "deck") "userPaused"))
+        value19 = orElse (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia")) (fn () -> Value = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia")))
+        value18 = andThen (value19) (fn () -> Value = (get (lookup context scopeObject locals "deck") "playbackAllowed"))
+        value17 = andThen (value18) (fn () -> Value = (lnot (get (lookup context scopeObject locals "deck") "userPaused")))
         if truthy value17
           invoke context scopeObject locals "play" []
         undefined

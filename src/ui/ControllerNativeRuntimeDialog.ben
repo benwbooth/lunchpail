@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import objectOrEmpty
 from ui_values import orDefault
 import ui_component as ui
@@ -14,30 +15,24 @@ from ui_values import div, mul, for_of_values, bor
 pub def snesPortCapacity context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "port" (arg arguments 0)
-  mut value1 = undefined
-  if truthy (seq (lookup context scopeObject locals "port") (str "multitap"))
-    value1 = (num 4.0)
+  value1 = if truthy (seq (lookup context scopeObject locals "port") (str "multitap"))
+    (num 4.0)
   else
     value2 = if truthy (seq (lookup context scopeObject locals "port") (str "joypad")) then (num 1.0) else (num 0.0)
-    value1 = value2
+    value2
   return value1
   undefined
 
 pub def nesPortCapacity context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "port" (arg arguments 0)
-  mut value3 = undefined
-  if truthy (seq (lookup context scopeObject locals "port") (str "four_score"))
-    value3 = (num 2.0)
+  value3 = if truthy (seq (lookup context scopeObject locals "port") (str "four_score"))
+    (num 2.0)
   else
-    mut value5 = (seq (lookup context scopeObject locals "port") (str "joypad"))
-    if not (truthy value5)
-      value5 = (seq (lookup context scopeObject locals "port") (str "snes_joypad"))
-    mut value4 = value5
-    if not (truthy value4)
-      value4 = (seq (lookup context scopeObject locals "port") (str "power_pad"))
+    value5 = orElse (seq (lookup context scopeObject locals "port") (str "joypad")) (fn () -> Value = (seq (lookup context scopeObject locals "port") (str "snes_joypad")))
+    value4 = orElse (value5) (fn () -> Value = (seq (lookup context scopeObject locals "port") (str "power_pad")))
     value6 = if truthy value4 then (num 1.0) else (num 0.0)
-    value3 = value6
+    value6
   return value3
   undefined
 
@@ -45,9 +40,7 @@ pub def playerPreviewMode context:i64 scopeObject:i64 arguments:Array[Value] -> 
   locals = rootScope
   obj_put locals "player" (arg arguments 0)
   if truthy (lookup context scopeObject locals "isGpgx")
-    mut value7 = (lnot (lookup context scopeObject locals "gpgxTopologyValid"))
-    if not (truthy value7)
-      value7 = (ge (get (lookup context scopeObject locals "player") "virtual_port") (lookup context scopeObject locals "portCapacity"))
+    value7 = orElse (lnot (lookup context scopeObject locals "gpgxTopologyValid")) (fn () -> Value = (ge (get (lookup context scopeObject locals "player") "virtual_port") (lookup context scopeObject locals "portCapacity")))
     if truthy value7
       return (str "invalid-gpgx-topology")
     if truthy (get (lookup context scopeObject locals "gpgxTopology") "wayplay")
@@ -66,15 +59,11 @@ pub def playerPreviewMode context:i64 scopeObject:i64 arguments:Array[Value] -> 
         break
       if truthy (lnot (get_idx (get (lookup context scopeObject locals "gpgxTopology") "ports") (lookup context scopeObject locals "port")))
         continue
-      mut value11 = (get (lookup context scopeObject locals "gpgxTopology") "team_players")
-      if not (truthy value11)
-        value11 = (arr [(bool false), (bool false)])
+      value11 = orElse (get (lookup context scopeObject locals "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
       value12 = if truthy (get_idx value11 (lookup context scopeObject locals "port")) then (num 4.0) else (num 1.0)
       obj_put locals "count" value12
       if truthy (lt (lookup context scopeObject locals "remaining") (lookup context scopeObject locals "count"))
-        mut value13 = (get (lookup context scopeObject locals "gpgxTopology") "activators")
-        if not (truthy value13)
-          value13 = (arr [(bool false), (bool false)])
+        value13 = orElse (get (lookup context scopeObject locals "gpgxTopology") "activators") (fn () -> Value = (arr [(bool false), (bool false)]))
         value14 = if truthy (get_idx value13 (lookup context scopeObject locals "port")) then (str "gpgx-activator") else (lookup context scopeObject locals "previewCore")
         return value14
       mut value15 = lookup context scopeObject locals "remaining"
@@ -93,12 +82,11 @@ pub def playerPreviewMode context:i64 scopeObject:i64 arguments:Array[Value] -> 
     return undefined
   if truthy (lookup context scopeObject locals "isSnes9x")
     return (lookup context scopeObject locals "previewCore")
-  mut value16 = undefined
-  if truthy (seq (get (lookup context scopeObject locals "slot") "device") (str "snes_joypad"))
-    value16 = (str "neshawk-snespad")
+  value16 = if truthy (seq (get (lookup context scopeObject locals "slot") "device") (str "snes_joypad"))
+    (str "neshawk-snespad")
   else
     value17 = if truthy (seq (get (lookup context scopeObject locals "slot") "device") (str "power_pad")) then (str "neshawk-powerpad") else (str "neshawk")
-    value16 = value17
+    value17
   return value16
   undefined
 
@@ -111,45 +99,31 @@ pub def editPlayer context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   value18 = new_obj
   set_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index") (call_method (lookup context scopeObject locals "Object") "assign" [(object value18), (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index"))])
   set_idx (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) (lookup context scopeObject locals "key") (lookup context scopeObject locals "value")
-  mut value20 = (seq (lookup context scopeObject locals "key") (str "dualshock"))
-  if not (truthy value20)
-    value20 = (seq (lookup context scopeObject locals "key") (str "dualanalog"))
-  mut value19 = value20
-  if truthy value19
-    value19 = (lookup context scopeObject locals "value")
+  value20 = orElse (seq (lookup context scopeObject locals "key") (str "dualshock")) (fn () -> Value = (seq (lookup context scopeObject locals "key") (str "dualanalog")))
+  value19 = andThen (value20) (fn () -> Value = (lookup context scopeObject locals "value"))
   if truthy value19
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_joystick" (bool false)
-  mut value21 = (seq (lookup context scopeObject locals "key") (str "analog_joystick"))
-  if truthy value21
-    value21 = (lookup context scopeObject locals "value")
+  value21 = andThen (seq (lookup context scopeObject locals "key") (str "analog_joystick")) (fn () -> Value = (lookup context scopeObject locals "value"))
   if truthy value21
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "dualshock" (bool false)
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "dualanalog" (bool false)
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_toggle_id" nullValue
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "rumble" (bool false)
-  mut value22 = (seq (lookup context scopeObject locals "key") (str "dualshock"))
-  if truthy value22
-    value22 = (lookup context scopeObject locals "value")
+  value22 = andThen (seq (lookup context scopeObject locals "key") (str "dualshock")) (fn () -> Value = (lookup context scopeObject locals "value"))
   if truthy value22
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "dualanalog" (bool false)
-  mut value23 = (seq (lookup context scopeObject locals "key") (str "dualanalog"))
-  if truthy value23
-    value23 = (lookup context scopeObject locals "value")
+  value23 = andThen (seq (lookup context scopeObject locals "key") (str "dualanalog")) (fn () -> Value = (lookup context scopeObject locals "value"))
   if truthy value23
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "dualshock" (bool false)
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_toggle_id" nullValue
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "rumble" (bool false)
-  mut value24 = (seq (lookup context scopeObject locals "key") (str "dualshock"))
-  if truthy value24
-    value24 = (lnot (lookup context scopeObject locals "value"))
+  value24 = andThen (seq (lookup context scopeObject locals "key") (str "dualshock")) (fn () -> Value = (lnot (lookup context scopeObject locals "value")))
   if truthy value24
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_toggle_id" nullValue
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "rumble" (bool false)
   if truthy (seq (lookup context scopeObject locals "key") (str "controller_id"))
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_toggle_id" nullValue
-  mut value25 = (seq (lookup context scopeObject locals "key") (str "normalized_input"))
-  if truthy value25
-    value25 = (lookup context scopeObject locals "value")
+  value25 = andThen (seq (lookup context scopeObject locals "key") (str "normalized_input")) (fn () -> Value = (lookup context scopeObject locals "value"))
   if truthy value25
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "rumble" (bool false)
   assign context scopeObject locals "players" (lookup context scopeObject locals "copy")
@@ -166,9 +140,8 @@ pub def editMode context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "dualanalog" (seq (lookup context scopeObject locals "mode") (num 2.0))
   set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_joystick" (seq (lookup context scopeObject locals "mode") (num 3.0))
   set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "negcon" (seq (lookup context scopeObject locals "mode") (num 6.0))
-  mut value27 = undefined
-  if truthy (seq (lookup context scopeObject locals "mode") (num 7.0))
-    value27 = (str "mouse")
+  value27 = if truthy (seq (lookup context scopeObject locals "mode") (num 7.0))
+    (str "mouse")
   else
     mut value28 = undefined
     if truthy (seq (lookup context scopeObject locals "mode") (num 8.0))
@@ -176,19 +149,16 @@ pub def editMode context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     else
       value29 = if truthy (seq (lookup context scopeObject locals "mode") (num 9.0)) then (str "justifier") else nullValue
       value28 = value29
-    value27 = value28
+    value28
   set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "pointer" value27
-  mut value30 = (sne (lookup context scopeObject locals "mode") (num 8.0))
-  if truthy value30
-    value30 = (sne (lookup context scopeObject locals "mode") (num 9.0))
+  value30 = andThen (sne (lookup context scopeObject locals "mode") (num 8.0)) (fn () -> Value = (sne (lookup context scopeObject locals "mode") (num 9.0)))
   if truthy value30
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "desktop_cursor" (bool false)
-  mut value31 = undefined
-  if truthy (seq (lookup context scopeObject locals "mode") (num 4.0))
-    value31 = (str "dance_pad")
+  value31 = if truthy (seq (lookup context scopeObject locals "mode") (num 4.0))
+    (str "dance_pad")
   else
     value32 = if truthy (seq (lookup context scopeObject locals "mode") (num 5.0)) then (str "popn_music") else nullValue
-    value31 = value32
+    value32
   set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "rhythm" value31
   if truthy (sne (lookup context scopeObject locals "mode") (num 1.0))
     set (get_idx (lookup context scopeObject locals "copy") (lookup context scopeObject locals "index")) "analog_toggle_id" nullValue
@@ -228,85 +198,65 @@ pub def loadSetup context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   set (lookup context scopeObject locals "probeProgram") "text" value37
   value38 = if truthy (lookup context scopeObject locals "saved") then (get (lookup context scopeObject locals "saved") "sdl_library") else (str "")
   set (lookup context scopeObject locals "sdlLibrary") "text" value38
-  mut value39 = (lookup context scopeObject locals "saved")
-  if truthy value39
-    value39 = (get (lookup context scopeObject locals "saved") "mono_program")
+  value39 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "mono_program"))
   set (lookup context scopeObject locals "directMono") "checked" (lnot (lnot value39))
-  mut value40 = (lookup context scopeObject locals "saved")
-  if truthy value40
-    value40 = (get (lookup context scopeObject locals "saved") "mono_program")
+  value40 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "mono_program"))
   value41 = if truthy value40 then (get (lookup context scopeObject locals "saved") "mono_program") else (str "")
   set (lookup context scopeObject locals "monoProgram") "text" value41
-  mut value42 = (lookup context scopeObject locals "saved")
-  if truthy value42
-    value42 = (get (lookup context scopeObject locals "saved") "library_paths")
+  value42 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "library_paths"))
   value43 = if truthy value42 then (call_method (get (lookup context scopeObject locals "saved") "library_paths") "join" [(str "\n")]) else (str "")
   set (lookup context scopeObject locals "libraryDirectories") "text" value43
-  mut value44 = (lookup context scopeObject locals "saved")
-  if truthy value44
-    value44 = (get (lookup context scopeObject locals "saved") "unmanaged_directory")
+  value44 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "unmanaged_directory"))
   value45 = if truthy value44 then (get (lookup context scopeObject locals "saved") "unmanaged_directory") else (str "")
   set (lookup context scopeObject locals "unmanagedDirectory") "text" value45
-  mut value46 = (lookup context scopeObject locals "saved")
-  if truthy value46
-    value46 = (get (lookup context scopeObject locals "saved") "managed_paths")
+  value46 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "managed_paths"))
   value47 = if truthy value46 then (call_method (get (lookup context scopeObject locals "saved") "managed_paths") "join" [(str "\n")]) else (str "")
   set (lookup context scopeObject locals "managedDirectories") "text" value47
-  mut value48 = (lookup context scopeObject locals "saved")
-  if truthy value48
-    value48 = (get (lookup context scopeObject locals "saved") "data_directory")
+  value48 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "data_directory"))
   value49 = if truthy value48 then (get (lookup context scopeObject locals "saved") "data_directory") else (str "")
   set (lookup context scopeObject locals "dataDirectory") "text" value49
-  mut value50 = (lookup context scopeObject locals "saved")
-  if truthy value50
-    value50 = (get (lookup context scopeObject locals "saved") "base_config")
+  value50 = andThen (lookup context scopeObject locals "saved") (fn () -> Value = (get (lookup context scopeObject locals "saved") "base_config"))
   value51 = if truthy value50 then (get (lookup context scopeObject locals "saved") "base_config") else (str "")
   set (lookup context scopeObject locals "baseConfig") "text" value51
   value52 = if truthy (lookup context scopeObject locals "saved") then (get_idx (get (lookup context scopeObject locals "saved") "multitaps") (num 0.0)) else (bool false)
   set (lookup context scopeObject locals "firstTap") "checked" value52
   value53 = if truthy (lookup context scopeObject locals "saved") then (get_idx (get (lookup context scopeObject locals "saved") "multitaps") (num 1.0)) else (bool false)
   set (lookup context scopeObject locals "secondTap") "checked" value53
-  mut value54 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value54 = if truthy (lookup context scopeObject locals "saved")
     value55 = orDefault (get (lookup context scopeObject locals "saved") "snes9x_ports") nullValue
-    value54 = value55
+    value55
   else
-    value54 = nullValue
+    nullValue
   assign context scopeObject locals "snes9xPorts" value54
-  mut value56 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value56 = if truthy (lookup context scopeObject locals "saved")
     value57 = orDefault (get (lookup context scopeObject locals "saved") "neshawk_ports") nullValue
-    value56 = value57
+    value57
   else
-    value56 = nullValue
+    nullValue
   assign context scopeObject locals "neshawkPorts" value56
-  mut value58 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value58 = if truthy (lookup context scopeObject locals "saved")
     value59 = orDefault (get (lookup context scopeObject locals "saved") "smshawk_system") nullValue
-    value58 = value59
+    value59
   else
-    value58 = nullValue
+    nullValue
   assign context scopeObject locals "smshawkSystem" value58
-  mut value60 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value60 = if truthy (lookup context scopeObject locals "saved")
     value61 = orDefault (get (lookup context scopeObject locals "saved") "pcehawk_ports") nullValue
-    value60 = value61
+    value61
   else
-    value60 = nullValue
+    nullValue
   assign context scopeObject locals "pcehawkPorts" value60
-  mut value62 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value62 = if truthy (lookup context scopeObject locals "saved")
     value63 = orDefault (get (lookup context scopeObject locals "saved") "turbonyma_topology") nullValue
-    value62 = value63
+    value63
   else
-    value62 = nullValue
+    nullValue
   assign context scopeObject locals "turbonymaTopology" value62
-  mut value64 = undefined
-  if truthy (lookup context scopeObject locals "saved")
+  value64 = if truthy (lookup context scopeObject locals "saved")
     value65 = orDefault (get (lookup context scopeObject locals "saved") "gpgx_topology") nullValue
-    value64 = value65
+    value65
   else
-    value64 = nullValue
+    nullValue
   assign context scopeObject locals "gpgxTopology" value64
   value66 = if truthy (lookup context scopeObject locals "saved") then (get (lookup context scopeObject locals "saved") "players") else (arr [])
   assign context scopeObject locals "players" value66
@@ -330,9 +280,7 @@ pub def handle_previewPlayerLayouts_13Attempt context:i64 scopeObject:i64 locals
     obj_put callbackScope5 "layout" (arg inputs5.args 0)
     (seq (get (lookup context scopeObject callbackScope5 "layout") "id") (get (lookup context scopeObject callbackScope5 "result") "target_layout"))
   obj_put locals "target" (call_method (get (lookup context scopeObject locals "catalog") "layouts") "find" [(fun "" onResult5)])
-  mut value67 = (lnot (lookup context scopeObject locals "source"))
-  if not (truthy value67)
-    value67 = (lnot (lookup context scopeObject locals "target"))
+  value67 = orElse (lnot (lookup context scopeObject locals "source")) (fn () -> Value = (lnot (lookup context scopeObject locals "target")))
   if truthy value67
     throw (construct (lookup context scopeObject locals "Error") [(str "A controller layout is missing from the catalog.")])
     return undefined
@@ -343,21 +291,15 @@ pub def handle_previewPlayerLayouts_13Attempt context:i64 scopeObject:i64 locals
   obj_put value69 "role" (str "Emulated controller")
   obj_put value69 "layout" (lookup context scopeObject locals "target")
   set (lookup context scopeObject locals "nativeLayouts") "panels" (arr [(object value68), (object value69)])
-  mut value70 = (get (lookup context scopeObject locals "result") "rows")
-  if not (truthy value70)
-    value70 = (arr [])
+  value70 = orElse (get (lookup context scopeObject locals "result") "rows") (fn () -> Value = (arr []))
   set (lookup context scopeObject locals "nativeLayouts") "rows" value70
   value71 = orDefault (get (lookup context scopeObject locals "player") "controller_id") (str "")
   set (lookup context scopeObject locals "nativeLayouts") "sourceDeviceId" value71
-  mut value72 = (get (lookup context scopeObject locals "result") "logical_rows")
-  if not (truthy value72)
-    value72 = (arr [])
+  value72 = orElse (get (lookup context scopeObject locals "result") "logical_rows") (fn () -> Value = (arr []))
   set (lookup context scopeObject locals "nativeLayouts") "logicalRows" value72
   value73 = orDefault (get (lookup context scopeObject locals "result") "logical_error") (str "")
   set (lookup context scopeObject locals "nativeLayouts") "logicalError" value73
-  mut value74 = (get (lookup context scopeObject locals "result") "exclusions")
-  if not (truthy value74)
-    value74 = (arr [])
+  value74 = orElse (get (lookup context scopeObject locals "result") "exclusions") (fn () -> Value = (arr []))
   set (lookup context scopeObject locals "nativeLayouts") "exclusions" value74
   set (lookup context scopeObject locals "savedSdlPreview") "checked" (bool false)
   call_method (lookup context scopeObject locals "nativeLayouts") "open" []
@@ -414,10 +356,8 @@ def view2 -> ui.Entry
       value80 = if truthy (seq (ui.lookup s "index") (num 0.0)) then (str "Left pad connected") else (str "Right pad connected")
       value80
     checked:
-      mut value81 = (get (ui.lookup s "runtime") "isGpgx")
-      if truthy value81
-        value81 = (get_idx (get (get (ui.lookup s "runtime") "gpgxTopology") "ports") (ui.lookup s "index"))
-      value81
+      value81 = andThen (get (ui.lookup s "runtime") "isGpgx") (fn () -> Value = (get_idx (get (get (ui.lookup s "runtime") "gpgxTopology") "ports") (ui.lookup s "index")))
+      andThen (get (ui.lookup s "runtime") "isGpgx") (fn () -> Value = (get_idx (get (get (ui.lookup s "runtime") "gpgxTopology") "ports") (ui.lookup s "index")))
     ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
       obj_put locals "ports" (call_method (get (get (lookup context scopeObject locals "runtime") "gpgxTopology") "ports") "slice" [])
@@ -439,16 +379,12 @@ def view3 -> ui.Entry
     checked:
       mut value84 = (get (ui.lookup s "runtime") "isGpgx")
       if truthy value84
-        mut value85 = (get (get (ui.lookup s "runtime") "gpgxTopology") "team_players")
-        if not (truthy value85)
-          value85 = (arr [(bool false), (bool false)])
+        value85 = orElse (get (get (ui.lookup s "runtime") "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
         value84 = (lnot (lnot (get_idx value85 (ui.lookup s "index"))))
       value84
     ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
-      mut value86 = (get (get (lookup context scopeObject locals "runtime") "gpgxTopology") "team_players")
-      if not (truthy value86)
-        value86 = (arr [(bool false), (bool false)])
+      value86 = orElse (get (get (lookup context scopeObject locals "runtime") "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
       obj_put locals "taps" (call_method value86 "slice" [])
       set_idx (lookup context scopeObject locals "taps") (lookup context scopeObject locals "index") (lookup context scopeObject locals "checked")
       value87 = new_obj
@@ -468,16 +404,12 @@ def view4 -> ui.Entry
     checked:
       mut value89 = (get (ui.lookup s "runtime") "isGpgx")
       if truthy value89
-        mut value90 = (get (get (ui.lookup s "runtime") "gpgxTopology") "activators")
-        if not (truthy value90)
-          value90 = (arr [(bool false), (bool false)])
+        value90 = orElse (get (get (ui.lookup s "runtime") "gpgxTopology") "activators") (fn () -> Value = (arr [(bool false), (bool false)]))
         value89 = (lnot (lnot (get_idx value90 (ui.lookup s "index"))))
       value89
     ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
-      mut value91 = (get (get (lookup context scopeObject locals "runtime") "gpgxTopology") "activators")
-      if not (truthy value91)
-        value91 = (arr [(bool false), (bool false)])
+      value91 = orElse (get (get (lookup context scopeObject locals "runtime") "gpgxTopology") "activators") (fn () -> Value = (arr [(bool false), (bool false)]))
       obj_put locals "active" (call_method value91 "slice" [])
       set_idx (lookup context scopeObject locals "active") (lookup context scopeObject locals "index") (lookup context scopeObject locals "checked")
       value92 = new_obj
@@ -547,10 +479,8 @@ pub def LbComboBox_modelCallback context:i64 scopeObject:i64 parentEnv:Arc[Objec
     callbackScope6 = childScope locals
     obj_put callbackScope6 "entry" (arg inputs6.args 0)
     obj_put callbackScope6 "index" (arg inputs6.args 1)
-    mut value107 = (sne (lookup context scopeObject callbackScope6 "index") (get (lookup context scopeObject callbackScope6 "playerRow") "index"))
-    if truthy value107
-      value107 = (seq (get (lookup context scopeObject callbackScope6 "entry") "virtual_port") (lookup context scopeObject callbackScope6 "player"))
-    value107
+    value107 = andThen (sne (lookup context scopeObject callbackScope6 "index") (get (lookup context scopeObject callbackScope6 "playerRow") "index")) (fn () -> Value = (seq (get (lookup context scopeObject callbackScope6 "entry") "virtual_port") (lookup context scopeObject callbackScope6 "player")))
+    andThen (sne (lookup context scopeObject callbackScope6 "index") (get (lookup context scopeObject callbackScope6 "playerRow") "index")) (fn () -> Value = (seq (get (lookup context scopeObject callbackScope6 "entry") "virtual_port") (lookup context scopeObject callbackScope6 "player")))
   if truthy (call_method (get (lookup context scopeObject locals "runtime") "players") "some" [(fun "" onResult6)])
     value108 = (str " (assigned to another controller)")
   else
@@ -570,9 +500,8 @@ pub def Label_textCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arg
 
 pub def LbComboBox_value_currentIndex context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value117 = undefined
   if truthy (seq (get (get (lookup context scopeObject locals "playerRow") "modelData") "pointer") (str "mouse"))
-    value117 = (num 7.0)
+    (num 7.0)
   else
     mut value118 = undefined
     if truthy (seq (get (get (lookup context scopeObject locals "playerRow") "modelData") "pointer") (str "gun_con"))
@@ -610,8 +539,7 @@ pub def LbComboBox_value_currentIndex context:i64 scopeObject:i64 -> Value
           value120 = value121
         value119 = value120
       value118 = value119
-    value117 = value118
-  value117
+    value118
 
 pub def buildLbFrame_delegate buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view7
@@ -632,13 +560,11 @@ def view7 -> ui.Entry
       RowLayout
         Label
           text:
-            mut value104 = undefined
             if truthy (get (ui.lookup s "runtime") "isGpgx")
-              value104 = (str "GPGX socket")
+              (str "GPGX socket")
             else
               value105 = if truthy (get (ui.lookup s "runtime") "isNintendo") then (str "Logical player") else (str "Virtual port")
-              value104 = value105
-            value104
+              value105
         LbSpinBox
           visible: lnot (get (ui.lookup s "runtime") "isGpgx")
           from: 1.0
@@ -716,10 +642,8 @@ def view7 -> ui.Entry
         LbCheckBox
           text: "Rumble"
           enabled:
-            mut value127 = (get (get (ui.lookup s "playerRow") "modelData") "dualshock")
-            if truthy value127
-              value127 = (lnot (get (get (ui.lookup s "playerRow") "modelData") "normalized_input"))
-            value127
+            value127 = andThen (get (get (ui.lookup s "playerRow") "modelData") "dualshock") (fn () -> Value = (lnot (get (get (ui.lookup s "playerRow") "modelData") "normalized_input")))
+            andThen (get (get (ui.lookup s "playerRow") "modelData") "dualshock") (fn () -> Value = (lnot (get (get (ui.lookup s "playerRow") "modelData") "normalized_input")))
           checked: get (get (ui.lookup s "playerRow") "modelData") "rumble"
           ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
             locals = rootScope
@@ -733,19 +657,11 @@ def view7 -> ui.Entry
           value:
             (call_method (ui.lookup s "Math") "round" [(div (get (get (ui.lookup s "playerRow") "modelData") "deadzone_basis_points") (num 100.0))])
           enabled:
-            mut value131 = (get (get (ui.lookup s "playerRow") "modelData") "dualshock")
-            if not (truthy value131)
-              value131 = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "dualanalog")))
-            mut value130 = value131
-            if not (truthy value130)
-              value130 = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "analog_joystick")))
-            mut value129 = value130
-            if not (truthy value129)
-              value129 = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "negcon")))
-            mut value128 = value129
-            if not (truthy value128)
-              value128 = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "pointer")))
-            value128
+            value131 = orElse (get (get (ui.lookup s "playerRow") "modelData") "dualshock") (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "dualanalog"))))
+            value130 = orElse (value131) (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "analog_joystick"))))
+            value129 = orElse (value130) (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "negcon"))))
+            value128 = orElse (value129) (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "pointer"))))
+            orElse (value129) (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "pointer"))))
           ui.on "valueModified" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
             locals = rootScope
             call_method (lookup context scopeObject locals "runtime") "editPlayer" [(get (lookup context scopeObject locals "playerRow") "index"), (str "deadzone_basis_points"), (mul (lookup context scopeObject locals "value") (num 100.0))]
@@ -769,10 +685,8 @@ def view7 -> ui.Entry
           undefined
       RowLayout
         visible:
-          mut value133 = (lnot (get (ui.lookup s "runtime") "isDigitalCore"))
-          if truthy value133
-            value133 = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "mouse"))
-          value133
+          value133 = andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "mouse")))
+          andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "mouse")))
         Label
           text: "Mouse motion gain (%)"
         LbSpinBox
@@ -791,13 +705,8 @@ def view7 -> ui.Entry
           text: "Core movement limits still apply"
       LbCheckBox
         visible:
-          mut value136 = (lnot (get (ui.lookup s "runtime") "isDigitalCore"))
-          if truthy value136
-            mut value137 = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "gun_con"))
-            if not (truthy value137)
-              value137 = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "justifier"))
-            value136 = value137
-          value136
+          value136 = andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = orElse (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "gun_con")) (fn () -> Value = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "justifier"))))
+          andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = orElse (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "gun_con")) (fn () -> Value = (seq (get (get (ui.lookup s "playerRow") "modelData") "pointer") (str "justifier"))))
         text: "Aim with the desktop cursor; keep buttons on this controller (one player only)"
         checked:
           (lnot (lnot (get (get (ui.lookup s "playerRow") "modelData") "desktop_cursor")))
@@ -809,10 +718,8 @@ def view7 -> ui.Entry
         @attached Layout
           fillWidth: true
         visible:
-          mut value139 = (lnot (get (ui.lookup s "runtime") "isDigitalCore"))
-          if truthy value139
-            value139 = (get (get (ui.lookup s "playerRow") "modelData") "dualshock")
-          value139
+          value139 = andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = (get (get (ui.lookup s "playerRow") "modelData") "dualshock"))
+          andThen (lnot (get (ui.lookup s "runtime") "isDigitalCore")) (fn () -> Value = (get (get (ui.lookup s "playerRow") "modelData") "dualshock"))
         model: get (ui.lookup s "playerRow") "controls"
         currentIndex:
           (call_method (get (ui.lookup s "playerRow") "controls") "indexOf" [(get (get (ui.lookup s "playerRow") "modelData") "analog_toggle_id")])
@@ -842,10 +749,8 @@ pub def bind_gpgxTopologyValid_107Callback context:i64 scopeObject:i64 parentEnv
   locals = childScope parentEnv
   obj_put locals "tap" (arg arguments 0)
   obj_put locals "port" (arg arguments 1)
-  mut value147 = (lnot (lookup context scopeObject locals "tap"))
-  if not (truthy value147)
-    value147 = (get_idx (get (lookup context scopeObject locals "gpgxTopology") "ports") (lookup context scopeObject locals "port"))
-  value147
+  value147 = orElse (lnot (lookup context scopeObject locals "tap")) (fn () -> Value = (get_idx (get (lookup context scopeObject locals "gpgxTopology") "ports") (lookup context scopeObject locals "port")))
+  orElse (lnot (lookup context scopeObject locals "tap")) (fn () -> Value = (get_idx (get (lookup context scopeObject locals "gpgxTopology") "ports") (lookup context scopeObject locals "port")))
 
 pub def bind_gpgxTopologyValid_107Callback2 context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
@@ -855,13 +760,9 @@ pub def bind_gpgxTopologyValid_107Callback2 context:i64 scopeObject:i64 parentEn
   if not (truthy value152)
     mut value154 = (get_idx (get (lookup context scopeObject locals "gpgxTopology") "ports") (lookup context scopeObject locals "port"))
     if truthy value154
-      mut value155 = (get (lookup context scopeObject locals "gpgxTopology") "team_players")
-      if not (truthy value155)
-        value155 = (arr [(bool false), (bool false)])
+      value155 = orElse (get (lookup context scopeObject locals "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
       value154 = (lnot (get_idx value155 (lookup context scopeObject locals "port")))
-    mut value153 = value154
-    if truthy value153
-      value153 = (lnot (get (lookup context scopeObject locals "gpgxTopology") "wayplay"))
+    value153 = andThen (value154) (fn () -> Value = (lnot (get (lookup context scopeObject locals "gpgxTopology") "wayplay")))
     value152 = value153
   value152
 
@@ -869,26 +770,20 @@ pub def runtime_value_gpgxTopologyValid context:i64 scopeObject:i64 -> Value
   locals = rootScope
   mut value143 = (lnot (lookup context scopeObject locals "isGpgx"))
   if not (truthy value143)
-    mut value146 = (get (lookup context scopeObject locals "gpgxTopology") "team_players")
-    if not (truthy value146)
-      value146 = (arr [(bool false), (bool false)])
+    value146 = orElse (get (lookup context scopeObject locals "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
     mut value145 = (call_method value146 "every" [(fun "" (fn (invocation:Call) -> Value = bind_gpgxTopologyValid_107Callback context scopeObject locals invocation.args))])
     if truthy value145
       mut value148 = (lnot (get (lookup context scopeObject locals "gpgxTopology") "wayplay"))
       if not (truthy value148)
         mut value149 = (call_method (get (lookup context scopeObject locals "gpgxTopology") "ports") "every" [(lookup context scopeObject locals "Boolean")])
         if truthy value149
-          mut value150 = (get (lookup context scopeObject locals "gpgxTopology") "team_players")
-          if not (truthy value150)
-            value150 = (arr [])
+          value150 = orElse (get (lookup context scopeObject locals "gpgxTopology") "team_players") (fn () -> Value = (arr []))
           value149 = (lnot (call_method value150 "some" [(lookup context scopeObject locals "Boolean")]))
         value148 = value149
       value145 = value148
     mut value144 = value145
     if truthy value144
-      mut value151 = (get (lookup context scopeObject locals "gpgxTopology") "activators")
-      if not (truthy value151)
-        value151 = (arr [(bool false), (bool false)])
+      value151 = orElse (get (lookup context scopeObject locals "gpgxTopology") "activators") (fn () -> Value = (arr [(bool false), (bool false)]))
       value144 = (call_method value151 "every" [(fun "" (fn (invocation:Call) -> Value = bind_gpgxTopologyValid_107Callback2 context scopeObject locals invocation.args))])
     value143 = value144
   value143
@@ -904,9 +799,7 @@ pub def runtime_gpgxConnectorsCallback context:i64 scopeObject:i64 parentEnv:Arc
       (add (add (str "4-Way Play socket ") (add (lookup context scopeObject callbackScope8 "slot") (num 1.0))) (str " (both connectors)"))
     return (call_method (arr [(num 0.0), (num 1.0), (num 2.0), (num 3.0)]) "map" [(fun "" onResult8)])
   obj_put locals "slots" (arr [])
-  mut value159 = (get (lookup context scopeObject locals "gpgxTopology") "team_players")
-  if not (truthy value159)
-    value159 = (arr [(bool false), (bool false)])
+  value159 = orElse (get (lookup context scopeObject locals "gpgxTopology") "team_players") (fn () -> Value = (arr [(bool false), (bool false)]))
   obj_put locals "taps" value159
   obj_put locals "port" (num 0.0)
   mut value160 = true
@@ -934,15 +827,12 @@ pub def runtime_gpgxConnectorsCallback context:i64 scopeObject:i64 parentEnv:Arc
       if not (truthy (lt (lookup context scopeObject locals "socket") value166))
         break
       value167 = if truthy (seq (lookup context scopeObject locals "port") (num 0.0)) then (str "left") else (str "right")
-      mut value168 = undefined
-      if truthy (get_idx (lookup context scopeObject locals "taps") (lookup context scopeObject locals "port"))
-        value168 = (add (str " Team Player socket ") (add (lookup context scopeObject locals "socket") (num 1.0)))
+      value168 = if truthy (get_idx (lookup context scopeObject locals "taps") (lookup context scopeObject locals "port"))
+        (add (str " Team Player socket ") (add (lookup context scopeObject locals "socket") (num 1.0)))
       else
-        mut value169 = (get (lookup context scopeObject locals "gpgxTopology") "activators")
-        if not (truthy value169)
-          value169 = (arr [(bool false), (bool false)])
+        value169 = orElse (get (lookup context scopeObject locals "gpgxTopology") "activators") (fn () -> Value = (arr [(bool false), (bool false)]))
         value170 = if truthy (get_idx value169 (lookup context scopeObject locals "port")) then (str " Activator") else (str " normal pad")
-        value168 = value170
+        value170
       call_method (lookup context scopeObject locals "slots") "push" [(add value167 value168)]
   return (lookup context scopeObject locals "slots")
   undefined
@@ -960,9 +850,8 @@ pub def runtime_pcePlayersCompleteCallback context:i64 scopeObject:i64 parentEnv
 
 pub def runtime_value_previewCore context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value183 = undefined
   if truthy (lookup context scopeObject locals "isSnes9x")
-    value183 = (str "snes9x")
+    (str "snes9x")
   else
     mut value184 = undefined
     if truthy (lookup context scopeObject locals "isNesHawk")
@@ -996,8 +885,7 @@ pub def runtime_value_previewCore context:i64 scopeObject:i64 -> Value
           value188 = value189
         value185 = value188
       value184 = value185
-    value183 = value184
-  value183
+    value184
 
 pub def bind_portCapacity_127Callback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
@@ -1007,9 +895,8 @@ pub def bind_portCapacity_127Callback context:i64 scopeObject:i64 parentEnv:Arc[
 
 pub def runtime_value_portCapacity context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value192 = undefined
   if truthy (lookup context scopeObject locals "isSnes9x")
-    value192 = (add (invoke context scopeObject locals "snesPortCapacity" [(get_idx (lookup context scopeObject locals "snes9xPorts") (num 0.0))]) (invoke context scopeObject locals "snesPortCapacity" [(get_idx (lookup context scopeObject locals "snes9xPorts") (num 1.0))]))
+    (add (invoke context scopeObject locals "snesPortCapacity" [(get_idx (lookup context scopeObject locals "snes9xPorts") (num 0.0))]) (invoke context scopeObject locals "snesPortCapacity" [(get_idx (lookup context scopeObject locals "snes9xPorts") (num 1.0))]))
   else
     mut value193 = undefined
     if truthy (lookup context scopeObject locals "isNesHawk")
@@ -1034,8 +921,7 @@ pub def runtime_value_portCapacity context:i64 scopeObject:i64 -> Value
           value196 = value197
         value194 = value196
       value193 = value194
-    value192 = value193
-  value192
+    value193
 
 pub def runtime_nintendoSlotsCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
@@ -1113,12 +999,8 @@ pub def runtime_unassignedPortsCallback context:i64 scopeObject:i64 parentEnv:Ar
     if truthy value215
       mut value216 = (lnot (get_idx (lookup context scopeObject locals "fixedPcePorts") (lookup context scopeObject locals "port")))
       if not (truthy value216)
-        mut value218 = (lookup context scopeObject locals "isTurboNyma")
-        if truthy value218
-          value218 = (gt (lookup context scopeObject locals "port") (num 0.0))
-        mut value217 = value218
-        if truthy value217
-          value217 = (lnot (get (lookup context scopeObject locals "turbonymaTopology") "multitap"))
+        value218 = andThen (lookup context scopeObject locals "isTurboNyma") (fn () -> Value = (gt (lookup context scopeObject locals "port") (num 0.0)))
+        value217 = andThen (value218) (fn () -> Value = (lnot (get (lookup context scopeObject locals "turbonymaTopology") "multitap")))
         value216 = value217
       value215 = value216
     if truthy value215
@@ -1196,9 +1078,8 @@ pub def LbButton_clicked context:i64 scopeObject:i64 arguments:Array[Value] -> V
 
 pub def LbComboBox_value_currentIndex2 context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value262 = undefined
   if truthy (get (lookup context scopeObject locals "runtime") "isSnes9x")
-    value262 = (num 1.0)
+    (num 1.0)
   else
     mut value263 = undefined
     if truthy (get (lookup context scopeObject locals "runtime") "isNesHawk")
@@ -1227,8 +1108,7 @@ pub def LbComboBox_value_currentIndex2 context:i64 scopeObject:i64 -> Value
           value267 = value268
         value264 = value267
       value263 = value264
-    value262 = value263
-  value262
+    value263
 
 pub def LbComboBox_activated context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
@@ -1237,9 +1117,8 @@ pub def LbComboBox_activated context:i64 scopeObject:i64 arguments:Array[Value] 
   set (lookup context scopeObject locals "runtime") "snes9xPorts" value271
   value272 = if truthy (seq (lookup context scopeObject locals "selected") (num 2.0)) then (arr [(str "joypad"), (str "none")]) else nullValue
   set (lookup context scopeObject locals "runtime") "neshawkPorts" value272
-  mut value273 = undefined
-  if truthy (seq (lookup context scopeObject locals "selected") (num 3.0))
-    value273 = (str "master_system")
+  value273 = if truthy (seq (lookup context scopeObject locals "selected") (num 3.0))
+    (str "master_system")
   else
     mut value274 = undefined
     if truthy (seq (lookup context scopeObject locals "selected") (num 4.0))
@@ -1247,27 +1126,25 @@ pub def LbComboBox_activated context:i64 scopeObject:i64 arguments:Array[Value] 
     else
       value275 = if truthy (seq (lookup context scopeObject locals "selected") (num 5.0)) then (str "sg1000") else nullValue
       value274 = value275
-    value273 = value274
+    value274
   set (lookup context scopeObject locals "runtime") "smshawkSystem" value273
   value276 = if truthy (seq (lookup context scopeObject locals "selected") (num 6.0)) then (arr [(bool true), (bool false), (bool false), (bool false), (bool false)]) else nullValue
   set (lookup context scopeObject locals "runtime") "pcehawkPorts" value276
-  mut value277 = undefined
-  if truthy (seq (lookup context scopeObject locals "selected") (num 7.0))
+  value277 = if truthy (seq (lookup context scopeObject locals "selected") (num 7.0))
     value278 = new_obj
     obj_put value278 "ports" (arr [(bool true), (bool false), (bool false), (bool false), (bool false)])
     obj_put value278 "multitap" (bool false)
-    value277 = (object value278)
+    (object value278)
   else
-    value277 = nullValue
+    nullValue
   set (lookup context scopeObject locals "runtime") "turbonymaTopology" value277
-  mut value279 = undefined
-  if truthy (seq (lookup context scopeObject locals "selected") (num 8.0))
+  value279 = if truthy (seq (lookup context scopeObject locals "selected") (num 8.0))
     value280 = new_obj
     obj_put value280 "ports" (arr [(bool true), (bool false)])
     obj_put value280 "pad" (str "three_button")
-    value279 = (object value280)
+    (object value280)
   else
-    value279 = nullValue
+    nullValue
   set (lookup context scopeObject locals "runtime") "gpgxTopology" value279
   set (lookup context scopeObject locals "firstTap") "checked" (bool false)
   set (lookup context scopeObject locals "secondTap") "checked" (bool false)
@@ -1282,13 +1159,8 @@ pub def Label_textCallback2 context:i64 scopeObject:i64 parentEnv:Arc[Object] ar
 pub def Label_visibleCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
   obj_put locals "player" (arg arguments 0)
-  mut value311 = (ge (get (lookup context scopeObject locals "player") "virtual_port") (get (lookup context scopeObject locals "runtime") "portCapacity"))
-  if not (truthy value311)
-    mut value312 = (sne (get (lookup context scopeObject locals "runtime") "fixedPcePorts") nullValue)
-    if truthy value312
-      value312 = (lnot (get_idx (get (lookup context scopeObject locals "runtime") "fixedPcePorts") (get (lookup context scopeObject locals "player") "virtual_port")))
-    value311 = value312
-  value311
+  value311 = orElse (ge (get (lookup context scopeObject locals "player") "virtual_port") (get (lookup context scopeObject locals "runtime") "portCapacity")) (fn () -> Value = andThen (sne (get (lookup context scopeObject locals "runtime") "fixedPcePorts") nullValue) (fn () -> Value = (lnot (get_idx (get (lookup context scopeObject locals "runtime") "fixedPcePorts") (get (lookup context scopeObject locals "player") "virtual_port")))))
+  orElse (ge (get (lookup context scopeObject locals "player") "virtual_port") (get (lookup context scopeObject locals "runtime") "portCapacity")) (fn () -> Value = andThen (sne (get (lookup context scopeObject locals "runtime") "fixedPcePorts") nullValue) (fn () -> Value = (lnot (get_idx (get (lookup context scopeObject locals "runtime") "fixedPcePorts") (get (lookup context scopeObject locals "player") "virtual_port")))))
 
 pub def Label_textCallback3 context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
@@ -1340,8 +1212,7 @@ pub def LbButton_clicked3 context:i64 scopeObject:i64 arguments:Array[Value] -> 
   obj_put value327 "sdl_library" (call_method (get (lookup context scopeObject locals "sdlLibrary") "text") "trim" [])
   value328 = if truthy (get (lookup context scopeObject locals "directMono") "checked") then (call_method (get (lookup context scopeObject locals "monoProgram") "text") "trim" []) else nullValue
   obj_put value327 "mono_program" value328
-  mut value329 = undefined
-  if truthy (get (lookup context scopeObject locals "directMono") "checked")
+  value329 = if truthy (get (lookup context scopeObject locals "directMono") "checked")
     onResult16 = fn (inputs16:Call) -> Value
       callbackScope16 = childScope locals
       obj_put callbackScope16 "path" (arg inputs16.args 0)
@@ -1350,12 +1221,11 @@ pub def LbButton_clicked3 context:i64 scopeObject:i64 arguments:Array[Value] -> 
       callbackScope17 = childScope locals
       obj_put callbackScope17 "path" (arg inputs17.args 0)
       (get (lookup context scopeObject callbackScope17 "path") "length")
-    value329 = (call_method (call_method (call_method (get (lookup context scopeObject locals "libraryDirectories") "text") "split" [(str "\n")]) "map" [(fun "" onResult16)]) "filter" [(fun "" onResult17)])
+    (call_method (call_method (call_method (get (lookup context scopeObject locals "libraryDirectories") "text") "split" [(str "\n")]) "map" [(fun "" onResult16)]) "filter" [(fun "" onResult17)])
   else
-    value329 = (arr [])
+    (arr [])
   obj_put value327 "library_paths" value329
-  mut value330 = undefined
-  if truthy (get (lookup context scopeObject locals "directMono") "checked")
+  value330 = if truthy (get (lookup context scopeObject locals "directMono") "checked")
     onResult18 = fn (inputs18:Call) -> Value
       callbackScope18 = childScope locals
       obj_put callbackScope18 "path" (arg inputs18.args 0)
@@ -1364,23 +1234,17 @@ pub def LbButton_clicked3 context:i64 scopeObject:i64 arguments:Array[Value] -> 
       callbackScope19 = childScope locals
       obj_put callbackScope19 "path" (arg inputs19.args 0)
       (get (lookup context scopeObject callbackScope19 "path") "length")
-    value330 = (call_method (call_method (call_method (get (lookup context scopeObject locals "managedDirectories") "text") "split" [(str "\n")]) "map" [(fun "" onResult18)]) "filter" [(fun "" onResult19)])
+    (call_method (call_method (call_method (get (lookup context scopeObject locals "managedDirectories") "text") "split" [(str "\n")]) "map" [(fun "" onResult18)]) "filter" [(fun "" onResult19)])
   else
-    value330 = (arr [])
+    (arr [])
   obj_put value327 "managed_paths" value330
-  mut value331 = (get (lookup context scopeObject locals "directMono") "checked")
-  if truthy value331
-    value331 = (call_method (get (lookup context scopeObject locals "unmanagedDirectory") "text") "trim" [])
+  value331 = andThen (get (lookup context scopeObject locals "directMono") "checked") (fn () -> Value = (call_method (get (lookup context scopeObject locals "unmanagedDirectory") "text") "trim" []))
   value332 = if truthy value331 then (call_method (get (lookup context scopeObject locals "unmanagedDirectory") "text") "trim" []) else nullValue
   obj_put value327 "unmanaged_directory" value332
-  mut value333 = (get (lookup context scopeObject locals "directMono") "checked")
-  if truthy value333
-    value333 = (call_method (get (lookup context scopeObject locals "dataDirectory") "text") "trim" [])
+  value333 = andThen (get (lookup context scopeObject locals "directMono") "checked") (fn () -> Value = (call_method (get (lookup context scopeObject locals "dataDirectory") "text") "trim" []))
   value334 = if truthy value333 then (call_method (get (lookup context scopeObject locals "dataDirectory") "text") "trim" []) else nullValue
   obj_put value327 "data_directory" value334
-  mut value335 = (get (lookup context scopeObject locals "directMono") "checked")
-  if truthy value335
-    value335 = (call_method (get (lookup context scopeObject locals "baseConfig") "text") "trim" [])
+  value335 = andThen (get (lookup context scopeObject locals "directMono") "checked") (fn () -> Value = (call_method (get (lookup context scopeObject locals "baseConfig") "text") "trim" []))
   value336 = if truthy value335 then (call_method (get (lookup context scopeObject locals "baseConfig") "text") "trim" []) else nullValue
   obj_put value327 "base_config" value336
   obj_put value327 "snes9x_ports" (get (lookup context scopeObject locals "runtime") "snes9xPorts")
@@ -1496,12 +1360,8 @@ def view9 -> ui.Entry
     gpgxPlayersComplete:
       mut value156 = (lnot (ui.lookup s "isGpgx"))
       if not (truthy value156)
-        mut value158 = (ui.lookup s "gpgxTopologyValid")
-        if truthy value158
-          value158 = (seq (get (ui.lookup s "players") "length") (ui.lookup s "portCapacity"))
-        mut value157 = value158
-        if truthy value157
-          value157 = (seq (get (ui.lookup s "unassignedPorts") "length") (num 0.0))
+        value158 = andThen (ui.lookup s "gpgxTopologyValid") (fn () -> Value = (seq (get (ui.lookup s "players") "length") (ui.lookup s "portCapacity")))
+        value157 = andThen (value158) (fn () -> Value = (seq (get (ui.lookup s "unassignedPorts") "length") (num 0.0)))
         value156 = value157
       value156
     ui.bind "gpgxConnectors" fn (context:i64, scopeObject:i64) -> ui.Value
@@ -1509,53 +1369,32 @@ def view9 -> ui.Entry
       (runtime_gpgxConnectorsCallback context scopeObject locals [])
     isTurboNyma: sne (ui.lookup s "turbonymaTopology") nullValue
     fixedPcePorts:
-      mut value171 = undefined
       if truthy (ui.lookup s "isPceHawk")
-        value171 = (ui.lookup s "pcehawkPorts")
+        (ui.lookup s "pcehawkPorts")
       else
         value172 = if truthy (ui.lookup s "isTurboNyma") then (get (ui.lookup s "turbonymaTopology") "ports") else nullValue
-        value171 = value172
-      value171
+        value172
     turboTopologyValid:
-      mut value174 = (lnot (ui.lookup s "isTurboNyma"))
-      if not (truthy value174)
-        value174 = (get (ui.lookup s "turbonymaTopology") "multitap")
-      mut value173 = value174
-      if not (truthy value173)
-        value173 = (lnot (call_method (call_method (get (ui.lookup s "turbonymaTopology") "ports") "slice" [(num 1.0)]) "some" [(ui.lookup s "Boolean")]))
-      value173
+      value174 = orElse (lnot (ui.lookup s "isTurboNyma")) (fn () -> Value = (get (ui.lookup s "turbonymaTopology") "multitap"))
+      value173 = orElse (value174) (fn () -> Value = (lnot (call_method (call_method (get (ui.lookup s "turbonymaTopology") "ports") "slice" [(num 1.0)]) "some" [(ui.lookup s "Boolean")])))
+      orElse (value174) (fn () -> Value = (lnot (call_method (call_method (get (ui.lookup s "turbonymaTopology") "ports") "slice" [(num 1.0)]) "some" [(ui.lookup s "Boolean")])))
     isPceHawk: sne (ui.lookup s "pcehawkPorts") nullValue
     ui.bind "pcePlayersComplete" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
-      mut value175 = (seq (lookup context scopeObject locals "fixedPcePorts") nullValue)
-      if not (truthy value175)
-        mut value176 = (seq (get (lookup context scopeObject locals "players") "length") (get (call_method (lookup context scopeObject locals "fixedPcePorts") "filter" [(lookup context scopeObject locals "Boolean")]) "length"))
-        if truthy value176
-          value176 = (call_method (lookup context scopeObject locals "fixedPcePorts") "every" [(fun "" (fn (invocation:Call) -> Value = runtime_pcePlayersCompleteCallback context scopeObject locals invocation.args))])
-        value175 = value176
-      value175
+      value175 = orElse (seq (lookup context scopeObject locals "fixedPcePorts") nullValue) (fn () -> Value = andThen (seq (get (lookup context scopeObject locals "players") "length") (get (call_method (lookup context scopeObject locals "fixedPcePorts") "filter" [(lookup context scopeObject locals "Boolean")]) "length")) (fn () -> Value = (call_method (lookup context scopeObject locals "fixedPcePorts") "every" [(fun "" (fn (invocation:Call) -> Value = runtime_pcePlayersCompleteCallback context scopeObject locals invocation.args))])))
+      orElse (seq (lookup context scopeObject locals "fixedPcePorts") nullValue) (fn () -> Value = andThen (seq (get (lookup context scopeObject locals "players") "length") (get (call_method (lookup context scopeObject locals "fixedPcePorts") "filter" [(lookup context scopeObject locals "Boolean")]) "length")) (fn () -> Value = (call_method (lookup context scopeObject locals "fixedPcePorts") "every" [(fun "" (fn (invocation:Call) -> Value = runtime_pcePlayersCompleteCallback context scopeObject locals invocation.args))])))
     isSnes9x: sne (ui.lookup s "snes9xPorts") nullValue
     isNesHawk: sne (ui.lookup s "neshawkPorts") nullValue
     isNintendo:
-      mut value178 = (ui.lookup s "isSnes9x")
-      if not (truthy value178)
-        value178 = (ui.lookup s "isNesHawk")
-      value178
+      value178 = orElse (ui.lookup s "isSnes9x") (fn () -> Value = (ui.lookup s "isNesHawk"))
+      orElse (ui.lookup s "isSnes9x") (fn () -> Value = (ui.lookup s "isNesHawk"))
     isSmsHawk: sne (ui.lookup s "smshawkSystem") nullValue
     isDigitalCore:
-      mut value182 = (ui.lookup s "isNintendo")
-      if not (truthy value182)
-        value182 = (ui.lookup s "isSmsHawk")
-      mut value181 = value182
-      if not (truthy value181)
-        value181 = (ui.lookup s "isPceHawk")
-      mut value180 = value181
-      if not (truthy value180)
-        value180 = (ui.lookup s "isTurboNyma")
-      mut value179 = value180
-      if not (truthy value179)
-        value179 = (ui.lookup s "isGpgx")
-      value179
+      value182 = orElse (ui.lookup s "isNintendo") (fn () -> Value = (ui.lookup s "isSmsHawk"))
+      value181 = orElse (value182) (fn () -> Value = (ui.lookup s "isPceHawk"))
+      value180 = orElse (value181) (fn () -> Value = (ui.lookup s "isTurboNyma"))
+      value179 = orElse (value180) (fn () -> Value = (ui.lookup s "isGpgx"))
+      orElse (value180) (fn () -> Value = (ui.lookup s "isGpgx"))
     ui.bind "previewCore" runtime_value_previewCore
     ui.bind "portCapacity" runtime_value_portCapacity
     ui.bind "nintendoSlots" fn (context:i64, scopeObject:i64) -> ui.Value
@@ -1631,10 +1470,8 @@ def view9 -> ui.Entry
           LbButton
             text: "Load selected setup — replace draft"
             enabled:
-              mut value234 = (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0))
-              if truthy value234
-                value234 = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length"))
-              value234
+              value234 = andThen (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0)) (fn () -> Value = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length")))
+              andThen (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0)) (fn () -> Value = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length")))
             ui.on "clicked" LbButton_clicked
           LbButton
             text: "New setup — replace draft"
@@ -1642,10 +1479,8 @@ def view9 -> ui.Entry
         LbButton
           text: "Remove selected saved setup…"
           enabled:
-            mut value235 = (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0))
-            if truthy value235
-              value235 = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length"))
-            value235
+            value235 = andThen (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0)) (fn () -> Value = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length")))
+            andThen (ge (get (ui.lookup s "savedSetupChoice") "currentIndex") (num 0.0)) (fn () -> Value = (lt (get (ui.lookup s "savedSetupChoice") "currentIndex") (get (get (ui.lookup s "runtime") "savedSetups") "length")))
           ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
             locals = rootScope
             obj_put locals "selected" (get_idx (get (lookup context scopeObject locals "runtime") "savedSetups") (get (lookup context scopeObject locals "savedSetupChoice") "currentIndex"))
@@ -1816,9 +1651,7 @@ def view9 -> ui.Entry
             model:
               (arr [(str "Three-button pads"), (str "Six-button pads")])
             currentIndex:
-              mut value286 = (get (ui.lookup s "runtime") "isGpgx")
-              if truthy value286
-                value286 = (seq (get (get (ui.lookup s "runtime") "gpgxTopology") "pad") (str "six_button"))
+              value286 = andThen (get (ui.lookup s "runtime") "isGpgx") (fn () -> Value = (seq (get (get (ui.lookup s "runtime") "gpgxTopology") "pad") (str "six_button")))
               value287 = if truthy value286 then (num 1.0) else (num 0.0)
               value287
             @attached Accessible
@@ -1840,10 +1673,8 @@ def view9 -> ui.Entry
           LbCheckBox
             text: "4-Way Play (both connectors)"
             checked:
-              mut value292 = (get (ui.lookup s "runtime") "isGpgx")
-              if truthy value292
-                value292 = (lnot (lnot (get (get (ui.lookup s "runtime") "gpgxTopology") "wayplay")))
-              value292
+              value292 = andThen (get (ui.lookup s "runtime") "isGpgx") (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "runtime") "gpgxTopology") "wayplay"))))
+              andThen (get (ui.lookup s "runtime") "isGpgx") (fn () -> Value = (lnot (lnot (get (get (ui.lookup s "runtime") "gpgxTopology") "wayplay"))))
             ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
               locals = rootScope
               value293 = new_obj
@@ -1863,9 +1694,7 @@ def view9 -> ui.Entry
           visible:
             mut value296 = (get (ui.lookup s "runtime") "isGpgx")
             if truthy value296
-              mut value297 = (get (get (ui.lookup s "runtime") "gpgxTopology") "activators")
-              if not (truthy value297)
-                value297 = (arr [])
+              value297 = orElse (get (get (ui.lookup s "runtime") "gpgxTopology") "activators") (fn () -> Value = (arr []))
               value296 = (call_method value297 "some" [(ui.lookup s "Boolean")])
             value296
           wrapMode: get (ui.lookup s "Text") "WordWrap"
@@ -1884,10 +1713,8 @@ def view9 -> ui.Entry
           visible: get (ui.lookup s "runtime") "isTurboNyma"
           text: "TurboNyma multitap (required for P2–P5)"
           checked:
-            mut value301 = (get (ui.lookup s "runtime") "isTurboNyma")
-            if truthy value301
-              value301 = (get (get (ui.lookup s "runtime") "turbonymaTopology") "multitap")
-            value301
+            value301 = andThen (get (ui.lookup s "runtime") "isTurboNyma") (fn () -> Value = (get (get (ui.lookup s "runtime") "turbonymaTopology") "multitap"))
+            andThen (get (ui.lookup s "runtime") "isTurboNyma") (fn () -> Value = (get (get (ui.lookup s "runtime") "turbonymaTopology") "multitap"))
           ui.on "toggled" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
             locals = rootScope
             value302 = new_obj
@@ -1947,10 +1774,8 @@ def view9 -> ui.Entry
           @attached Layout
             fillWidth: true
           visible:
-            mut value314 = (get (ui.lookup s "runtime") "isNintendo")
-            if truthy value314
-              value314 = (gt (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0))
-            value314
+            value314 = andThen (get (ui.lookup s "runtime") "isNintendo") (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0)))
+            andThen (get (ui.lookup s "runtime") "isNintendo") (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0)))
           wrapMode: get (ui.lookup s "Text") "WordWrap"
           ui.bind "text" fn (context:i64, scopeObject:i64) -> ui.Value
             locals = rootScope
@@ -1960,10 +1785,8 @@ def view9 -> ui.Entry
           @attached Layout
             fillWidth: true
           visible:
-            mut value316 = (sne (get (ui.lookup s "runtime") "fixedPcePorts") nullValue)
-            if truthy value316
-              value316 = (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0))
-            value316
+            value316 = andThen (sne (get (ui.lookup s "runtime") "fixedPcePorts") nullValue) (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0)))
+            andThen (sne (get (ui.lookup s "runtime") "fixedPcePorts") nullValue) (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0)))
           wrapMode: get (ui.lookup s "Text") "WordWrap"
           ui.bind "text" fn (context:i64, scopeObject:i64) -> ui.Value
             locals = rootScope
@@ -1980,10 +1803,8 @@ def view9 -> ui.Entry
         LbButton
           text: "Add player"
           enabled:
-            mut value318 = (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0))
-            if truthy value318
-              value318 = (gt (get (get (ui.lookup s "runtime") "controllers") "length") (num 0.0))
-            value318
+            value318 = andThen (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0)) (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "controllers") "length") (num 0.0)))
+            andThen (gt (get (get (ui.lookup s "runtime") "unassignedPorts") "length") (num 0.0)) (fn () -> Value = (gt (get (get (ui.lookup s "runtime") "controllers") "length") (num 0.0)))
           ui.on "clicked" LbButton_clicked2
         Label
           @attached Layout
@@ -1994,25 +1815,11 @@ def view9 -> ui.Entry
         LbButton
           text: "Record runtime setup"
           enabled:
-            mut value324 = (gt (get (get (ui.lookup s "runtime") "players") "length") (num 0.0))
-            if truthy value324
-              value324 = (get (ui.lookup s "runtime") "gpgxPlayersComplete")
-            mut value323 = value324
-            if truthy value323
-              value323 = (get (ui.lookup s "runtime") "pcePlayersComplete")
-            mut value322 = value323
-            if truthy value322
-              value322 = (get (ui.lookup s "runtime") "turboTopologyValid")
-            mut value321 = value322
-            if truthy value321
-              mut value325 = (lnot (get (ui.lookup s "runtime") "isNintendo"))
-              if not (truthy value325)
-                mut value326 = (seq (get (get (ui.lookup s "runtime") "players") "length") (get (ui.lookup s "runtime") "portCapacity"))
-                if truthy value326
-                  value326 = (seq (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0))
-                value325 = value326
-              value321 = value325
-            value321
+            value324 = andThen (gt (get (get (ui.lookup s "runtime") "players") "length") (num 0.0)) (fn () -> Value = (get (ui.lookup s "runtime") "gpgxPlayersComplete"))
+            value323 = andThen (value324) (fn () -> Value = (get (ui.lookup s "runtime") "pcePlayersComplete"))
+            value322 = andThen (value323) (fn () -> Value = (get (ui.lookup s "runtime") "turboTopologyValid"))
+            value321 = andThen (value322) (fn () -> Value = orElse (lnot (get (ui.lookup s "runtime") "isNintendo")) (fn () -> Value = andThen (seq (get (get (ui.lookup s "runtime") "players") "length") (get (ui.lookup s "runtime") "portCapacity")) (fn () -> Value = (seq (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0)))))
+            andThen (value322) (fn () -> Value = orElse (lnot (get (ui.lookup s "runtime") "isNintendo")) (fn () -> Value = andThen (seq (get (get (ui.lookup s "runtime") "players") "length") (get (ui.lookup s "runtime") "portCapacity")) (fn () -> Value = (seq (get (get (ui.lookup s "runtime") "missingNintendoSlots") "length") (num 0.0)))))
           ui.on "clicked" LbButton_clicked3
         LbButton
           text: "Disable all native controller setups in staged settings"
@@ -2066,9 +1873,8 @@ def view9 -> ui.Entry
       logicalError: ""
       exclusions: arr []
       title:
-        mut value339 = undefined
         if truthy (get (ui.lookup s "runtime") "isSnes9x")
-          value339 = (str "Native SNES controller layouts")
+          (str "Native SNES controller layouts")
         else
           mut value340 = undefined
           if truthy (get (ui.lookup s "runtime") "isNesHawk")
@@ -2076,8 +1882,7 @@ def view9 -> ui.Entry
           else
             value341 = if truthy (get (ui.lookup s "runtime") "isSmsHawk") then (str "Native Sega controller layouts") else (str "Native PlayStation controller layouts")
             value340 = value341
-          value339 = value340
-        value339
+          value340
       width:
         (sub (get (ui.lookup s "runtime") "width") (num 40.0))
       height:

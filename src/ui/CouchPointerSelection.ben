@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -14,9 +15,7 @@ pub def nearestPathIndex context:i64 scopeObject:i64 arguments:Array[Value] -> V
   obj_put locals "pathView" (arg arguments 1)
   obj_put locals "scenePosition" (arg arguments 2)
   obj_put locals "vertical" (arg arguments 3)
-  mut value0 = (lnot (lookup context scopeObject locals "pathView"))
-  if not (truthy value0)
-    value0 = (lnot (get (lookup context scopeObject locals "pathView") "currentItem"))
+  value0 = orElse (lnot (lookup context scopeObject locals "pathView")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "pathView") "currentItem")))
   if truthy value0
     return (neg (num 1.0))
   obj_put locals "point" (call_method (lookup context scopeObject locals "view") "mapFromItem" [nullValue, (get (lookup context scopeObject locals "scenePosition") "x"), (get (lookup context scopeObject locals "scenePosition") "y")])
@@ -24,15 +23,9 @@ pub def nearestPathIndex context:i64 scopeObject:i64 arguments:Array[Value] -> V
   obj_put locals "distance" (lookup context scopeObject locals "Infinity")
   for value1 in for_of_values (get (get (get (lookup context scopeObject locals "pathView") "currentItem") "parent") "children")
     obj_put locals "item" value1
-    mut value4 = (sne (typeof (get (lookup context scopeObject locals "item") "index")) (str "number"))
-    if not (truthy value4)
-      value4 = (lt (get (lookup context scopeObject locals "item") "index") (num 0.0))
-    mut value3 = value4
-    if not (truthy value3)
-      value3 = (lnot (get (lookup context scopeObject locals "item") "visible"))
-    mut value2 = value3
-    if not (truthy value2)
-      value2 = (lt (get (lookup context scopeObject locals "item") "opacity") (num 0.15))
+    value4 = orElse (sne (typeof (get (lookup context scopeObject locals "item") "index")) (str "number")) (fn () -> Value = (lt (get (lookup context scopeObject locals "item") "index") (num 0.0)))
+    value3 = orElse (value4) (fn () -> Value = (lnot (get (lookup context scopeObject locals "item") "visible")))
+    value2 = orElse (value3) (fn () -> Value = (lt (get (lookup context scopeObject locals "item") "opacity") (num 0.15)))
     if truthy value2
       continue
     obj_put locals "center" (call_method (lookup context scopeObject locals "item") "mapToItem" [(lookup context scopeObject locals "view"), (div (get (lookup context scopeObject locals "item") "width") (num 2.0)), (div (get (lookup context scopeObject locals "item") "height") (num 2.0))])
@@ -44,12 +37,8 @@ pub def nearestPathIndex context:i64 scopeObject:i64 arguments:Array[Value] -> V
     obj_put locals "reach" (mul (mul value7 (get (lookup context scopeObject locals "item") "scale")) (num 0.70))
     value8 = if truthy (lookup context scopeObject locals "vertical") then (get (lookup context scopeObject locals "item") "width") else (get (lookup context scopeObject locals "item") "height")
     obj_put locals "breadth" (mul (mul value8 (get (lookup context scopeObject locals "item") "scale")) (num 0.55))
-    mut value10 = (le (lookup context scopeObject locals "along") (lookup context scopeObject locals "reach"))
-    if truthy value10
-      value10 = (le (lookup context scopeObject locals "across") (lookup context scopeObject locals "breadth"))
-    mut value9 = value10
-    if truthy value9
-      value9 = (lt (lookup context scopeObject locals "along") (lookup context scopeObject locals "distance"))
+    value10 = andThen (le (lookup context scopeObject locals "along") (lookup context scopeObject locals "reach")) (fn () -> Value = (le (lookup context scopeObject locals "across") (lookup context scopeObject locals "breadth")))
+    value9 = andThen (value10) (fn () -> Value = (lt (lookup context scopeObject locals "along") (lookup context scopeObject locals "distance")))
     if truthy value9
       assign context scopeObject locals "nearest" (get (lookup context scopeObject locals "item") "index")
       assign context scopeObject locals "distance" (lookup context scopeObject locals "along")
@@ -61,12 +50,7 @@ pub def observe context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   obj_put locals "position" (arg arguments 0)
   if truthy (lnot (lookup context scopeObject locals "enabled"))
     return undefined
-  mut value11 = (lookup context scopeObject locals "pointerKnown")
-  if truthy value11
-    mut value12 = (sne (get (lookup context scopeObject locals "position") "x") (get (lookup context scopeObject locals "observedPosition") "x"))
-    if not (truthy value12)
-      value12 = (sne (get (lookup context scopeObject locals "position") "y") (get (lookup context scopeObject locals "observedPosition") "y"))
-    value11 = value12
+  value11 = andThen (lookup context scopeObject locals "pointerKnown") (fn () -> Value = orElse (sne (get (lookup context scopeObject locals "position") "x") (get (lookup context scopeObject locals "observedPosition") "x")) (fn () -> Value = (sne (get (lookup context scopeObject locals "position") "y") (get (lookup context scopeObject locals "observedPosition") "y"))))
   if truthy value11
     value13 = num (to_num (lookup context scopeObject locals "movementSerial"))
     value14 = add value13 (num 1.0)
@@ -78,21 +62,11 @@ pub def observe context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 
 pub def selection_moveCallback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
-  mut value19 = (lnot (lookup context scopeObject locals "enabled"))
-  if not (truthy value19)
-    value19 = (lnot (lookup context scopeObject locals "pointerKnown"))
-  mut value18 = value19
-  if not (truthy value18)
-    value18 = (seq (lookup context scopeObject locals "movementSerial") (lookup context scopeObject locals "consumedSerial"))
-  mut value17 = value18
-  if not (truthy value17)
-    value17 = (gt (sub (call_method (lookup context scopeObject locals "Date") "now" []) (lookup context scopeObject locals "movementTime")) (num 80.0))
-  mut value16 = value17
-  if not (truthy value16)
-    value16 = (sne (get (lookup context scopeObject locals "position") "x") (get (lookup context scopeObject locals "observedPosition") "x"))
-  mut value15 = value16
-  if not (truthy value15)
-    value15 = (sne (get (lookup context scopeObject locals "position") "y") (get (lookup context scopeObject locals "observedPosition") "y"))
+  value19 = orElse (lnot (lookup context scopeObject locals "enabled")) (fn () -> Value = (lnot (lookup context scopeObject locals "pointerKnown")))
+  value18 = orElse (value19) (fn () -> Value = (seq (lookup context scopeObject locals "movementSerial") (lookup context scopeObject locals "consumedSerial")))
+  value17 = orElse (value18) (fn () -> Value = (gt (sub (call_method (lookup context scopeObject locals "Date") "now" []) (lookup context scopeObject locals "movementTime")) (num 80.0)))
+  value16 = orElse (value17) (fn () -> Value = (sne (get (lookup context scopeObject locals "position") "x") (get (lookup context scopeObject locals "observedPosition") "x")))
+  value15 = orElse (value16) (fn () -> Value = (sne (get (lookup context scopeObject locals "position") "y") (get (lookup context scopeObject locals "observedPosition") "y")))
   if truthy value15
     return undefined
   assign context scopeObject locals "consumedSerial" (lookup context scopeObject locals "movementSerial")
@@ -158,9 +132,7 @@ def view1 -> ui.Entry
       interval: 180.0
       ui.on "triggered" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
         locals = rootScope
-        mut value20 = (get (lookup context scopeObject locals "selection") "enabled")
-        if truthy value20
-          value20 = (ge (get (lookup context scopeObject locals "selection") "pendingIndex") (num 0.0))
+        value20 = andThen (get (lookup context scopeObject locals "selection") "enabled") (fn () -> Value = (ge (get (lookup context scopeObject locals "selection") "pendingIndex") (num 0.0)))
         if truthy value20
           call_method (lookup context scopeObject locals "selection") "selected" [(get (lookup context scopeObject locals "selection") "pendingIndex")]
         undefined

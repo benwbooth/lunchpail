@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -35,9 +36,7 @@ pub def nextPhrase context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   value0 = num (to_num (lookup context scopeObject locals "phrase"))
   value1 = add value0 (num 1.0)
   assign context scopeObject locals "phrase" value1
-  mut value2 = (sne (lookup context scopeObject locals "phrase") (num 7.0))
-  if truthy value2
-    value2 = (sne (lookup context scopeObject locals "phrase") (num 8.0))
+  value2 = andThen (sne (lookup context scopeObject locals "phrase") (num 7.0)) (fn () -> Value = (sne (lookup context scopeObject locals "phrase") (num 8.0)))
   if truthy value2
     call_method (lookup context scopeObject locals "assistant") "clear" []
   if truthy (lt (lookup context scopeObject locals "phrase") (get (lookup context scopeObject locals "phrases") "length"))
@@ -58,9 +57,7 @@ pub def nextPhrase context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 pub def finishSearch context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "output" (call_method (lookup context scopeObject locals "app") "argumentValue" [(str "--screenshot-output")])
-  mut value3 = (sne (lookup context scopeObject locals "phrase") (num 5.0))
-  if not (truthy value3)
-    value3 = (lnot (lookup context scopeObject locals "output"))
+  value3 = orElse (sne (lookup context scopeObject locals "phrase") (num 5.0)) (fn () -> Value = (lnot (lookup context scopeObject locals "output")))
   if truthy value3
     invoke context scopeObject locals "nextPhrase" []
     return undefined
@@ -87,12 +84,8 @@ pub def verifyAllGames context:i64 scopeObject:i64 arguments:Array[Value] -> Val
   obj_put locals "screen" (call_method (lookup context scopeObject locals "app") "assistantScreenContext" [])
   value6 = if truthy (seq (lookup context scopeObject locals "phrase") (num 9.0)) then (str "Nintendo Entertainment System") else (str "")
   obj_put locals "expectedPlatform" value6
-  mut value8 = (get (lookup context scopeObject locals "screen") "shelf")
-  if not (truthy value8)
-    value8 = (sne (get (lookup context scopeObject locals "screen") "platform") (lookup context scopeObject locals "expectedPlatform"))
-  mut value7 = value8
-  if not (truthy value7)
-    value7 = (get (lookup context scopeObject locals "screen") "collection_id")
+  value8 = orElse (get (lookup context scopeObject locals "screen") "shelf") (fn () -> Value = (sne (get (lookup context scopeObject locals "screen") "platform") (lookup context scopeObject locals "expectedPlatform")))
+  value7 = orElse (value8) (fn () -> Value = (get (lookup context scopeObject locals "screen") "collection_id"))
   if truthy value7
     invoke context scopeObject locals "fail" [(str "Search did not leave the previous Favorites/platform scope")]
     return (bool false)
@@ -100,10 +93,8 @@ pub def verifyAllGames context:i64 scopeObject:i64 arguments:Array[Value] -> Val
   onResult2 = fn (inputs2:Call) -> Value
     callbackScope2 = childScope locals
     obj_put callbackScope2 "game" (arg inputs2.args 0)
-    mut value9 = (seq (get (lookup context scopeObject callbackScope2 "game") "title") (str "Super Mario Bros."))
-    if truthy value9
-      value9 = (seq (get (lookup context scopeObject callbackScope2 "game") "platform") (str "Nintendo Entertainment System"))
-    value9
+    value9 = andThen (seq (get (lookup context scopeObject callbackScope2 "game") "title") (str "Super Mario Bros.")) (fn () -> Value = (seq (get (lookup context scopeObject callbackScope2 "game") "platform") (str "Nintendo Entertainment System")))
+    andThen (seq (get (lookup context scopeObject callbackScope2 "game") "title") (str "Super Mario Bros.")) (fn () -> Value = (seq (get (lookup context scopeObject callbackScope2 "game") "platform") (str "Nintendo Entertainment System")))
   if truthy (lnot (call_method (lookup context scopeObject locals "games") "some" [(fun "" onResult2)]))
     invoke context scopeObject locals "fail" [(str "All Games search did not include the NES Mario result")]
     return (bool false)
@@ -112,37 +103,21 @@ pub def verifyAllGames context:i64 scopeObject:i64 arguments:Array[Value] -> Val
 
 pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value11 = (get (get (lookup context scopeObject locals "probe") "speech") "listening")
-  if not (truthy value11)
-    value11 = (get (get (lookup context scopeObject locals "probe") "voice") "speaking")
+  value11 = orElse (get (get (lookup context scopeObject locals "probe") "speech") "listening") (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "voice") "speaking"))
   if truthy value11
     call_method (lookup context scopeObject locals "probe") "fail" [(str "Unexpected microphone or speech playback")]
     return undefined
-  mut value16 = (get (lookup context scopeObject locals "probe") "capturing")
-  if not (truthy value16)
-    value16 = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready"))
-  mut value15 = value16
-  if not (truthy value15)
-    value15 = (get (get (lookup context scopeObject locals "probe") "library") "loading")
-  mut value14 = value15
-  if not (truthy value14)
-    value14 = (get (get (lookup context scopeObject locals "probe") "library") "filtering")
-  mut value13 = value14
-  if not (truthy value13)
-    value13 = (get (get (lookup context scopeObject locals "probe") "assistant") "busy")
-  mut value12 = value13
-  if not (truthy value12)
-    value12 = (get (call_method (get (lookup context scopeObject locals "probe") "app") "assistantScreenContext" []) "filtering")
+  value16 = orElse (get (lookup context scopeObject locals "probe") "capturing") (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready")))
+  value15 = orElse (value16) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "library") "loading"))
+  value14 = orElse (value15) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "library") "filtering"))
+  value13 = orElse (value14) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "assistant") "busy"))
+  value12 = orElse (value13) (fn () -> Value = (get (call_method (get (lookup context scopeObject locals "probe") "app") "assistantScreenContext" []) "filtering"))
   if truthy value12
     return undefined
   if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 0.0))
     obj_put locals "config" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "config_json")])
-    mut value18 = (sne (get (lookup context scopeObject locals "config") "provider") (str "builtin"))
-    if not (truthy value18)
-      value18 = (get (lookup context scopeObject locals "config") "spoken_replies")
-    mut value17 = value18
-    if not (truthy value17)
-      value17 = (lnot (get (get (lookup context scopeObject locals "probe") "assistant") "ready"))
+    value18 = orElse (sne (get (lookup context scopeObject locals "config") "provider") (str "builtin")) (fn () -> Value = (get (lookup context scopeObject locals "config") "spoken_replies"))
+    value17 = orElse (value18) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "assistant") "ready")))
     if truthy value17
       call_method (lookup context scopeObject locals "probe") "fail" [(str "Requires isolated silent profile with an installed bundled model")]
       return undefined
@@ -157,9 +132,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
     set (lookup context scopeObject locals "probe") "step" (num 1.0)
   else
     if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 1.0))
-      mut value19 = (get (lookup context scopeObject locals "probe") "couch")
-      if truthy value19
-        value19 = (lnot (get (get (lookup context scopeObject locals "probe") "view") "inputEnabled"))
+      value19 = andThen (get (lookup context scopeObject locals "probe") "couch") (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "view") "inputEnabled")))
       if truthy value19
         return undefined
       call_method (get (lookup context scopeObject locals "probe") "app") "assistantBrowse" [(str "Faxanadu"), (str "Nintendo Entertainment System"), (str "favorites")]
@@ -185,25 +158,15 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
         else
           if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 4.0))
             obj_put locals "result" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "result_json")])
-            mut value22 = (get (lookup context scopeObject locals "result") "error")
-            if not (truthy value22)
-              value22 = (lnot (get (lookup context scopeObject locals "result") "message"))
+            value22 = orElse (get (lookup context scopeObject locals "result") "error") (fn () -> Value = (lnot (get (lookup context scopeObject locals "result") "message")))
             if truthy value22
               call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Command failed: ") (get (lookup context scopeObject locals "result") "message"))]
               return undefined
-            mut value24 = (ge (get (lookup context scopeObject locals "probe") "phrase") (num 3.0))
-            if truthy value24
-              value24 = (le (get (lookup context scopeObject locals "probe") "phrase") (num 5.0))
-            mut value23 = value24
-            if not (truthy value23)
-              value23 = (seq (get (lookup context scopeObject locals "probe") "phrase") (num 9.0))
+            value24 = andThen (ge (get (lookup context scopeObject locals "probe") "phrase") (num 3.0)) (fn () -> Value = (le (get (lookup context scopeObject locals "probe") "phrase") (num 5.0)))
+            value23 = orElse (value24) (fn () -> Value = (seq (get (lookup context scopeObject locals "probe") "phrase") (num 9.0)))
             if truthy value23
-              mut value26 = (get (lookup context scopeObject locals "probe") "launchId")
-              if not (truthy value26)
-                value26 = (sne (call_method (get (lookup context scopeObject locals "probe") "calls") "join" [(str ",")]) (str "get_context,browse_library"))
-              mut value25 = value26
-              if not (truthy value25)
-                value25 = (lnot (call_method (lookup context scopeObject locals "probe") "verifyAllGames" []))
+              value26 = orElse (get (lookup context scopeObject locals "probe") "launchId") (fn () -> Value = (sne (call_method (get (lookup context scopeObject locals "probe") "calls") "join" [(str ",")]) (str "get_context,browse_library")))
+              value25 = orElse (value26) (fn () -> Value = (lnot (call_method (lookup context scopeObject locals "probe") "verifyAllGames" [])))
               if truthy value25
                 call_method (lookup context scopeObject locals "probe") "fail" [(str "Title request did not search All Games directly")]
                 return undefined
@@ -226,9 +189,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
               call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Unexpected routing: ") (get (lookup context scopeObject locals "probe") "calls"))]
               return undefined
             obj_put locals "title" (call_method (get (lookup context scopeObject locals "probe") "library") "display_title_for_game" [(get (lookup context scopeObject locals "probe") "launchId")])
-            mut value29 = (sne (lookup context scopeObject locals "title") (str "Super Mario Bros."))
-            if not (truthy value29)
-              value29 = (seq (get (lookup context scopeObject locals "probe") "launchId") (get (lookup context scopeObject locals "probe") "backgroundId"))
+            value29 = orElse (sne (lookup context scopeObject locals "title") (str "Super Mario Bros.")) (fn () -> Value = (seq (get (lookup context scopeObject locals "probe") "launchId") (get (lookup context scopeObject locals "probe") "backgroundId")))
             if truthy value29
               call_method (lookup context scopeObject locals "probe") "fail" [(add (str "Wrong game: ") (lookup context scopeObject locals "title"))]
               return undefined

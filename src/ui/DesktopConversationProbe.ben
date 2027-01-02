@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -16,13 +17,9 @@ pub def normalized context:i64 scopeObject:i64 arguments:Array[Value] -> Value
 pub def checkReply context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "reply" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (lookup context scopeObject locals "assistant") "result_json")])
-  mut value0 = (get (lookup context scopeObject locals "reply") "error")
-  if not (truthy value0)
-    value0 = (lnot (get (lookup context scopeObject locals "reply") "message"))
+  value0 = orElse (get (lookup context scopeObject locals "reply") "error") (fn () -> Value = (lnot (get (lookup context scopeObject locals "reply") "message")))
   if truthy value0
-    mut value1 = (get (lookup context scopeObject locals "reply") "message")
-    if not (truthy value1)
-      value1 = (get (lookup context scopeObject locals "assistant") "status")
+    value1 = orElse (get (lookup context scopeObject locals "reply") "message") (fn () -> Value = (get (lookup context scopeObject locals "assistant") "status"))
     invoke context scopeObject locals "fail" [value1]
     return (bool false)
   return (bool true)
@@ -49,25 +46,15 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
   if truthy (get (get (lookup context scopeObject locals "probe") "app") "couchModeActive")
     call_method (lookup context scopeObject locals "probe") "fail" [(str "Normal navigation switched to Couch mode")]
     return undefined
-  mut value9 = (get (lookup context scopeObject locals "probe") "capturing")
-  if not (truthy value9)
-    value9 = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready"))
-  mut value8 = value9
-  if not (truthy value8)
-    value8 = (get (get (lookup context scopeObject locals "probe") "library") "loading")
-  mut value7 = value8
-  if not (truthy value7)
-    value7 = (get (get (lookup context scopeObject locals "probe") "library") "filtering")
+  value9 = orElse (get (lookup context scopeObject locals "probe") "capturing") (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "probe") "library") "ready")))
+  value8 = orElse (value9) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "library") "loading"))
+  value7 = orElse (value8) (fn () -> Value = (get (get (lookup context scopeObject locals "probe") "library") "filtering"))
   if truthy value7
     return undefined
   if truthy (seq (get (lookup context scopeObject locals "probe") "step") (num 0.0))
     obj_put locals "config" (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "config_json")])
-    mut value11 = (sne (get (lookup context scopeObject locals "config") "provider") (str "ollama"))
-    if not (truthy value11)
-      value11 = (lnot (call_method (get (get (get (lookup context scopeObject locals "config") "profiles") "ollama") "endpoint") "startsWith" [(str "http://127.0.0.1:")]))
-    mut value10 = value11
-    if not (truthy value10)
-      value10 = (get (lookup context scopeObject locals "config") "spoken_replies")
+    value11 = orElse (sne (get (lookup context scopeObject locals "config") "provider") (str "ollama")) (fn () -> Value = (lnot (call_method (get (get (get (lookup context scopeObject locals "config") "profiles") "ollama") "endpoint") "startsWith" [(str "http://127.0.0.1:")])))
+    value10 = orElse (value11) (fn () -> Value = (get (lookup context scopeObject locals "config") "spoken_replies"))
     if truthy value10
       call_method (lookup context scopeObject locals "probe") "fail" [(str "Requires isolated silent local-provider profile")]
       return undefined
@@ -87,12 +74,8 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
         return undefined
       if truthy (lnot (call_method (lookup context scopeObject locals "probe") "checkReply" []))
         return undefined
-      mut value16 = (sne (call_method (lookup context scopeObject locals "probe") "normalized" [(get (get (lookup context scopeObject locals "probe") "app") "assistantQuery")]) (str "supermariobros"))
-      if not (truthy value16)
-        value16 = (lt (get (get (lookup context scopeObject locals "probe") "library") "filtered_count") (num 1.0))
-      mut value15 = value16
-      if not (truthy value15)
-        value15 = (lt (call_method (get (lookup context scopeObject locals "probe") "library") "row_for_game" [(get (get (lookup context scopeObject locals "probe") "app") "selectedGameId")]) (num 0.0))
+      value16 = orElse (sne (call_method (lookup context scopeObject locals "probe") "normalized" [(get (get (lookup context scopeObject locals "probe") "app") "assistantQuery")]) (str "supermariobros")) (fn () -> Value = (lt (get (get (lookup context scopeObject locals "probe") "library") "filtered_count") (num 1.0)))
+      value15 = orElse (value16) (fn () -> Value = (lt (call_method (get (lookup context scopeObject locals "probe") "library") "row_for_game" [(get (get (lookup context scopeObject locals "probe") "app") "selectedGameId")]) (num 0.0)))
       if truthy value15
         call_method (lookup context scopeObject locals "probe") "fail" [(add (add (add (add (add (str "Agent did not filter/select the real desktop library: query=") (get (get (lookup context scopeObject locals "probe") "app") "assistantQuery")) (str " selection=")) (get (get (lookup context scopeObject locals "probe") "app") "selectedGameId")) (str " reply=")) (get (call_method (lookup context scopeObject locals "JSON") "parse" [(get (get (lookup context scopeObject locals "probe") "assistant") "result_json")]) "message"))]
         return undefined
@@ -211,9 +194,7 @@ pub def Timer_triggered context:i64 scopeObject:i64 arguments:Array[Value] -> Va
                             set value38 "step" value37
                             value36
                           else
-                            mut value39 = (seq (get (lookup context scopeObject locals "probe") "step") (num 13.0))
-                            if truthy value39
-                              value39 = (get (call_method (get (lookup context scopeObject locals "probe") "app") "assistantScreenContext" []) "game_tool")
+                            value39 = andThen (seq (get (lookup context scopeObject locals "probe") "step") (num 13.0)) (fn () -> Value = (get (call_method (get (lookup context scopeObject locals "probe") "app") "assistantScreenContext" []) "game_tool"))
                             if truthy value39
                               if truthy (gt (sub (call_method (lookup context scopeObject locals "Date") "now" []) (get (lookup context scopeObject locals "probe") "closingStarted")) (num 3000.0))
                                 call_method (lookup context scopeObject locals "probe") "fail" [(str "Game tools did not close")]
@@ -250,12 +231,11 @@ def view1 -> ui.Entry
       locals = rootScope
       obj_put locals "suffix" (arg arguments 0)
       assign context scopeObject locals "capturing" (bool true)
-      mut value2 = undefined
-      if truthy (seq (lookup context scopeObject locals "suffix") (str "settings"))
-        value2 = (get (lookup context scopeObject locals "settingsDialog") "contentItem")
+      value2 = if truthy (seq (lookup context scopeObject locals "suffix") (str "settings"))
+        (get (lookup context scopeObject locals "settingsDialog") "contentItem")
       else
         value3 = if truthy (seq (lookup context scopeObject locals "suffix") (str "game-tools")) then (get (lookup context scopeObject locals "gameToolDialog") "contentItem") else (get (lookup context scopeObject locals "app") "desktopAssistantPanel")
-        value2 = value3
+        value3
       obj_put locals "surface" value2
       if truthy (lnot (call_method (lookup context scopeObject locals "surface") "grabToImage" [(fun "" (fn (invocation:Call) -> Value = probe_captureCallback context scopeObject locals invocation.args))]))
         invoke context scopeObject locals "fail" [(str "Capture did not start")]

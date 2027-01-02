@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -151,17 +152,15 @@ def view3 -> ui.Entry
     expanded: false
     editingCheat: neg (num 1.0)
     profile:
-      mut value4 = undefined
       if truthy (ui.lookup s "backend")
-        value4 = (call_method (ui.lookup s "JSON") "parse" [(get (ui.lookup s "backend") "profile_json")])
+        (call_method (ui.lookup s "JSON") "parse" [(get (ui.lookup s "backend") "profile_json")])
       else
         value5 = new_obj
         obj_put value5 "patches" (arr [])
         obj_put value5 "cheats" (arr [])
         obj_put value5 "cheats_enabled" (bool false)
         obj_put value5 "base_sha256" (str "")
-        value4 = (object value5)
-      value4
+        (object value5)
     spacing: 8.0
     ui.on "gameIdChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
@@ -188,13 +187,9 @@ def view3 -> ui.Entry
       spacing: 8.0
       visible: get (ui.lookup s "pane") "expanded"
       enabled:
-        mut value8 = (get (ui.lookup s "pane") "backend")
-        if truthy value8
-          value8 = (lnot (get (get (ui.lookup s "pane") "backend") "busy"))
-        mut value7 = value8
-        if truthy value7
-          value7 = (lnot (get (ui.lookup s "pane") "locked"))
-        value7
+        value8 = andThen (get (ui.lookup s "pane") "backend") (fn () -> Value = (lnot (get (get (ui.lookup s "pane") "backend") "busy")))
+        value7 = andThen (value8) (fn () -> Value = (lnot (get (ui.lookup s "pane") "locked")))
+        andThen (value8) (fn () -> Value = (lnot (get (ui.lookup s "pane") "locked")))
       Text
         text: "Translation & mod patches"
         color: "#f4f7fb"
@@ -251,10 +246,8 @@ def view3 -> ui.Entry
         text: "Enable cheats for this game"
         checked: get (get (ui.lookup s "pane") "profile") "cheats_enabled"
         enabled:
-          mut value9 = (get (ui.lookup s "pane") "retroarch")
-          if not (truthy value9)
-            value9 = (ui.lookup s "checked")
-          value9
+          value9 = orElse (get (ui.lookup s "pane") "retroarch") (fn () -> Value = (ui.lookup s "checked"))
+          orElse (get (ui.lookup s "pane") "retroarch") (fn () -> Value = (ui.lookup s "checked"))
         ui.action "clicked" (fn (s:ui.Scope) -> ui.Value = (call_method (get (ui.lookup s "pane") "backend") "enable_cheats" [(ui.lookup s "checked")]))
       Text
         width: get (ui.lookup s "parent") "width"
@@ -315,13 +308,8 @@ def view3 -> ui.Entry
             value12 = if truthy (lt (get (ui.lookup s "pane") "editingCheat") (num 0.0)) then (str "Add code") else (str "Update code")
             value12
           enabled:
-            mut value13 = (gt (get (call_method (get (ui.lookup s "cheatName") "text") "trim" []) "length") (num 0.0))
-            if truthy value13
-              mut value14 = (gt (get (call_method (get (ui.lookup s "cheatCode") "text") "trim" []) "length") (num 0.0))
-              if not (truthy value14)
-                value14 = (ge (get (ui.lookup s "pane") "editingCheat") (num 0.0))
-              value13 = value14
-            value13
+            value13 = andThen (gt (get (call_method (get (ui.lookup s "cheatName") "text") "trim" []) "length") (num 0.0)) (fn () -> Value = orElse (gt (get (call_method (get (ui.lookup s "cheatCode") "text") "trim" []) "length") (num 0.0)) (fn () -> Value = (ge (get (ui.lookup s "pane") "editingCheat") (num 0.0))))
+            andThen (gt (get (call_method (get (ui.lookup s "cheatName") "text") "trim" []) "length") (num 0.0)) (fn () -> Value = orElse (gt (get (call_method (get (ui.lookup s "cheatCode") "text") "trim" []) "length") (num 0.0)) (fn () -> Value = (ge (get (ui.lookup s "pane") "editingCheat") (num 0.0))))
           ui.on "clicked" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
             locals = rootScope
             call_method (get (lookup context scopeObject locals "pane") "backend") "save_cheat" [(get (lookup context scopeObject locals "pane") "editingCheat"), (get (lookup context scopeObject locals "cheatName") "text"), (get (lookup context scopeObject locals "cheatCode") "text")]
@@ -341,18 +329,14 @@ def view3 -> ui.Entry
       wrapMode: get (ui.lookup s "Text") "WordWrap"
       color: "#a7b4c4"
       visible:
-        mut value15 = (get (ui.lookup s "pane") "expanded")
-        if truthy value15
-          value15 = (gt (get (ui.lookup s "text") "length") (num 0.0))
-        value15
+        value15 = andThen (get (ui.lookup s "pane") "expanded") (fn () -> Value = (gt (get (ui.lookup s "text") "length") (num 0.0)))
+        andThen (get (ui.lookup s "pane") "expanded") (fn () -> Value = (gt (get (ui.lookup s "text") "length") (num 0.0)))
       text:
-        mut value16 = undefined
         if truthy (get (ui.lookup s "pane") "locked")
-          value16 = (str "Stop the game before changing patches or cheats.")
+          (str "Stop the game before changing patches or cheats.")
         else
           value17 = if truthy (get (ui.lookup s "pane") "backend") then (get (get (ui.lookup s "pane") "backend") "message") else (str "")
-          value16 = value17
-        value16
+          value17
 
 pub def register -> ()
   ui_items.init

@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -9,46 +10,23 @@ from ui_values import bool, invoke, str, neg
 pub def syncPosition context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "force" (arg arguments 0)
-  mut value2 = (lnot (get (lookup context scopeObject locals "companion") "unmuted"))
-  if not (truthy value2)
-    value2 = (lnot (get (lookup context scopeObject locals "companion") "previewPlaying"))
-  mut value1 = value2
-  if not (truthy value1)
-    value1 = (lnot (lookup context scopeObject locals "seekable"))
-  mut value0 = value1
-  if not (truthy value0)
-    mut value3 = (lnot (lookup context scopeObject locals "force"))
-    if truthy value3
-      mut value4 = (lnot (lookup context scopeObject locals "positionedForSource"))
-      if not (truthy value4)
-        value4 = (sne (lookup context scopeObject locals "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState"))
-      value3 = value4
-    value0 = value3
+  value2 = orElse (lnot (get (lookup context scopeObject locals "companion") "unmuted")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "companion") "previewPlaying")))
+  value1 = orElse (value2) (fn () -> Value = (lnot (lookup context scopeObject locals "seekable")))
+  value0 = orElse (value1) (fn () -> Value = andThen (lnot (lookup context scopeObject locals "force")) (fn () -> Value = orElse (lnot (lookup context scopeObject locals "positionedForSource")) (fn () -> Value = (sne (lookup context scopeObject locals "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState")))))
   if truthy value0
     return undefined
   value5 = if truthy (gt (lookup context scopeObject locals "duration") (num 0.0)) then (call_method (lookup context scopeObject locals "Math") "min" [(call_method (lookup context scopeObject locals "Math") "max" [(num 0.0), (get (lookup context scopeObject locals "companion") "videoPosition")]), (lookup context scopeObject locals "duration")]) else (call_method (lookup context scopeObject locals "Math") "max" [(num 0.0), (get (lookup context scopeObject locals "companion") "videoPosition")])
   obj_put locals "target" value5
-  mut value6 = (lookup context scopeObject locals "force")
-  if not (truthy value6)
-    value6 = (gt (call_method (lookup context scopeObject locals "Math") "abs" [(sub (lookup context scopeObject locals "position") (lookup context scopeObject locals "target"))]) (num 500.0))
+  value6 = orElse (lookup context scopeObject locals "force") (fn () -> Value = (gt (call_method (lookup context scopeObject locals "Math") "abs" [(sub (lookup context scopeObject locals "position") (lookup context scopeObject locals "target"))]) (num 500.0)))
   if truthy value6
     assign context scopeObject locals "position" (lookup context scopeObject locals "target")
   undefined
 
 pub def startIfReady context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value9 = (lnot (get (lookup context scopeObject locals "companion") "unmuted"))
-  if not (truthy value9)
-    value9 = (lnot (get (lookup context scopeObject locals "companion") "previewPlaying"))
-  mut value8 = value9
-  if not (truthy value8)
-    value8 = (seq (get (call_method (lookup context scopeObject locals "source") "toString" []) "length") (num 0.0))
-  mut value7 = value8
-  if not (truthy value7)
-    mut value10 = (sne (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia"))
-    if truthy value10
-      value10 = (sne (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia"))
-    value7 = value10
+  value9 = orElse (lnot (get (lookup context scopeObject locals "companion") "unmuted")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "companion") "previewPlaying")))
+  value8 = orElse (value9) (fn () -> Value = (seq (get (call_method (lookup context scopeObject locals "source") "toString" []) "length") (num 0.0)))
+  value7 = orElse (value8) (fn () -> Value = andThen (sne (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia")) (fn () -> Value = (sne (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia"))))
   if truthy value7
     return undefined
   if truthy (lnot (lookup context scopeObject locals "positionedForSource"))
@@ -93,9 +71,7 @@ def view1 -> ui.Entry
       ui.method "startIfReady" startIfReady
       positionedForSource: false
       source:
-        mut value15 = (get (ui.lookup s "companion") "unmuted")
-        if truthy value15
-          value15 = (get (ui.lookup s "companion") "previewPlaying")
+        value15 = andThen (get (ui.lookup s "companion") "unmuted") (fn () -> Value = (get (ui.lookup s "companion") "previewPlaying"))
         value16 = if truthy value15 then (get (ui.lookup s "companion") "videoSource") else (str "")
         value16
       audioOutput: ui.lookup s "soundOutput"
@@ -115,9 +91,7 @@ def view1 -> ui.Entry
         undefined
       ui.on "seekableChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
         locals = rootScope
-        mut value17 = (get (lookup context scopeObject locals "audioPlayer") "seekable")
-        if truthy value17
-          value17 = (lookup context scopeObject locals "positionedForSource")
+        value17 = andThen (get (lookup context scopeObject locals "audioPlayer") "seekable") (fn () -> Value = (lookup context scopeObject locals "positionedForSource"))
         if truthy value17
           invoke context scopeObject locals "syncPosition" [(bool true)]
         undefined

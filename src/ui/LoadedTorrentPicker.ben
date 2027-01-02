@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -25,31 +26,21 @@ pub def reset context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   set (lookup context scopeObject locals "torrentSearch") "text" (str "")
   assign context scopeObject locals "highlightedRow" (neg (num 1.0))
   assign context scopeObject locals "rangeAnchorHash" (str "")
-  mut value0 = (seq (lookup context scopeObject locals "restoreResults") undefined)
-  if not (truthy value0)
-    value0 = (lookup context scopeObject locals "restoreResults")
+  value0 = orElse (seq (lookup context scopeObject locals "restoreResults") undefined) (fn () -> Value = (lookup context scopeObject locals "restoreResults"))
   if truthy value0
     call_method (lookup context scopeObject locals "torrent") "filter_existing_torrents" [(str "")]
   undefined
 
 pub def openResults context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value3 = (lookup context scopeObject locals "selectionInProgress")
-  if not (truthy value3)
-    value3 = (lnot (lookup context scopeObject locals "enabled"))
-  mut value2 = value3
-  if not (truthy value2)
-    value2 = (get (lookup context scopeObject locals "torrent") "existing_loading")
-  mut value1 = value2
-  if not (truthy value1)
-    value1 = (seq (get (lookup context scopeObject locals "torrent") "existing_count") (num 0.0))
+  value3 = orElse (lookup context scopeObject locals "selectionInProgress") (fn () -> Value = (lnot (lookup context scopeObject locals "enabled")))
+  value2 = orElse (value3) (fn () -> Value = (get (lookup context scopeObject locals "torrent") "existing_loading"))
+  value1 = orElse (value2) (fn () -> Value = (seq (get (lookup context scopeObject locals "torrent") "existing_count") (num 0.0)))
   if truthy value1
     return undefined
   assign context scopeObject locals "resultsRequested" (bool true)
   call_method (lookup context scopeObject locals "torrentPopup") "open" []
-  mut value4 = (lt (lookup context scopeObject locals "highlightedRow") (num 0.0))
-  if truthy value4
-    value4 = (gt (get (lookup context scopeObject locals "torrent") "existing_filtered_count") (num 0.0))
+  value4 = andThen (lt (lookup context scopeObject locals "highlightedRow") (num 0.0)) (fn () -> Value = (gt (get (lookup context scopeObject locals "torrent") "existing_filtered_count") (num 0.0)))
   if truthy value4
     assign context scopeObject locals "highlightedRow" (num 0.0)
   onResult1 = fn (inputs1:Call) -> Value
@@ -76,12 +67,11 @@ pub def syncHighlight context:i64 scopeObject:i64 arguments:Array[Value] -> Valu
     call_method (lookup context scopeObject locals "Qt") "callLater" [(lookup context scopeObject locals "revealHighlight")]
     return undefined
   obj_put locals "selectedRow" (call_method (lookup context scopeObject locals "torrent") "existing_filtered_row_for_info_hash" [(get (lookup context scopeObject locals "torrent") "existing_selected_info_hash")])
-  mut value6 = undefined
-  if truthy (ge (lookup context scopeObject locals "selectedRow") (num 0.0))
-    value6 = (lookup context scopeObject locals "selectedRow")
+  value6 = if truthy (ge (lookup context scopeObject locals "selectedRow") (num 0.0))
+    (lookup context scopeObject locals "selectedRow")
   else
     value7 = if truthy (gt (get (lookup context scopeObject locals "torrent") "existing_filtered_count") (num 0.0)) then (num 0.0) else (neg (num 1.0))
-    value6 = value7
+    value7
   assign context scopeObject locals "highlightedRow" value6
   call_method (lookup context scopeObject locals "Qt") "callLater" [(lookup context scopeObject locals "revealHighlight")]
   undefined
@@ -123,9 +113,7 @@ pub def toggleCheckbox context:i64 scopeObject:i64 arguments:Array[Value] -> Val
   obj_put locals "shouldSelect" (lnot (call_method (lookup context scopeObject locals "torrent") "existing_selected_at" [(lookup context scopeObject locals "sourceIndex")]))
   value8 = if truthy (gt (get (lookup context scopeObject locals "rangeAnchorHash") "length") (num 0.0)) then (call_method (lookup context scopeObject locals "torrent") "existing_filtered_row_for_info_hash" [(lookup context scopeObject locals "rangeAnchorHash")]) else (neg (num 1.0))
   obj_put locals "anchorRow" value8
-  mut value9 = (sne (band (lookup context scopeObject locals "modifiers") (get (lookup context scopeObject locals "Qt") "ShiftModifier")) (num 0.0))
-  if truthy value9
-    value9 = (ge (lookup context scopeObject locals "anchorRow") (num 0.0))
+  value9 = andThen (sne (band (lookup context scopeObject locals "modifiers") (get (lookup context scopeObject locals "Qt") "ShiftModifier")) (num 0.0)) (fn () -> Value = (ge (lookup context scopeObject locals "anchorRow") (num 0.0)))
   if truthy value9
     obj_put locals "first" (call_method (lookup context scopeObject locals "Math") "min" [(lookup context scopeObject locals "anchorRow"), (lookup context scopeObject locals "row")])
     obj_put locals "last" (call_method (lookup context scopeObject locals "Math") "max" [(lookup context scopeObject locals "anchorRow"), (lookup context scopeObject locals "row")])
@@ -176,10 +164,7 @@ pub def torrentRow_value_sourceHash context:i64 scopeObject:i64 -> Value
 pub def bind_batchSelected_16Callback context:i64 scopeObject:i64 parentEnv:Arc[Object] arguments:Array[Value] -> Value
   locals = childScope parentEnv
   lookup context scopeObject locals "listRevision"
-  mut value13 = (gt (get (lookup context scopeObject locals "sourceHash") "length") (num 0.0))
-  if truthy value13
-    value13 = (call_method (get (lookup context scopeObject locals "root") "torrent") "existing_selected_at" [(lookup context scopeObject locals "sourceIndex")])
-  return value13
+  return (andThen (gt (get (lookup context scopeObject locals "sourceHash") "length") (num 0.0)) (fn () -> Value = (call_method (get (lookup context scopeObject locals "root") "torrent") "existing_selected_at" [(lookup context scopeObject locals "sourceIndex")])))
   undefined
 
 pub def torrentRow_value_batchSelected context:i64 scopeObject:i64 -> Value
@@ -188,38 +173,28 @@ pub def torrentRow_value_batchSelected context:i64 scopeObject:i64 -> Value
 
 pub def torrentRow_value_exactSelected context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value14 = (gt (get (lookup context scopeObject locals "sourceHash") "length") (num 0.0))
-  if truthy value14
-    value14 = (seq (lookup context scopeObject locals "sourceHash") (get (get (lookup context scopeObject locals "root") "torrent") "existing_selected_info_hash"))
-  value14
+  value14 = andThen (gt (get (lookup context scopeObject locals "sourceHash") "length") (num 0.0)) (fn () -> Value = (seq (lookup context scopeObject locals "sourceHash") (get (get (lookup context scopeObject locals "root") "torrent") "existing_selected_info_hash")))
+  andThen (gt (get (lookup context scopeObject locals "sourceHash") "length") (num 0.0)) (fn () -> Value = (seq (lookup context scopeObject locals "sourceHash") (get (get (lookup context scopeObject locals "root") "torrent") "existing_selected_info_hash")))
 
 pub def torrentRow_value_selected context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value15 = (lookup context scopeObject locals "batchSelected")
-  if not (truthy value15)
-    value15 = (lookup context scopeObject locals "exactSelected")
-  value15
+  value15 = orElse (lookup context scopeObject locals "batchSelected") (fn () -> Value = (lookup context scopeObject locals "exactSelected"))
+  orElse (lookup context scopeObject locals "batchSelected") (fn () -> Value = (lookup context scopeObject locals "exactSelected"))
 
 pub def torrentRow_value_highlighted context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value16 = (seq (lookup context scopeObject locals "index") (get (lookup context scopeObject locals "root") "highlightedRow"))
-  if not (truthy value16)
-    value16 = (lookup context scopeObject locals "selected")
-  value16
+  value16 = orElse (seq (lookup context scopeObject locals "index") (get (lookup context scopeObject locals "root") "highlightedRow")) (fn () -> Value = (lookup context scopeObject locals "selected"))
+  orElse (seq (lookup context scopeObject locals "index") (get (lookup context scopeObject locals "root") "highlightedRow")) (fn () -> Value = (lookup context scopeObject locals "selected"))
 
 pub def torrentRow_value_width context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value17 = (get (get (lookup context scopeObject locals "ListView") "view") "verticalContentWidth")
-  if not (truthy value17)
-    value17 = (get (get (lookup context scopeObject locals "ListView") "view") "width")
-  value17
+  value17 = orElse (get (get (lookup context scopeObject locals "ListView") "view") "verticalContentWidth") (fn () -> Value = (get (get (lookup context scopeObject locals "ListView") "view") "width"))
+  orElse (get (get (lookup context scopeObject locals "ListView") "view") "verticalContentWidth") (fn () -> Value = (get (get (lookup context scopeObject locals "ListView") "view") "width"))
 
 pub def torrentRow_value_enabled context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value18 = (ge (lookup context scopeObject locals "sourceIndex") (num 0.0))
-  if truthy value18
-    value18 = (lnot (get (get (lookup context scopeObject locals "root") "torrent") "busy"))
-  value18
+  value18 = andThen (ge (lookup context scopeObject locals "sourceIndex") (num 0.0)) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "root") "torrent") "busy")))
+  andThen (ge (lookup context scopeObject locals "sourceIndex") (num 0.0)) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "root") "torrent") "busy")))
 
 pub def torrentRow_value_name context:i64 scopeObject:i64 -> Value
   locals = rootScope
@@ -227,9 +202,8 @@ pub def torrentRow_value_name context:i64 scopeObject:i64 -> Value
 
 pub def Rectangle_value_color context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value20 = undefined
   if truthy (get (lookup context scopeObject locals "torrentRow") "selected")
-    value20 = (str "#213a39")
+    (str "#213a39")
   else
     mut value21 = undefined
     if truthy (get (lookup context scopeObject locals "torrentRow") "highlighted")
@@ -237,18 +211,15 @@ pub def Rectangle_value_color context:i64 scopeObject:i64 -> Value
     else
       value22 = if truthy (get (lookup context scopeObject locals "torrentRow") "hovered") then (str "#18212d") else (str "transparent")
       value21 = value22
-    value20 = value21
-  value20
+    value21
 
 pub def Rectangle_border_color context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value23 = undefined
   if truthy (get (lookup context scopeObject locals "torrentRow") "selected")
-    value23 = (get (lookup context scopeObject locals "root") "accentCool")
+    (get (lookup context scopeObject locals "root") "accentCool")
   else
     value24 = if truthy (get (lookup context scopeObject locals "torrentRow") "highlighted") then (get (lookup context scopeObject locals "root") "accent") else (str "transparent")
-    value23 = value24
-  value23
+    value24
 
 pub def Rectangle_border_width context:i64 scopeObject:i64 -> Value
   locals = rootScope
@@ -393,21 +364,14 @@ def view1 -> ui.Entry
 
 pub def root_border_color context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value36 = (get (lookup context scopeObject locals "torrentSearch") "activeFocus")
-  if not (truthy value36)
-    mut value37 = (get (lookup context scopeObject locals "root") "resultsRequested")
-    if truthy value37
-      value37 = (get (lookup context scopeObject locals "torrentPopup") "opened")
-    value36 = value37
+  value36 = orElse (get (lookup context scopeObject locals "torrentSearch") "activeFocus") (fn () -> Value = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (get (lookup context scopeObject locals "torrentPopup") "opened")))
   value38 = if truthy value36 then (get (lookup context scopeObject locals "root") "accent") else (get (lookup context scopeObject locals "root") "line")
   value38
 
 pub def root_value_enabled context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value39 = (lnot (get (lookup context scopeObject locals "torrent") "busy"))
-  if truthy value39
-    value39 = (lnot (get (lookup context scopeObject locals "torrent") "existing_loading"))
-  value39
+  value39 = andThen (lnot (get (lookup context scopeObject locals "torrent") "busy")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "torrent") "existing_loading")))
+  andThen (lnot (get (lookup context scopeObject locals "torrent") "busy")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "torrent") "existing_loading")))
 
 pub def root_visibleChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
@@ -428,13 +392,11 @@ pub def searchDelay_triggered context:i64 scopeObject:i64 arguments:Array[Value]
 
 pub def torrentSearch_value_placeholderText context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value44 = undefined
   if truthy (get (get (lookup context scopeObject locals "root") "torrent") "existing_loading")
-    value44 = (str "Checking qBittorrent…")
+    (str "Checking qBittorrent…")
   else
     value45 = if truthy (gt (get (get (lookup context scopeObject locals "root") "torrent") "existing_count") (num 0.0)) then (add (add (str "Search ") (get (get (lookup context scopeObject locals "root") "torrent") "existing_count")) (str " loaded torrents")) else (str "No loaded torrents available")
-    value44 = value45
-  value44
+    value45
 
 pub def torrentSearch_activeFocusChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
@@ -472,18 +434,14 @@ pub def torrentSearch_pressed context:i64 scopeObject:i64 arguments:Array[Value]
       call_method (lookup context scopeObject locals "root") "revealHighlight" []
       set (lookup context scopeObject locals "event") "accepted" (bool true)
     else
-      mut value47 = (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Return"))
-      if not (truthy value47)
-        value47 = (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Enter"))
+      value47 = orElse (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Return")) (fn () -> Value = (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Enter")))
       if truthy value47
         call_method (lookup context scopeObject locals "root") "openResults" []
         if truthy (ge (get (lookup context scopeObject locals "root") "highlightedRow") (num 0.0))
           call_method (lookup context scopeObject locals "root") "chooseRow" [(get (lookup context scopeObject locals "root") "highlightedRow")]
         set (lookup context scopeObject locals "event") "accepted" (bool true)
       else
-        mut value48 = (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Escape"))
-        if truthy value48
-          value48 = (get (lookup context scopeObject locals "torrentPopup") "opened")
+        value48 = andThen (seq (get (lookup context scopeObject locals "event") "key") (get (lookup context scopeObject locals "Qt") "Key_Escape")) (fn () -> Value = (get (lookup context scopeObject locals "torrentPopup") "opened"))
         if truthy value48
           call_method (lookup context scopeObject locals "root") "closeResults" []
           set (lookup context scopeObject locals "event") "accepted" (bool true)
@@ -491,32 +449,24 @@ pub def torrentSearch_pressed context:i64 scopeObject:i64 arguments:Array[Value]
 
 pub def dropdownButton_value_enabled context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value54 = (get (lookup context scopeObject locals "root") "enabled")
-  if truthy value54
-    value54 = (gt (get (get (lookup context scopeObject locals "root") "torrent") "existing_count") (num 0.0))
-  value54
+  value54 = andThen (get (lookup context scopeObject locals "root") "enabled") (fn () -> Value = (gt (get (get (lookup context scopeObject locals "root") "torrent") "existing_count") (num 0.0)))
+  andThen (get (lookup context scopeObject locals "root") "enabled") (fn () -> Value = (gt (get (get (lookup context scopeObject locals "root") "torrent") "existing_count") (num 0.0)))
 
 pub def dropdownButton_value_text context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value55 = (get (lookup context scopeObject locals "root") "resultsRequested")
-  if truthy value55
-    value55 = (get (lookup context scopeObject locals "torrentPopup") "opened")
+  value55 = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (get (lookup context scopeObject locals "torrentPopup") "opened"))
   value56 = if truthy value55 then (str "▴") else (str "▾")
   value56
 
 pub def dropdownButton_value_name context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value58 = (get (lookup context scopeObject locals "root") "resultsRequested")
-  if truthy value58
-    value58 = (get (lookup context scopeObject locals "torrentPopup") "opened")
+  value58 = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (get (lookup context scopeObject locals "torrentPopup") "opened"))
   value59 = if truthy value58 then (str "Close loaded torrent results") else (str "Show loaded torrents")
   value59
 
 pub def dropdownButton_clicked context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value60 = (get (lookup context scopeObject locals "root") "resultsRequested")
-  if truthy value60
-    value60 = (get (lookup context scopeObject locals "torrentPopup") "opened")
+  value60 = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (get (lookup context scopeObject locals "torrentPopup") "opened"))
   value61 = if truthy value60 then (call_method (lookup context scopeObject locals "root") "closeResults" []) else (call_method (lookup context scopeObject locals "root") "openResults" [])
   undefined
 
@@ -530,16 +480,12 @@ pub def torrentPopup_value_height context:i64 scopeObject:i64 -> Value
 
 pub def torrentPopup_value_enabled context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value65 = (get (lookup context scopeObject locals "root") "resultsRequested")
-  if truthy value65
-    value65 = (lnot (get (lookup context scopeObject locals "root") "selectionInProgress"))
-  value65
+  value65 = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (lnot (get (lookup context scopeObject locals "root") "selectionInProgress")))
+  andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (lnot (get (lookup context scopeObject locals "root") "selectionInProgress")))
 
 pub def torrentPopup_value_opacity context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value66 = (get (lookup context scopeObject locals "root") "resultsRequested")
-  if truthy value66
-    value66 = (lnot (get (lookup context scopeObject locals "root") "selectionInProgress"))
+  value66 = andThen (get (lookup context scopeObject locals "root") "resultsRequested") (fn () -> Value = (lnot (get (lookup context scopeObject locals "root") "selectionInProgress")))
   value67 = if truthy value66 then (num 1.0) else (num 0.0)
   value67
 
@@ -674,18 +620,14 @@ def view2 -> ui.Entry
         undefined
       ui.connection "existing_revisionChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
-        mut value40 = (lnot (get (get (lookup context scopeObject locals "root") "torrent") "collection_mode"))
-        if truthy value40
-          value40 = (seq (get (get (get (lookup context scopeObject locals "root") "torrent") "existing_selected_info_hash") "length") (num 0.0))
+        value40 = andThen (lnot (get (get (lookup context scopeObject locals "root") "torrent") "collection_mode")) (fn () -> Value = (seq (get (get (get (lookup context scopeObject locals "root") "torrent") "existing_selected_info_hash") "length") (num 0.0)))
         if truthy value40
           set (lookup context scopeObject locals "torrentSearch") "text" (str "")
         call_method (lookup context scopeObject locals "root") "syncHighlight" []
         undefined
       ui.connection "busyChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
-        mut value41 = (lnot (get (get (lookup context scopeObject locals "root") "torrent") "busy"))
-        if truthy value41
-          value41 = (get (lookup context scopeObject locals "root") "selectionInProgress")
+        value41 = andThen (lnot (get (get (lookup context scopeObject locals "root") "torrent") "busy")) (fn () -> Value = (get (lookup context scopeObject locals "root") "selectionInProgress"))
         if truthy value41
           call_method (lookup context scopeObject locals "root") "closeResults" []
           set (lookup context scopeObject locals "root") "selectionInProgress" (bool false)

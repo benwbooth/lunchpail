@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -25,33 +26,28 @@ pub def status_summaryCallback context:i64 scopeObject:i64 parentEnv:Arc[Object]
   locals = childScope parentEnv
   if truthy (lookup context scopeObject locals "playbackError")
     return (str "Video could not play · artwork shown")
-  mut value9 = undefined
-  if truthy (seq (lookup context scopeObject locals "videoKind") (str "theme"))
-    value9 = (str "GAME THEME")
+  value9 = if truthy (seq (lookup context scopeObject locals "videoKind") (str "theme"))
+    (str "GAME THEME")
   else
     value10 = if truthy (seq (lookup context scopeObject locals "videoKind") (str "gameplay")) then (str "GAMEPLAY VIDEO") else (str "")
-    value9 = value10
+    value10
   obj_put locals "playing" value9
   obj_put locals "activity" (str "")
-  mut value11 = (lookup context scopeObject locals "selectionPending")
-  if truthy value11
-    value11 = (lnot (lookup context scopeObject locals "playing"))
+  value11 = andThen (lookup context scopeObject locals "selectionPending") (fn () -> Value = (lnot (lookup context scopeObject locals "playing")))
   if truthy value11
     assign context scopeObject locals "activity" (str "Loading selected game media…")
   else
     if truthy (lookup context scopeObject locals "themeBusy")
-      mut value12 = undefined
-      if truthy (seq (lookup context scopeObject locals "themePhase") (str "queued"))
-        value12 = (str "Game theme queued…")
+      value12 = if truthy (seq (lookup context scopeObject locals "themePhase") (str "queued"))
+        (str "Game theme queued…")
       else
         value13 = if truthy (gt (lookup context scopeObject locals "themeProgress") (num 0.0)) then (add (add (str "Downloading game theme · ") (lookup context scopeObject locals "themeProgress")) (str "%")) else (str "Finding game theme…")
-        value12 = value13
+        value13
       assign context scopeObject locals "activity" value12
     else
       if truthy (lookup context scopeObject locals "gameplayBusy")
-        mut value14 = undefined
-        if truthy (seq (lookup context scopeObject locals "gameplayState") (str "queued"))
-          value14 = (str "Game video queued…")
+        value14 = if truthy (seq (lookup context scopeObject locals "gameplayState") (str "queued"))
+          (str "Game video queued…")
         else
           mut value15 = undefined
           if truthy (seq (lookup context scopeObject locals "gameplayState") (str "checking-setup"))
@@ -59,49 +55,33 @@ pub def status_summaryCallback context:i64 scopeObject:i64 parentEnv:Arc[Object]
           else
             value16 = if truthy (gt (get (lookup context scopeObject locals "library") "media_active_progress") (num 0.0)) then (add (add (str "Downloading game video · ") (get (lookup context scopeObject locals "library") "media_active_progress")) (str "%")) else (str "Finding game video…")
             value15 = value16
-          value14 = value15
+          value15
         assign context scopeObject locals "activity" value14
       else
-        mut value17 = (lnot (lookup context scopeObject locals "playing"))
-        if truthy value17
-          value17 = (seq (lookup context scopeObject locals "gameplayState") (str "setup-required"))
+        value17 = andThen (lnot (lookup context scopeObject locals "playing")) (fn () -> Value = (seq (lookup context scopeObject locals "gameplayState") (str "setup-required")))
         if truthy value17
           assign context scopeObject locals "activity" (str "Game videos need EmuMovies setup · open Settings")
         else
-          mut value18 = (lnot (lookup context scopeObject locals "playing"))
-          if truthy value18
-            value18 = (ge (call_method (lookup context scopeObject locals "gameplayMessage") "indexOf" [(str "failed")]) (num 0.0))
+          value18 = andThen (lnot (lookup context scopeObject locals "playing")) (fn () -> Value = (ge (call_method (lookup context scopeObject locals "gameplayMessage") "indexOf" [(str "failed")]) (num 0.0)))
           if truthy value18
             assign context scopeObject locals "activity" (str "Game video download failed · reselect to retry")
           else
-            mut value19 = (lnot (lookup context scopeObject locals "playing"))
-            if truthy value19
-              mut value20 = (seq (lookup context scopeObject locals "gameplayState") (str "unavailable"))
-              if not (truthy value20)
-                value20 = (seq (lookup context scopeObject locals "themePhase") (str "unavailable"))
-              value19 = value20
+            value19 = andThen (lnot (lookup context scopeObject locals "playing")) (fn () -> Value = orElse (seq (lookup context scopeObject locals "gameplayState") (str "unavailable")) (fn () -> Value = (seq (lookup context scopeObject locals "themePhase") (str "unavailable"))))
             if truthy value19
               assign context scopeObject locals "activity" (str "No matching game video · artwork shown")
             else
-              mut value21 = (lnot (lookup context scopeObject locals "playing"))
-              if truthy value21
-                value21 = (seq (lookup context scopeObject locals "themePhase") (str "error"))
+              value21 = andThen (lnot (lookup context scopeObject locals "playing")) (fn () -> Value = (seq (lookup context scopeObject locals "themePhase") (str "error")))
               if truthy value21
                 assign context scopeObject locals "activity" (str "Game media download failed · reselect to retry")
               else
                 if truthy (lnot (lookup context scopeObject locals "playing"))
                   assign context scopeObject locals "activity" (str "Loading game media…")
-  mut value22 = (lookup context scopeObject locals "playing")
-  if truthy value22
-    value22 = (lookup context scopeObject locals "activity")
-  mut value23 = undefined
-  if truthy value22
-    value23 = (add (add (lookup context scopeObject locals "playing") (str "  ·  ")) (lookup context scopeObject locals "activity"))
+  value22 = andThen (lookup context scopeObject locals "playing") (fn () -> Value = (lookup context scopeObject locals "activity"))
+  value23 = if truthy value22
+    (add (add (lookup context scopeObject locals "playing") (str "  ·  ")) (lookup context scopeObject locals "activity"))
   else
-    mut value24 = (lookup context scopeObject locals "playing")
-    if not (truthy value24)
-      value24 = (lookup context scopeObject locals "activity")
-    value23 = value24
+    value24 = orElse (lookup context scopeObject locals "playing") (fn () -> Value = (lookup context scopeObject locals "activity"))
+    value24
   return value23
   undefined
 
@@ -154,32 +134,22 @@ def view1 -> ui.Entry
       locals = rootScope
       (status_gameplayMessageCallback context scopeObject locals [])
     gameplayBusy:
-      mut value3 = (lnot (ui.lookup s "videoKind"))
-      if truthy value3
-        value3 = (lnot (ui.lookup s "themeBusy"))
-      mut value2 = value3
-      if truthy value2
-        value2 = (ge (call_method (arr [(str "checking-setup"), (str "queued"), (str "downloading")]) "indexOf" [(ui.lookup s "gameplayState")]) (num 0.0))
-      value2
+      value3 = andThen (lnot (ui.lookup s "videoKind")) (fn () -> Value = (lnot (ui.lookup s "themeBusy")))
+      value2 = andThen (value3) (fn () -> Value = (ge (call_method (arr [(str "checking-setup"), (str "queued"), (str "downloading")]) "indexOf" [(ui.lookup s "gameplayState")]) (num 0.0)))
+      andThen (value3) (fn () -> Value = (ge (call_method (arr [(str "checking-setup"), (str "queued"), (str "downloading")]) "indexOf" [(ui.lookup s "gameplayState")]) (num 0.0)))
     themeBusy:
       (ge (call_method (arr [(str "queued"), (str "finding"), (str "downloading")]) "indexOf" [(ui.lookup s "themePhase")]) (num 0.0))
     busy:
-      mut value5 = (ui.lookup s "selectionPending")
-      if not (truthy value5)
-        value5 = (ui.lookup s "gameplayBusy")
-      mut value4 = value5
-      if not (truthy value4)
-        value4 = (ui.lookup s "themeBusy")
-      value4
+      value5 = orElse (ui.lookup s "selectionPending") (fn () -> Value = (ui.lookup s "gameplayBusy"))
+      value4 = orElse (value5) (fn () -> Value = (ui.lookup s "themeBusy"))
+      orElse (value5) (fn () -> Value = (ui.lookup s "themeBusy"))
     progress:
-      mut value6 = undefined
       if truthy (ui.lookup s "gameplayBusy")
         value7 = if truthy (seq (ui.lookup s "gameplayState") (str "downloading")) then (get (ui.lookup s "library") "media_active_progress") else (neg (num 1.0))
-        value6 = value7
+        value7
       else
         value8 = if truthy (ui.lookup s "themeBusy") then (ui.lookup s "themeProgress") else (neg (num 1.0))
-        value6 = value8
-      value6
+        value8
     ui.bind "summary" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
       (status_summaryCallback context scopeObject locals [])

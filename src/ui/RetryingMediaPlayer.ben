@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -8,21 +9,11 @@ from ui_values import call_method, num, undefined, invoke, assign, bool, arg, se
 pub def ensureAutoPlay context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "activeSource" (get (lookup context scopeObject locals "retryControllerObject") "activeSource")
-  mut value4 = (lnot (lookup context scopeObject locals "playbackAllowed"))
-  if not (truthy value4)
-    value4 = (lookup context scopeObject locals "explicitlyPaused")
-  mut value3 = value4
-  if not (truthy value3)
-    value3 = (lnot (lookup context scopeObject locals "autoPlay"))
-  mut value2 = value3
-  if not (truthy value2)
-    value2 = (seq (get (call_method (lookup context scopeObject locals "activeSource") "toString" []) "length") (num 0.0))
-  mut value1 = value2
-  if not (truthy value1)
-    value1 = (lnot (get (lookup context scopeObject locals "mediaPlayer") "videoOutput"))
-  mut value0 = value1
-  if not (truthy value0)
-    value0 = (seq (get (lookup context scopeObject locals "mediaPlayer") "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState"))
+  value4 = orElse (lnot (lookup context scopeObject locals "playbackAllowed")) (fn () -> Value = (lookup context scopeObject locals "explicitlyPaused"))
+  value3 = orElse (value4) (fn () -> Value = (lnot (lookup context scopeObject locals "autoPlay")))
+  value2 = orElse (value3) (fn () -> Value = (seq (get (call_method (lookup context scopeObject locals "activeSource") "toString" []) "length") (num 0.0)))
+  value1 = orElse (value2) (fn () -> Value = (lnot (get (lookup context scopeObject locals "mediaPlayer") "videoOutput")))
+  value0 = orElse (value1) (fn () -> Value = (seq (get (lookup context scopeObject locals "mediaPlayer") "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState")))
   if truthy value0
     return undefined
   invoke context scopeObject locals "autoPlayRequested" [(lookup context scopeObject locals "activeSource")]
@@ -61,9 +52,7 @@ pub def mediaPlayer_sourceChanged context:i64 scopeObject:i64 arguments:Array[Va
 
 pub def mediaPlayer_mediaStatusChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value21 = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia"))
-  if not (truthy value21)
-    value21 = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia"))
+  value21 = orElse (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "LoadedMedia")) (fn () -> Value = (seq (lookup context scopeObject locals "mediaStatus") (get (lookup context scopeObject locals "MediaPlayer") "BufferedMedia")))
   if truthy value21
     call_method (lookup context scopeObject locals "retryControllerObject") "markReady" []
     call_method (lookup context scopeObject locals "Qt") "callLater" [(get (lookup context scopeObject locals "root") "ensureAutoPlay")]
@@ -89,15 +78,11 @@ pub def mediaPlayer_errorOccurred context:i64 scopeObject:i64 arguments:Array[Va
 pub def root_playbackAllowedChanged context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   if truthy (lnot (lookup context scopeObject locals "playbackAllowed"))
-    mut value22 = (lookup context scopeObject locals "playbackRequested")
-    if not (truthy value22)
-      value22 = (seq (get (lookup context scopeObject locals "mediaPlayer") "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState"))
+    value22 = orElse (lookup context scopeObject locals "playbackRequested") (fn () -> Value = (seq (get (lookup context scopeObject locals "mediaPlayer") "playbackState") (get (lookup context scopeObject locals "MediaPlayer") "PlayingState")))
     assign context scopeObject locals "playbackRequested" value22
     call_method (lookup context scopeObject locals "mediaPlayer") "pause" []
   else
-    mut value23 = (lookup context scopeObject locals "playbackRequested")
-    if truthy value23
-      value23 = (lnot (lookup context scopeObject locals "explicitlyPaused"))
+    value23 = andThen (lookup context scopeObject locals "playbackRequested") (fn () -> Value = (lnot (lookup context scopeObject locals "explicitlyPaused")))
     if truthy value23
       call_method (lookup context scopeObject locals "mediaPlayer") "play" []
     else

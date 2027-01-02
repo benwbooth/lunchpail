@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -16,17 +17,13 @@ pub def microphone context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     return undefined
   if truthy (lookup context scopeObject locals "speechOutput")
     call_method (lookup context scopeObject locals "speechOutput") "stop" []
-  mut value2 = (lookup context scopeObject locals "assistant")
-  if truthy value2
-    value2 = (get (lookup context scopeObject locals "assistant") "busy")
+  value2 = andThen (lookup context scopeObject locals "assistant") (fn () -> Value = (get (lookup context scopeObject locals "assistant") "busy"))
   if truthy value2
     call_method (lookup context scopeObject locals "assistant") "cancel" []
   if truthy (get (lookup context scopeObject locals "speech") "hands_free")
     call_method (lookup context scopeObject locals "speech") "cancel" []
   if truthy (get (lookup context scopeObject locals "speech") "busy")
-    mut value3 = (lookup context scopeObject locals "acceptingVoice")
-    if truthy value3
-      value3 = (get (lookup context scopeObject locals "speech") "listening")
+    value3 = andThen (lookup context scopeObject locals "acceptingVoice") (fn () -> Value = (get (lookup context scopeObject locals "speech") "listening"))
     if truthy value3
       call_method (lookup context scopeObject locals "speech") "stop" []
     else
@@ -46,9 +43,7 @@ pub def toggleMode context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     return undefined
   invoke context scopeObject locals "cancelVoice" []
   assign context scopeObject locals "preservedRequest" (str "")
-  mut value5 = (lookup context scopeObject locals "assistant")
-  if truthy value5
-    value5 = (get (lookup context scopeObject locals "assistant") "busy")
+  value5 = andThen (lookup context scopeObject locals "assistant") (fn () -> Value = (get (lookup context scopeObject locals "assistant") "busy"))
   if truthy value5
     call_method (lookup context scopeObject locals "assistant") "cancel" []
   assign context scopeObject locals "askMode" (lnot (lookup context scopeObject locals "askMode"))
@@ -63,9 +58,7 @@ pub def submit context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   if truthy (lnot (lookup context scopeObject locals "askMode"))
     invoke context scopeObject locals "close" []
     return undefined
-  mut value7 = (lnot (lookup context scopeObject locals "assistant"))
-  if not (truthy value7)
-    value7 = (lnot (get (lookup context scopeObject locals "assistant") "ready"))
+  value7 = orElse (lnot (lookup context scopeObject locals "assistant")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "assistant") "ready")))
   if truthy value7
     assign context scopeObject locals "preservedRequest" (get (lookup context scopeObject locals "field") "text")
     invoke context scopeObject locals "installationRequested" [(bool true)]
@@ -102,25 +95,15 @@ pub def handleNavigation context:i64 scopeObject:i64 arguments:Array[Value] -> V
   if truthy (seq (lookup context scopeObject locals "action") (str "back"))
     invoke context scopeObject locals "close" []
     return (bool true)
-  mut value10 = (seq (lookup context scopeObject locals "action") (str "details"))
-  if not (truthy value10)
-    value10 = (seq (lookup context scopeObject locals "action") (str "menu"))
+  value10 = orElse (seq (lookup context scopeObject locals "action") (str "details")) (fn () -> Value = (seq (lookup context scopeObject locals "action") (str "menu")))
   if truthy value10
     invoke context scopeObject locals "microphone" []
     return (bool true)
-  mut value13 = (seq (lookup context scopeObject locals "action") (str "left"))
-  if not (truthy value13)
-    value13 = (seq (lookup context scopeObject locals "action") (str "up"))
-  mut value12 = value13
-  if not (truthy value12)
-    value12 = (seq (lookup context scopeObject locals "action") (str "right"))
-  mut value11 = value12
-  if not (truthy value11)
-    value11 = (seq (lookup context scopeObject locals "action") (str "down"))
+  value13 = orElse (seq (lookup context scopeObject locals "action") (str "left")) (fn () -> Value = (seq (lookup context scopeObject locals "action") (str "up")))
+  value12 = orElse (value13) (fn () -> Value = (seq (lookup context scopeObject locals "action") (str "right")))
+  value11 = orElse (value12) (fn () -> Value = (seq (lookup context scopeObject locals "action") (str "down")))
   if truthy value11
-    mut value14 = (seq (lookup context scopeObject locals "action") (str "left"))
-    if not (truthy value14)
-      value14 = (seq (lookup context scopeObject locals "action") (str "up"))
+    value14 = orElse (seq (lookup context scopeObject locals "action") (str "left")) (fn () -> Value = (seq (lookup context scopeObject locals "action") (str "up")))
     value15 = if truthy value14 then (sub (lookup context scopeObject locals "actionCount") (num 1.0)) else (num 1.0)
     assign context scopeObject locals "controllerIndex" (mod (add (lookup context scopeObject locals "controllerIndex") value15) (lookup context scopeObject locals "actionCount"))
     invoke context scopeObject locals "feedbackRequested" [(str "move")]
@@ -168,32 +151,22 @@ def view1 -> ui.Entry
     highlighted:
       mut value20 = (seq (get (ui.lookup s "search") "controllerIndex") (ui.lookup s "index"))
       if not (truthy value20)
-        mut value22 = (seq (ui.lookup s "index") (num 0.0))
-        if truthy value22
-          value22 = (lnot (lnot (get (ui.lookup s "search") "microphoneController")))
-        mut value21 = value22
-        if truthy value21
-          value21 = (get (get (ui.lookup s "search") "microphoneController") "microphoneEnabled")
+        value22 = andThen (seq (ui.lookup s "index") (num 0.0)) (fn () -> Value = (lnot (lnot (get (ui.lookup s "search") "microphoneController"))))
+        value21 = andThen (value22) (fn () -> Value = (get (get (ui.lookup s "search") "microphoneController") "microphoneEnabled"))
         value20 = value21
       value20
     @attached ToolTip
       visible:
-        mut value25 = (ui.lookup s "hovered")
-        if truthy value25
-          value25 = (seq (ui.lookup s "index") (num 0.0))
-        mut value24 = value25
-        if truthy value24
-          value24 = (lnot (lnot (get (ui.lookup s "search") "microphoneController")))
-        value24
+        value25 = andThen (ui.lookup s "hovered") (fn () -> Value = (seq (ui.lookup s "index") (num 0.0)))
+        value24 = andThen (value25) (fn () -> Value = (lnot (lnot (get (ui.lookup s "search") "microphoneController"))))
+        andThen (value25) (fn () -> Value = (lnot (lnot (get (ui.lookup s "search") "microphoneController"))))
     @attached ToolTip
       text:
         value27 = if truthy (get (ui.lookup s "search") "microphoneController") then (get (get (ui.lookup s "search") "microphoneController") "handsFreeHint") else (str "")
         value27
     @attached Accessible
       name:
-        mut value29 = (seq (ui.lookup s "index") (num 0.0))
-        if truthy value29
-          value29 = (get (ui.lookup s "search") "microphoneController")
+        value29 = andThen (seq (ui.lookup s "index") (num 0.0)) (fn () -> Value = (get (ui.lookup s "search") "microphoneController"))
         value30 = if truthy value29 then (get (get (ui.lookup s "search") "microphoneController") "handsFreeHint") else (ui.lookup s "text")
         value30
     ui.reference "background" 1
@@ -265,14 +238,12 @@ def view2 -> ui.Entry
 
 pub def resultText_value_text context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value40 = undefined
   if truthy (seq (get (get (lookup context scopeObject locals "resultButton") "modelData") "kind") (str "game"))
     value41 = if truthy (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "local") then (str " · Installed") else (str "")
-    value40 = (add (add (add (add (add (add (add (add (add (add (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title") (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "platform")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "genre")) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "year")) (str " · Rating ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "rating")) value41) (str "\nOpen game details"))
+    (add (add (add (add (add (add (add (add (add (add (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title") (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "platform")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "genre")) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "year")) (str " · Rating ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "rating")) value41) (str "\nOpen game details"))
   else
     value42 = orDefault (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "language") (str "Language unknown")
-    value40 = (add (add (add (add (add (add (add (add (str "Patch candidate: ") (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "provider")) (str " · ")) value42) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "compatibility")) (str "\nOpen provider source"))
-  value40
+    (add (add (add (add (add (add (add (add (str "Patch candidate: ") (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "title")) (str "\n")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "provider")) (str " · ")) value42) (str " · ")) (get (get (get (lookup context scopeObject locals "resultButton") "modelData") "data") "compatibility")) (str "\nOpen provider source"))
 
 pub def buildButton_delegate2 buildRequest:ui_core.BuildReq -> i64
   ui.mount "" buildRequest view3
@@ -336,12 +307,8 @@ pub def search_pressed context:i64 scopeObject:i64 arguments:Array[Value] -> Val
     invoke context scopeObject locals "microphone" []
     set (lookup context scopeObject locals "event") "accepted" (bool true)
   else
-    mut value61 = (lnot (band (get (lookup context scopeObject locals "event") "modifiers") (bor (bor (get (lookup context scopeObject locals "Qt") "ControlModifier") (get (lookup context scopeObject locals "Qt") "AltModifier")) (get (lookup context scopeObject locals "Qt") "MetaModifier"))))
-    if truthy value61
-      value61 = (gt (get (get (lookup context scopeObject locals "event") "text") "length") (num 0.0))
-    mut value60 = value61
-    if truthy value60
-      value60 = (ge (call_method (get (lookup context scopeObject locals "event") "text") "charCodeAt" [(num 0.0)]) (num 32.0))
+    value61 = andThen (lnot (band (get (lookup context scopeObject locals "event") "modifiers") (bor (bor (get (lookup context scopeObject locals "Qt") "ControlModifier") (get (lookup context scopeObject locals "Qt") "AltModifier")) (get (lookup context scopeObject locals "Qt") "MetaModifier")))) (fn () -> Value = (gt (get (get (lookup context scopeObject locals "event") "text") "length") (num 0.0)))
+    value60 = andThen (value61) (fn () -> Value = (ge (call_method (get (lookup context scopeObject locals "event") "text") "charCodeAt" [(num 0.0)]) (num 32.0)))
     if truthy value60
       invoke context scopeObject locals "cancelVoice" []
       call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
@@ -372,9 +339,8 @@ pub def field_font_pixelSize context:i64 scopeObject:i64 -> Value
 
 pub def actions_value_labels context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value86 = undefined
-  if truthy (get (lookup context scopeObject locals "search") "microphoneController")
-    value86 = (get (get (lookup context scopeObject locals "search") "microphoneController") "handsFreeLabel")
+  value86 = if truthy (get (lookup context scopeObject locals "search") "microphoneController")
+    (get (get (lookup context scopeObject locals "search") "microphoneController") "handsFreeLabel")
   else
     mut value87 = undefined
     if truthy (get (get (lookup context scopeObject locals "search") "speech") "hands_free")
@@ -398,36 +364,29 @@ pub def actions_value_labels context:i64 scopeObject:i64 -> Value
           value91 = value92
         value88 = value91
       value87 = value88
-    value86 = value87
-  mut value93 = undefined
-  if truthy (get (lookup context scopeObject locals "search") "askMode")
+    value87
+  value93 = if truthy (get (lookup context scopeObject locals "search") "askMode")
     value94 = if truthy (get (lookup context scopeObject locals "search") "compact") then (str "New chat") else (str "New conversation")
-    value93 = value94
+    value94
   else
-    value93 = (str "Clear search")
-  mut value95 = undefined
-  if truthy (get (lookup context scopeObject locals "search") "askMode")
-    mut value96 = (lnot (get (lookup context scopeObject locals "search") "assistant"))
-    if not (truthy value96)
-      value96 = (lnot (get (get (lookup context scopeObject locals "search") "assistant") "ready"))
+    (str "Clear search")
+  value95 = if truthy (get (lookup context scopeObject locals "search") "askMode")
+    value96 = orElse (lnot (get (lookup context scopeObject locals "search") "assistant")) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "search") "assistant") "ready")))
     mut value97 = undefined
     if truthy value96
       value97 = (str "Set up assistant")
     else
       value98 = if truthy (get (get (lookup context scopeObject locals "search") "assistant") "busy") then (str "Cancel answer") else (str "Send")
       value97 = value98
-    value95 = value97
+    value97
   else
-    value95 = (str "Browse results")
-  mut value99 = (get (lookup context scopeObject locals "search") "assistant")
-  if truthy value99
-    value99 = (lnot (get (lookup context scopeObject locals "search") "conversationOnly"))
-  mut value100 = undefined
-  if truthy value99
+    (str "Browse results")
+  value99 = andThen (get (lookup context scopeObject locals "search") "assistant") (fn () -> Value = (lnot (get (lookup context scopeObject locals "search") "conversationOnly")))
+  value100 = if truthy value99
     value101 = if truthy (get (lookup context scopeObject locals "search") "askMode") then (str "Search titles") else (str "Assistant")
-    value100 = (arr [value101])
+    (arr [value101])
   else
-    value100 = (arr [])
+    (arr [])
   (call_method (arr [value86, value93, value95]) "concat" [value100])
 
 pub def Text_font_pixelSize3 context:i64 scopeObject:i64 -> Value
@@ -475,9 +434,7 @@ def view4 -> ui.Entry
       locals = rootScope
       obj_put locals "initialText" (arg arguments 0)
       assign context scopeObject locals "controllerIndex" (num 0.0)
-      mut value0 = (lookup context scopeObject locals "preservedRequest")
-      if not (truthy value0)
-        value0 = (lookup context scopeObject locals "initialText")
+      value0 = orElse (lookup context scopeObject locals "preservedRequest") (fn () -> Value = (lookup context scopeObject locals "initialText"))
       set (lookup context scopeObject locals "field") "text" value0
       set (lookup context scopeObject locals "field") "cursorPosition" (get (lookup context scopeObject locals "field") "length")
       call_method (lookup context scopeObject locals "field") "forceActiveFocus" []
@@ -502,9 +459,7 @@ def view4 -> ui.Entry
       locals = rootScope
       obj_put locals "wasAcceptingVoice" (lookup context scopeObject locals "acceptingVoice")
       assign context scopeObject locals "acceptingVoice" (bool false)
-      mut value1 = (lookup context scopeObject locals "wasAcceptingVoice")
-      if truthy value1
-        value1 = (get (lookup context scopeObject locals "speech") "busy")
+      value1 = andThen (lookup context scopeObject locals "wasAcceptingVoice") (fn () -> Value = (get (lookup context scopeObject locals "speech") "busy"))
       if truthy value1
         call_method (lookup context scopeObject locals "speech") "cancel" []
       undefined
@@ -519,9 +474,7 @@ def view4 -> ui.Entry
       locals = rootScope
       invoke context scopeObject locals "cancelVoice" []
       assign context scopeObject locals "preservedRequest" (str "")
-      mut value4 = (lookup context scopeObject locals "askMode")
-      if truthy value4
-        value4 = (lookup context scopeObject locals "assistant")
+      value4 = andThen (lookup context scopeObject locals "askMode") (fn () -> Value = (lookup context scopeObject locals "assistant"))
       if truthy value4
         call_method (lookup context scopeObject locals "assistant") "clear" []
       set (lookup context scopeObject locals "field") "text" (str "")
@@ -543,9 +496,7 @@ def view4 -> ui.Entry
           if truthy (seq (lookup context scopeObject locals "index") (num 2.0))
             invoke context scopeObject locals "submit" []
           else
-            mut value9 = (seq (lookup context scopeObject locals "index") (num 3.0))
-            if truthy value9
-              value9 = (lookup context scopeObject locals "assistant")
+            value9 = andThen (seq (lookup context scopeObject locals "index") (num 3.0)) (fn () -> Value = (lookup context scopeObject locals "assistant"))
             if truthy value9
               invoke context scopeObject locals "toggleMode" []
             else
@@ -572,43 +523,31 @@ def view4 -> ui.Entry
     acceptingVoice: false
     preservedRequest: ""
     answer:
-      mut value46 = undefined
       if truthy (ui.lookup s "assistant")
         value47 = orDefault (get (ui.lookup s "assistant") "result_json") (str "{}")
-        value46 = (call_method (ui.lookup s "JSON") "parse" [value47])
+        (call_method (ui.lookup s "JSON") "parse" [value47])
       else
         value48 = new_obj
-        value46 = (object value48)
-      value46
+        (object value48)
     conversation:
-      mut value49 = (ui.lookup s "assistant")
-      if truthy value49
-        value49 = (get (ui.lookup s "assistant") "history_json")
+      value49 = andThen (ui.lookup s "assistant") (fn () -> Value = (get (ui.lookup s "assistant") "history_json"))
       value50 = if truthy value49 then (call_method (ui.lookup s "JSON") "parse" [(get (ui.lookup s "assistant") "history_json")]) else (arr [])
       value50
     ui.bind "resultRows" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
-      mut value51 = (get (lookup context scopeObject locals "answer") "games")
-      if not (truthy value51)
-        value51 = (arr [])
-      mut value53 = (get (lookup context scopeObject locals "answer") "patches")
-      if not (truthy value53)
-        value53 = (arr [])
+      value51 = orElse (get (lookup context scopeObject locals "answer") "games") (fn () -> Value = (arr []))
+      value53 = orElse (get (lookup context scopeObject locals "answer") "patches") (fn () -> Value = (arr []))
       (call_method (call_method value51 "map" [(fun "" (fn (invocation:Call) -> Value = search_resultRowsCallback context scopeObject locals invocation.args))]) "concat" [(call_method value53 "map" [(fun "" (fn (invocation:Call) -> Value = search_resultRowsCallback2 context scopeObject locals invocation.args))])])
     baseActionCount:
-      mut value55 = (ui.lookup s "assistant")
-      if truthy value55
-        value55 = (lnot (ui.lookup s "conversationOnly"))
+      value55 = andThen (ui.lookup s "assistant") (fn () -> Value = (lnot (ui.lookup s "conversationOnly")))
       value56 = if truthy value55 then (num 4.0) else (num 3.0)
       value56
     actionCount:
       value57 = if truthy (ui.lookup s "askMode") then (get (ui.lookup s "resultRows") "length") else (num 0.0)
       (add (ui.lookup s "baseActionCount") value57)
     microphoneBusy:
-      mut value58 = (ui.lookup s "acceptingVoice")
-      if truthy value58
-        value58 = (get (ui.lookup s "speech") "busy")
-      value58
+      value58 = andThen (ui.lookup s "acceptingVoice") (fn () -> Value = (get (ui.lookup s "speech") "busy"))
+      andThen (ui.lookup s "acceptingVoice") (fn () -> Value = (get (ui.lookup s "speech") "busy"))
     inputFocused: get (ui.lookup s "field") "activeFocus"
     ui.on "answerChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
@@ -642,12 +581,8 @@ def view4 -> ui.Entry
       ignoreUnknownSignals: true
       ui.connection "transcriptChanged" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
-        mut value64 = (lnot (get (lookup context scopeObject locals "search") "visible"))
-        if not (truthy value64)
-          value64 = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice"))
-        mut value63 = value64
-        if not (truthy value63)
-          value63 = (lnot (get (get (get (lookup context scopeObject locals "search") "speech") "transcript") "length"))
+        value64 = orElse (lnot (get (lookup context scopeObject locals "search") "visible")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice")))
+        value63 = orElse (value64) (fn () -> Value = (lnot (get (get (get (lookup context scopeObject locals "search") "speech") "transcript") "length")))
         if truthy value63
           return undefined
         set (lookup context scopeObject locals "field") "text" (get (get (lookup context scopeObject locals "search") "speech") "transcript")
@@ -656,18 +591,12 @@ def view4 -> ui.Entry
       ui.connection "completed" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
         obj_put locals "text" (arg arguments 0)
-        mut value65 = (lnot (get (lookup context scopeObject locals "search") "visible"))
-        if not (truthy value65)
-          value65 = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice"))
+        value65 = orElse (lnot (get (lookup context scopeObject locals "search") "visible")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "search") "acceptingVoice")))
         if truthy value65
           return undefined
         set (lookup context scopeObject locals "search") "acceptingVoice" (bool false)
-        mut value67 = (get (lookup context scopeObject locals "search") "askMode")
-        if truthy value67
-          value67 = (get (lookup context scopeObject locals "search") "assistant")
-        mut value66 = value67
-        if truthy value66
-          value66 = (get (call_method (lookup context scopeObject locals "text") "trim" []) "length")
+        value67 = andThen (get (lookup context scopeObject locals "search") "askMode") (fn () -> Value = (get (lookup context scopeObject locals "search") "assistant"))
+        value66 = andThen (value67) (fn () -> Value = (get (call_method (lookup context scopeObject locals "text") "trim" []) "length"))
         if truthy value66
           set (lookup context scopeObject locals "field") "text" (lookup context scopeObject locals "text")
           call_method (lookup context scopeObject locals "search") "submit" []
@@ -787,7 +716,6 @@ def view4 -> ui.Entry
         @attached Layout
           fillWidth: true
         text:
-          mut value103 = undefined
           if truthy (get (ui.lookup s "search") "microphoneController")
             mut value104 = undefined
             if truthy (lnot (get (get (ui.lookup s "search") "microphoneController") "microphoneEnabled"))
@@ -800,10 +728,9 @@ def view4 -> ui.Entry
                 value106 = if truthy (get (get (ui.lookup s "search") "speech") "listening") then (get (ui.lookup s "microphoneActivity") "detail") else (str "Starting microphone…")
                 value105 = value106
               value104 = value105
-            value103 = value104
+            value104
           else
-            value103 = (get (ui.lookup s "microphoneActivity") "detail")
-          value103
+            (get (ui.lookup s "microphoneActivity") "detail")
         color:
           value107 = if truthy (get (ui.lookup s "microphoneActivity") "hearingSpeech") then (str "#72e1a0") else (get (ui.lookup s "search") "mutedColor")
           value107
@@ -837,9 +764,7 @@ def view4 -> ui.Entry
         @attached Layout
           fillWidth: true
         visible:
-          mut value115 = (get (ui.lookup s "search") "askMode")
-          if truthy value115
-            value115 = (lnot (get (get (ui.lookup s "search") "conversation") "length"))
+          value115 = andThen (get (ui.lookup s "search") "askMode") (fn () -> Value = (lnot (get (get (ui.lookup s "search") "conversation") "length")))
           mut value114 = value115
           if truthy value114
             value116 = orDefault (get (get (ui.lookup s "search") "answer") "message") (str "")
@@ -882,10 +807,8 @@ def view4 -> ui.Entry
         @attached Layout
           fillHeight: true
         visible:
-          mut value123 = (get (ui.lookup s "search") "askMode")
-          if truthy value123
-            value123 = (gt (get (get (ui.lookup s "search") "conversation") "length") (num 0.0))
-          value123
+          value123 = andThen (get (ui.lookup s "search") "askMode") (fn () -> Value = (gt (get (get (ui.lookup s "search") "conversation") "length") (num 0.0)))
+          andThen (get (ui.lookup s "search") "askMode") (fn () -> Value = (gt (get (get (ui.lookup s "search") "conversation") "length") (num 0.0)))
         clip: true
         spacing: 10.0
         model: get (ui.lookup s "search") "conversation"
@@ -923,10 +846,8 @@ def view4 -> ui.Entry
         @attached Layout
           fillHeight: true
         visible:
-          mut value127 = (get (ui.lookup s "search") "askMode")
-          if truthy value127
-            value127 = (lnot (get (get (ui.lookup s "search") "conversation") "length"))
-          value127
+          value127 = andThen (get (ui.lookup s "search") "askMode") (fn () -> Value = (lnot (get (get (ui.lookup s "search") "conversation") "length")))
+          andThen (get (ui.lookup s "search") "askMode") (fn () -> Value = (lnot (get (get (ui.lookup s "search") "conversation") "length")))
         clip: true
         spacing: 10.0
         model: get (ui.lookup s "search") "resultRows"

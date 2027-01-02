@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -9,12 +10,8 @@ from ui_values import neg, ge, arr, invoke
 
 pub def requestGameplayFallback context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
-  mut value1 = (lnot (lookup context scopeObject locals "gameplayFallbackAllowed"))
-  if not (truthy value1)
-    value1 = (gt (get (call_method (lookup context scopeObject locals "gameplayVideoUrl") "toString" []) "length") (num 0.0))
-  mut value0 = value1
-  if not (truthy value0)
-    value0 = (seq (lookup context scopeObject locals "fallbackRequestedKey") (lookup context scopeObject locals "selectionKey"))
+  value1 = orElse (lnot (lookup context scopeObject locals "gameplayFallbackAllowed")) (fn () -> Value = (gt (get (call_method (lookup context scopeObject locals "gameplayVideoUrl") "toString" []) "length") (num 0.0)))
+  value0 = orElse (value1) (fn () -> Value = (seq (lookup context scopeObject locals "fallbackRequestedKey") (lookup context scopeObject locals "selectionKey")))
   if truthy value0
     return undefined
   assign context scopeObject locals "fallbackRequestedKey" (lookup context scopeObject locals "selectionKey")
@@ -52,12 +49,7 @@ def view1 -> ui.Entry
       call_method (lookup context scopeObject locals "request") "stop" []
       assign context scopeObject locals "fallbackRequestedKey" (str "")
       call_method (lookup context scopeObject locals "library") "cancel_couch_theme" []
-      mut value2 = (lookup context scopeObject locals "selectionKey")
-      if truthy value2
-        mut value3 = (lookup context scopeObject locals "platform")
-        if not (truthy value3)
-          value3 = (lnot (lookup context scopeObject locals "themeAvailable"))
-        value2 = value3
+      value2 = andThen (lookup context scopeObject locals "selectionKey") (fn () -> Value = orElse (lookup context scopeObject locals "platform") (fn () -> Value = (lnot (lookup context scopeObject locals "themeAvailable"))))
       if truthy value2
         call_method (lookup context scopeObject locals "request") "restart" []
       undefined
@@ -69,9 +61,8 @@ def view1 -> ui.Entry
     delay: 320.0
     fallbackRequestedKey: ""
     selectionKey:
-      mut value4 = undefined
       if truthy (lnot (ui.lookup s "active"))
-        value4 = (str "")
+        (str "")
       else
         mut value5 = undefined
         if truthy (ui.lookup s "platform")
@@ -79,59 +70,41 @@ def view1 -> ui.Entry
         else
           value6 = if truthy (ui.lookup s "gameId") then (add (str "game:") (ui.lookup s "gameId")) else (str "")
           value5 = value6
-        value4 = value5
-      value4
+        value5
     result:
       value7 = orDefault (get (ui.lookup s "library") "couch_theme_status_json") (str "{}")
       (call_method (ui.lookup s "JSON") "parse" [value7])
     status:
-      mut value8 = undefined
       if truthy (seq (get (ui.lookup s "result") "key") (ui.lookup s "selectionKey"))
         value9 = orDefault (get (ui.lookup s "result") "status") (str "")
-        value8 = value9
+        value9
       else
-        value8 = (str "")
-      value8
+        (str "")
     phase:
-      mut value10 = undefined
       if truthy (seq (get (ui.lookup s "result") "key") (ui.lookup s "selectionKey"))
         value11 = orDefault (get (ui.lookup s "result") "phase") (str "")
-        value10 = value11
+        value11
       else
-        value10 = (str "")
-      value10
+        (str "")
     progress:
-      mut value12 = (seq (get (ui.lookup s "result") "key") (ui.lookup s "selectionKey"))
-      if truthy value12
-        value12 = (sne (get (ui.lookup s "result") "progress") undefined)
+      value12 = andThen (seq (get (ui.lookup s "result") "key") (ui.lookup s "selectionKey")) (fn () -> Value = (sne (get (ui.lookup s "result") "progress") undefined))
       value13 = if truthy value12 then (get (ui.lookup s "result") "progress") else (neg (num 1.0))
       value13
     pending: get (ui.lookup s "request") "running"
     gameSelection:
-      mut value15 = (ui.lookup s "active")
-      if truthy value15
-        value15 = (lnot (lnot (ui.lookup s "gameId")))
-      mut value14 = value15
-      if truthy value14
-        value14 = (lnot (ui.lookup s "platform"))
-      value14
+      value15 = andThen (ui.lookup s "active") (fn () -> Value = (lnot (lnot (ui.lookup s "gameId"))))
+      value14 = andThen (value15) (fn () -> Value = (lnot (ui.lookup s "platform")))
+      andThen (value15) (fn () -> Value = (lnot (ui.lookup s "platform")))
     themeAvailable:
       (gt (get (call_method (ui.lookup s "themeVideoUrl") "toString" []) "length") (num 0.0))
     gameplayFallbackAllowed:
-      mut value18 = (ui.lookup s "gameSelection")
-      if truthy value18
-        value18 = (lnot (ui.lookup s "themeAvailable"))
-      mut value17 = value18
-      if truthy value17
-        value17 = (lnot (ui.lookup s "pending"))
-      mut value16 = value17
-      if truthy value16
-        value16 = (ge (call_method (arr [(str "unavailable"), (str "setup-required"), (str "error")]) "indexOf" [(ui.lookup s "phase")]) (num 0.0))
-      value16
+      value18 = andThen (ui.lookup s "gameSelection") (fn () -> Value = (lnot (ui.lookup s "themeAvailable")))
+      value17 = andThen (value18) (fn () -> Value = (lnot (ui.lookup s "pending")))
+      value16 = andThen (value17) (fn () -> Value = (ge (call_method (arr [(str "unavailable"), (str "setup-required"), (str "error")]) "indexOf" [(ui.lookup s "phase")]) (num 0.0)))
+      andThen (value17) (fn () -> Value = (ge (call_method (arr [(str "unavailable"), (str "setup-required"), (str "error")]) "indexOf" [(ui.lookup s "phase")]) (num 0.0)))
     previewVideoUrl:
-      mut value19 = undefined
       if truthy (lnot (ui.lookup s "gameSelection"))
-        value19 = (str "")
+        (str "")
       else
         mut value20 = undefined
         if truthy (ui.lookup s "themeAvailable")
@@ -139,16 +112,13 @@ def view1 -> ui.Entry
         else
           value21 = if truthy (ui.lookup s "gameplayFallbackAllowed") then (ui.lookup s "gameplayVideoUrl") else (str "")
           value20 = value21
-        value19 = value20
-      value19
+        value20
     videoKind:
-      mut value22 = undefined
       if truthy (seq (get (call_method (ui.lookup s "previewVideoUrl") "toString" []) "length") (num 0.0))
-        value22 = (str "")
+        (str "")
       else
         value23 = if truthy (ui.lookup s "themeAvailable") then (str "theme") else (str "gameplay")
-        value22 = value23
-      value22
+        value23
     ui.on "selectionKeyChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
       invoke context scopeObject locals "reconcile" []
@@ -158,9 +128,7 @@ def view1 -> ui.Entry
     ui.action "gameplayVideoUrlChanged" (fn (s:ui.Scope) -> ui.Value = (call_method (ui.lookup s "Qt") "callLater" [(ui.lookup s "requestGameplayFallback")]))
     ui.on "themeVideoUrlChanged" fn (context:i64, scopeObject:i64, arguments:Array[ui.Value]) -> ui.Value
       locals = rootScope
-      mut value24 = (lookup context scopeObject locals "gameSelection")
-      if truthy value24
-        value24 = (lookup context scopeObject locals "themeAvailable")
+      value24 = andThen (lookup context scopeObject locals "gameSelection") (fn () -> Value = (lookup context scopeObject locals "themeAvailable"))
       if truthy value24
         call_method (lookup context scopeObject locals "request") "stop" []
         call_method (lookup context scopeObject locals "library") "cancel_couch_theme" []

@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -47,15 +48,9 @@ pub def startShuffle context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   assign context scopeObject locals "shuffleRemaining" (lookup context scopeObject locals "count")
   assign context scopeObject locals "shuffleSize" (lookup context scopeObject locals "count")
   assign context scopeObject locals "shuffleStarted" (bool true)
-  mut value7 = (lookup context scopeObject locals "firstCycle")
-  if truthy value7
-    value7 = (gt (lookup context scopeObject locals "count") (num 1.0))
-  mut value6 = value7
-  if truthy value6
-    value6 = (ge (lookup context scopeObject locals "current") (num 0.0))
-  mut value5 = value6
-  if truthy value5
-    value5 = (lt (lookup context scopeObject locals "current") (lookup context scopeObject locals "count"))
+  value7 = andThen (lookup context scopeObject locals "firstCycle") (fn () -> Value = (gt (lookup context scopeObject locals "count") (num 1.0)))
+  value6 = andThen (value7) (fn () -> Value = (ge (lookup context scopeObject locals "current") (num 0.0)))
+  value5 = andThen (value6) (fn () -> Value = (lt (lookup context scopeObject locals "current") (lookup context scopeObject locals "count")))
   if truthy value5
     invoke context scopeObject locals "takeRow" [(lookup context scopeObject locals "current")]
   undefined
@@ -66,18 +61,14 @@ pub def chooseGame context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     return (str "")
   obj_put locals "count" (get (lookup context scopeObject locals "libraryModel") "filtered_count")
   obj_put locals "current" (call_method (lookup context scopeObject locals "libraryModel") "row_for_game" [(lookup context scopeObject locals "selectedGameId")])
-  mut value8 = (lnot (lookup context scopeObject locals "shuffleStarted"))
-  if not (truthy value8)
-    value8 = (sne (lookup context scopeObject locals "shuffleSize") (lookup context scopeObject locals "count"))
+  value8 = orElse (lnot (lookup context scopeObject locals "shuffleStarted")) (fn () -> Value = (sne (lookup context scopeObject locals "shuffleSize") (lookup context scopeObject locals "count")))
   if truthy value8
     invoke context scopeObject locals "startShuffle" [(lookup context scopeObject locals "count"), (lookup context scopeObject locals "current"), (bool true)]
   else
     if truthy (seq (lookup context scopeObject locals "shuffleRemaining") (num 0.0))
       invoke context scopeObject locals "startShuffle" [(lookup context scopeObject locals "count"), (lookup context scopeObject locals "current"), (bool false)]
   obj_put locals "slot" (call_method (lookup context scopeObject locals "Math") "floor" [(mul (invoke context scopeObject locals "randomSource" []) (lookup context scopeObject locals "shuffleRemaining"))])
-  mut value9 = (gt (lookup context scopeObject locals "shuffleRemaining") (num 1.0))
-  if truthy value9
-    value9 = (seq (invoke context scopeObject locals "rowAt" [(lookup context scopeObject locals "slot")]) (lookup context scopeObject locals "current"))
+  value9 = andThen (gt (lookup context scopeObject locals "shuffleRemaining") (num 1.0)) (fn () -> Value = (seq (invoke context scopeObject locals "rowAt" [(lookup context scopeObject locals "slot")]) (lookup context scopeObject locals "current")))
   if truthy value9
     obj_put locals "other" (call_method (lookup context scopeObject locals "Math") "floor" [(mul (invoke context scopeObject locals "randomSource" []) (sub (lookup context scopeObject locals "shuffleRemaining") (num 1.0)))])
     value10 = if truthy (ge (lookup context scopeObject locals "other") (lookup context scopeObject locals "slot")) then (add (lookup context scopeObject locals "other") (num 1.0)) else (lookup context scopeObject locals "other")
@@ -105,26 +96,16 @@ pub def control_value_leftPadding context:i64 scopeObject:i64 -> Value
 
 pub def control_value_enabled context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value17 = (get (lookup context scopeObject locals "libraryModel") "ready")
-  if truthy value17
-    value17 = (lnot (get (lookup context scopeObject locals "libraryModel") "loading"))
-  mut value16 = value17
-  if truthy value16
-    value16 = (lnot (get (lookup context scopeObject locals "libraryModel") "filtering"))
-  mut value15 = value16
-  if truthy value15
-    value15 = (lnot (lookup context scopeObject locals "filterPending"))
-  mut value14 = value15
-  if truthy value14
-    value14 = (gt (get (lookup context scopeObject locals "libraryModel") "filtered_count") (num 0.0))
-  value14
+  value17 = andThen (get (lookup context scopeObject locals "libraryModel") "ready") (fn () -> Value = (lnot (get (lookup context scopeObject locals "libraryModel") "loading")))
+  value16 = andThen (value17) (fn () -> Value = (lnot (get (lookup context scopeObject locals "libraryModel") "filtering")))
+  value15 = andThen (value16) (fn () -> Value = (lnot (lookup context scopeObject locals "filterPending")))
+  value14 = andThen (value15) (fn () -> Value = (gt (get (lookup context scopeObject locals "libraryModel") "filtered_count") (num 0.0)))
+  andThen (value15) (fn () -> Value = (gt (get (lookup context scopeObject locals "libraryModel") "filtered_count") (num 0.0)))
 
 pub def control_value_visible context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value21 = (lookup context scopeObject locals "hovered")
-  if not (truthy value21)
-    value21 = (lookup context scopeObject locals "visualFocus")
-  value21
+  value21 = orElse (lookup context scopeObject locals "hovered") (fn () -> Value = (lookup context scopeObject locals "visualFocus"))
+  orElse (lookup context scopeObject locals "hovered") (fn () -> Value = (lookup context scopeObject locals "visualFocus"))
 
 pub def SemanticIcon_value_color context:i64 scopeObject:i64 -> Value
   locals = rootScope
@@ -221,9 +202,7 @@ def view1 -> ui.Entry
       ignoreUnknownSignals: true
       ui.connection "modelReset" fn (context:i64, scopeObject:i64, arguments:Array[Value]) -> ui.Value
         locals = rootScope
-        mut value25 = (get (get (lookup context scopeObject locals "control") "libraryModel") "filtering")
-        if not (truthy value25)
-          value25 = (get (get (lookup context scopeObject locals "control") "libraryModel") "loading")
+        value25 = orElse (get (get (lookup context scopeObject locals "control") "libraryModel") "filtering") (fn () -> Value = (get (get (lookup context scopeObject locals "control") "libraryModel") "loading"))
         if truthy value25
           call_method (lookup context scopeObject locals "control") "resetShuffle" []
         undefined

@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import objectOrEmpty
 from ui_values import orDefault
 import ui_component as ui
@@ -11,9 +12,8 @@ from ui_values import lnot, gt, add, sub, neg, assign
 
 pub def Text_value_text context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value19 = undefined
   if truthy (seq (get (lookup context scopeObject locals "pane") "provider") (str "builtin"))
-    value19 = (str "Install a bundled assistant below. No account or server is needed.")
+    (str "Install a bundled assistant below. No account or server is needed.")
   else
     mut value20 = undefined
     if truthy (seq (get (lookup context scopeObject locals "pane") "provider") (str "codex"))
@@ -26,8 +26,7 @@ pub def Text_value_text context:i64 scopeObject:i64 -> Value
         value22 = if truthy (seq (get (lookup context scopeObject locals "pane") "provider") (str "ollama")) then (str "Run Ollama locally, download a tool-capable model, then refresh the model list. Lunchpail does not start the server or download a model for you.") else (str "Choose the endpoint and a tool-capable model. Save your key in the OS keyring, never in chat. API use may incur charges. Refreshing models checks connectivity, not conversation capability.")
         value21 = value22
       value20 = value21
-    value19 = value20
-  value19
+    value20
 
 pub def build_AssistantSettings buildRequest:ui_core.BuildReq -> i64
   ui.mount "AssistantSettings" buildRequest view1
@@ -97,10 +96,8 @@ def view1 -> ui.Entry
       value9 = objectOrEmpty (get_idx value10 (ui.lookup s "provider"))
       value9
     cli:
-      mut value13 = (seq (ui.lookup s "provider") (str "codex"))
-      if not (truthy value13)
-        value13 = (seq (ui.lookup s "provider") (str "claude_code"))
-      value13
+      value13 = orElse (seq (ui.lookup s "provider") (str "codex")) (fn () -> Value = (seq (ui.lookup s "provider") (str "claude_code")))
+      orElse (seq (ui.lookup s "provider") (str "codex")) (fn () -> Value = (seq (ui.lookup s "provider") (str "claude_code")))
     apiKey:
       (ge (call_method (arr [(str "openai"), (str "anthropic"), (str "compatible")]) "indexOf" [(ui.lookup s "provider")]) (num 0.0))
     models:
@@ -147,10 +144,8 @@ def view1 -> ui.Entry
     LbTextField
       objectName: "conversationEndpoint"
       visible:
-        mut value27 = (sne (get (ui.lookup s "pane") "provider") (str "builtin"))
-        if truthy value27
-          value27 = (lnot (get (ui.lookup s "pane") "cli"))
-        value27
+        value27 = andThen (sne (get (ui.lookup s "pane") "provider") (str "builtin")) (fn () -> Value = (lnot (get (ui.lookup s "pane") "cli")))
+        andThen (sne (get (ui.lookup s "pane") "provider") (str "builtin")) (fn () -> Value = (lnot (get (ui.lookup s "pane") "cli")))
       text:
         value28 = orDefault (get (get (ui.lookup s "pane") "profile") "endpoint") (str "")
         value28
@@ -179,13 +174,9 @@ def view1 -> ui.Entry
     LbComboBox
       objectName: "conversationAvailableModels"
       visible:
-        mut value37 = (gt (get (get (ui.lookup s "pane") "models") "length") (num 0.0))
-        if truthy value37
-          value37 = (lnot (get (ui.lookup s "pane") "cli"))
-        mut value36 = value37
-        if truthy value36
-          value36 = (sne (get (ui.lookup s "pane") "provider") (str "builtin"))
-        value36
+        value37 = andThen (gt (get (get (ui.lookup s "pane") "models") "length") (num 0.0)) (fn () -> Value = (lnot (get (ui.lookup s "pane") "cli")))
+        value36 = andThen (value37) (fn () -> Value = (sne (get (ui.lookup s "pane") "provider") (str "builtin")))
+        andThen (value37) (fn () -> Value = (sne (get (ui.lookup s "pane") "provider") (str "builtin")))
       model: get (ui.lookup s "pane") "models"
       currentIndex:
         (call_method (get (ui.lookup s "pane") "models") "indexOf" [(get (get (ui.lookup s "pane") "profile") "model")])

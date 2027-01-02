@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import objectOrEmpty
 from ui_values import orDefault
 import ui_component as ui
@@ -30,10 +31,7 @@ pub def canonicalCore context:i64 scopeObject:i64 arguments:Array[Value] -> Valu
   obj_put value1 "beetle_vb" (str "mednafen_vb")
   obj_put locals "aliases" (object value1)
   obj_put locals "core" (call_method (invoke context scopeObject locals "key" [(lookup context scopeObject locals "value")]) "replace" [(new_regexp "_libretro\$" ""), (str "")])
-  mut value2 = (get_idx (lookup context scopeObject locals "aliases") (lookup context scopeObject locals "core"))
-  if not (truthy value2)
-    value2 = (lookup context scopeObject locals "core")
-  return value2
+  return (orElse (get_idx (lookup context scopeObject locals "aliases") (lookup context scopeObject locals "core")) (fn () -> Value = (lookup context scopeObject locals "core")))
   undefined
 
 pub def nativeCore context:i64 scopeObject:i64 arguments:Array[Value] -> Value
@@ -42,23 +40,18 @@ pub def nativeCore context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   obj_put locals "identities" (arg arguments 1)
   obj_put locals "aliases" (arg arguments 2)
   obj_put locals "k" (invoke context scopeObject locals "key" [(lookup context scopeObject locals "value")])
-  mut value3 = (lookup context scopeObject locals "identities")
-  if not (truthy value3)
-    value3 = (arr [])
-  mut value4 = (lookup context scopeObject locals "aliases")
-  if not (truthy value4)
-    value4 = (arr [])
+  value3 = orElse (lookup context scopeObject locals "identities") (fn () -> Value = (arr []))
+  value4 = orElse (lookup context scopeObject locals "aliases") (fn () -> Value = (arr []))
   obj_put locals "tables" (call_method value3 "concat" [value4])
   onResult1 = fn (inputs1:Call) -> Value
     callbackScope1 = childScope locals
     obj_put callbackScope1 "entry" (arg inputs1.args 0)
     (seq (invoke context scopeObject callbackScope1 "key" [(get (lookup context scopeObject callbackScope1 "entry") "name")]) (lookup context scopeObject callbackScope1 "k"))
   obj_put locals "hit" (call_method (lookup context scopeObject locals "tables") "find" [(fun "" onResult1)])
-  mut value5 = undefined
-  if truthy (lookup context scopeObject locals "hit")
-    value5 = (invoke context scopeObject locals "key" [(get (lookup context scopeObject locals "hit") "core")])
+  value5 = if truthy (lookup context scopeObject locals "hit")
+    (invoke context scopeObject locals "key" [(get (lookup context scopeObject locals "hit") "core")])
   else
-    value5 = (lookup context scopeObject locals "k")
+    (lookup context scopeObject locals "k")
   return value5
   undefined
 
@@ -86,43 +79,34 @@ pub def applicable context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   obj_put locals "aliases" (arg arguments 4)
   obj_put locals "host" (invoke context scopeObject locals "key" [(lookup context scopeObject locals "emulator")])
   obj_put locals "system" (invoke context scopeObject locals "key" [(lookup context scopeObject locals "platform")])
-  mut value7 = (lnot (lookup context scopeObject locals "host"))
-  if not (truthy value7)
-    value7 = (lnot (lookup context scopeObject locals "system"))
+  value7 = orElse (lnot (lookup context scopeObject locals "host")) (fn () -> Value = (lnot (lookup context scopeObject locals "system")))
   if truthy value7
     return (arr [])
   obj_put locals "retroarch" (call_method (lookup context scopeObject locals "host") "startsWith" [(str "retroarch")])
   obj_put locals "coreMatch" (call_method (lookup context scopeObject locals "host") "match" [(new_regexp "\\(([^()]+)\\)\$" "")])
-  mut value8 = (lookup context scopeObject locals "retroarch")
-  if truthy value8
-    value8 = (lookup context scopeObject locals "coreMatch")
-  mut value9 = undefined
-  if truthy value8
-    value9 = (call_method (invoke context scopeObject locals "key" [(get_idx (lookup context scopeObject locals "coreMatch") (num 1.0))]) "replace" [(new_regexp "_libretro\$" ""), (str "")])
+  value8 = andThen (lookup context scopeObject locals "retroarch") (fn () -> Value = (lookup context scopeObject locals "coreMatch"))
+  value9 = if truthy value8
+    (call_method (invoke context scopeObject locals "key" [(get_idx (lookup context scopeObject locals "coreMatch") (num 1.0))]) "replace" [(new_regexp "_libretro\$" ""), (str "")])
   else
-    value9 = (lookup context scopeObject locals "host")
+    (lookup context scopeObject locals "host")
   obj_put locals "rawCore" value9
-  mut value10 = undefined
-  if truthy (lookup context scopeObject locals "retroarch")
-    value10 = (invoke context scopeObject locals "canonicalCore" [(lookup context scopeObject locals "rawCore")])
+  value10 = if truthy (lookup context scopeObject locals "retroarch")
+    (invoke context scopeObject locals "canonicalCore" [(lookup context scopeObject locals "rawCore")])
   else
-    value10 = (invoke context scopeObject locals "nativeCore" [(lookup context scopeObject locals "rawCore"), (lookup context scopeObject locals "identities"), (lookup context scopeObject locals "aliases")])
+    (invoke context scopeObject locals "nativeCore" [(lookup context scopeObject locals "rawCore"), (lookup context scopeObject locals "identities"), (lookup context scopeObject locals "aliases")])
   obj_put locals "core" value10
   onResultStage11 = fn (replyStage11:Call) -> Value
     replyScopeStage11 = childScope locals
     obj_put replyScopeStage11 "profile" (arg replyStage11.args 0)
     if truthy (sne (seq (get (lookup context scopeObject replyScopeStage11 "profile") "transport") (str "retropad")) (lookup context scopeObject replyScopeStage11 "retroarch"))
       return (bool false)
-    mut value12 = undefined
-    if truthy (lookup context scopeObject replyScopeStage11 "retroarch")
-      value12 = (invoke context scopeObject replyScopeStage11 "canonicalCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "core")])
+    value12 = if truthy (lookup context scopeObject replyScopeStage11 "retroarch")
+      (invoke context scopeObject replyScopeStage11 "canonicalCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "core")])
     else
-      value12 = (invoke context scopeObject replyScopeStage11 "nativeCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "core"), (lookup context scopeObject replyScopeStage11 "identities"), (lookup context scopeObject replyScopeStage11 "aliases")])
+      (invoke context scopeObject replyScopeStage11 "nativeCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "core"), (lookup context scopeObject replyScopeStage11 "identities"), (lookup context scopeObject replyScopeStage11 "aliases")])
     mut value11 = (sne value12 (lookup context scopeObject replyScopeStage11 "core"))
     if truthy value11
-      mut value13 = (lookup context scopeObject replyScopeStage11 "retroarch")
-      if truthy value13
-        value13 = (seq (invoke context scopeObject replyScopeStage11 "canonicalCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "retroarch_library")]) (lookup context scopeObject replyScopeStage11 "core"))
+      value13 = andThen (lookup context scopeObject replyScopeStage11 "retroarch") (fn () -> Value = (seq (invoke context scopeObject replyScopeStage11 "canonicalCore" [(get (lookup context scopeObject replyScopeStage11 "profile") "retroarch_library")]) (lookup context scopeObject replyScopeStage11 "core")))
       value11 = (lnot value13)
     if truthy value11
       return (bool false)
@@ -143,16 +127,10 @@ pub def platformsFor context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "profile" (arg arguments 0)
   if truthy (get (lookup context scopeObject locals "profile") "native_launch")
-    mut value14 = (get (get (lookup context scopeObject locals "profile") "native_launch") "platforms")
-    if not (truthy value14)
-      value14 = (arr [])
-    return value14
+    return (orElse (get (get (lookup context scopeObject locals "profile") "native_launch") "platforms") (fn () -> Value = (arr [])))
   if truthy (seq (get (lookup context scopeObject locals "profile") "transport") (str "retropad"))
     value16 = objectOrEmpty (get (lookup context scopeObject locals "profile") "retroarch_launch")
-    mut value15 = (get value16 "platforms")
-    if not (truthy value15)
-      value15 = (arr [])
-    return value15
+    return (orElse (get value16 "platforms") (fn () -> Value = (arr [])))
   value18 = new_obj
   obj_put value18 "dualshock" (arr [(str "sony playstation")])
   obj_put value18 "playstation-digital" (arr [(str "sony playstation")])
@@ -174,24 +152,18 @@ pub def platformsFor context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   obj_put value18 "virtualboy" (arr [(str "nintendo virtual boy")])
   obj_put value18 "wonderswan" (arr [(str "wonderswan"), (str "wonderswan color")])
   obj_put locals "nativeSystems" (object value18)
-  mut value19 = (get_idx (lookup context scopeObject locals "nativeSystems") (get (lookup context scopeObject locals "profile") "target_layout"))
-  if not (truthy value19)
-    value19 = (arr [])
-  return value19
+  return (orElse (get_idx (lookup context scopeObject locals "nativeSystems") (get (lookup context scopeObject locals "profile") "target_layout")) (fn () -> Value = (arr [])))
   undefined
 
 pub def emulatorFor context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   obj_put locals "profile" (arg arguments 0)
   obj_put locals "identities" (arg arguments 1)
-  mut value20 = undefined
-  if truthy (seq (get (lookup context scopeObject locals "profile") "transport") (str "retropad"))
-    mut value21 = (get (lookup context scopeObject locals "profile") "retroarch_library")
-    if not (truthy value21)
-      value21 = (get (lookup context scopeObject locals "profile") "core")
-    value20 = (add (add (add (add (str "RetroArch · ") value21) (str " (")) (get (lookup context scopeObject locals "profile") "core")) (str ")"))
+  value20 = if truthy (seq (get (lookup context scopeObject locals "profile") "transport") (str "retropad"))
+    value21 = orElse (get (lookup context scopeObject locals "profile") "retroarch_library") (fn () -> Value = (get (lookup context scopeObject locals "profile") "core"))
+    (add (add (add (add (str "RetroArch · ") value21) (str " (")) (get (lookup context scopeObject locals "profile") "core")) (str ")"))
   else
-    value20 = (invoke context scopeObject locals "nativeDisplayName" [(get (lookup context scopeObject locals "profile") "core"), (lookup context scopeObject locals "identities")])
+    (invoke context scopeObject locals "nativeDisplayName" [(get (lookup context scopeObject locals "profile") "core"), (lookup context scopeObject locals "identities")])
   return value20
   undefined
 
@@ -221,31 +193,26 @@ pub def systems context:i64 scopeObject:i64 arguments:Array[Value] -> Value
     return (arr [])
   obj_put locals "retroarch" (call_method (lookup context scopeObject locals "host") "startsWith" [(str "retroarch")])
   obj_put locals "coreMatch" (call_method (lookup context scopeObject locals "host") "match" [(new_regexp "\\(([^()]+)\\)\$" "")])
-  mut value22 = (lookup context scopeObject locals "retroarch")
-  if truthy value22
-    value22 = (lookup context scopeObject locals "coreMatch")
-  mut value23 = undefined
-  if truthy value22
-    value23 = (call_method (invoke context scopeObject locals "key" [(get_idx (lookup context scopeObject locals "coreMatch") (num 1.0))]) "replace" [(new_regexp "_libretro\$" ""), (str "")])
+  value22 = andThen (lookup context scopeObject locals "retroarch") (fn () -> Value = (lookup context scopeObject locals "coreMatch"))
+  value23 = if truthy value22
+    (call_method (invoke context scopeObject locals "key" [(get_idx (lookup context scopeObject locals "coreMatch") (num 1.0))]) "replace" [(new_regexp "_libretro\$" ""), (str "")])
   else
-    value23 = (lookup context scopeObject locals "host")
+    (lookup context scopeObject locals "host")
   obj_put locals "rawCore" value23
-  mut value24 = undefined
-  if truthy (lookup context scopeObject locals "retroarch")
-    value24 = (invoke context scopeObject locals "canonicalCore" [(lookup context scopeObject locals "rawCore")])
+  value24 = if truthy (lookup context scopeObject locals "retroarch")
+    (invoke context scopeObject locals "canonicalCore" [(lookup context scopeObject locals "rawCore")])
   else
-    value24 = (invoke context scopeObject locals "nativeCore" [(lookup context scopeObject locals "rawCore"), (lookup context scopeObject locals "identities"), (lookup context scopeObject locals "aliases")])
+    (invoke context scopeObject locals "nativeCore" [(lookup context scopeObject locals "rawCore"), (lookup context scopeObject locals "identities"), (lookup context scopeObject locals "aliases")])
   obj_put locals "core" value24
   onResult6 = fn (inputs6:Call) -> Value
     callbackScope6 = childScope locals
     obj_put callbackScope6 "profile" (arg inputs6.args 0)
     mut value25 = (seq (seq (get (lookup context scopeObject callbackScope6 "profile") "transport") (str "retropad")) (lookup context scopeObject callbackScope6 "retroarch"))
     if truthy value25
-      mut value26 = undefined
-      if truthy (lookup context scopeObject callbackScope6 "retroarch")
-        value26 = (invoke context scopeObject callbackScope6 "canonicalCore" [(get (lookup context scopeObject callbackScope6 "profile") "core")])
+      value26 = if truthy (lookup context scopeObject callbackScope6 "retroarch")
+        (invoke context scopeObject callbackScope6 "canonicalCore" [(get (lookup context scopeObject callbackScope6 "profile") "core")])
       else
-        value26 = (invoke context scopeObject callbackScope6 "nativeCore" [(get (lookup context scopeObject callbackScope6 "profile") "core"), (lookup context scopeObject callbackScope6 "identities"), (lookup context scopeObject callbackScope6 "aliases")])
+        (invoke context scopeObject callbackScope6 "nativeCore" [(get (lookup context scopeObject callbackScope6 "profile") "core"), (lookup context scopeObject callbackScope6 "identities"), (lookup context scopeObject callbackScope6 "aliases")])
       value25 = (seq value26 (lookup context scopeObject callbackScope6 "core"))
     value25
   obj_put locals "rows" (call_method (lookup context scopeObject locals "profiles") "filter" [(fun "" onResult6)])

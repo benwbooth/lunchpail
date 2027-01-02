@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 from ui_values import orDefault
 import ui_component as ui
 import ui_core
@@ -12,9 +13,7 @@ pub def toggle context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   if truthy (lookup context scopeObject locals "pending")
     invoke context scopeObject locals "cancel" []
     return undefined
-  mut value0 = (get (lookup context scopeObject locals "ai") "hands_free")
-  if truthy value0
-    value0 = (lookup context scopeObject locals "ready")
+  value0 = andThen (get (lookup context scopeObject locals "ai") "hands_free") (fn () -> Value = (lookup context scopeObject locals "ready"))
   if truthy value0
     call_method (lookup context scopeObject locals "ai") "enable_hands_free" [(bool false)]
     invoke context scopeObject locals "stoppedListening" []
@@ -39,24 +38,16 @@ pub def advance context:i64 scopeObject:i64 arguments:Array[Value] -> Value
   locals = rootScope
   if truthy (lnot (lookup context scopeObject locals "pending"))
     return undefined
-  mut value1 = (lnot (lookup context scopeObject locals "assistant"))
-  if not (truthy value1)
-    value1 = (lnot (get (lookup context scopeObject locals "assistant") "ready"))
+  value1 = orElse (lnot (lookup context scopeObject locals "assistant")) (fn () -> Value = (lnot (get (lookup context scopeObject locals "assistant") "ready")))
   if truthy value1
-    mut value2 = undefined
-    if truthy (lookup context scopeObject locals "assistant")
+    value2 = if truthy (lookup context scopeObject locals "assistant")
       value3 = orDefault (get (lookup context scopeObject locals "assistant") "config_json") (str "{}")
-      value2 = (call_method (lookup context scopeObject locals "JSON") "parse" [value3])
+      (call_method (lookup context scopeObject locals "JSON") "parse" [value3])
     else
       value4 = new_obj
-      value2 = (object value4)
+      (object value4)
     obj_put locals "config" value2
-    mut value5 = (lookup context scopeObject locals "assistant")
-    if truthy value5
-      mut value6 = (lnot (get (lookup context scopeObject locals "config") "provider"))
-      if not (truthy value6)
-        value6 = (seq (get (lookup context scopeObject locals "config") "provider") (str "builtin"))
-      value5 = value6
+    value5 = andThen (lookup context scopeObject locals "assistant") (fn () -> Value = orElse (lnot (get (lookup context scopeObject locals "config") "provider")) (fn () -> Value = (seq (get (lookup context scopeObject locals "config") "provider") (str "builtin"))))
     if truthy value5
       call_method (lookup context scopeObject locals "assistantInstall") "request" [(bool true), (bool true)]
     else
@@ -76,9 +67,7 @@ pub def assistantInstall_ready context:i64 scopeObject:i64 arguments:Array[Value
     return undefined
   if truthy (get (lookup context scopeObject locals "setup") "assistant")
     call_method (get (lookup context scopeObject locals "setup") "assistant") "refresh" []
-  mut value11 = (lnot (get (lookup context scopeObject locals "setup") "assistant"))
-  if not (truthy value11)
-    value11 = (lnot (get (get (lookup context scopeObject locals "setup") "assistant") "ready"))
+  value11 = orElse (lnot (get (lookup context scopeObject locals "setup") "assistant")) (fn () -> Value = (lnot (get (get (lookup context scopeObject locals "setup") "assistant") "ready")))
   if truthy value11
     call_method (lookup context scopeObject locals "providerSetup") "open" []
   else
@@ -115,16 +104,10 @@ def view1 -> ui.Entry
     ui.value "assistant" (nullValue)
     pending: false
     ready:
-      mut value9 = (lnot (lnot (ui.lookup s "assistant")))
-      if truthy value9
-        value9 = (lnot (lnot (ui.lookup s "ai")))
-      mut value8 = value9
-      if truthy value8
-        value8 = (get (ui.lookup s "assistant") "ready")
-      mut value7 = value8
-      if truthy value7
-        value7 = (get (ui.lookup s "ai") "speech_ready")
-      value7
+      value9 = andThen (lnot (lnot (ui.lookup s "assistant"))) (fn () -> Value = (lnot (lnot (ui.lookup s "ai"))))
+      value8 = andThen (value9) (fn () -> Value = (get (ui.lookup s "assistant") "ready"))
+      value7 = andThen (value8) (fn () -> Value = (get (ui.lookup s "ai") "speech_ready"))
+      andThen (value8) (fn () -> Value = (get (ui.lookup s "ai") "speech_ready"))
     installDialog:
       value10 = if truthy (get (ui.lookup s "assistantInstall") "visible") then (ui.lookup s "assistantInstall") else (ui.lookup s "speechInstall")
       value10

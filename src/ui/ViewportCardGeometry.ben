@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -10,30 +11,15 @@ pub def hoverContainsViewportPoint context:i64 scopeObject:i64 arguments:Array[V
   locals = rootScope
   obj_put locals "x" (arg arguments 0)
   obj_put locals "y" (arg arguments 1)
-  mut value2 = (ge (lookup context scopeObject locals "x") (lookup context scopeObject locals "restingViewportX"))
-  if truthy value2
-    value2 = (lt (lookup context scopeObject locals "x") (add (lookup context scopeObject locals "restingViewportX") (lookup context scopeObject locals "baseWidth")))
-  mut value1 = value2
-  if truthy value1
-    value1 = (ge (lookup context scopeObject locals "y") (lookup context scopeObject locals "restingViewportY"))
-  mut value0 = value1
-  if truthy value0
-    value0 = (lt (lookup context scopeObject locals "y") (add (lookup context scopeObject locals "restingViewportY") (lookup context scopeObject locals "baseHeight")))
+  value2 = andThen (ge (lookup context scopeObject locals "x") (lookup context scopeObject locals "restingViewportX")) (fn () -> Value = (lt (lookup context scopeObject locals "x") (add (lookup context scopeObject locals "restingViewportX") (lookup context scopeObject locals "baseWidth"))))
+  value1 = andThen (value2) (fn () -> Value = (ge (lookup context scopeObject locals "y") (lookup context scopeObject locals "restingViewportY")))
+  value0 = andThen (value1) (fn () -> Value = (lt (lookup context scopeObject locals "y") (add (lookup context scopeObject locals "restingViewportY") (lookup context scopeObject locals "baseHeight"))))
   obj_put locals "inRestingCard" value0
-  mut value5 = (ge (lookup context scopeObject locals "x") (lookup context scopeObject locals "maximumViewportX"))
-  if truthy value5
-    value5 = (lt (lookup context scopeObject locals "x") (add (lookup context scopeObject locals "maximumViewportX") (lookup context scopeObject locals "maximumCardWidth")))
-  mut value4 = value5
-  if truthy value4
-    value4 = (ge (lookup context scopeObject locals "y") (lookup context scopeObject locals "maximumViewportY"))
-  mut value3 = value4
-  if truthy value3
-    value3 = (lt (lookup context scopeObject locals "y") (add (lookup context scopeObject locals "maximumViewportY") (lookup context scopeObject locals "maximumCardHeight")))
+  value5 = andThen (ge (lookup context scopeObject locals "x") (lookup context scopeObject locals "maximumViewportX")) (fn () -> Value = (lt (lookup context scopeObject locals "x") (add (lookup context scopeObject locals "maximumViewportX") (lookup context scopeObject locals "maximumCardWidth"))))
+  value4 = andThen (value5) (fn () -> Value = (ge (lookup context scopeObject locals "y") (lookup context scopeObject locals "maximumViewportY")))
+  value3 = andThen (value4) (fn () -> Value = (lt (lookup context scopeObject locals "y") (add (lookup context scopeObject locals "maximumViewportY") (lookup context scopeObject locals "maximumCardHeight"))))
   obj_put locals "inExpandedCard" value3
-  mut value6 = (lookup context scopeObject locals "inRestingCard")
-  if not (truthy value6)
-    value6 = (lookup context scopeObject locals "inExpandedCard")
-  return value6
+  return (orElse (lookup context scopeObject locals "inRestingCard") (fn () -> Value = (lookup context scopeObject locals "inExpandedCard")))
   undefined
 
 pub def clampToViewport context:i64 scopeObject:i64 arguments:Array[Value] -> Value
@@ -153,26 +139,20 @@ def view1 -> ui.Entry
     centeredViewportY:
       (add (ui.lookup s "tileViewportY") (div (sub (ui.lookup s "tileHeight") (ui.lookup s "cardHeight")) (num 2.0)))
     needsViewportClamp:
-      mut value9 = (gt (ui.lookup s "expansion") (num 1.001))
-      if not (truthy value9)
-        value9 = (gt (ui.lookup s "extraHeight") (num 0.001))
-      value9
+      value9 = orElse (gt (ui.lookup s "expansion") (num 1.001)) (fn () -> Value = (gt (ui.lookup s "extraHeight") (num 0.001)))
+      orElse (gt (ui.lookup s "expansion") (num 1.001)) (fn () -> Value = (gt (ui.lookup s "extraHeight") (num 0.001)))
     ui.bind "viewportX" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
-      mut value10 = undefined
       if truthy (lookup context scopeObject locals "needsViewportClamp")
-        value10 = (invoke context scopeObject locals "clampToViewport" [(lookup context scopeObject locals "centeredViewportX"), (lookup context scopeObject locals "cardWidth"), (lookup context scopeObject locals "viewportWidth"), (lookup context scopeObject locals "trailingInset")])
+        (invoke context scopeObject locals "clampToViewport" [(lookup context scopeObject locals "centeredViewportX"), (lookup context scopeObject locals "cardWidth"), (lookup context scopeObject locals "viewportWidth"), (lookup context scopeObject locals "trailingInset")])
       else
-        value10 = (lookup context scopeObject locals "centeredViewportX")
-      value10
+        (lookup context scopeObject locals "centeredViewportX")
     ui.bind "viewportY" fn (context:i64, scopeObject:i64) -> ui.Value
       locals = rootScope
-      mut value11 = undefined
       if truthy (lookup context scopeObject locals "needsViewportClamp")
-        value11 = (invoke context scopeObject locals "clampToViewport" [(lookup context scopeObject locals "centeredViewportY"), (lookup context scopeObject locals "cardHeight"), (lookup context scopeObject locals "viewportHeight"), (num 0.0)])
+        (invoke context scopeObject locals "clampToViewport" [(lookup context scopeObject locals "centeredViewportY"), (lookup context scopeObject locals "cardHeight"), (lookup context scopeObject locals "viewportHeight"), (num 0.0)])
       else
-        value11 = (lookup context scopeObject locals "centeredViewportY")
-      value11
+        (lookup context scopeObject locals "centeredViewportY")
     localX: sub (ui.lookup s "viewportX") (ui.lookup s "tileViewportX")
     localY: sub (ui.lookup s "viewportY") (ui.lookup s "tileViewportY")
     Behavior

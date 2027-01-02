@@ -1,3 +1,4 @@
+from ui_values import andThen, orElse
 import ui_component as ui
 import ui_core
 import ui_items
@@ -8,12 +9,9 @@ from ui_values import sne, neg
 
 pub def action_value_kind context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value2 = (lnot (lookup context scopeObject locals "current"))
-  if not (truthy value2)
-    value2 = (get (lookup context scopeObject locals "details") "loading")
-  mut value3 = undefined
+  value2 = orElse (lnot (lookup context scopeObject locals "current")) (fn () -> Value = (get (lookup context scopeObject locals "details") "loading"))
   if truthy value2
-    value3 = (str "loading")
+    (str "loading")
   else
     mut value4 = undefined
     if truthy (get (lookup context scopeObject locals "details") "game_running")
@@ -46,14 +44,12 @@ pub def action_value_kind context:i64 scopeObject:i64 -> Value
           value6 = value7
         value5 = value6
       value4 = value5
-    value3 = value4
-  value3
+    value4
 
 pub def action_value_label context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value14 = undefined
   if truthy (seq (lookup context scopeObject locals "kind") (str "play"))
-    value14 = (str "Play")
+    (str "Play")
   else
     mut value15 = undefined
     if truthy (seq (lookup context scopeObject locals "kind") (str "install"))
@@ -88,14 +84,12 @@ pub def action_value_label context:i64 scopeObject:i64 -> Value
           value17 = value19
         value16 = value17
       value15 = value16
-    value14 = value15
-  value14
+    value15
 
 pub def action_value_hint context:i64 scopeObject:i64 -> Value
   locals = rootScope
-  mut value26 = undefined
   if truthy (seq (lookup context scopeObject locals "kind") (str "play"))
-    value26 = (str "Installed and ready to play")
+    (str "Installed and ready to play")
   else
     mut value27 = undefined
     if truthy (seq (lookup context scopeObject locals "kind") (str "install"))
@@ -149,8 +143,7 @@ pub def action_value_hint context:i64 scopeObject:i64 -> Value
           value29 = value30
         value28 = value29
       value27 = value28
-    value26 = value27
-  value26
+    value27
 
 pub def build_CouchPrimaryAction buildRequest:ui_core.BuildReq -> i64
   ui.mount "CouchPrimaryAction" buildRequest view1
@@ -182,30 +175,20 @@ def view1 -> ui.Entry
     downloadState: ""
     downloadProgress: 0.0
     hasDownload:
-      mut value1 = (gt (get (ui.lookup s "downloadState") "length") (num 0.0))
-      if truthy value1
-        value1 = (sne (ui.lookup s "downloadState") (str "IMPORTED"))
-      mut value0 = value1
-      if truthy value0
-        value0 = (sne (ui.lookup s "downloadState") (str "CANCELLED"))
-      value0
+      value1 = andThen (gt (get (ui.lookup s "downloadState") "length") (num 0.0)) (fn () -> Value = (sne (ui.lookup s "downloadState") (str "IMPORTED")))
+      value0 = andThen (value1) (fn () -> Value = (sne (ui.lookup s "downloadState") (str "CANCELLED")))
+      andThen (value1) (fn () -> Value = (sne (ui.lookup s "downloadState") (str "CANCELLED")))
     ui.bind "kind" action_value_kind
     enabled:
-      mut value12 = (sne (ui.lookup s "kind") (str "loading"))
-      if truthy value12
-        value12 = (sne (ui.lookup s "kind") (str "queueing"))
+      value12 = andThen (sne (ui.lookup s "kind") (str "loading")) (fn () -> Value = (sne (ui.lookup s "kind") (str "queueing")))
       mut value11 = value12
       if truthy value11
-        mut value13 = (seq (ui.lookup s "kind") (str "stop"))
-        if truthy value13
-          value13 = (get (ui.lookup s "details") "session_stopping")
+        value13 = andThen (seq (ui.lookup s "kind") (str "stop")) (fn () -> Value = (get (ui.lookup s "details") "session_stopping"))
         value11 = (lnot value13)
       value11
     ui.bind "label" action_value_label
     progress:
-      mut value24 = (seq (ui.lookup s "kind") (str "download"))
-      if truthy value24
-        value24 = (seq (ui.lookup s "downloadState") (str "DOWNLOADING"))
+      value24 = andThen (seq (ui.lookup s "kind") (str "download")) (fn () -> Value = (seq (ui.lookup s "downloadState") (str "DOWNLOADING")))
       value25 = if truthy value24 then (call_method (ui.lookup s "Math") "max" [(num 0.0), (call_method (ui.lookup s "Math") "min" [(num 1.0), (ui.lookup s "downloadProgress")])]) else (neg (num 1.0))
       value25
     ui.bind "hint" action_value_hint
